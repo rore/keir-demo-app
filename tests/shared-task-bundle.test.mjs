@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCompiler } from '../src/compiler.mjs';
 import { sharedHost, COMPLETED_UPDATE_CHECK, CREATED_CHECK, CREATED_UPDATE_CHECK, EXACT_COMPLETED_CHECK, EXACT_CREATED_CHECK, GUARD_CHECK,
-  OWNED_GUARD_CHECK, TAG_CHECK } from '../src/shared-completion-contract.mjs';
-import { COMPOSED_MANIFEST, bundleProofMatches, checkTaskBundle, compileTaskBundle, readTaskBundle, taskBundleOffer } from '../src/shared-task-bundle.mjs';
+  OWNED_GUARD_CHECK, TAG_CHECK, completionCases } from '../src/shared-completion-contract.mjs';
+import { COMPOSED_MANIFEST, bundleDescriptionOptions, bundleProofMatches, checkTaskBundle, compileTaskBundle, readTaskBundle, taskBundleOffer } from '../src/shared-task-bundle.mjs';
+import { taskRuleDescription } from '../src/task-rule-description.mjs';
 import { ownedProjectDefinition, TASK_HOOK } from '../src/extension-catalog.mjs';
 import { authoredTaskBundle, composedOffer, createdUpdateOffer, exactCreateOffer, exactLookupUpdateOffer, exactReadOffer, ownedLookupUpdateOffer, ownedProjectOffer, ownedProjectTitle, ownedUpdateTitle,
   sourceUpdateOffer } from './fixtures/shared-task-bundle.mjs';
@@ -131,6 +132,92 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: one exact manifest and
   assert.equal(proof.eligible, true);
   assert.equal(bundleProofMatches(exact, 'revision', { ...proof, reports: { TaskCompleted: proof.reports.TaskCompleted } }), false);
   assert.equal(bundleProofMatches(exact, 'revision', checked), false);
+});
+
+for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: combined post-commit conditions do not add a second write grant`, async () => {
+  const { bindings } = authored(scope, 'intake-project');
+  const source = JSON.parse(bindings.TaskCompleted);
+  const host = sharedHost(scope, TAG_CHECK);
+  source.steps[1].let.cel = 'source.priority == "high" || "receipt" in source.tags';
+  assert.equal(JSON.parse(host.dcmBytes).entrypoints.TaskCompleted.effectGrant, 1);
+  const valid = await compiler.compile(Buffer.from(JSON.stringify(source)), { definition: host });
+  assert.deepEqual(valid.diagnostics, []);
+  source.steps.push({ id: 'mark', call: 'tasks.update', when: 'matches', args: { addTag: { literal: 'checked' } } });
+  const rejected = await compiler.compile(Buffer.from(JSON.stringify(source)), { definition: host });
+  assert.equal(rejected.artifact, null);
+  assert.deepEqual(rejected.diagnostics.map(({ code, path }) => ({ code, path })), [{ code: 'BUDGET_EXCEEDED', path: '/source/steps/3/call' }]);
+});
+
+test('An after-save OR cannot qualify from examples that always start open', async () => {
+  const project = 'intake-project';
+  const { bindings, cases } = authored('PERSONAL', project);
+  const source = JSON.parse(bindings.TaskCreated);
+  source.steps[1].let.cel = 'source.status == "COMPLETED" || "receipt" in source.tags';
+  const program = JSON.stringify(source);
+  const compiled = await compiler.compile(Buffer.from(program), { definition: sharedHost('PERSONAL', CREATED_CHECK) });
+  assert.deepEqual(compiled.diagnostics, []);
+  const bundle = readTaskBundle('PERSONAL', 'maya', { TaskCreated: program }, { TaskCreated: compiled.artifact },
+    { TaskCreated: cases.TaskCreated }, undefined, COMPOSED_MANIFEST);
+  const report = await checkTaskBundle(bundle, 'revision', 'maya', [], () => {});
+  assert.equal(report.passed, true);
+  assert.equal(report.eligible, false);
+});
+
+test('Composed post-commit examples keep the byte and shape limits and leave standalone and guard caps intact', () => {
+  const { bindings, cases } = authored('PERSONAL', 'intake-project');
+  const nine = list => Array.from({ length: 9 }, (_, i) => ({ ...list[0], id: `example-${i}` }));
+  const offer = { bindings: { ...bindings, TaskCreated: null, TaskBeforeCreate: null },
+    cases: { TaskBeforeComplete: null, TaskBeforeCreate: null, TaskCreated: null, TaskCompleted: nine(cases.TaskCompleted) } };
+  assert.equal(taskBundleOffer(offer, COMPOSED_MANIFEST).cases.TaskCompleted.length, 9);
+  assert.throws(() => completionCases(nine(cases.TaskCompleted).map(({ projectId, ...c }) => c), TAG_CHECK), { status: 400 });
+  assert.throws(() => taskBundleOffer({ bindings: { ...offer.bindings, TaskBeforeCreate: bindings.TaskBeforeCreate },
+    cases: { ...offer.cases, TaskBeforeCreate: nine(cases.TaskBeforeCreate) } }, COMPOSED_MANIFEST), { status: 400, examplePath: '/cases/TaskBeforeCreate' });
+  const bad = structuredClone(offer);
+  delete bad.cases.TaskCompleted[0].occurredAt;
+  assert.throws(() => taskBundleOffer(bad, COMPOSED_MANIFEST), { status: 400 });
+  for (const c of bad.cases.TaskCompleted) c.expect.notes = 'é'.repeat(2000);
+  assert.throws(() => taskBundleOffer(bad, COMPOSED_MANIFEST), { status: 400, examplePath: '/cases' });
+});
+
+test('OR qualifies a confirmed unchanged apply if another witness changes, and counts lookup calls once', async () => {
+  const project = 'intake-project', hook = 'TaskCreated', title = 'Open checklist';
+  const input = sourceUpdateOffer(project, JSON.parse(sharedHost('PERSONAL', CREATED_UPDATE_CHECK).dcmBytes), hook);
+  const definition = sharedHost('PERSONAL', CREATED_UPDATE_CHECK), model = JSON.parse(definition.dcmBytes);
+  const source = JSON.parse(input.bindings[hook]), cel = value => ({ cel: value });
+  source.domain = { ...model.domain, fingerprint: definition.pins.modelDigest };
+  const lookup = { id: 'lookup', call: 'tasks.openMatch', args: { projectId: cel('source.projectId'), title: { literal: title } } };
+  source.steps.splice(1, 0, lookup);
+  source.steps[2].let = cel('(source.priority == "high" && lookup.matches) || ("intake" in source.tags && lookup.matches)');
+  source.steps[3].args = { priority: { literal: 'high' } };
+  const { id, ...example } = input.cases[hook][0];
+  const base = { ...example, tags: [], priority: 'low', sourceDueAt: null, openTitles: [title], expect: null };
+  const update = c => ({ ...c, expect: { sourceAfter: { priority: 'high', tags: c.tags, dueAt: null } } });
+  const cases = [
+    update({ ...base, id: 'unchanged', priority: 'high' }),
+    update({ ...base, id: 'changed', tags: ['intake'] }),
+    { ...base, id: 'skip' },
+    { ...base, id: 'no-title', tags: ['intake'], openTitles: [] },
+  ];
+  const program = JSON.stringify(source);
+  const accepted = await compiler.compile(Buffer.from(program), { definition });
+  assert.deepEqual(accepted.diagnostics, []);
+  const bundle = readTaskBundle('PERSONAL', 'maya', { [hook]: program }, { [hook]: accepted.artifact }, { [hook]: cases },
+    undefined, COMPOSED_MANIFEST);
+  const report = await checkTaskBundle(bundle, 'revision', 'maya', [], () => {});
+  assert.equal(report.eligible, true);
+  assert.deepEqual(report.reports[hook].checks.map(c => [c.branch, c.openMatches.length]),
+    [['UNCHANGED', 1], ['UPDATED', 1], ['SKIPPED', 1], ['SKIPPED', 1]]);
+  const onlyUnchanged = readTaskBundle('PERSONAL', 'maya', { [hook]: program }, { [hook]: accepted.artifact },
+    { [hook]: [cases[0], cases[2], { ...base, id: 'priority-no-title', priority: 'high', openTitles: [] }] },
+    undefined, COMPOSED_MANIFEST);
+  const unchanged = await checkTaskBundle(onlyUnchanged, 'revision', 'maya', [], () => {});
+  assert.equal(unchanged.passed, true);
+  assert.equal(unchanged.eligible, false);
+  source.steps[2].let.cel = source.steps[2].let.cel.replace(/lookup\.matches$/, 'second.matches');
+  source.steps.splice(2, 0, { ...lookup, id: 'second' });
+  const twoReads = await compiler.compile(Buffer.from(JSON.stringify(source)), { definition });
+  assert.deepEqual(twoReads.diagnostics, []);
+  assert.equal(taskRuleDescription(JSON.parse(twoReads.artifact), definition, bundleDescriptionOptions(COMPOSED_MANIFEST)).coverage, 'partial');
 });
 
 for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: exact admitted three-hook revision runs both attempts without recursion`, async t => {

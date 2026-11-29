@@ -14,6 +14,8 @@ Use **New customization** in Personal to start in Shared Studio. In Team, choose
 
 In Team Studio, **More → Turn off for new tasks** stops the current rule for tasks people add later. Existing tasks keep the rule they started with. For emergency revocation or to continue an earlier Team draft or discussion from **More**, see [Saved Team history and controls](native-task-app-design.md#saved-team-history-and-controls).
 
+For a rule that checks a linked task before completion, compare the same task with its link missing, open, and completed. If the rule also depends on a fact about the original task, include two examples with the same linked state that show how changing that fact changes the decision.
+
 Open an earlier saved Personal item to read or continue its work. In that editor, the confirmation button is **Confirm this behavior** and an offered **Open** action can open another customization. For a retired item, choose **Open history** to read its saved work.
 
 Under **Submitted requests**, choose **Check submitted request** to look up an earlier request without resending it. If no saved result exists for an earlier request to create a customization, copy its text into Shared Studio to send it as a new request.
@@ -27,6 +29,8 @@ If Shared Studio cannot read or use the assistant’s reply, choose **Check save
 In Shared Studio, a Personal after-save or after-completion rule can create a follow-up in the triggering task’s project or another Personal project you own. You can optionally check for an open task with an exact, case-sensitive title before creating it. Choose the lookup project separately: it can be the source project, the destination, or another Personal project you own. The lookup checks only that project and does not guarantee uniqueness.
 
 In Personal and Team, a same-project after-save or after-completion rule can make one task change only when the exact title is open, or only when it is absent. For example: “When I complete a high-priority task, create ‘Count remaining stock’ if ‘Restock checklist’ is open in this project.” Check one example with the exact title and one without it. If Daymark cannot check the title, it leaves the original save or completion in place and makes no rule change.
+
+In this release, new after-save and after-completion proposals can combine conditions with **and** and include up to eight examples per hook. Previously saved rules with **or** or more examples still show their original conditions and checks.
 
 The assistant can look beyond the first page of projects. If a name is ambiguous, it should ask which project you mean. The proposal and examples number projects with matching names, such as “Accounts” (project 1) and “Accounts” (project 2). Open **Rule details** to check their exact IDs. Renaming a project does not change its ID.
 

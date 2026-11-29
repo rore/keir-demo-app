@@ -13,7 +13,7 @@ import { createTeamCapability } from '../src/team-capability.mjs';
 import { teamProjectService } from '../src/team-native.mjs';
 import { createTeamRuntime } from '../src/team-runtime.mjs';
 import { CREATED_UPDATE_CHECK, sharedHost } from '../src/shared-completion-contract.mjs';
-import { COMPOSED_MANIFEST } from '../src/shared-task-bundle.mjs';
+import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST } from '../src/shared-task-bundle.mjs';
 import { beforeCreateOffer } from './fixtures/shared-before-create.mjs';
 import { admitTaskDraft } from './fixtures/task-authoring.mjs';
 import { compileTaskCustomization } from './fixtures/task-customization.mjs';
@@ -223,7 +223,7 @@ function setup(t, scope) {
           } },
         ], return: { record: { status: cel('applies ? "CREATED" : "NO_OP"') } } };
       if (mode === 'invalid') source.name = 'Compiler rejects this';
-      if (mode === 'unrepresentable') source.steps[1].let.cel += ' || task.title == "Different branch"';
+      if (mode === 'unrepresentable') source.steps[1].let.cel += ' || task.title != "Different branch"';
       if (mode === 'private-assignee') source.steps[2].args.assigneeId.literal = 'sam';
       if (['no-effect', 'extra-read', 'read-expression'].includes(mode)) {
         source.steps.splice(1);
@@ -293,14 +293,16 @@ test('Shared Studio repairs malformed programs once through both strict provider
     teamProjectService(db).addMember('maya', projectId, { userId: 'leo' });
     const config = readAuthoringConfig({ KEIR_AI_PROVIDER: provider, KEIR_AI_MAX_USD: '10',
       KEIR_AI_MODEL: openai ? 'gpt-5.6-terra' : 'claude-haiku-5-5', OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
-    let valid, exact, invalid, calls = 0, failure, repeat, missingWitness;
+    let valid, exact, invalid, calls = 0, failure, repeat, cleanOffer, omitSourceWitness;
+    const witnessDiagnostic = { code: 'LINKED_SOURCE_WITNESS_REQUIRED', path: '/cases/TaskBeforeComplete' };
     const service = createAuthoringService({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler, config,
       async fetchImpl(_url, { body }) {
         try {
           const wire = JSON.parse(body), user = (wire.input ?? wire.messages).at(-1);
           const tool = wire.tools.find(item => item.name === 'offer_proposal');
           const validate = new Ajv().compile(tool.parameters ?? tool.input_schema);
-          const repair = calls++ % 2 === 1;
+          calls++;
+          const repair = !cleanOffer && calls % 2 === 0;
           if (!repair) {
             const { currentContext: ctx } = JSON.parse(openai ? user.content : user.content[0].text);
             valid = teamGateOffer(projectId, { TaskBeforeCreate: ctx.beforeCreateModel, TaskBeforeComplete: ctx.beforeCompleteModel,
@@ -308,8 +310,8 @@ test('Shared Studio repairs malformed programs once through both strict provider
             for (const hook of ['TaskCreated', 'TaskBeforeComplete'])
               valid.bindings[hook] = valid.bindings[hook].replaceAll('\\"receipt\\"', '\\"gauge reading\\"');
             for (const examples of [valid.cases.TaskCreated, valid.cases.TaskBeforeComplete]) for (const example of examples) {
-              example.tags = example.tags.map(tag => tag === 'receipt' ? 'gauge reading' : tag === 'receipts' ? 'gauge readings' : tag);
-              if (example.title === 'Check receipt') example.title = 'Calibrate shelf gauge';
+              example.tags = example.tags.includes('receipt') ? ['gauge reading'] : [];
+              example.title = 'Inspect incoming gauges';
             }
             const created = JSON.parse(valid.bindings.TaskCreated);
             const fields = created.steps.at(-1).args;
@@ -320,23 +322,23 @@ test('Shared Studio repairs malformed programs once through both strict provider
               dueAt: new Date(Date.parse(valid.cases.TaskCreated[0].occurredAt) + 10_800_000).toISOString() });
             exact = valid;
             valid = studioOffer(exact);
+            if (omitSourceWitness) valid.cases.TaskBeforeComplete.pop();
             invalid = structuredClone(valid);
-            // A previously accepted schema shape and the second capture's nested call mistake.
-            if (missingWitness) invalid.cases.TaskBeforeComplete.pop();
-            else if (repeat) invalid.bindings.TaskBeforeComplete = 'beforeCompleteModel';
+            // Keep both the nested call and bad binding rejection controls.
+            if (repeat) invalid.bindings.TaskBeforeComplete = 'beforeCompleteModel';
             else invalid.bindings.TaskCreated.steps[0].call = { capability: 'tasks.get', arguments: {} };
           } else {
             assert.deepEqual(wire.tools.map(item => item.name), ['offer_proposal']);
             const result = JSON.parse(openai ? user.output : user.content[0].content);
             assert.deepEqual({ ...result, next: undefined }, {
               ok: false, saved: false, code: 'INVALID_TOOL_ARGUMENTS', remainingAttempts: 1, next: undefined,
-              diagnostics: missingWitness ? [{ code: 'TAG_WITNESSES_REQUIRED', path: '/cases/TaskBeforeComplete' }]
-                 : [{ code: 'WRONG_FIELD_TYPE', path: repeat ? '/bindings/TaskBeforeComplete' : '/bindings/TaskCreated/steps/0/call' }],
+              diagnostics: [omitSourceWitness ? witnessDiagnostic
+                : { code: 'WRONG_FIELD_TYPE', path: repeat ? '/bindings/TaskBeforeComplete' : '/bindings/TaskCreated/steps/0/call' }],
             });
           }
-          const args = repair && !repeat ? valid : invalid;
+          const args = cleanOffer || omitSourceWitness || repair && !repeat ? valid : invalid;
           assert.equal(tool.strict, true);
-          assert.equal(validate(args), missingWitness || args === valid, JSON.stringify(validate.errors));
+          assert.equal(validate(args), args === valid, JSON.stringify(validate.errors));
           if (args === valid) {
             const withId = structuredClone(valid);
             withId.cases.TaskBeforeComplete.forEach(example => { example.id = 'same-task'; });
@@ -382,13 +384,28 @@ test('Shared Studio repairs malformed programs once through both strict provider
       assert.doesNotMatch(JSON.stringify(saved), /beforeCompleteModel|completionUpdateModel/);
       assert.equal(db.prepare('SELECT revision_id FROM team_drafts WHERE project_id=?').get(projectId).revision_id, null);
       repeat = false;
-      missingWitness = true;
-      const corrected = await send(2);
+      omitSourceWitness = true;
+      const incomplete = await send(2);
+      assert.equal(incomplete.status, 'BLOCKED');
+      assert.equal(incomplete.offer, null);
+      assert.equal(incomplete.canConfirm, false);
+      const blocked = db.prepare('SELECT state FROM authoring_conversations WHERE run_id=?').get(incomplete.runId);
+      assert.deepEqual(JSON.parse(blocked.state).offerDiagnostic, witnessDiagnostic);
+      assert.equal(api.review('maya', target, lease).token, null);
+      assert.equal(db.prepare('SELECT revision_id FROM team_drafts WHERE project_id=?').get(projectId).revision_id, null);
+      assert.equal(calls, 6);
+      // The next request is a new user turn, not a repair of the prior proposal.
+      omitSourceWitness = false;
+      cleanOffer = true;
+      const corrected = await send(incomplete.version);
       const result = await api.confirm('maya', target, {
         runId: corrected.runId, expectedVersion: corrected.version, offerDigest: corrected.offer.digest,
       }, lease);
       assert.equal(result.conversation.confirmation?.eligible, true);
-      assert.equal(calls, 6, 'Confirm does not make another provider call.');
+      await api.decide('maya', target, lease, 'approve', api.review('maya', target, lease).token);
+      assert.equal(api.review('maya', target, lease).approved, true);
+      assert.equal(capability.source('maya', projectId, result.conversation.confirmation.revisionId).manifest.format, TEAM_GATE_MANIFEST);
+      assert.equal(calls, 7, 'The complete offer needs one reply. Confirm and Approve make no calls.');
       assert.equal(db.prepare('SELECT revision_id FROM team_selections WHERE project_id=?').get(projectId).revision_id, null);
     } finally { await service.close(); }
   }
@@ -859,7 +876,7 @@ test('unavailable terminal write reports UNKNOWN until restart reads the exact j
 });
 
 for (const scope of ['PERSONAL', 'TEAM']) {
-  test(`${scope}: exact tag is described, but the same examples cannot stand in for an OR branch`, async t => {
+  test(`${scope}: exact tag is described but an unsupported title inequality in an OR branch is rejected`, async t => {
     const valid = setup(t, scope), invalid = setup(t, scope);
     const exact = await valid.offer(), blocked = await invalid.offer('unrepresentable');
     const api = invalid.service().sharedCompletion;
