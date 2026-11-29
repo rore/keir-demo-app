@@ -164,7 +164,7 @@ test('Personal Studio context is bounded, read-only and needs message consent th
   }
 });
 
-function setup(t, scope) {
+function setup(t, scope, complete) {
   const db = openData(':memory:'), actual = createCompiler(), team = scope === 'TEAM';
   let compiled = 0, called = 0, mode = 'normal', loseReply = false, service, providerFailure, beforeCompilerReply, compilerResult;
   const missingRepair = () => mode === 'repair-text' || mode === 'repair-wrong-tool';
@@ -187,6 +187,7 @@ function setup(t, scope) {
     providerFactory: () => ({ reserveMicros: 10, maxMicros: 100, async complete(input) {
       try {
       called++;
+       if (complete) return complete(input);
        const repair = input.toolResult && JSON.parse(input.toolResult.output);
         if (repair) {
            const issue = missingRepair() ? missingAssignee : {
@@ -469,6 +470,73 @@ test(`${scope}: a repair without the offer tool keeps the first safe reason priv
   assert.deepEqual(snapshot(), before);
 });
 
+test('Personal Studio retains the safe first rejection when the repair reply body is interrupted', async t => {
+  const db = openData(':memory:');
+  const compiler = { compile() { assert.fail('An invalid offer must not reach the compiler'); } };
+  const lifecycle = createLifecycle(db, { compiler });
+  const extensionId = randomUUID(), operationId = randomUUID(), target = `PERSONAL:${extensionId}`;
+  transaction(db, () => lifecycle.admit('maya', { extensionId, operationId,
+    hash: sharedStudioCreationHash(operationId), name: 'Offline repair' }, permit));
+  const config = readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
+    KEIR_AI_MAX_USD: '20', OPENAI_API_KEY: 'offline' });
+  const issue = { code: 'WRONG_FIELD_TYPE', path: '/bindings/TaskCompleted' };
+  const requests = [];
+  const emptyHooks = { TaskCreated: null, TaskBeforeCreate: null, TaskBeforeComplete: null, TaskCompleted: null };
+  const make = () => createAuthoringService({ db, lifecycle, sharedCompletionCompiler: compiler, config,
+    async fetchImpl(_url, { body }) {
+      requests.push(JSON.parse(body));
+      if (requests.length === 1) return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 4 },
+        output: [{ type: 'function_call', call_id: 'offline-offer', name: 'offer_proposal',
+          arguments: JSON.stringify({ bindings: { ...emptyHooks, TaskCompleted: 'private-invalid-binding' }, cases: emptyHooks }) }] });
+      return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(new TextEncoder().encode('{"text":"private-partial-body')); },
+        pull(controller) { controller.error(new Error('private-interruption')); },
+      }), { headers: { 'content-type': 'application/json' } });
+    } });
+  let service = make();
+  t.after(async () => { await service.close(); db.close(); });
+  const input = { operationId: randomUUID(), expectedVersion: 0, expectedDraftVersion: 0, text: 'Prepare a follow-up.' };
+  const api = service.sharedCompletion;
+  await api.turn('maya', target, input, lease);
+  const { conversation } = await api.wait('maya', target, lease);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1].tools.map(tool => tool.name), ['offer_proposal']);
+  assert.deepEqual(JSON.parse(requests[1].input.at(-1).output).diagnostics, [issue]);
+  assert.equal(conversation.status, 'BLOCKED');
+  assert.equal(conversation.code, 'PROVIDER_REPLY_BODY_INTERRUPTED');
+  assert.equal(conversation.offer, null);
+  assert.equal(conversation.canConfirm, false);
+  assert.equal(conversation.confirmation, null);
+
+  const dispatches = () => db.prepare(`SELECT kind,outcome,reserved_micros,estimated_micros FROM authoring_dispatches
+    WHERE run_id=? ORDER BY ordinal`).all(conversation.runId).map(row => ({ ...row }));
+  const ledger = dispatches();
+  const estimate = ledger[0].estimated_micros;
+  assert.ok(estimate > 0 && estimate < config.reserveMicros);
+  assert.deepEqual(ledger, [
+    { kind: 'provider', outcome: 'SUCCESS', reserved_micros: config.reserveMicros, estimated_micros: estimate },
+    { kind: 'tool', outcome: 'REJECTED', reserved_micros: 0, estimated_micros: null },
+    { kind: 'provider', outcome: 'UNKNOWN', reserved_micros: config.reserveMicros, estimated_micros: null },
+  ]);
+  const held = () => db.prepare('SELECT reserved_micros FROM authoring_budget WHERE id=1').get().reserved_micros;
+  assert.equal(held(), config.reserveMicros + estimate);
+  assert.equal(db.prepare('SELECT count(*) AS total FROM extension_revisions').get().total, 0);
+  assert.equal(api.review('maya', target, lease).token, null);
+
+  await service.close();
+  service = make();
+  const reopened = await service.sharedCompletion.turn('maya', target, input, lease);
+  assert.deepEqual(reopened.conversation, conversation);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(dispatches(), ledger);
+  assert.equal(held(), config.reserveMicros + estimate);
+  const row = db.prepare('SELECT state,view FROM authoring_conversations WHERE run_id=?').get(conversation.runId);
+  assert.deepEqual(JSON.parse(row.state).offerDiagnostic, issue);
+  const messages = db.prepare('SELECT payload FROM authoring_messages').all();
+  assert.doesNotMatch(JSON.stringify({ row, messages }), /private-invalid-binding|private-partial-body|private-interruption/);
+  assert.doesNotMatch(JSON.stringify({ reopened, messages, view: row.view }), /WRONG_FIELD_TYPE|\/bindings\/TaskCompleted/);
+});
+
 test('Team decisions, source updates and Personal owned-project offers fit both strict provider schemas', async t => {
   const db = openData(':memory:'), compiler = createCompiler();
   const lifecycle = createLifecycle(db, { compiler }), capability = createTeamCapability(db, { compiler });
@@ -712,6 +780,38 @@ test('Personal Studio pages owned projects before resolving a duplicate name thr
       assert.equal(lifecycle.state(actor, extensionId).draftVersion, 0);
     } finally { await service.close(); }
   }
+});
+
+test('Shared Studio sends the same title matching limits to both scopes and saves only a clarification', async t => {
+  const guides = [];
+  const question = 'Daymark matches full task titles exactly. Which exact title or other supported condition should I use?';
+  for (const scope of ['PERSONAL', 'TEAM']) {
+    const f = setup(t, scope, ({ input, instructions }) => {
+      assert.equal(JSON.parse(input).hostContext.target.scope, scope);
+      guides.push(instructions);
+      return { text: '', usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2,
+        calls: [{ id: 'clarify-title', name: 'ask_clarification', arguments: { question } }] };
+    });
+    const snapshot = () => ['tasks', 'extensions', 'extension_revisions', 'extension_approvals', 'extension_selections',
+      'team_drafts', 'team_revisions', 'team_approvals', 'team_selections']
+      .map(table => f.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+    const before = snapshot(), api = f.service().sharedCompletion;
+    await api.turn('maya', f.target, { operationId: randomUUID(), expectedVersion: 0, expectedDraftVersion: 0,
+      text: 'Create a follow-up when a completed task title contains “shipment”.' }, lease);
+    const { conversation } = await api.wait('maya', f.target, lease);
+    assert.equal(conversation.status, 'AWAITING_USER');
+    assert.equal(conversation.messages.at(-1).text, question);
+    assert.equal(conversation.offer, null);
+    assert.equal(conversation.canConfirm, false);
+    assert.equal(conversation.confirmation, null);
+    assert.equal(api.review('maya', f.target, lease).token, null);
+    assert.deepEqual(f.counters(), { called: 1, compiled: 0 });
+    assert.deepEqual(snapshot(), before);
+  }
+  assert.equal(guides[0], guides[1]);
+  assert.match(guides[0], /compare the full title for exact, case-sensitive equality/);
+  assert.match(guides[0], /Prefix, substring, and pattern matching are unsupported\./);
+  assert.match(guides[0], /Wait for explicit agreement before offering a narrower or different condition\./);
 });
 
 test('preflight withholds invalid source and does not expose unauthorized teammate identities', async t => {
