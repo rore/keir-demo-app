@@ -1,4 +1,5 @@
 import { AppError } from './data.mjs';
+import { sourceRepairDiagnostic } from './compiler.mjs';
 import { BEFORE_CREATE, BEFORE_COMPLETE, TASK_CREATED, TASK_HOOK, digest, json } from './extension-catalog.mjs';
 import { COMPLETION_GATE_CHECK, CREATED_CHECK, CREATED_UPDATE_CHECK, COMPLETED_UPDATE_CHECK, GUARD_CHECK, TAG_CHECK, OWNED_CREATED_CHECK, OWNED_COMPLETED_CHECK,
   OWNED_CREATED_UPDATE_CHECK, OWNED_COMPLETED_UPDATE_CHECK,
@@ -101,7 +102,7 @@ export async function compileTaskBundle(compiler, scope, subject, input, check, 
     const harness = bindingHarness(hook, sources[hook], format);
     const result = await compiler.compile(Buffer.from(sources[hook]), { definition: sharedHost(scope, harness), signal });
     if (!result.artifact) throw Object.assign(new AppError(422, 'A binding in the shared task revision did not compile.'),
-      result.diagnostics?.length ? { rejectedHook: hook } : {});
+      result.diagnostics?.length ? { rejectedHook: hook, repairDiagnostic: sourceRepairDiagnostic(result.diagnostics[0]) } : {});
     artifacts[hook] = result.artifact;
   }
   check();

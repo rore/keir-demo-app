@@ -6,7 +6,7 @@ import { discoverProjectsHandler, discoverProjectsTool, personalContextHandlers,
 import { createAuthoringContext } from './authoring-context.mjs';
 import { AUTHORING_TOOLS, string, tool } from './keir-authoring-agent.mjs';
 import { AuthoringError } from './authoring-provider.mjs';
-import { completionReportBound, readCompletionManifest,
+import { completionReportBound, decisiveExamples, readCompletionManifest,
   SAME_PROJECT, SHARED_CHECK, TAG_CHECK, CREATED_CHECK, CREATED_UPDATE_CHECK, COMPLETED_UPDATE_CHECK, GUARD_CHECK, COMPLETION_GATE_CHECK, OWNED_CREATED_CHECK, OWNED_COMPLETED_CHECK,
   OWNED_CREATED_UPDATE_CHECK, OWNED_COMPLETED_UPDATE_CHECK,
   EXACT_CREATED_CHECK, EXACT_COMPLETED_CHECK, OWNED_GUARD_CHECK,
@@ -285,8 +285,9 @@ For each example also specify the triggering task’s priority. To check copied 
   Give two examples with identical triggering task facts and other open titles. Add only the exact lookup title
   to one example and show the requested write on the matching or nonmatching side. This lookup does not guarantee uniqueness.
   For same-project after-save and after-completion rules, combine supported conditions with AND or OR and preserve the agreed grouping.
-  If the rule uses OR, for each condition that can vary, give two examples where only that condition changes and the write goes
-  from applying to skipping. Reuse examples where they establish more than one pair. Keep all other task facts and open titles the same.
+   If the rule uses OR, for each condition that can vary, give two examples where only that condition changes and the write goes
+   from applying to skipping. Reuse examples where they establish more than one pair. OR_WITNESSES_REQUIRED means the examples
+   do not show these pairs. Fix the examples, not the rule. Vary only the condition under test; keep every unrelated fact fixed.
   Keep the combined examples concise. Use as many independent examples as needed within the example byte budget.
   The after-save examples cannot check a task completed before the rule runs. Ask before changing an OR request that depends on after-save task status.
 The host owns all preparation and checks. Do not ask for syntax, save, approve or turn on in chat. Do not replay historic tool calls.`;
@@ -655,8 +656,11 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
            }));
              for (const hook of hooks) if (description[hook].coverage !== 'complete' || input.bindings[hook].steps.some(step => step.onError?.length))
                rejectOffer('UNSUPPORTED_DESCRIPTION', `/bindings/${hook}`);
-             if (description[TASK_CREATED]?.when && description[TASK_CREATED].conditions.some(c => c.field === 'status'))
-               rejectOffer('AFTER_SAVE_STATUS_EXAMPLE_UNAVAILABLE', `/bindings/${TASK_CREATED}`);
+              if (description[TASK_CREATED]?.when && description[TASK_CREATED].conditions.some(c => c.field === 'status'))
+                rejectOffer('AFTER_SAVE_STATUS_EXAMPLE_UNAVAILABLE', `/bindings/${TASK_CREATED}`);
+              for (const hook of hooks) if (description[hook].when && !decisiveExamples(bundle.bindings[hook], description[hook],
+                (example, _index, title) => example.openTitles.includes(title) || hook === TASK_CREATED && example.title === title))
+                rejectOffer('OR_WITNESSES_REQUIRED', `/cases/${hook}`);
              checkLinkedSourceExamples(description[BEFORE_COMPLETE]?.gate, bundle.cases[BEFORE_COMPLETE]);
              const behavior = presentation(actor, key, description, bundle.cases, format);
            if (!behavior) return unavailable;
@@ -667,8 +671,10 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
              if (error instanceof AuthoringError) throw error;
              if (error.status === 400 && error.examplePath) rejectOffer('INVALID_HOOK_EXAMPLES', error.examplePath);
              if (error.status === 400) throw error;
-            if (error.status === 422 && hooks.includes(error.rejectedHook))
-              rejectOffer('BINDING_DID_NOT_COMPILE', `/bindings/${error.rejectedHook}`);
+             if (error.status === 422 && hooks.includes(error.rejectedHook)) {
+               const { code = 'BINDING_DID_NOT_COMPILE', path = '' } = error.repairDiagnostic ?? {};
+               rejectOffer(code, `/bindings/${error.rejectedHook}${path}`);
+             }
             return unavailable;
           }
          finally { check(); }

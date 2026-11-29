@@ -60,7 +60,7 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
   const { port } = socket.address();
   await new Promise(resolve => socket.close(resolve));
   const origin = `http://127.0.0.1:${port}`;
-  const compiler = createCompiler(), requests = [];
+  const compiler = createCompiler(), requests = [], repairs = [];
   let compilations = 0, writes = 0, hold, awaiting;
   const app = await createApp({ db, origin, sharedCompletionWriteReply(receipt) {
     writes++;
@@ -85,7 +85,12 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
          const { result } = JSON.parse(input.toolResult.output);
          return { text: result.items?.[0]?.notesExcerpt ? 'One permitted note excerpt was read.' : 'No note excerpts were read.', usage, calls: [] };
        }
-       const user = JSON.parse(input.input);
+        if (input.toolResult) {
+          repairs.push(JSON.parse(input.toolResult.output));
+          assert.deepEqual(input.tools.map(tool => tool.name), ['offer_proposal']);
+          return { text: '', usage, estimatedMicros: 2, calls: [] };
+        }
+        const user = JSON.parse(input.input);
        const { model, beforeCreateModel, beforeCreateProjects, createdModel, beforeCompleteModel, priorOffer, currentRule } = user.currentContext;
        const teamScope = user.hostContext.target.scope === 'TEAM';
        const projectId = beforeCreateProjects[0].id;
@@ -121,7 +126,7 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
             dueAt: null, linked: false, assigneeId: null };
           const cases = tags.map(tag => ({ ...input, id: tag, tags: [tag], expect: expected }));
           if (user.currentUserMessage.endsWith('missing')) cases.pop();
-          if (user.currentUserMessage.endsWith('wrong')) cases[0].expect = null;
+           if (user.currentUserMessage.endsWith('wrong')) cases[0].expect = { ...expected, title: 'Wrong follow-up' };
           cases.push({ ...input, id: 'skip', tags: [], expect: null });
           return propose(composedOffer({ bindings: { TaskBeforeCreate: null, TaskBeforeComplete: null, TaskCreated: null,
             [hook]: JSON.stringify(source) }, cases }, projectId));
@@ -163,7 +168,7 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
            { ...input, id: 'lookup-only', openTitles: [near, restockTitle], priority: 'low', expect: null },
            { ...input, id: 'neither', openTitles: [near], priority: 'low', expect: null },
          ];
-         if (user.currentUserMessage.endsWith(' (wrong expectation)')) cases[0].expect = followup;
+          if (user.currentUserMessage.endsWith(' (wrong expectation)')) cases[1].expect = { ...followup, title: 'Wrong follow-up' };
          if (user.currentUserMessage.endsWith(' (no independent lookup witness)')) cases.pop();
          return propose(composedOffer({ bindings: { TaskBeforeComplete: null, TaskBeforeCreate: null, TaskCreated: null, TaskCompleted: null,
            [hook]: JSON.stringify(source) }, cases }, projectId));
@@ -327,7 +332,7 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
     } }),
   } });
   await app.listen({ host: '127.0.0.1', port });
-  return { db, app, origin, team, intakeProjects, requests, compilations: () => compilations, writes: () => writes, awaiting: () => awaiting,
+  return { db, app, origin, team, intakeProjects, requests, repairs, compilations: () => compilations, writes: () => writes, awaiting: () => awaiting,
     hold: () => { let resolve; hold = new Promise(done => { resolve = done; }); return resolve; } };
 }
 
@@ -1560,9 +1565,18 @@ test(`${scope}: eight tag alternatives ${mode} examples`, async ({ page }) => {
     await send(page, `${eightTagRequest} ${mode}`);
     const proposal = page.getByRole('region', { name: 'Current proposal' });
     const saved = page.getByRole('region', { name: 'Saved draft' });
+    if (mode === 'missing') {
+      await expect(page.getByText(/Daymark couldn’t prepare a proposal/)).toBeVisible();
+      await expect(proposal).toHaveCount(0);
+      await expect(saved).toHaveCount(0);
+      expect(host.requests).toHaveLength(1);
+      expect(host.repairs.map(repair => repair.diagnostics)).toEqual([[{ code: 'OR_WITNESSES_REQUIRED', path: '/cases/TaskCompleted' }]]);
+      expect(host.writes()).toBe(0);
+      return;
+    }
     await proposal.getByRole('button', { name: 'Confirm and check' }).click();
     await saved.getByText('Checked examples').click();
-    await expect(saved.getByText(/In the isolated example:/)).toHaveCount(mode === 'missing' ? 8 : 9);
+    await expect(saved.getByText(/In the isolated example:/)).toHaveCount(9);
     if (mode === 'valid') {
       await saved.getByRole('button', { name: 'Approve this draft' }).click();
       await expect(saved.getByRole('status')).toHaveText('Approved · Off');
@@ -1573,10 +1587,56 @@ test(`${scope}: eight tag alternatives ${mode} examples`, async ({ page }) => {
       await expect(saved.getByText(/In the isolated example: Create nothing/)).toHaveCount(1);
     } else await expect(saved.getByRole('button', { name: 'Approve this draft' })).toHaveCount(0);
     expect(host.requests).toHaveLength(1);
+    expect(host.repairs).toHaveLength(0);
     expect(host.writes()).toBe(0);
     expect(host.db.prepare('SELECT count(*) n FROM team_selections WHERE revision_id IS NOT NULL').get().n).toBe(0);
     expect(host.db.prepare('SELECT count(*) n FROM extension_selections WHERE revision_id IS NOT NULL').get().n).toBe(0);
   } finally { await page.close(); await host.app.close(); host.db.close(); }
+});
+
+for (const width of [1440, 390]) test(`Team failed request keeps the earlier rule behind an explicit action at ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+  const host = await fixture();
+  try {
+    await enter(page, host, 'TEAM');
+    await send(page, `${eightTagRequest} valid`);
+    await page.getByRole('button', { name: 'Confirm and check' }).click();
+    const saved = page.getByRole('region', { name: 'Saved draft' });
+    await saved.getByRole('button', { name: 'Approve this draft' }).click();
+    await expect(saved.getByRole('status')).toHaveText('Approved · Off');
+    const revision = host.db.prepare('SELECT revision_id,draft_version FROM team_drafts WHERE project_id=?');
+    const original = revision.get(host.team.id);
+    await send(page, `${eightTagRequest} missing`);
+
+    const open = saved.getByRole('button', { name: 'Open earlier saved rule' });
+    const turnOn = saved.getByRole('button', { name: 'Turn on', exact: true });
+    const name = saved.getByRole('heading', { name: `Create “${stockTitle}”` });
+    await expect(saved.getByText('This request created no draft. The earlier saved rule is unchanged.')).toBeInViewport();
+    await expect(open).toBeInViewport();
+    await expect(name).toBeInViewport();
+    await expect(saved.getByText('Version 1', { exact: true })).toBeVisible();
+    await expect(saved.getByRole('status')).toHaveText('Approved · Off');
+    await expect(turnOn).toHaveCount(0);
+    await expect(saved.getByText('Checked examples')).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Current proposal' })).toHaveCount(0);
+    expect(revision.get(host.team.id)).toEqual(original);
+    expect(host.db.prepare('SELECT revision_id FROM team_selections WHERE project_id=?').get(host.team.id).revision_id).toBeNull();
+
+    await open.press('Enter');
+    await expect(name).toBeFocused();
+    await expect(turnOn).toBeInViewport();
+    await expect(saved.getByText('Checked examples')).toBeVisible();
+    await turnOn.click();
+    await expect(saved.getByRole('status')).toHaveText('In use now');
+    await send(page, `${eightTagRequest} missing`);
+    await expect(page.getByText(/Daymark couldn’t prepare a proposal/)).toHaveCount(2);
+    await expect(saved.getByRole('status')).toHaveText('In use now');
+    await expect(saved.getByRole('button', { name: 'Turn off for new tasks' })).toBeEnabled();
+    expect(revision.get(host.team.id)).toEqual(original);
+    expect(host.requests).toHaveLength(3);
+    expect(host.repairs).toHaveLength(2);
+    expect(host.writes()).toBe(0);
+  } finally { await host.app.close(); host.db.close(); }
 });
 
 for (const suffix of ['wrong expectation', 'no independent lookup witness'])
@@ -1586,11 +1646,21 @@ test(`grouped OR cannot be approved with ${suffix}`, async ({ page }) => {
     await enter(page, host, 'TEAM');
     await send(page, `${groupedLookupRequest} (${suffix})`);
     const proposal = page.getByRole('region', { name: 'Current proposal' });
+    if (suffix === 'no independent lookup witness') {
+      await expect(page.getByText(/Daymark couldn’t prepare a proposal/)).toBeVisible();
+      await expect(proposal).toHaveCount(0);
+      await expect(page.getByRole('region', { name: 'Saved draft' })).toHaveCount(0);
+      expect(host.requests).toHaveLength(1);
+      expect(host.repairs.map(repair => repair.diagnostics)).toEqual([[{ code: 'OR_WITNESSES_REQUIRED', path: '/cases/TaskCompleted' }]]);
+      expect(host.writes()).toBe(0);
+      return;
+    }
     await proposal.getByRole('button', { name: 'Confirm and check' }).click();
     const saved = page.getByRole('region', { name: 'Saved draft' });
     await saved.getByText('Checked examples').click();
     await expect(saved.getByText(/In the isolated example: Create nothing/).first()).toBeVisible();
     await expect(saved.getByRole('button', { name: 'Approve this draft' })).toHaveCount(0);
+    expect(host.repairs).toHaveLength(0);
     expect(host.writes()).toBe(0);
   } finally { await page.close(); await host.app.close(); host.db.close(); }
 });

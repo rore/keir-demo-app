@@ -277,7 +277,7 @@ export function completionReportMatches(binding, revisionId, report) {
   return completionReportBound(binding, revisionId, report) && report.passed === true && completionChecksPass(binding, report.checks);
 }
 
-function decisiveExamples(binding, report, { conditions, when }) {
+export function decisiveExamples(binding, { conditions, when }, lookupMatches) {
   const { cases, hook, manifest, write } = binding;
   const created = hook === TASK_CREATED;
   if (created && conditions.some(c => c.field === 'status')) return false;
@@ -289,10 +289,10 @@ function decisiveExamples(binding, report, { conditions, when }) {
     const { sourceDueAt, ...input } = facts;
     const dueAt = Object.hasOwn(facts, 'sourceDueAt') ? sourceDueAt : write.capability === 'tasks.update' ? facts.occurredAt : null;
     const source = { ...input, sourceDueAt: dueAt, openTitles: [...facts.openTitles].sort() };
-    const values = conditions.map(({ field, value }) => {
+    const values = conditions.map(({ field, value, title }) => {
       switch (field) {
-        case 'openMatch': return report.checks[i].openMatches[0].matches;
-        case 'noOpenMatch': return !report.checks[i].openMatches[0].matches;
+        case 'openMatch': return lookupMatches(facts, i, title);
+        case 'noOpenMatch': return !lookupMatches(facts, i, title);
         case 'tag': return source.tags.includes(value);
         case 'status': return value === (created ? 'OPEN' : 'COMPLETED');
         case 'dueAbsent': return dueAt === null;
@@ -454,7 +454,7 @@ export function completionProofMatches(binding, revisionId, report, options) {
       if (description.when) {
         if (!report.checks.every(c => lookup ? c.openMatches.length === 1 && c.openMatches[0].title === lookup.title : c.openMatches.length === 0))
           return false;
-        return decisiveExamples(binding, report, description);
+        return decisiveExamples(binding, description, (_facts, i) => report.checks[i].openMatches[0].matches);
       }
       if (!lookup) return report.checks.every(c => c.openMatches.length === 0);
       if (!report.checks.every(c => c.openMatches.length === 1 && c.openMatches[0].title === lookup.title)) return false;
