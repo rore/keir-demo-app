@@ -281,8 +281,11 @@ For each example also specify the triggering task’s priority. To check copied 
  For before-save and same-project effect examples use exact saved titles in openTitles ([] if none). During TaskCreated the triggering task is also open.
   Give two examples with identical triggering task facts and other open titles. Add only the exact lookup title
   to one example and show the requested write on the matching or nonmatching side. This lookup does not guarantee uniqueness.
-  New after-save and after-completion offers in this release support up to eight examples per hook and cannot use OR.
-  Saved rules keep their original conditions and examples. Ask before changing a request that needs OR or more examples.
+  For same-project after-save and after-completion rules, combine supported conditions with AND or OR and preserve the agreed grouping.
+  If the rule uses OR, for each condition that can vary, give two examples where only that condition changes and the write goes
+  from applying to skipping. Reuse examples where they establish more than one pair. Keep all other task facts and open titles the same.
+  Keep the combined examples concise. Use as many independent examples as needed within the example byte budget.
+  The after-save examples cannot check a task completed before the rule runs. Ask before changing an OR request that depends on after-save task status.
 The host owns all preparation and checks. Do not ask for syntax, save, approve or turn on in chat. Do not replay historic tool calls.`;
 const handlers = {
   discover_projects: discoverProjectsHandler,
@@ -652,11 +655,6 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
              if (description[TASK_CREATED]?.when && description[TASK_CREATED].conditions.some(c => c.field === 'status'))
                rejectOffer('AFTER_SAVE_STATUS_EXAMPLE_UNAVAILABLE', `/bindings/${TASK_CREATED}`);
              checkLinkedSourceExamples(description[BEFORE_COMPLETE]?.gate, bundle.cases[BEFORE_COMPLETE]);
-             // Rollback stage: read and run expanded saved rules, but leave new expanded offers to the next release.
-             for (const hook of [TASK_CREATED, TASK_HOOK]) {
-               if (description[hook]?.when) rejectOffer('EXPANDED_OFFER_UNAVAILABLE', `/bindings/${hook}`);
-               if (bundle.cases[hook]?.length > 8) rejectOffer('EXPANDED_OFFER_UNAVAILABLE', `/cases/${hook}`);
-             }
              const behavior = presentation(actor, key, description, bundle.cases, format);
            if (!behavior) return unavailable;
            const cases = Object.fromEntries(Object.keys(args.bindings).map(hook => [hook, bundle.cases[hook] ?? null]));
@@ -797,13 +795,27 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const selectedBehavior = selectedRule && (on ? behavior : presentation(actor, key, selectedRule.description, selectedRule.cases, selectedRule.harness));
     const activeTeam = !team ? null : !state.selection.available || selected && !selectedBehavior && (!picked || picked.manifest?.format)
       ? { status: 'unavailable' } : !selected ? { status: 'off' }
-        : { status: 'on', behavior: selectedBehavior || null, label: selectedBehavior ? null
+        : { status: 'on', behavior: selectedBehavior || null, generation: state.selection.generation,
+          version: on ? state.draftVersion : state.selection.activation
+            ? db.prepare("SELECT json_extract(input,'$.expectedDraftVersion') AS version FROM team_activations WHERE project_id=? AND id=?")
+              .get(id, state.selection.activation.id)?.version ?? null : null,
+          label: selectedBehavior ? null
           : picked.agreement?.summary || (picked.parameters?.title ? `Linked review: ${picked.parameters.title}` : 'Saved Team customization') };
     const disable = !team && selected && state.selection.revision?.extensionId === id
       ? { revisionId: selected, generation: state.selection.generation } : null;
     const disableToken = disable ? hash({ actor, key, session: lease.sessionId, disable }) : null;
+    const earlierPersonal = disable && !on && revision(actor, key, { draft: state.selection.revision }, authorize);
+    const earlierPersonalBehavior = earlierPersonal && presentation(actor, key, earlierPersonal.description, earlierPersonal.cases, earlierPersonal.harness);
+    // Draft numbers come from the confirmation receipt, never from revision order.
+    const earlierPersonalVersion = earlierPersonalBehavior && db.prepare(`SELECT json_extract(m.payload,'$.receipt.draftVersion') AS version
+      FROM authoring_messages m JOIN authoring_conversations c ON c.id=m.conversation_id AND c.owner_id=m.owner_id
+      WHERE m.owner_id=? AND json_extract(c.state,'$.definitionId')=? AND json_extract(c.state,'$.targetKey')=?
+        AND json_extract(m.payload,'$.receipt.revisionId')=? ORDER BY m.sequence DESC LIMIT 1`)
+      .get(actor, definitionId, key, selected)?.version;
     return { action, disable, authorize, id, team, view: { scope, name: team ? state.project.name : state.extension.name, draftVersion: state.draftVersion,
-       behavior, checked, eligible, approved, on, occupied, occupants, token, disableToken, activeTeam,
+        behavior, checked, eligible, approved, on, occupied, occupants, token, disableToken, activeTeam,
+        ...(earlierPersonalBehavior && { earlierPersonal: { behavior: earlierPersonalBehavior,
+          version: Number.isSafeInteger(earlierPersonalVersion) && earlierPersonalVersion > 0 ? earlierPersonalVersion : null } }),
        legacyDraft: team && !!state.draft && !state.draft.manifest.format,
        inUse: !selected ? null : on ? 'This draft' : team ? 'A saved Team rule'
         : state.selection.revision?.extensionName ?? 'An earlier Personal rule' } };

@@ -1504,18 +1504,28 @@ function Workspace({
           : project?.mode === "TEAM" ? <TeamCustomizations key={session.contextToken + project.id} project={project}
              request={studioRequest} scopeControl={scopeControl} open={openTeamStudio} />
             : <Customizations key="personal" request={studioRequest} changed={reconcileSelection} beforeSelectionChange={beforeSelectionChange} open={target => void openStudio("overview", target)} projects={projects.filter(item => item.mode !== "TEAM")} focusAction={destinationFocus.current ?? ""} notice={customizationNotice} scopeControl={scopeControl} />)}
-         {destination === "studio" && projectsReady && !unavailableTeam && (project?.mode === "TEAM" ? !teamLegacy : personalEditor?.entryId === studioTarget.entryId && personalEditor.shared) &&
-          <main className="studio-main"><SharedCompletionStudio
-            key={project?.mode === "TEAM" ? project.id : studioTarget.extensionId}
-            target={project?.mode === "TEAM" ? `TEAM:${project.id}` : `PERSONAL:${studioTarget.extensionId}`}
-             request={studioRequest} drafts={studioDrafts.current} draftScope={session.draftScope ?? null} back={project?.mode === "TEAM" ? () => navigate("customizations") : returnFromStudio}
-              backToTasks={project?.mode === "TEAM" ? () => navigate("tasks") : returnToTasks}
-              teamControls={project?.mode === "TEAM" ? { project, openEarlier: () => openTeamStudio(true),
-                operationScope: session.draftScope ? session.user.id + ":" + session.draftScope : null } : undefined} /></main>}
-         {destination === "studio" && projectsReady && project?.mode === "TEAM" && !unavailableTeam && teamLegacy &&
-          <main className="studio-main"><TeamCapability key={session.contextToken + project.id}
-             project={project} request={studioRequest} scopeControl={scopeControl} back={() => navigate("customizations")} backToTasks={() => navigate("tasks")}
-             openShared={() => openTeamStudio(false)} operationScope={session.draftScope ? session.user.id + ":" + session.draftScope : null} /></main>}
+          {destination === "studio" && projectsReady && !unavailableTeam && project?.mode !== "TEAM"
+            && personalEditor?.entryId === studioTarget.entryId && personalEditor.shared &&
+           <main className="studio-main"><SharedCompletionStudio
+             key={studioTarget.extensionId} target={`PERSONAL:${studioTarget.extensionId}`}
+             request={studioRequest} drafts={studioDrafts.current} draftScope={session.draftScope ?? null}
+             back={returnFromStudio} backLabel={studioOrigin === "detail" ? "Back to my task" : "Back to Customizations"} /></main>}
+          {destination === "studio" && projectsReady && project?.mode === "TEAM" && !unavailableTeam &&
+            <TeamStudioAccess key={session.contextToken + project.id} project={project} request={studioRequest} backToTasks={() => navigate("tasks")}>
+              {request => <main className="studio-main">{teamLegacy ? <TeamCapability
+                project={project} request={request} scopeControl={scopeControl} back={() => navigate("customizations")} backToTasks={() => navigate("tasks")}
+                openShared={() => openTeamStudio(false)} operationScope={session.draftScope ? session.user.id + ":" + session.draftScope : null} />
+                : <SharedCompletionStudio target={`TEAM:${project.id}`} request={request} drafts={studioDrafts.current}
+                  draftScope={session.draftScope ?? null} back={() => navigate("customizations")}
+                  teamControls={{ project, openEarlier: () => openTeamStudio(true),
+                    operationScope: session.draftScope ? session.user.id + ":" + session.draftScope : null }} />}</main>}
+            </TeamStudioAccess>}
+          {destination === "studio" && (!projectsReady || unavailableTeam) && <CustomizationsPage>
+            {projectsReady ? <>
+              <p role="alert">That Team project is not available.</p>
+              <button className="quiet-button" onClick={() => navigate("tasks")}>Back to Tasks</button>
+            </> : <p role="status">Checking project access…</p>}
+          </CustomizationsPage>}
           {destination === "studio" && projectsReady && project?.mode !== "TEAM" && !unavailableTeam && openingNewStudio &&
             <main className="studio-main">
               {customizationNotice ? <p role="alert">{customizationNotice} <button onClick={() => void openStudio("overview")}>Try again</button></p>
@@ -1632,6 +1642,54 @@ function Workspace({
         project={project} users={users} request={studioRequest} close={() => setMembersOpen(false)} />}
     </div>
   );
+}
+
+type StudioRequest = Parameters<typeof TeamMembers>[0]["request"];
+
+function TeamStudioAccess({ project, request, backToTasks, children }: {
+  project: Project; request: StudioRequest; backToTasks: () => void; children: (request: StudioRequest) => ReactNode;
+}) {
+  const [access, setAccess] = useState<"ADMIN" | "MEMBER" | "unavailable" | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    let controller: AbortController;
+    const refresh = () => {
+      controller?.abort();
+      controller = new AbortController();
+      const { signal } = controller;
+      void request<Members>(`projects/${project.id}/members`, "GET", undefined, signal).then(({ project: current }) => {
+        if (!signal.aborted) setAccess(current.id === project.id && current.mode === "TEAM" ? current.role ?? "unavailable" : "unavailable");
+      }).catch(() => { if (!signal.aborted) setAccess("unavailable"); });
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => { controller.abort(); window.removeEventListener("focus", refresh); };
+  }, [project.id, project.role]);
+  useLayoutEffect(() => {
+    if (access && access !== "ADMIN") heading.current?.focus({ preventScroll: true });
+  }, [access]);
+  const guarded: StudioRequest = async <T,>(path: string, method?: string, body?: object, signal?: AbortSignal) => {
+    try { return await request<T>(path, method, body, signal); }
+    catch (error) {
+      if (!signal?.aborted && error instanceof ApiError && [403, 404].includes(error.status)
+          && /^(shared-studio\/|projects\/[^/]+\/(?:capability|authoring)(?:\/|$))/.test(path)) setAccess("unavailable");
+      throw error;
+    }
+  };
+  if (access === "ADMIN") return children(guarded);
+  return <main className="customizations-main team-studio-access" aria-labelledby="team-studio-access-heading">
+    <header>
+      <p className="muted">{access === "MEMBER" ? `${project.name} · Team member` : "Team project"}</p>
+      <h1 id="team-studio-access-heading" ref={heading} tabIndex={-1}>Customizations</h1>
+    </header>
+    <div className="customization-empty">
+      {!access ? <p role="status">Checking project access…</p> : <>
+        <p role="alert">{access === "MEMBER" ? "Only project admins can open Studio. You can still work on Team tasks."
+          : "Studio access for this project could not be verified."}</p>
+        <button className="quiet-button" onClick={backToTasks}>Back to Tasks</button>
+      </>}
+    </div>
+  </main>;
 }
 
 function TeamCustomizations({ project, request, scopeControl, open }: {

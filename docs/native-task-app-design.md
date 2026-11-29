@@ -37,7 +37,7 @@ Select the Team project in **Customizations**. Choose **New customization** for 
 
 #### Saved Team history and controls
 
-**What’s in use** shows the selected Team rule in Customizations, even when Studio has a different draft. In Shared Studio, **More** holds the saved controls. **Open earlier Team work** appears there only when an earlier draft or discussion can be continued. When continuing an earlier linked-review proposal, check the project, assignee, matching tasks and completion behavior before confirming.
+**What’s in use** shows the selected Team rule in Customizations, even when Studio has a different draft. In Shared Studio, **More** holds controls for other saved versions and emergency revocation. **Open earlier Team work** appears there only when an earlier draft or discussion can be continued. When continuing an earlier linked-review proposal, check the project, assignee, matching tasks and completion behavior before confirming.
 
 In the earlier editor, choose **Confirm this behavior** to compile and save the exact draft, then automatically check its independently recorded expectations. An intentionally unused completion rule is saved as an absent binding, not a missing artifact. The checks run the saved artifacts through native services in disposable in-memory stores with synthetic people, tasks and interruptions. Real tasks and current use do not change. Use **Check examples** to recheck an existing draft, not as a separate first step.
 
@@ -51,9 +51,9 @@ Choose **Back to project Tasks**. After a rule denies completion, the row and Ta
 
 After an unconfirmed preparation or example check, use the readback control shown by Studio. After an unconfirmed approval or turn-on in Shared Studio, choose **Read saved state** to see the current draft and rule in use.
 
-After an unconfirmed stop or emergency revocation under **More**, or an unconfirmed approval or turn-on in the earlier editor, choose **Check saved action**. It looks up the original action without resubmitting it. The current state alone cannot tell you how an unconfirmed action ended. Do not repeat the action or change its target. Raw evidence and receipts remain available through the existing technical interfaces.
+Choose **Check saved action** after an unconfirmed stop or emergency revocation, or after an unconfirmed approval or turn-on in the earlier editor. It looks up the original action without resubmitting it. The current state alone cannot tell you how an unconfirmed action ended. Do not repeat the action or change its target. Raw evidence and receipts remain available through the existing technical interfaces.
 
-To stop using the current rule, open **More** in Shared Studio. Choose **Turn off for new tasks**, then **Confirm stop for new tasks**. The current rule applies only to new tasks people add. Existing tasks keep the rule they started with unless that version is revoked. New tasks start without a rule until another one is turned on.
+To stop using the current rule, choose **Turn off for new tasks** on its card, then **Confirm stop for new tasks**. If the card shows a different version, use **More → Turn off for new tasks**. Existing tasks keep the rule they started with unless that version is revoked. New tasks start without a rule until another one is turned on.
 
 Below the normal fields in an affected original task’s details, open **Rule version for this task** to find its version reference. In Shared Studio, open **More → Advanced: emergency revocation** and match that reference under **Version to revoke**. Use **More versions** if needed. Choose **Review emergency revocation**, check the same reference and the consequences, then choose **Permanently revoke this version**. Counts are a guide: completed tasks may still have unfinished rule actions.
 

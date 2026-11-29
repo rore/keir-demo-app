@@ -28,6 +28,9 @@ const handoffRequest = team => 'After completion, create a high priority handoff
 const lookupRequest = 'Create a Dispatch audit unless “Dispatch  audit” is already open here.';
 const lookupTitle = 'Dispatch  audit', createdTitle = 'Dispatch audit';
 const restockTitle = 'Restock checklist', stockTitle = 'Count remaining stock';
+const eightTagRequest = 'Create one follow-up after completion if any of eight receipt tags match.';
+const orLookupRequest = 'On completion, create Count remaining stock if the task is high priority or Restock checklist is open here.';
+const groupedLookupRequest = 'On completion, create Count remaining stock for high-priority tasks tagged stock, or if Restock checklist is open here.';
 const positiveLookupRequest = create => create
   ? `When I complete a high-priority task, create “${stockTitle}” if “${restockTitle}” is open here.`
   : `After saving a high-priority task, add the tag “count” if “${restockTitle}” is open here.`;
@@ -100,9 +103,32 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
       const addTag = user.currentUserMessage === addTagRequest;
       const offer = addTag || changeDue || update || lookup || handoff || edited || user.currentUserMessage === 'Propose a follow-up.';
         const text = { text: `Reply to ${user.currentUserMessage}`, usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2 };
-       const propose = offer => ({ ...text, calls: [{ id: 'offer', name: 'offer_proposal', arguments: studioOffer(offer) }] });
-       if ([true, false].some(create => user.currentUserMessage === positiveLookupRequest(create))) {
-         const create = user.currentUserMessage === positiveLookupRequest(true);
+        const propose = offer => ({ ...text, calls: [{ id: 'offer', name: 'offer_proposal', arguments: studioOffer(offer) }] });
+        if (user.currentUserMessage.startsWith(eightTagRequest)) {
+          const tags = Array.from({ length: 8 }, (_, i) => `receipt-${i + 1}`);
+          const { domain, fingerprint } = model;
+          const hook = 'TaskCompleted';
+          const source = { language: 'keir/3', name: 'receipt-review', domain: { ...domain, fingerprint }, entrypoint: hook,
+            steps: [
+              { id: 'source', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
+              { id: 'applies', let: cel(tags.map(tag => `"${tag}" in source.tags`).join(' || ')) },
+              { id: 'followup', call: 'tasks.create', when: 'applies',
+                args: { projectId: cel('source.projectId'), title: { literal: stockTitle } } },
+            ], return: { record: { status: cel('applies ? "CREATED" : "NO_OP"') } } };
+          const input = { title: 'Inspect delivery', priority: 'normal', openTitles: [], occurredAt };
+          const expected = { project: 'SAME_PROJECT', title: stockTitle, priority: 'normal', notes: '', tags: [],
+            dueAt: null, linked: false, assigneeId: null };
+          const cases = tags.map(tag => ({ ...input, id: tag, tags: [tag], expect: expected }));
+          if (user.currentUserMessage.endsWith('missing')) cases.pop();
+          if (user.currentUserMessage.endsWith('wrong')) cases[0].expect = null;
+          cases.push({ ...input, id: 'skip', tags: [], expect: null });
+          return propose(composedOffer({ bindings: { TaskBeforeCreate: null, TaskBeforeComplete: null, TaskCreated: null,
+            [hook]: JSON.stringify(source) }, cases }, projectId));
+        }
+       const grouped = user.currentUserMessage.startsWith(groupedLookupRequest);
+       const disjunction = grouped || user.currentUserMessage === orLookupRequest;
+       if (disjunction || [true, false].some(create => user.currentUserMessage === positiveLookupRequest(create))) {
+         const create = disjunction || user.currentUserMessage === positiveLookupRequest(true);
          const hook = create ? 'TaskCompleted' : 'TaskCreated';
          const { domain, fingerprint } = create ? model : createdModel;
          const status = create ? 'CREATED' : 'UPDATED';
@@ -110,19 +136,36 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
            steps: [
              { id: 'source', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
              { id: 'lookup', call: 'tasks.openMatch', args: { projectId: cel('source.projectId'), title: { literal: restockTitle } } },
-             { id: 'applies', let: cel('source.priority == "high" && lookup.matches') },
+             { id: 'applies', let: cel(`${grouped ? '(source.priority == "high" && "stock" in source.tags)' : 'source.priority == "high"'}
+               ${disjunction ? '||' : '&&'} lookup.matches`) },
              { id: 'change', when: 'applies', call: create ? 'tasks.create' : 'tasks.update',
                args: create ? { projectId: cel('source.projectId'), title: { literal: stockTitle } } : { addTag: { literal: 'count' } } },
            ], return: { record: { status: cel(`applies ? "${status}" : "NO_OP"`) } } };
          const input = { title: 'Inspect delivery', priority: 'high', tags: [], occurredAt, sourceDueAt: null };
          const near = restockTitle + 's';
-         return propose(composedOffer({ bindings: { TaskBeforeComplete: null, TaskBeforeCreate: null, TaskCreated: null, TaskCompleted: null,
-           [hook]: JSON.stringify(source) }, cases: [
-           { ...input, id: 'exact', openTitles: [near, restockTitle], expect: create
-             ? { project: 'SAME_PROJECT', title: stockTitle, priority: 'normal', notes: '', tags: [], dueAt: null, linked: false, assigneeId: null }
-             : { sourceAfter: { priority: 'high', dueAt: null, tags: ['count'] } } },
+         const followup = { project: 'SAME_PROJECT', title: stockTitle, priority: 'normal', notes: '', tags: [], dueAt: null, linked: false, assigneeId: null };
+         const cases = grouped ? [
+           { ...input, id: 'priority-only', openTitles: [near], expect: null },
+           { ...input, id: 'priority-and-tag', openTitles: [near], tags: ['stock'], expect: followup },
+           { ...input, id: 'tag-only', openTitles: [near], tags: ['stock'], priority: 'low', expect: null },
+           { ...input, id: 'lookup-only', openTitles: [near, restockTitle], priority: 'low', expect: followup },
+           { ...input, id: 'both', openTitles: [near, restockTitle], tags: ['stock'], expect: followup },
+           { ...input, id: 'neither', openTitles: [near], priority: 'low', expect: null },
+         ] : disjunction ? [
+           { ...input, id: 'priority-only', openTitles: [near], expect: followup },
+           { ...input, id: 'lookup-only', openTitles: [near, restockTitle], priority: 'low', expect: followup },
+           { ...input, id: 'both', openTitles: [near, restockTitle], expect: followup },
+           { ...input, id: 'neither', openTitles: [near], priority: 'low', expect: null },
+         ] : [
+           { ...input, id: 'exact', openTitles: [near, restockTitle], expect: create ? followup : { sourceAfter: { priority: 'high', dueAt: null, tags: ['count'] } } },
            { ...input, id: 'near', openTitles: [near], expect: null },
-         ] }, projectId));
+           { ...input, id: 'lookup-only', openTitles: [near, restockTitle], priority: 'low', expect: null },
+           { ...input, id: 'neither', openTitles: [near], priority: 'low', expect: null },
+         ];
+         if (user.currentUserMessage.endsWith(' (wrong expectation)')) cases[0].expect = followup;
+         if (user.currentUserMessage.endsWith(' (no independent lookup witness)')) cases.pop();
+         return propose(composedOffer({ bindings: { TaskBeforeComplete: null, TaskBeforeCreate: null, TaskCreated: null, TaskCompleted: null,
+           [hook]: JSON.stringify(source) }, cases }, projectId));
        }
        const lookupUpdateHook = ['TaskCreated', 'TaskCompleted'].find(hook => user.currentUserMessage === exactLookupUpdateRequest(hook));
        if (lookupUpdateHook) {
@@ -303,7 +346,7 @@ async function enter(page, host, scope) {
   await page.getByLabel('Personal or Team project').selectOption(project);
   await page.getByRole('button', { name: 'New customization', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Customization Studio' })).toBeVisible();
-  await expect(page.getByText(scope === 'TEAM' ? 'Team · Fulfillment Team' : 'Personal · Untitled customization')).toBeVisible();
+  await expect(page.getByText(scope === 'TEAM' ? 'Fulfillment Team · Team admin' : 'Personal · Untitled customization')).toBeVisible();
 }
 async function send(page, text) {
   const box = page.getByRole('textbox', { name: 'Message to Daymark assistant' });
@@ -411,7 +454,7 @@ for (const width of [1440, 390]) test(`single new-authoring route and earlier sa
     await expect(page.getByRole('button', { name: 'New customization', exact: true })).toBeInViewport();
     await expect(page.getByRole('button', { name: legacyLabel })).toHaveCount(0);
     await page.getByRole('button', { name: 'New customization', exact: true }).click();
-    await expect(page.getByText('Team · Fulfillment Team', { exact: true })).toBeVisible();
+    await expect(page.getByText('Fulfillment Team · Team admin', { exact: true })).toBeVisible();
 
     seedEarlierTeamDiscussion(host.db, host.team.id);
     await page.getByRole('button', { name: 'Back to Customizations' }).click();
@@ -435,6 +478,47 @@ for (const width of [1440, 390]) test(`single new-authoring route and earlier sa
     await expect(memberPage.getByRole('textbox', { name: 'Message to Daymark assistant' })).toHaveCount(0);
     await expect(memberPage.getByText('Earlier Team discussion', { exact: true })).toHaveCount(0);
   } finally { await memberPage.close(); await host.app.close(); host.db.close(); }
+});
+
+test('Team member deep links stop before Shared or earlier authoring loads at either width', async ({ browser, page }, info) => {
+  const host = await fixture();
+  try {
+    seedEarlierTeamDiscussion(host.db, host.team.id);
+    await page.goto(`${host.origin}/#teamProject=${host.team.id}&studio=shared`);
+    await page.getByRole('button', { name: /Continue as Maya/ }).click();
+    await send(page, 'Private admin discussion');
+    await expect(page.getByText('Reply to Private admin discussion', { exact: true })).toBeVisible();
+    for (const width of [1440, 390]) {
+      const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 1000 }, hasTouch: width === 390 });
+      try {
+        const member = await context.newPage();
+        const authors = [];
+        member.on('request', request => {
+          if (/\/api\/(?:shared-studio\/|projects\/[^/]+\/(?:capability|authoring)(?:\/|$))/.test(new URL(request.url()).pathname))
+            authors.push(request.url());
+        });
+        for (const studio of ['shared', 'legacy']) {
+          await member.goto(`${host.origin}/#teamProject=${host.team.id}&studio=${studio}`);
+          if (studio === 'shared') await member.getByRole('button', { name: /Continue as Leo/ }).click();
+          await expect(member.getByText('Fulfillment Team · Team member', { exact: true })).toBeVisible();
+          await expect(member.getByRole('alert')).toHaveText('Only project admins can open Studio. You can still work on Team tasks.');
+          await expect(member.getByRole('heading', { name: 'Customizations' })).toBeFocused();
+          await expect(member.getByRole('textbox', { name: 'Message to Daymark assistant' })).toHaveCount(0);
+          await expect(member.getByLabel('Studio conversation')).toHaveCount(0);
+          await expect(member.getByRole('button', { name: /^(Read saved state|Approve this draft|Turn on|Open Studio|Open earlier Team work)$/ })).toHaveCount(0);
+          await expect(member.locator('body')).not.toContainText(/Private admin discussion|Earlier Team discussion/);
+          expect(await member.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2)).toBe(true);
+          if (studio === 'shared') await member.screenshot({ path: info.outputPath(`member-${width}.png`) });
+          const back = member.getByRole('button', { name: 'Back to Tasks' });
+          await expect(back).toBeInViewport();
+          await back.press('Enter');
+          await expect(member.getByRole('heading', { name: 'Fulfillment Team' })).toBeFocused();
+          await expect(member.getByRole('region', { name: 'Task list' })).toBeVisible();
+        }
+        expect(authors).toEqual([]);
+      } finally { await context.close(); }
+    }
+  } finally { await page.close(); await host.app.close(); host.db.close(); }
 });
 
 test('Personal Studio grants note excerpts only for the submitted message', async ({ page }) => {
@@ -489,7 +573,7 @@ test('Personal owned-project rule shows distinct project labels and reads the ex
     await page.getByRole('button', { name: 'Read saved state', exact: true }).click();
     await expect(saved.getByText('Create one task in “Accounts archive”', { exact: false })).toBeVisible();
     await saved.getByRole('button', { name: 'Approve this draft' }).click();
-    await expect(saved.getByText('Approved · Not on yet')).toBeVisible();
+    await expect(saved.getByText('Approved · Off')).toBeVisible();
     await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
     await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
     await page.screenshot({ path: info.outputPath('owned-project.png') });
@@ -681,7 +765,7 @@ test(`${scope}: after-${created ? 'save' : 'completion'} source update in Studio
     await expect(saved.getByText(/In the isolated example: The update leaves the task unchanged/)).toBeVisible();
     await expect(saved.getByText(`In the isolated example: Do not update the ${source}.`)).toBeVisible();
     await saved.getByRole('button', { name: 'Approve this draft' }).click();
-    await expect(saved.getByText('Approved · Not on yet')).toBeVisible();
+    await expect(saved.getByText('Approved · Off')).toBeVisible();
     await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
     await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
     await page.screenshot({ path: info.outputPath('source-update.png') });
@@ -780,7 +864,7 @@ for (const linked of [false, true]) test(`Team shared completion gate: ${linked 
     if (linked) for (const status of ['missing', 'open', 'completed'])
       await expect(gate(saved).getByText(`Verified linked task: ${status}.`)).toHaveCount(status === 'missing' ? 2 : 1);
     await saved.getByRole('button', { name: 'Approve this draft' }).click();
-    await expect(saved.getByText('Approved · Not on yet')).toBeVisible();
+    await expect(saved.getByText('Approved · Off')).toBeVisible();
     await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
     await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
     await page.screenshot({ path: info.outputPath('shared-team-gate.png') });
@@ -796,16 +880,24 @@ for (const linked of [false, true]) test(`Team shared completion gate: ${linked 
       await send(page, fieldGateRequest);
       await proposal.getByRole('button', { name: 'Confirm and check' }).click();
       await expect(saved).toContainText('Add notes before completing this task.');
+      await expect(saved.getByText('Version 2', { exact: true })).toBeVisible();
+      await expect(saved.getByRole('status')).toHaveText('Draft · Off');
     }
     await page.getByRole('button', { name: 'Back to Customizations', exact: true }).click();
     const active = page.getByRole('region', { name: 'What’s in use' });
     await expect(active.getByRole('heading', { name: linked ? 'Check receipt' : 'Task completion rule' })).toBeVisible();
     if (linked) await expect(active).not.toContainText('Add notes before completing this task.');
-    await page.getByRole('button', { name: 'Open Studio' }).click();
-    await page.getByText('More', { exact: true }).click();
-    await page.getByRole('button', { name: 'Turn off for new tasks', exact: true }).click();
+     await page.getByRole('button', { name: 'Open Studio' }).click();
+     await page.getByText('More', { exact: true }).click();
+     if (linked) {
+       const earlier = page.getByRole('region', { name: 'Stop current use' });
+       await expect(earlier.getByRole('heading', { name: /Create “Check receipt”/ })).toBeVisible();
+       await expect(earlier.getByText('Version 1 · On for new tasks')).toBeVisible();
+     }
+     await page.getByRole('button', { name: 'Turn off for new tasks', exact: true }).click();
+     if (linked) await expect(page.getByRole('group', { name: 'Confirm Team control' })).toContainText('Version 1 · On for new tasks');
     await page.getByRole('button', { name: 'Confirm stop for new tasks' }).click();
-    await expect(page.getByText('In use now: No rule for this slot.')).toBeVisible();
+    await expect(page.getByText('No rule is on for new tasks.')).toBeVisible();
     expect((await page.request.post(`${controls}/deactivations`, { headers, data: {
       operationId: randomUUID(), targetRevisionId: selection.revisionId, expectedSelectionRevisionId: selection.revisionId,
       expectedSelectionGeneration: selection.generation,
@@ -862,7 +954,7 @@ for (const scope of ['PERSONAL', 'TEAM']) for (const [request, stages, trigger, 
     await effect.getByText('Checked examples', { exact: true }).click();
     await expect(effect.getByText(new RegExp(`In the isolated example: .*${title}`))).toBeVisible();
     await saved.getByRole('button', { name: 'Approve this draft' }).click();
-    await expect(saved.getByText('Approved · Not on yet')).toBeVisible();
+    await expect(saved.getByText('Approved · Off')).toBeVisible();
     await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
     await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
     await page.screenshot({ path: info.outputPath('present-hooks.png') });
@@ -897,7 +989,7 @@ test('Personal Studio names the active item and refuses same-hook replacement un
       await send(page, guardAndCompletion);
       await page.getByRole('region', { name: 'Current proposal' }).getByRole('button', { name: 'Confirm and check' }).click();
       await saved.getByRole('button', { name: 'Approve this draft' }).click();
-      await expect(saved.getByText('Approved · Not on yet')).toBeVisible();
+      await expect(saved.getByText('Approved · Off')).toBeVisible();
       const id = new URLSearchParams(new URL(page.url()).hash.slice(1)).get('customization');
       createLifecycle(host.db).rename('maya', { extensionId: id, expectedName: 'Untitled customization', name }, () => {});
       return id;
@@ -905,6 +997,7 @@ test('Personal Studio names the active item and refuses same-hook replacement un
     async function open(name, id) {
       await page.getByRole('article', { name, exact: true }).locator(`#edit-${id}`).click();
       await expect(page.getByText(`Personal · ${name}`, { exact: true })).toBeVisible();
+      await expect(saved.getByRole('heading', { name, exact: true })).toBeVisible();
     }
     const a = await prepare('Receipt intake'), bName = 'Receipt archive';
     await turnOn.click();
@@ -970,7 +1063,7 @@ for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390]) test(
     if (scope === 'TEAM') await expect(saved.getByText(/In the isolated example:.*linked to the newly saved task/)).toBeVisible();
     await page.screenshot({ path: info.outputPath('joined-lifecycle.png') });
     await saved.getByRole('button', { name: 'Approve this draft' }).click();
-    await expect(saved.getByText('Approved · Not on yet')).toBeVisible();
+    await expect(saved.getByText('Approved · Off')).toBeVisible();
     await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
     await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
     const session = await (await page.request.get(`${host.origin}/api/session`)).json();
@@ -1384,28 +1477,33 @@ test('same-project exact lookup is readable and checks both outcomes', async ({ 
   } finally { await host.app.close(); host.db.close(); }
 });
 
-for (const scope of ['PERSONAL', 'TEAM']) for (const create of [true, false])
-test(`${scope}: positive exact open-title lookup ${create ? 'creates after completion' : 'updates after save'}`, async ({ page, browser }) => {
+for (const scope of ['PERSONAL', 'TEAM']) for (const mode of ['and-create', 'and-update', 'or', 'grouped-or'])
+test(`${scope}: positive exact open-title lookup ${mode}`, async ({ page, browser }) => {
   const host = await fixture(), team = scope === 'TEAM';
+  const grouped = mode === 'grouped-or', disjunction = grouped || mode === 'or', create = mode !== 'and-update';
   try {
     await page.setViewportSize(team ? { width: 390, height: 844 } : { width: 1440, height: 960 });
     await enter(page, host, scope);
-    await send(page, positiveLookupRequest(create));
+    await send(page, grouped ? groupedLookupRequest : disjunction ? orLookupRequest : positiveLookupRequest(create));
     const proposal = page.getByRole('region', { name: 'Current proposal' });
     const saved = page.getByRole('region', { name: 'Saved draft' });
-    const condition = /An open task titled “Restock checklist”.*exact, case-sensitive title/;
+    const condition = grouped ? /When \( \( Priority: high and Exact tag: “stock” \) or An open task titled “Restock checklist”/
+      : disjunction ? /When \( Priority: high or An open task titled “Restock checklist”/
+        : /An open task titled “Restock checklist”.*exact, case-sensitive title/;
     await expect(proposal.getByText(condition)).toBeVisible();
     await proposal.getByRole('button', { name: 'Confirm and check' }).click();
     await expect(saved.getByText(condition)).toBeVisible();
     await saved.getByText('Checked examples').click();
-    await expect(saved.getByText(create ? /In the isolated example: Create “Count remaining stock”/ : /In the isolated example: Saved priority: high.*count/)).toBeVisible();
-    await expect(saved.getByText(create ? /In the isolated example: Create nothing/ : /In the isolated example: Do not update/)).toBeVisible();
+    await expect(saved.getByText(create ? /In the isolated example: Create “Count remaining stock”/ : /In the isolated example: Saved priority: high.*count/))
+      .toHaveCount(disjunction ? 3 : 1);
+    await expect(saved.getByText(create ? /In the isolated example: Create nothing/ : /In the isolated example: Do not update/))
+      .toHaveCount(mode === 'or' ? 1 : 3);
     await saved.getByRole('button', { name: 'Approve this draft' }).click();
-    await expect(saved.getByText('Approved · Not on yet', { exact: true })).toBeVisible();
+    await expect(saved.getByText('Approved · Off', { exact: true })).toBeVisible();
     await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
     await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
     const projectId = host.requests.at(-1).currentContext.beforeCreateProjects[0].id;
-    if (team && create) {
+    if (team && mode === 'and-create') {
       const member = await browser.newContext();
       try {
         const headers = await signIn(member.request, host, 'leo');
@@ -1419,30 +1517,80 @@ test(`${scope}: positive exact open-title lookup ${create ? 'creates after compl
       expect(response.ok(), await response.text()).toBe(true);
       return response.json();
     }
-    const make = (title, priority = 'normal') => native('tasks', { projectId, title, priority });
-    const run = async (title, priority = 'high') => {
-      const task = await make(title, priority);
+    const make = (title, priority = 'normal', tags = []) => native('tasks', { projectId, title, priority, tags });
+    const run = async (title, priority = 'high', tags = []) => {
+      const task = await make(title, priority, tags);
       if (create) await native(`tasks/${task.id}/complete`, {});
       const reaction = `tasks/${task.id}/reaction${create ? '' : '?trigger=TaskCreated'}`;
       await expect.poll(async () => (await native(reaction)).state).toBe('FINISHED');
       return { task, reaction, result: await native(reaction) };
     };
     await make(restockTitle + 's');
-    const skipped = await run('Inspect delivery');
+    const skipped = await run('Inspect delivery', mode === 'or' ? 'low' : 'high');
     expect(skipped.result).toMatchObject({ receipt: null, outcome: { classification: 'COMPLETED', result: { status: 'NO_OP' } } });
+    const tags = grouped ? ['stock'] : [];
+    if (disjunction) {
+      if (grouped) expect((await run('Inspect delivery', 'low', tags)).result.receipt).toBeNull();
+      const independent = (await run('Inspect delivery', 'high', tags)).result.receipt;
+      expect(independent).toMatchObject({ effect: 'CONFIRMED' });
+      expect(await native(`tasks/${independent.value.id}`)).toMatchObject({ projectId, title: stockTitle });
+    } else expect((await run('Inspect delivery', 'low')).result.receipt).toBeNull();
     const witness = await make(restockTitle);
-    const matched = await run('Inspect delivery');
+    const matched = await run('Inspect delivery', disjunction ? 'low' : 'high');
     expect(matched.result.receipt).toMatchObject({ effect: 'CONFIRMED' });
     const affected = await native(`tasks/${matched.result.receipt.value.id}`);
     expect(affected).toMatchObject(create ? { projectId, title: stockTitle } : { id: matched.task.id, projectId, tags: ['count'] });
     expect(await native(matched.reaction)).toMatchObject({ originalKey: matched.result.originalKey, receipt: matched.result.receipt });
-    const lowPriority = await run('Inspect delivery', 'low');
-    expect(lowPriority.result.receipt).toBeNull();
+    if (disjunction) expect((await run('Inspect delivery', 'high', tags)).result.receipt).toMatchObject({ effect: 'CONFIRMED' });
+    else expect((await run('Inspect delivery', 'low')).result.receipt).toBeNull();
     if (create) {
       await native(`tasks/${witness.id}/complete`, {});
-      expect((await run('Inspect delivery')).result.receipt).toBeNull();
+      expect((await run('Inspect delivery', disjunction ? 'low' : 'high')).result.receipt).toBeNull();
     }
-    expect(host.writes()).toBe(1);
+    expect(host.writes()).toBe(disjunction ? 3 : 1);
+  } finally { await page.close(); await host.app.close(); host.db.close(); }
+});
+
+for (const [scope, mode] of [['PERSONAL', 'valid'], ['TEAM', 'valid'], ['PERSONAL', 'missing'], ['TEAM', 'wrong']])
+test(`${scope}: eight tag alternatives ${mode} examples`, async ({ page }) => {
+  const host = await fixture();
+  try {
+    await enter(page, host, scope);
+    await send(page, `${eightTagRequest} ${mode}`);
+    const proposal = page.getByRole('region', { name: 'Current proposal' });
+    const saved = page.getByRole('region', { name: 'Saved draft' });
+    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+    await saved.getByText('Checked examples').click();
+    await expect(saved.getByText(/In the isolated example:/)).toHaveCount(mode === 'missing' ? 8 : 9);
+    if (mode === 'valid') {
+      await saved.getByRole('button', { name: 'Approve this draft' }).click();
+      await expect(saved.getByRole('status')).toHaveText('Approved · Off');
+      await page.reload();
+      await expect(saved.getByRole('status')).toHaveText('Approved · Off');
+      await saved.getByText('Checked examples').click();
+      await expect(saved.getByText(/In the isolated example: Create “Count remaining stock”/)).toHaveCount(8);
+      await expect(saved.getByText(/In the isolated example: Create nothing/)).toHaveCount(1);
+    } else await expect(saved.getByRole('button', { name: 'Approve this draft' })).toHaveCount(0);
+    expect(host.requests).toHaveLength(1);
+    expect(host.writes()).toBe(0);
+    expect(host.db.prepare('SELECT count(*) n FROM team_selections WHERE revision_id IS NOT NULL').get().n).toBe(0);
+    expect(host.db.prepare('SELECT count(*) n FROM extension_selections WHERE revision_id IS NOT NULL').get().n).toBe(0);
+  } finally { await page.close(); await host.app.close(); host.db.close(); }
+});
+
+for (const suffix of ['wrong expectation', 'no independent lookup witness'])
+test(`grouped OR cannot be approved with ${suffix}`, async ({ page }) => {
+  const host = await fixture();
+  try {
+    await enter(page, host, 'TEAM');
+    await send(page, `${groupedLookupRequest} (${suffix})`);
+    const proposal = page.getByRole('region', { name: 'Current proposal' });
+    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+    const saved = page.getByRole('region', { name: 'Saved draft' });
+    await saved.getByText('Checked examples').click();
+    await expect(saved.getByText(/In the isolated example: Create nothing/).first()).toBeVisible();
+    await expect(saved.getByRole('button', { name: 'Approve this draft' })).toHaveCount(0);
+    expect(host.writes()).toBe(0);
   } finally { await page.close(); await host.app.close(); host.db.close(); }
 });
 
@@ -1475,7 +1623,7 @@ for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390]) {
   test(`${scope} at ${width}: shared Studio exact offer, separate activation and native effect`, async ({ browser }, testInfo) => {
     const lost = scope === 'PERSONAL' && width === 1440;
     const host = await fixture({ lost, loseWrite: true });
-    const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 960 }, hasTouch: width === 390 });
+    const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 1000 }, hasTouch: width === 390 });
     const page = await context.newPage();
     try {
       await enter(page, host, scope);
@@ -1484,6 +1632,27 @@ for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390]) {
       expect(host.compilations()).toBe(0);
       await send(page, 'Propose a follow-up.');
       const card = page.getByRole('region', { name: 'Current proposal' });
+      const studio = page.getByRole('region', { name: 'Customization Studio' });
+      await expect(studio.getByRole('button', { name: /^Back to / })).toHaveCount(1);
+      const capture = async (name, panel) => {
+        for (const element of [studio, panel]) expect(await element.evaluate(node => node.scrollWidth <= node.clientWidth + 2)).toBe(true);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2)).toBe(true);
+        await page.screenshot({ path: testInfo.outputPath(`${name}.png`) });
+      };
+      async function decision(panel, { version = false, status, action } = {}) {
+        await expect(panel.getByRole('heading', { name: 'Create “Initial check”', exact: true })).toBeInViewport();
+        if (version) await expect(panel.getByText('Version 1', { exact: true })).toBeInViewport();
+        if (status) await expect(panel.getByRole('status').filter({ hasText: status })).toBeInViewport();
+        if (action) {
+          const control = panel.getByRole('button', { name: action, exact: true });
+          await expect(control).toBeEnabled();
+          await expect(control).toBeInViewport();
+          await expect.poll(() => control.evaluate(node => {
+            const { left, top, width, height } = node.getBoundingClientRect();
+            return node.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+          })).toBe(true);
+        }
+      }
       await expect(card.getByText('After a task is completed')).toBeVisible();
       await expect(card.getByText(scope === 'TEAM' ? 'Exact title: Dispatch' : 'Exact title: Archive')).toBeVisible();
       await expect(card.getByText(scope === 'TEAM' ? /Assign it to Leo/ : /Leave it unassigned/)).toBeVisible();
@@ -1492,7 +1661,9 @@ for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390]) {
       expect(host.compilations()).toBe(1);
       expect(host.db.prepare('SELECT (SELECT count(*) FROM extension_revisions)+(SELECT count(*) FROM team_revisions) AS n').get().n).toBe(0);
       await expect(card).not.toContainText(/keir\/3|TaskCompleted|sha256:/);
-      if (width === 390) expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth + 2)).toBe(true);
+      await expect(card.getByText('Proposal · Not on', { exact: true })).toBeVisible();
+      await decision(card, { action: 'Confirm and check' });
+      await capture('proposal', card);
       await card.getByRole('button', { name: 'Confirm and check' }).click();
       if (lost) {
         await expect(page.getByRole('alert')).toContainText('confirmation reply is unavailable');
@@ -1500,12 +1671,24 @@ for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390]) {
       }
       const saved = page.getByRole('region', { name: 'Saved draft' });
       await expect(saved.getByText('Checked examples')).toBeVisible();
+      await expect(saved.getByRole('status')).toHaveText('Draft · Off');
+      await saved.getByText('Checked examples').click();
+      await expect(saved.getByText(/In the isolated example: Create nothing/)).toBeVisible();
+      await decision(saved, { version: true, status: 'Draft · Off', action: 'Approve this draft' });
+      await capture('checked', saved);
       expect(host.compilations()).toBe(2);
       await expect(saved.getByRole('button', { name: 'Turn on', exact: true })).toHaveCount(0);
       await saved.getByRole('button', { name: 'Approve this draft' }).click();
-      await expect(saved.getByText('Approved · Not on yet')).toBeVisible();
+      await expect(saved.getByRole('status')).toHaveText('Approved · Off');
+      await decision(saved, { version: true, status: 'Approved · Off', action: 'Turn on' });
+      await capture('approved', saved);
       await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
       await expect(saved.getByText('In use now')).toBeVisible();
+      const stopName = scope === 'TEAM' ? 'Turn off for new tasks' : 'Turn off';
+      await decision(saved, { version: true, status: 'In use now', action: stopName });
+      await expect(saved.getByText(/In the isolated example: Create nothing/)).toBeVisible();
+      await expect(studio.getByText(/not approved or turned on|not turned on by Confirm/i)).toHaveCount(0);
+      await capture('active', saved);
 
       const api = async (path, body, create = false) => {
         const info = await (await page.request.get(host.origin + '/api/session')).json();
@@ -1538,6 +1721,58 @@ for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390]) {
       expect((await api(reaction + '/reconcile', {})).receipt).toEqual(before.receipt);
       expect(host.writes()).toBe(1);
       expect(count()).toBe(taskCount);
+      await saved.getByRole('button', { name: stopName, exact: true }).press('Enter');
+      const stopConfirmation = scope === 'TEAM' ? 'Confirm stop for new tasks' : 'Confirm turn off';
+      await decision(saved, { version: true, status: 'In use now', action: stopConfirmation });
+      await capture('stop-confirmation', saved);
+      let stops = 0;
+      if (scope === 'TEAM' && width === 1440) await page.route('**/capability/deactivations', async route => {
+        stops++;
+        const response = await route.fetch();
+        expect(response.ok()).toBe(true);
+        await route.abort();
+      });
+      await saved.getByRole('button', { name: stopConfirmation, exact: true }).press('Enter');
+      if (scope === 'TEAM' && width === 1440) {
+        const check = saved.getByRole('button', { name: 'Check saved action', exact: true });
+        await expect(check).toBeInViewport();
+        await check.click();
+        expect(stops).toBe(1);
+        await expect(check).toHaveCount(0);
+      }
+      await expect(saved.getByRole('status').filter({ hasText: 'Approved · Off' })).toBeVisible();
+      await decision(saved, { version: true, status: 'Approved · Off', action: 'Turn on' });
+      await expect(studio.getByText('The draft was saved and its examples matched.', { exact: true })).toBeVisible();
+      await expect(studio.getByText(/Not on yet|not turned on by Confirm/i)).toHaveCount(0);
+      await capture('off', saved);
+      if (scope === 'TEAM' && width === 390) {
+        await saved.getByRole('button', { name: 'Turn on', exact: true }).press('Enter');
+        await decision(saved, { version: true, status: 'In use now', action: stopName });
+        await saved.getByRole('button', { name: stopName, exact: true }).press('Enter');
+        const secondStop = page.waitForResponse(response =>
+          response.url() === `${host.origin}/api/projects/${host.team.id}/capability/deactivations` && response.request().method() === 'POST');
+        await saved.getByRole('button', { name: stopConfirmation, exact: true }).press('Enter');
+        expect((await secondStop).ok()).toBe(true);
+        await decision(saved, { version: true, status: 'Approved · Off', action: 'Turn on' });
+        await capture('off-after-reactivation', saved);
+      }
+      if (lost) {
+        await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
+        await expect(saved.getByRole('status')).toHaveText('In use now');
+        await send(page, 'Use the same behavior, but title the new task Queue check.');
+        await card.getByRole('button', { name: 'Confirm and check' }).click();
+        await expect(page.getByRole('alert')).toContainText('confirmation reply is unavailable');
+        await page.getByRole('button', { name: 'Read saved state' }).click();
+        await expect(saved.getByRole('heading', { name: 'Create “Queue check”' })).toBeVisible();
+        await expect(saved.getByText('Version 2', { exact: true })).toBeVisible();
+        const earlier = studio.getByRole('region', { name: 'Earlier version in use' });
+        await expect(earlier.getByRole('heading', { name: 'Create “Initial check”' })).toBeVisible();
+        await expect(earlier.getByText('Version 1 · In use now')).toBeVisible();
+        await earlier.getByRole('button', { name: 'Turn off', exact: true }).click();
+        await earlier.getByRole('button', { name: 'Confirm turn off', exact: true }).click();
+        await expect(earlier).toHaveCount(0);
+        await expect(saved.getByRole('status')).toHaveText('Draft · Off');
+      }
       if (width === 1440) {
         const outsider = await browser.newContext();
         try {

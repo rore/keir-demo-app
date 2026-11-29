@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import StudioComposer from "./StudioComposer";
 import { AssistantSetup, canConfigureAssistant } from "./Studio";
 import "./Studio.css";
@@ -55,10 +56,12 @@ const actionMessages = { approvals: "Draft approved. It’s not on yet.", activa
   deactivations: "Turned off for new tasks. Existing tasks keep the rule they started with.",
   revocations: "The chosen version was permanently revoked. Saved work was not undone." };
 
-export default function TeamCapability({ project, request, scopeControl, back, backToTasks, openShared, operationScope, controlsOnly, onControl }: {
+export default function TeamCapability({ project, request, scopeControl, back, backToTasks, openShared, operationScope, controlsOnly, onControl,
+  stopIn, earlierStop }: {
   project: { id: string; name: string }; request: Request; scopeControl: ReactNode;
   back: () => void; backToTasks: () => void; openShared: () => void; operationScope: string | null;
-  controlsOnly?: boolean; onControl?: () => void;
+  controlsOnly?: boolean; onControl?: () => void; stopIn?: { element: HTMLElement; version: number; generation?: number };
+  earlierStop?: { name: string; version: number | null; generation: number };
 }) {
   const [state, setState] = useState<State | null>(null), [members, setMembers] = useState<{ id: string; name: string }[]>([]);
   const [discussion, setDiscussion] = useState<Discussion | null>(null), [text, setText] = useState("");
@@ -180,6 +183,22 @@ export default function TeamCapability({ project, request, scopeControl, back, b
     window.addEventListener("focus", focused);
     return () => { lifetime.current.abort(); serial.current++; window.removeEventListener("focus", focused); };
   }, [project.id]);
+  const inlineGeneration = stopIn?.generation;
+  const controlGeneration = state?.selection.generation;
+  useEffect(() => {
+    if (inlineGeneration === undefined || controlGeneration === undefined || controlGeneration === inlineGeneration
+        || busy || pendingChoice || confirmation) return;
+    // Shared Studio can activate again while these controls stay mounted after a stop.
+    const signal = lifetime.current.signal;
+    const read = serial.current;
+    let current = true;
+    void request<State>(base, "GET", undefined, signal).then(next => {
+      if (current && !signal.aborted && read === serial.current && next.selection.generation === inlineGeneration) setState(next);
+    }).catch(error => {
+      if (current && read === serial.current) failure(error);
+    });
+    return () => { current = false; };
+  }, [base, inlineGeneration, controlGeneration, busy, pendingChoice, confirmation]);
   useEffect(() => {
     if (!authoring) return;
     const timer = window.setTimeout(() => void refresh(), 600);
@@ -392,6 +411,20 @@ export default function TeamCapability({ project, request, scopeControl, back, b
           : !state.eligibility.eligible ? "The examples matched, but they didn’t verify all the required behavior or current project access. Approval is blocked. Check who’s involved or revise the rule and check again."
             : "These are not the latest saved checks. Read the saved state before approving.";
   const recoveryNeeded = state && (pendingChoice || uncertain || preparationUnknown);
+  const matchingDraft = stopIn && state?.draft && state.draftVersion === stopIn.version ? state.draft.revisionId : null;
+  const stopTarget = stopIn && inlineGeneration !== undefined && inlineGeneration === controlGeneration
+    && matchingDraft && matchingDraft === state?.selection.revisionId ? stopIn.element : null;
+  const earlier = earlierStop && earlierStop.generation === state?.selection.generation ? earlierStop : null;
+  const turnOff = <button disabled={!!busy || lifecycleBusy}
+    onClick={e => confirmControl("deactivations", e.currentTarget)}>Turn off for new tasks</button>;
+  const stopConfirmation = confirmation?.kind === "deactivations" && controlConfirmation();
+  const savedAction = (pendingChoice || choiceNotice) && <section aria-label="Saved Team action">
+    {pendingChoice && <><p>This action is still unconfirmed. Check whether it was saved. Nothing will be sent again.</p>
+      <button disabled={!!busy} onClick={() => void checkChoice()}>Check saved action</button></>}
+    {choiceNotice && <p role="status">{choiceNotice}</p>}
+  </section>;
+  const stopReadback = stopIn && matchingDraft && pendingChoice?.kind === "deactivations"
+    && (pendingChoice.body as ControlInput).targetRevisionId === matchingDraft ? stopIn.element : null;
   function closeSetup(unconfirmed: boolean) {
     const generation = ++setupGeneration.current;
     setSetupOpen(false);
@@ -450,11 +483,7 @@ export default function TeamCapability({ project, request, scopeControl, back, b
         {!controlsOnly && discussion && <p>{!discussion.canContinue ? "There is no earlier draft or discussion to continue. " : ""}
           <button className="quiet-button" onClick={openShared}>Open Studio</button> to start new work.</p>}
        {state && discussion?.savedControls !== false && <>
-         {(pendingChoice || choiceNotice) && <section aria-label="Saved Team action">
-           {pendingChoice && <><p>This action is still unconfirmed. Check whether it was saved. Nothing will be sent again.</p>
-            <button disabled={!!busy} onClick={() => void checkChoice()}>Check saved action</button></>}
-           {choiceNotice && <p role="status">{choiceNotice}</p>}
-         </section>}
+          {stopReadback ? createPortal(savedAction, stopReadback) : savedAction}
            {!controlsOnly && discussion?.canContinue && (!draft || conversation?.agreement) && <section aria-label="Conversation" className="rs-chat">
             {state.draft && !draft && <p>Saving an earlier-format rule here replaces the current draft. Its saved revision stays in history. This does not change what’s on.</p>}
             {transcript}
@@ -521,14 +550,14 @@ export default function TeamCapability({ project, request, scopeControl, back, b
               {discussion?.canContinue && draft && !conversation?.agreement && <details className="team-more" open={authoring ? true : undefined}>
               <summary>Continue the conversation</summary>{transcript}{composer}
             </details>}
-            {state.selection.available && selectedAvailable && <section className="team-control" aria-label="Stop current use">
-               <h3>Current customization</h3>
-               {!showActive && <p>{currentUse}</p>}
+             {state.selection.available && selectedAvailable && <section className="team-control" aria-label="Stop current use">
+                <h3>{earlier?.name ?? "Current customization"}</h3>
+                {earlier ? <p className="shared-decision-state">{earlier.version !== null && <>Version {earlier.version} · </>}On for new tasks</p>
+                  : !showActive && <p>{currentUse}</p>}
                 <p>Turn this off to stop using it on new tasks. Existing tasks keep the rule they started with.</p>
-               <button disabled={!!busy || lifecycleBusy}
-                  onClick={e => confirmControl("deactivations", e.currentTarget)}>Turn off for new tasks</button>
-             </section>}
-             {confirmation?.kind === "deactivations" && controlConfirmation()}
+                {!stopTarget && turnOff}
+              </section>}
+              {stopTarget ? createPortal(<>{!stopReadback && state.selection.available && selectedAvailable && turnOff}{stopConfirmation}</>, stopTarget) : stopConfirmation}
              {choiceReceipt && !pendingChoice && !choiceNotice && <section aria-label="Saved Team action">
                <p role="status">{choiceReceipt.kind === "activations" && state.selection.activation?.id !== choiceReceipt.id
                  ? "That activation is historical. Current use has changed." : actionMessages[choiceReceipt.kind]}</p>
@@ -564,7 +593,9 @@ export default function TeamCapability({ project, request, scopeControl, back, b
      if (!confirmation) return null;
      const stopping = confirmation.kind === "deactivations";
      return <section className="team-feedback" role="group" aria-label="Confirm Team control">
-       <h3 ref={controlHeading} tabIndex={-1}>{stopping ? "Turn off for new tasks?" : "Confirm emergency revocation"}</h3>
+        <h3 ref={controlHeading} tabIndex={-1}>{stopping ? "Turn off for new tasks?" : "Confirm emergency revocation"}</h3>
+        {stopping && earlier?.generation === confirmation.body.expectedSelectionGeneration &&
+          <p>{earlier.name} · {earlier.version !== null && <>Version {earlier.version} · </>}On for new tasks</p>}
         {stopping ? <p>Existing tasks keep the rule they started with.</p> : <>
           <p>{confirmation.targetLabel}. {confirmation.counts}</p>
           {confirmation.behavior && <p>{confirmation.behavior}</p>}

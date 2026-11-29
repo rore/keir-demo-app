@@ -49,14 +49,17 @@ type Behavior = CompletionBehavior | { gate: { when: GateCondition; linked: bool
      openProjects?: (ProjectLabel & { titles: string[] })[]; referenceTasks?: ReferenceTask[]; expect: Decision }[];
 } } | { stages: Behavior[]; stageHooks?: string[] };
 type ConfirmResult = { status: string; passed: boolean | null; eligible: boolean | null };
-type Message = { sequence: number; id: string; role: string; text: string; offer?: Behavior | null };
+type Message = { sequence: number; id: string; role: string; text: string; offer?: Behavior | null; receipt?: ConfirmResult };
 type Page = { messages: Message[]; before: number | null };
 type Conversation = Page & { version: number; runId: string; status: string; code?: string | null; offer: (Behavior & { digest: string }) | null;
   canConfirm: boolean; offerStale?: boolean; confirmation: ConfirmResult | null };
 type Check = { known: boolean; task: TaskResult | Decision | null };
-export type ActiveTeam = { status: "off" | "unavailable" } | { status: "on"; behavior: Behavior | null; label: string | null };
+export type ActiveTeam = { status: "off" | "unavailable" } | {
+  status: "on"; behavior: Behavior | null; label: string | null; generation: number; version: number | null;
+};
 type Review = { scope: "PERSONAL" | "TEAM"; name: string; draftVersion: number; behavior: Behavior | null; checked: Check[] | Check[][] | null;
-  approved: boolean; on: boolean; occupied: boolean; occupants: string[]; token: string | null; inUse: string | null; disableToken: string | null; legacyDraft: boolean; activeTeam: ActiveTeam | null };
+  eligible: boolean; approved: boolean; on: boolean; occupied: boolean; occupants: string[]; token: string | null; inUse: string | null; disableToken: string | null;
+  legacyDraft: boolean; activeTeam: ActiveTeam | null; earlierPersonal?: { behavior: Behavior; version: number | null } };
 type Snapshot = { availability: { available: boolean; code?: string | null }; conversation: Conversation | null; review: Review; savedControls?: boolean; canContinue?: boolean };
 type Request = <T>(path: string, method?: string, body?: object, signal?: AbortSignal) => Promise<T>;
 
@@ -335,6 +338,20 @@ const confirmationText: Record<string, string> = {
 };
 const running = (conversation?: Conversation | null) => conversation?.status === "RUNNING" || conversation?.status === "CANCELLING";
 const teamScope = "The rule in use applies only to new tasks people add. Existing tasks keep the rule they started with.";
+function behaviorLabel(behavior: Behavior) {
+  const stages = "stages" in behavior ? behavior.stages : [behavior];
+  const labels = stages.flatMap(stage => {
+    if ("gate" in stage) return [stage.gate.linked ? "Check linked task before completion" : "Check before completion"];
+    if ("guard" in stage) return ["Check before saving"];
+    if ("stages" in stage) return [];
+    if (stage.title) return [stage.title.kind === "literal" ? `Create “${stage.title.value}”` : "Create a follow-up task"];
+    if (stage.sourcePriority || stage.sourceDue || stage.sourceTag) return [stage.afterCreate ? "Update task after saving" : "Update task after completion"];
+    return [stage.afterCreate ? "Check task after saving" : "Check task after completion"];
+  });
+  return [...new Set(labels)].join(" · ");
+}
+const personalLabel = (review: Review, behavior: Behavior) =>
+  review.name.trim() && review.name !== "Untitled customization" ? review.name : behaviorLabel(behavior);
 export function TeamActiveRule({ active }: { active: ActiveTeam | null }) {
   const stages = active?.status === "on" && active.behavior ? "stages" in active.behavior ? active.behavior.stages : [active.behavior] : [];
   const creation = stages.find(stage => "title" in stage && stage.title?.kind === "literal");
@@ -351,8 +368,8 @@ export function TeamActiveRule({ active }: { active: ActiveTeam | null }) {
   </section>;
 }
 
-export default function SharedCompletionStudio({ target, request, back, backToTasks, drafts, draftScope, teamControls }: {
-  target: string; request: Request; back: () => void; backToTasks: () => void; drafts: Map<string, string | null>; draftScope: string | null;
+export default function SharedCompletionStudio({ target, request, back, backLabel = "Back to Customizations", drafts, draftScope, teamControls }: {
+  target: string; request: Request; back: () => void; backLabel?: string; drafts: Map<string, string | null>; draftScope: string | null;
   teamControls?: { project: { id: string; name: string }; operationScope: string | null; openEarlier: () => void };
 }) {
   const path = "shared-studio/" + encodeURIComponent(target);
@@ -367,8 +384,11 @@ export default function SharedCompletionStudio({ target, request, back, backToTa
   const [busy, setBusy] = useState(""), [atEnd, setAtEnd] = useState(true), [uncertain, setUncertain] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false), [stopToken, setStopToken] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(false);
+  const [teamStopSlot, setTeamStopSlot] = useState<HTMLDivElement | null>(null);
   const heading = useRef<HTMLHeadingElement>(null), setupInvoker = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null), follow = useRef(true), action = useRef(false);
+  const proposalCard = useRef<HTMLElement>(null), savedCard = useRef<HTMLElement>(null);
+  const savedHeading = useRef<HTMLHeadingElement>(null);
   const anchor = useRef<{ sequence: string; offset: number } | null>(null);
   const snapshotRef = useRef<Snapshot | null>(null);
   const requestRef = useRef(request); requestRef.current = request;
@@ -382,9 +402,15 @@ export default function SharedCompletionStudio({ target, request, back, backToTa
     setText(value);
   }
   const conversation = snapshot?.conversation, review = snapshot?.review;
+  const teamRuleOn = !!teamControls && review?.on;
+  useEffect(() => { if (teamRuleOn) setShowControls(true); }, [teamRuleOn]);
+  const currentDecision = conversation?.offer?.digest ?? (review?.behavior ? review.draftVersion : null);
+  const lastDecision = useRef<typeof currentDecision>(null);
   const messages = [...(history?.messages ?? []), ...(conversation?.messages ?? [])];
   const unique = [...new Map(messages.map(message => [message.sequence, message])).values()].sort((a, b) => a.sequence - b.sequence);
   const before = history ? history.before : conversation?.before;
+  const latestMessage = conversation?.messages.at(-1)?.sequence;
+  const lastMessage = useRef<typeof latestMessage>(undefined);
   const accept = (next: Snapshot) => {
     const previous = snapshotRef.current;
     const oldRun = previous?.conversation, newRun = next.conversation;
@@ -423,6 +449,8 @@ export default function SharedCompletionStudio({ target, request, back, backToTa
     requestAnimationFrame(() => (setupInvoker.current?.isConnected ? setupInvoker.current : heading.current)?.focus({ preventScroll: true }));
   }
   const live = running(conversation);
+  const confirmation = conversation?.confirmation;
+  const confirmationNeedsAttention = confirmation && ["PREPARING", "UNKNOWN", "UNSAVED"].includes(confirmation.status);
   const replyFailed = conversation?.status === "BLOCKED" && !!conversation.code &&
     (conversation.code.startsWith("PROVIDER_REPLY_") || ["PROVIDER_RESPONSE_INVALID", "PROVIDER_TIMEOUT", "PROVIDER_UNAVAILABLE"].includes(conversation.code));
   const replyRecovery = replyFailed && !uncertain && !error ? conversation : null;
@@ -456,13 +484,26 @@ export default function SharedCompletionStudio({ target, request, back, backToTa
   }, [snapshot, live, busy]);
   useLayoutEffect(() => {
     if (!list.current) return;
+    const changed = lastDecision.current !== currentDecision;
+    const wasProposal = typeof lastDecision.current === "string";
+    const hasNewMessage = lastMessage.current !== latestMessage;
+    lastDecision.current = currentDecision;
+    lastMessage.current = latestMessage;
     if (anchor.current) {
       const article = list.current.querySelector(`[data-sequence="${anchor.current.sequence}"]`);
       if (article) list.current.scrollTop += article.getBoundingClientRect().top - list.current.getBoundingClientRect().top - anchor.current.offset;
       anchor.current = null;
-    } else if (follow.current) list.current.scrollTop = list.current.scrollHeight;
+    } else if (changed && (follow.current || wasProposal && typeof currentDecision === "number")) {
+      const card = proposalCard.current ?? savedCard.current;
+      if (card) card.scrollIntoView({ block: "start" });
+      else list.current.scrollTop = list.current.scrollHeight;
+    } else if (follow.current && hasNewMessage) {
+      const last = list.current.querySelector(`[data-sequence="${latestMessage}"]`);
+      if (review?.behavior && !conversation?.offer) last?.scrollIntoView({ block: "nearest" });
+      else list.current.scrollTop = list.current.scrollHeight;
+    }
     measure();
-  }, [snapshot, history]);
+  }, [snapshot, history, currentDecision, latestMessage]);
   function measure() {
     const node = list.current;
     if (!node) return;
@@ -488,7 +529,12 @@ export default function SharedCompletionStudio({ target, request, back, backToTa
     action.current = true; setBusy(command); setError("");
     try {
       const next = await requestRef.current<Snapshot>(path + "/" + command, "POST", body, lifecycle.current?.signal);
-      if (!lifecycle.current?.signal.aborted) accept(next);
+      if (!lifecycle.current?.signal.aborted) {
+        accept(next);
+        if (["confirm", "activate", "disable"].includes(command)) requestAnimationFrame(() => {
+          if (document.activeElement === document.body) savedHeading.current?.focus({ preventScroll: true });
+        });
+      }
       if (command === "turn") { changeText(""); setUncertain(false); }
     } catch (failure) {
       if (command === "confirm" && failure instanceof Error && "status" in failure && failure.status === 409) {
@@ -512,47 +558,83 @@ export default function SharedCompletionStudio({ target, request, back, backToTa
       accept(await requestRef.current<Snapshot>(path + "/cancel", "POST", { runId: conversation.runId, expectedVersion: conversation.version }, lifecycle.current?.signal));
     } catch { setError("Stop could not be verified. Read saved state."); }
   };
+  const turnOffButton = useRef<HTMLButtonElement>(null);
+  const activeTeam = review?.activeTeam;
+  const earlierTeamStop = !review?.on && activeTeam?.status === "on"
+    ? { name: activeTeam.label ?? (activeTeam.behavior ? behaviorLabel(activeTeam.behavior) : "Team customization"),
+      version: activeTeam.version, generation: activeTeam.generation } : undefined;
+  const personalStop = review?.disableToken && <div>
+    {stopToken === review.disableToken ? <>
+      <p>This turns off the Personal rule without undoing saved work. Unfinished actions on this version will not run.</p>
+      <button ref={button => { button?.focus({ preventScroll: true }); }}
+        disabled={!!busy || live} onClick={() => { setStopToken(null); void send("disable", { token: stopToken }); }}>
+        Confirm turn off</button>
+      <button onClick={() => { setStopToken(null); requestAnimationFrame(() => turnOffButton.current?.focus({ preventScroll: true })); }}>Cancel</button>
+    </> : <button ref={turnOffButton} disabled={!!busy || live || uncertain} onClick={() => setStopToken(review.disableToken)}>
+      Turn off</button>}
+  </div>;
   return <section className="read-studio shared-completion-studio" aria-label="Customization Studio">
     <header className="rs-chat-head">
-      <button type="button" className="quiet-button" onClick={back}>Back to Customizations</button>{" "}
-      <button type="button" className="quiet-button" onClick={backToTasks}>Back to Tasks</button>
-      <h2 ref={heading} tabIndex={-1}>Customization Studio</h2>
-      {review && <p>{review.scope === "TEAM" ? "Team" : "Personal"} · {review.name}</p>}
+      <button type="button" className="quiet-button shared-studio-back" onClick={back}>{backLabel}</button>
+      <h1 ref={heading} tabIndex={-1}>Customization Studio</h1>
+      {teamControls ? <p>{teamControls.project.name} · Team admin</p>
+        : <p>Personal{review && (review.name !== "Untitled customization" || !review.behavior && !conversation?.offer) && ` · ${review.name}`}</p>}
     </header>
     {error && <p role="alert">{error}</p>}
     <div ref={list} className="rs-messages" aria-label="Studio conversation" tabIndex={0} onScroll={measure}>
       {before && <button type="button" disabled={!!busy} onClick={() => void older()}>Load earlier messages</button>}
       {unique.map(message => <article data-sequence={message.sequence} className={`rs-message ${message.role === "user" ? "rs-yours" : "rs-assistant"}`} key={message.id}>
         <strong>{message.role === "user" ? "You" : message.role === "assistant" ? "Daymark assistant" : "Daymark"}</strong>
-         {message.role === "assistant" ? replyText(message.text) : <p>{message.text}</p>}
+         {message.receipt?.status === "UNSAVED" && confirmationNeedsAttention && confirmation.status === "UNSAVED" ? null
+           : message.receipt?.status === "CHECKED" ? <p>{message.receipt.eligible
+           ? "The draft was saved and its examples matched." : "The examples passed, but the draft did not qualify for approval."}</p>
+           : message.role === "assistant" ? replyText(message.text) : <p>{message.text}</p>}
         {message.offer && !(conversation?.offer && message === unique.at(-1)) &&
           <details><summary>Proposal from this turn</summary><Proposal value={message.offer} personal={review?.scope === "PERSONAL"} /></details>}
       </article>)}
-      {conversation?.offer && <section className="shared-proposal" aria-label="Current proposal">
-         <h3>Proposed behavior</h3>
-         {review?.scope === "TEAM" && <p>{teamScope}</p>}
-         <Proposal value={conversation.offer} personal={review?.scope === "PERSONAL"} />
+      {conversation?.offer && <section ref={proposalCard} className="shared-proposal" aria-label="Current proposal">
+        <div className="shared-decision">
+           <h3>{behaviorLabel(conversation.offer)}</h3>
+           <p className="state-badge">Proposal · Not on</p>
+          <button type="button" className="rs-primary" disabled={!conversation.canConfirm || !!busy || uncertain} onClick={() => void send("confirm", {
+           runId: conversation.runId, expectedVersion: conversation.version, offerDigest: conversation.offer!.digest,
+         })}>Confirm and check</button>
+         <p className="shared-action-note">Saves this draft and checks the examples.</p>
+        </div>
+        {review?.scope === "TEAM" && <p>{teamScope}</p>}
         {review?.legacyDraft && <p>Confirm saves this as the current draft. The earlier Team revision stays in saved history. Any active rule stays on.</p>}
-        <button type="button" disabled={!conversation.canConfirm || !!busy || uncertain} onClick={() => void send("confirm", {
-          runId: conversation.runId, expectedVersion: conversation.version, offerDigest: conversation.offer!.digest,
-        })}>Confirm and check</button>
+        <Proposal value={conversation.offer} personal={review?.scope === "PERSONAL"} />
       </section>}
       {conversation?.offerStale && <p role="status">This offer is no longer current. Review the saved state or ask for a new proposal.</p>}
-      {conversation?.confirmation && <p role="status">{confirmationText[conversation.confirmation.status]
-        ?? (conversation.confirmation.eligible ? "Draft checked. Not turned on by Confirm." : "Examples passed, but the draft is not eligible for approval.")}</p>}
-      {review?.behavior && <section className="shared-proposal" aria-label="Saved draft">
-         <h3>Saved draft</h3>
-         {review.scope === "TEAM" && <p>{teamScope}</p>}
-         <Proposal value={review.behavior} checked={review.checked} personal={review.scope === "PERSONAL"} />
-        <p>{review.on ? "In use now" : review.approved ? "Approved · Not on yet" : "Not on yet"}</p>
+      {confirmationNeedsAttention && <p role="status">{confirmationText[confirmation.status]}</p>}
+       {review?.behavior && <section ref={savedCard} className="shared-proposal" aria-label="Saved draft">
+         <div className="shared-decision">
+           <h3 ref={savedHeading} tabIndex={-1}>{review.scope === "PERSONAL" ? personalLabel(review, review.behavior) : behaviorLabel(review.behavior)}</h3>
+           <p className="shared-decision-state"><span>Version {review.draftVersion}</span>
+             <span className={`state-badge${review.on ? " in-use" : ""}`} role="status">{review.on ? "In use now" : review.approved ? "Approved · Off" : "Draft · Off"}</span></p>
+          {review.token && !uncertain && <button type="button" className="rs-primary" disabled={!!busy || live || !!conversation?.offer} onClick={() => void send(
+           review.approved ? "activate" : "approve", { token: review.token },
+         )}>{review.approved ? "Turn on" : "Approve this draft"}</button>}
+           {teamControls ? <div ref={setTeamStopSlot} /> : review.on && personalStop}
+         </div>
+           {review.scope === "TEAM" && <p>{teamScope}</p>}
+          {!review.on && <p className="shared-action-note">{review.approved ? "The checked rule can be turned on separately."
+            : review.eligible ? "Examples checked and ready for review."
+            : review.checked ? "These examples do not qualify the draft for approval." : "Checked examples are unavailable."}</p>}
         {review.occupied && <p>A rule already uses one or more of these hooks. {review.scope === "PERSONAL"
           ? <>Turn off {review.occupants.length ? review.occupants.map(name => `“${name}”`).join(", ") : "the current rule"} before turning this one on.</>
           : "This Studio will not replace it automatically."}</p>}
-        {review.token && !uncertain && <button type="button" disabled={!!busy || live || !!conversation?.offer} onClick={() => void send(
-          review.approved ? "activate" : "approve", { token: review.token },
-        )}>{review.approved ? "Turn on" : "Approve this draft"}</button>}
+         <Proposal value={review.behavior} checked={review.checked} personal={review.scope === "PERSONAL"} />
       </section>}
-      {review && !review.on && <p>In use now: {review.inUse ?? "No rule for this slot."}</p>}
+       {review && !review.on && <p className="shared-current-use">{review.scope === "TEAM"
+        ? review.activeTeam?.status === "on" ? "Another rule is on for new tasks." : review.activeTeam?.status === "off"
+          ? "No rule is on for new tasks." : "The current Team rule could not be verified."
+         : review.inUse ? `In use now: ${review.inUse}` : "No rule is on for this slot."}</p>}
+       {review?.earlierPersonal && <section className="shared-proposal" aria-label="Earlier version in use">
+         <h3>{personalLabel(review, review.earlierPersonal.behavior)}</h3>
+         <p className="shared-decision-state">{review.earlierPersonal.version !== null && <>Version {review.earlierPersonal.version} · </>}In use now</p>
+         {personalStop}
+       </section>}
       {!conversation && review && !review.behavior && <p>Describe what should happen when you save or complete a task.</p>}
        {review?.legacyDraft && !conversation?.offer && <p>Open More to read or continue the earlier Team draft.</p>}
        {teamControls && <details className="shared-studio-tools" onToggle={event => {
@@ -560,34 +642,36 @@ export default function SharedCompletionStudio({ target, request, back, backToTa
        }}>
          <summary>More</summary>
          {snapshot?.canContinue && <button type="button" className="quiet-button" onClick={teamControls.openEarlier}>Open earlier Team work</button>}
-         {showControls && snapshot?.savedControls && <TeamCapability project={teamControls.project} request={request} scopeControl={null}
-           back={back} backToTasks={backToTasks} openShared={back} operationScope={teamControls.operationScope} controlsOnly
-           onControl={() => { void refresh().catch(() => setError("Saved state is unavailable.")); }} />}
+           {(showControls || teamRuleOn) && snapshot?.savedControls && <TeamCapability project={teamControls.project} request={request} scopeControl={null}
+             back={back} backToTasks={back} openShared={back} operationScope={teamControls.operationScope} controlsOnly
+             stopIn={teamStopSlot && review ? { element: teamStopSlot, version: review.draftVersion,
+               generation: review.on && activeTeam?.status === "on" ? activeTeam.generation : undefined } : undefined}
+             earlierStop={earlierTeamStop}
+            onControl={() => {
+              void refresh().then(() => requestAnimationFrame(() => {
+                if (document.activeElement === document.body) savedHeading.current?.focus({ preventScroll: true });
+              })).catch(() => setError("Saved state is unavailable."));
+            }} />}
          {snapshot && !snapshot.canContinue && !snapshot.savedControls && <p>No saved Team controls yet.</p>}
        </details>}
     </div>
-    {!atEnd && <button type="button" onClick={() => {
-      follow.current = true; if (list.current) list.current.scrollTop = list.current.scrollHeight; setAtEnd(true);
-    }}>Jump to latest</button>}
-    <div className="shared-studio-tools">
+     <div className="shared-studio-tools">
+       {!atEnd && <button type="button" className="shared-jump" onClick={() => {
+        const latest = proposalCard.current ?? (conversation?.confirmation ? savedCard.current : null);
+        if (latest) latest.scrollIntoView({ block: "start" });
+        else if (list.current) list.current.scrollTop = list.current.scrollHeight;
+       measure();
+     }}>Jump to latest</button>}
       {live && <button type="button" onClick={() => void stop()} disabled={conversation?.status === "CANCELLING"}>Stop</button>}
       {replyRecovery && <p id="studio-reply-recovery" role="status">
         {checkedReply?.checked ? "Checked. This message is saved; no new proposal was received."
           : checkedReply ? "Daymark couldn’t check saved work." : "See what Daymark kept."}{" "}
         Checking won’t send your message again.
       </p>}
-      <button type="button" aria-describedby={replyRecovery ? "studio-reply-recovery" : undefined}
-        onClick={() => void readSavedState()}>{replyRecovery ? "Check saved work" : "Read saved state"}</button>
-    </div>
-    {!teamControls && review?.disableToken && <div>
-      {stopToken === review.disableToken ? <>
-         <p>This turns off the Personal rule without undoing saved work. Unfinished actions on this version will not run.</p>
-         <button disabled={!!busy || live} onClick={() => { setStopToken(null); void send("disable", { token: stopToken }); }}>
-           Confirm turn off</button>
-        <button onClick={() => setStopToken(null)}>Cancel</button>
-       </> : <button disabled={!!busy || live} onClick={() => setStopToken(review.disableToken)}>
-         Turn off</button>}
-    </div>}
+       <button type="button" className="shared-readback" aria-describedby={replyRecovery ? "studio-reply-recovery" : undefined}
+         onClick={() => void readSavedState()}>{replyRecovery ? "Check saved work" : "Read saved state"}</button>
+     </div>
+     {!teamControls && !review?.on && !review?.earlierPersonal && personalStop}
     {snapshot && !snapshot.availability.available && <div className="rs-setup-notice">
       <p role="status">{canConfigureAssistant(snapshot.availability) ? "Set up the assistant to create or change a customization." : "The assistant is unavailable. You can still use Tasks and review saved work."}</p>
       {canConfigureAssistant(snapshot.availability) && <button ref={setupInvoker} onClick={() => setSetupOpen(true)}>Configure</button>}
