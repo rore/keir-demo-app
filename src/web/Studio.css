@@ -429,17 +429,38 @@
 @media (max-height: 500px) and (min-width: 600px) {
   .rs-task-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-.shared-completion-studio { display: flex; flex-direction: column; min-width: 0; min-height: 380px; height: min(75dvh, 780px); background: white; border: 1px solid var(--line); border-radius: 14px; }
+.shared-completion-studio {
+  display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0;
+  background: white; border: 1px solid var(--line); border-radius: 14px; overflow-wrap: anywhere;
+}
 .shared-completion-studio .rs-messages { overflow-anchor: none; }
 .shared-completion-studio .rs-chat-head { flex: none; }
-.shared-completion-studio .rs-chat-head h2 { margin: 8px 0 0; }
+.shared-completion-studio .rs-chat-head h1 { font-size: clamp(1.45rem, 3vw, 2rem); line-height: 1.2; margin: 4px 0 0; }
 .shared-completion-studio .rs-chat-head p { margin: 4px 0 0; }
+.read-studio .shared-studio-back { padding-inline: 0; border-color: transparent; color: var(--green); text-decoration: underline; text-underline-offset: 3px; }
 .shared-completion-studio .rs-composer { padding: 8px 12px; }
-.shared-proposal { padding: 12px; border: 1px solid var(--line); border-radius: 10px; margin: 10px 0; overflow-wrap: anywhere; }
+.shared-completion-studio .rs-composer button:disabled { background: #f2f5ef; color: var(--muted); border-color: var(--line); opacity: 1; }
+.shared-proposal { padding: clamp(12px, 2vw, 20px); border: 1px solid var(--line); border-radius: 10px; margin: 12px 0; overflow-wrap: anywhere; }
 .shared-proposal :is(p, h3) { margin: 0 0 8px; }
+.shared-decision { position: sticky; top: 0; z-index: 1; background: white; border-bottom: 1px solid var(--line); padding: 8px 0 12px; margin-bottom: 12px; }
+.shared-decision > h3 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.shared-decision-state { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: .875rem; font-weight: 600; }
+.shared-decision .team-feedback { margin: 8px 0 0; padding: 8px; }
 .shared-proposal details { margin: 8px 0; }
+.shared-proposal summary { display: list-item; align-content: center; }
+.shared-proposal ol { padding-inline-start: 24px; }
+.shared-proposal ol > li + li { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.shared-proposal button + .shared-action-note { margin: 8px 0 0; }
+.shared-proposal .shared-action-note, .shared-current-use { color: var(--muted); }
 .shared-studio-tools { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 12px; }
-@media (max-width: 480px) {
-  .shared-completion-studio { height: 68dvh; min-height: 345px; }
-  .shared-completion-studio .rs-chat-head { padding: 10px 12px; }
+.read-studio :is(.shared-readback, .shared-jump) {
+  border-color: transparent; background: transparent; color: var(--green); text-decoration: underline; text-underline-offset: 3px;
 }
+@media (max-width: 480px) {
+  .shared-completion-studio .rs-chat-head { padding: 10px 12px; }
+  .shared-completion-studio .rs-messages { padding-top: 0; }
+  .shared-completion-studio .rs-composer { padding-block: 4px; }
+  .shared-completion-studio > .shared-studio-tools { padding-block: 0; }
+}
+.team-studio-access { overflow-wrap: anywhere; }
+.team-studio-access .customization-empty { margin-top: 12px; }

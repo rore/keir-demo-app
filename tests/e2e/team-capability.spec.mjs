@@ -137,13 +137,45 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       await navigate(page, 'Customizations');
       await openStudio(page);
       await expect(examples(page)).toBeVisible();
-      fixture.db.prepare("UPDATE project_members SET role='MEMBER' WHERE project_id=? AND user_id='maya'").run(project.id);
-      const denied = page.waitForResponse(response => new URL(response.url()).pathname === `/api/projects/${project.id}/authoring`);
+      const stalePath = `/api/projects/${project.id}/${viewport.width === 390 ? 'authoring' : 'capability/revisions'}`;
+      await page.evaluate(path => {
+        const json = Response.prototype.json;
+        Response.prototype.json = async function () {
+          const data = await json.call(this);
+          if (new URL(this.url).pathname === path) {
+            Response.prototype.json = json;
+            // Let the refresh's promise continuation run before checking its follow-up requests.
+            setTimeout(() => { document.documentElement.dataset.staleRead = 'done'; }, 0);
+          }
+          return data;
+        };
+      }, stalePath);
+      const stale = await held(page, `**${stalePath}`);
       await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-      expect((await denied).status()).toBe(403);
-      await expect(page.getByRole('alert')).toContainText('Only a project admin can change this.');
+      await stale.started;
+      fixture.db.prepare("UPDATE project_members SET role='MEMBER' WHERE project_id=? AND user_id='maya'").run(project.id);
+      const outgoing = [];
+      page.on('request', request => {
+        const path = new URL(request.url()).pathname;
+        if (/^\/api\/(?:shared-studio\/|projects\/[^/]+\/(?:capability|authoring)(?:\/|$))/.test(path)) outgoing.push(path);
+      });
+      // Let the mounted editor see the downgrade before the outer access check unmounts it.
+      const membership = await held(page, `**/api/projects/${project.id}/members`);
+      try {
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await membership.started;
+        await expect(examples(page)).toHaveCount(0);
+        stale.release();
+        await page.waitForFunction(() => document.documentElement.dataset.staleRead === 'done');
+      } finally { stale.release(); membership.release(); }
+      await expect(page.getByText('Review team · Team member', { exact: true })).toBeVisible();
+      await expect(page.getByRole('alert')).toHaveText('Only project admins can open Studio. You can still work on Team tasks.');
+      await expect(page.getByRole('heading', { name: 'Customizations' })).toBeFocused();
       await expect(examples(page)).toHaveCount(0);
       await expect(checkExamples(page)).toHaveCount(0);
+      await expect(page.getByRole('region', { name: 'Saved Team history and controls' })).toHaveCount(0);
+      await expect(page.getByRole('textbox', { name: 'Message to Daymark assistant' })).toHaveCount(0);
+      expect(outgoing).toEqual([]);
       teamProjectService(fixture.db).members('leo', project.id);
       expect(posts).toBe(1); expect(fixture.requests).toEqual([]);
     } finally { await page.close(); await fixture.close(); }

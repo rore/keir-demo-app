@@ -12,7 +12,7 @@ With **Allow task-note excerpts for this message** unchecked, Shared Studio sear
 
 Use **New customization** in Personal to start in Shared Studio. In Team, choose **New customization** for a blank project or **Open Studio** when the project has a draft, a discussion, a rule in use, or saved rule history. Both Team buttons open Shared Studio. Use **Send** (or Enter) for questions and requests. Choose **Confirm and check** to save a draft and check its examples without another provider request. Approving and turning on the rule are separate choices.
 
-In Team Studio, **More → Turn off for new tasks** stops the current rule for tasks people add later. Existing tasks keep the rule they started with. For emergency revocation or to continue an earlier Team draft or discussion from **More**, see [Saved Team history and controls](native-task-app-design.md#saved-team-history-and-controls).
+In Team Studio, choose **Turn off for new tasks** on the rule card when it shows the version in use. If a different version is in use, find the button under **More**. Existing tasks keep the rule they started with. For emergency revocation or to continue earlier work from **More**, see [Saved Team history and controls](native-task-app-design.md#saved-team-history-and-controls).
 
 For a rule that checks a linked task before completion, compare the same task with its link missing, open, and completed. If the rule also depends on a fact about the original task, include two examples with the same linked state that show how changing that fact changes the decision.
 
@@ -30,7 +30,11 @@ In Shared Studio, a Personal after-save or after-completion rule can create a fo
 
 In Personal and Team, a same-project after-save or after-completion rule can make one task change only when the exact title is open, or only when it is absent. For example: “When I complete a high-priority task, create ‘Count remaining stock’ if ‘Restock checklist’ is open in this project.” Check one example with the exact title and one without it. If Daymark cannot check the title, it leaves the original save or completion in place and makes no rule change.
 
-In this release, new after-save and after-completion proposals can combine conditions with **and** and include up to eight examples per hook. Previously saved rules with **or** or more examples still show their original conditions and checks.
+Use **and** or **or** to combine supported conditions in these rules. Studio shows the groups so you can tell what has to match together. For an **or** rule, check examples that show each condition can change the outcome on its own. For example, with “high priority or ‘Restock checklist’ is open,” check high priority alone, the exact open title alone, and neither.
+
+Keep examples short and reuse them across comparisons when the other facts stay the same. Studio limits the combined size of the examples.
+
+After-save examples start with an open task. Studio cannot check an **or** rule that depends on whether that task was already completed before the rule ran.
 
 The assistant can look beyond the first page of projects. If a name is ambiguous, it should ask which project you mean. The proposal and examples number projects with matching names, such as “Accounts” (project 1) and “Accounts” (project 2). Open **Rule details** to check their exact IDs. Renaming a project does not change its ID.
 
