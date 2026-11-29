@@ -99,6 +99,25 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: one exact manifest and
   const wrongLookup = readTaskBundle(scope, subject, lookupSources, lookupArtifacts, lookupCases);
   assert.equal((await checkTaskBundle(wrongLookup, 'revision', 'maya', [], () => {})).eligible, false);
 
+  lookupProgram.steps[2].let.cel = lookupProgram.steps[2].let.cel.replace('!lookup.matches', 'lookup.matches');
+  const positiveSources = { ...sources, TaskCreated: JSON.stringify(lookupProgram) };
+  const positiveArtifact = await compiler.compile(Buffer.from(positiveSources.TaskCreated), { definition: sharedHost(scope, CREATED_CHECK) });
+  assert.deepEqual(positiveArtifact.diagnostics, []);
+  const positiveArtifacts = { ...artifacts, TaskCreated: positiveArtifact.artifact };
+  const near = { ...miss, openTitles: [title + 's'], expect: null };
+  const hit = { ...miss, id: 'exact-hit', openTitles: [...near.openTitles, title] };
+  const positiveCases = { ...cases, TaskCreated: [near, hit] };
+  const positive = readTaskBundle(scope, subject, positiveSources, positiveArtifacts, positiveCases, undefined, COMPOSED_MANIFEST);
+  const qualified = await checkTaskBundle(positive, 'revision', 'maya', [], () => {});
+  assert.equal(qualified.eligible, true);
+  const retained = readTaskBundle(scope, subject, positiveSources, positiveArtifacts, positiveCases);
+  assert.equal((await checkTaskBundle(retained, 'revision', 'maya', [], () => {})).eligible, false);
+  const confounded = readTaskBundle(scope, subject, positiveSources, positiveArtifacts,
+    { ...positiveCases, TaskCreated: [{ ...near, priority: 'low' }, hit] }, undefined, COMPOSED_MANIFEST);
+  const confoundedProof = await checkTaskBundle(confounded, 'revision', 'maya', [], () => {});
+  assert.equal(confoundedProof.passed, true);
+  assert.equal(confoundedProof.eligible, false);
+
   const offer = composedOffer({ bindings: { ...sources, TaskCreated: null, TaskBeforeComplete }, cases }, project);
   const subset = taskBundleOffer(offer, COMPOSED_MANIFEST);
   const bytes = { TaskBeforeCreate: artifacts.TaskBeforeCreate, TaskCompleted: artifacts.TaskCompleted };

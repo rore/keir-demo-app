@@ -262,7 +262,7 @@ export function completionReportMatches(binding, revisionId, report) {
   return completionReportBound(binding, revisionId, report) && report.passed === true && completionChecksPass(binding, report.checks);
 }
 
-export function completionProofMatches(binding, revisionId, report) {
+export function completionProofMatches(binding, revisionId, report, options) {
   const { write, cases } = binding;
   if (binding.harness === OWNED_GUARD_CHECK || exactTaskCheck(binding.harness)) {
     const guard = binding.harness === OWNED_GUARD_CHECK, create = exactCreates.includes(binding.harness);
@@ -373,7 +373,7 @@ export function completionProofMatches(binding, revisionId, report) {
     !['projectId', 'title', 'dueAt', 'parentTaskId', 'assigneeId'].includes(key))
     || !cases.some(c => c.expect !== null) || Object.hasOwn(write, 'when') && !cases.some(c => c.expect === null))) return false;
   if (hasLookupCases(binding.harness) || write && binding.harness === SHARED_CHECK) {
-    const description = taskRuleDescription(JSON.parse(binding.artifact), binding.host);
+    const description = taskRuleDescription(JSON.parse(binding.artifact), binding.host, options);
     if (description.coverage !== 'complete') return false;
     const fields = description.action?.fields;
     if (write?.capability === 'tasks.update' && combinedUpdateChecks.includes(binding.harness)) {
@@ -389,18 +389,19 @@ export function completionProofMatches(binding, revisionId, report) {
       || fields.priority?.kind === 'taskField' && !cases.some(c => c.expect && c.priority !== 'normal')
       || fields.dueAt?.kind === 'taskField')) return false;
     if (hasLookupCases(binding.harness)) {
-      const lookup = description.conditions.find(c => c.field === 'noOpenMatch');
+      const lookup = description.conditions.find(c => c.field === 'noOpenMatch' || c.field === 'openMatch');
       if (!completionReportMatches(binding, revisionId, report)) return false;
       if (!lookup) return report.checks.every(c => c.openMatches.length === 0);
       if (!report.checks.every(c => c.openMatches.length === 1 && c.openMatches[0].title === lookup.title)) return false;
-      const withMatch = new Set(), withoutMatch = new Set();
+      const applies = new Set(), skips = new Set();
+      const positive = lookup.field === 'openMatch';
       for (const [i, { id, expect, openTitles, ...source }] of cases.entries()) {
         const matched = report.checks[i].openMatches[0].matches;
         const facts = json({ source, otherTitles: openTitles.filter(title => title !== lookup.title).sort() });
-        if (matched && !expect) withMatch.add(facts);
-        if (!matched && expect && (!sourceExpectation(expect) || updateChanges(cases[i]))) withoutMatch.add(facts);
+        if (matched !== positive && !expect) skips.add(facts);
+        if (matched === positive && expect && (!sourceExpectation(expect) || updateChanges(cases[i]))) applies.add(facts);
       }
-      return [...withMatch].some(facts => withoutMatch.has(facts));
+      return [...applies].some(facts => skips.has(facts));
     }
   }
   // A read-only rule may only claim no effect. Do not infer that from a subset of example inputs.

@@ -13,7 +13,7 @@ import { completionReportBound, readCompletionManifest,
   EXACT_CREATED_CREATE_CHECK, EXACT_COMPLETED_CREATE_CHECK,
   EXACT_CREATED_LOOKUP_UPDATE_CHECK, EXACT_COMPLETED_LOOKUP_UPDATE_CHECK,
   guardCheck, ownedProjectCheck, hasLookupCases, sourceExpectation, SHARED_MANIFEST, sharedHost, sharedHook } from './shared-completion-contract.mjs';
-import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, isTaskBundle, allHooks, presentHooks, harnessFor, compileTaskBundle, readTaskBundle, taskBundleOffer } from './shared-task-bundle.mjs';
+import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, isTaskBundle, bundleDescriptionOptions, allHooks, presentHooks, harnessFor, compileTaskBundle, readTaskBundle, taskBundleOffer } from './shared-task-bundle.mjs';
 import { projectAccess, taskAccess, teamProjectService } from './team-native.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
 
@@ -241,12 +241,12 @@ For each example also specify the triggering task’s priority. To check copied 
  For every update example supply sourceDueAt. Expect {sourceAfter:{priority,dueAt,tags}} with all three exact saved values
  when the update is called, even if unchanged. Expect null if skipped. Include a changed example.
  Use sourceDueAt: null when the task has no starting due date. Ask before narrowing an unsupported edit.
- For a rule that creates only if no open task matches an exact title, make one unguarded tasks.openMatch call with
- the exact title. Use the triggering task’s projectId unless the Personal owned-project model specifies a different lookup project.
- Guard the write on the negative match.
+  To make a same-project after-save or after-completion write depend on an exact open title, make one unguarded
+  tasks.openMatch call with the triggering task’s projectId and the exact title. Use matches or !matches according to the request.
+  Use a fixed project ID only in the appropriate Personal owned-project model.
  For before-save and same-project effect examples use exact saved titles in openTitles ([] if none). During TaskCreated the triggering task is also open.
-Give two examples with identical triggering task facts and other
-open titles. Add only the exact lookup title to the example that prevents creation. This lookup does not guarantee uniqueness.
+  Give two examples with identical triggering task facts and other open titles. Add only the exact lookup title
+  to one example and show the requested write on the matching or nonmatching side. This lookup does not guarantee uniqueness.
 The host owns all preparation and checks. Do not ask for syntax, save, approve or turn on in chat. Do not replay historic tool calls.`;
 const handlers = {
   discover_projects: discoverProjectsHandler,
@@ -495,7 +495,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         const hooks = presentHooks(bundle.manifest);
         const description = Object.fromEntries(hooks.map(hook => {
           const { artifact, host } = bundle.bindings[hook];
-          return [hook, taskRuleDescription(JSON.parse(artifact), host)];
+          return [hook, taskRuleDescription(JSON.parse(artifact), host, bundleDescriptionOptions(bundle.manifest.format))];
         }));
         return { bundle, cases: Object.fromEntries(hooks.map(hook => [hook, bundle.bindings[hook].cases])),
            description, harness: bundle.manifest.format };
@@ -609,7 +609,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
            const bundle = await compileTaskBundle(compiler, scope, team ? id : actor, args, check, signal, format);
            const description = Object.fromEntries(hooks.map(hook => {
              const { artifact, host } = bundle.bindings[hook];
-             return [hook, taskRuleDescription(JSON.parse(artifact), host)];
+             return [hook, taskRuleDescription(JSON.parse(artifact), host, bundleDescriptionOptions(format))];
            }));
             for (const hook of hooks) if (description[hook].coverage !== 'complete' || input.bindings[hook].steps.some(step => step.onError?.length))
               rejectOffer('UNSUPPORTED_DESCRIPTION', `/bindings/${hook}`);

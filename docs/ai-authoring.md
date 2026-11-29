@@ -26,6 +26,8 @@ If Shared Studio cannot read or use the assistant’s reply, choose **Check save
 
 In Shared Studio, a Personal after-save or after-completion rule can create a follow-up in the triggering task’s project or another Personal project you own. You can optionally check for an open task with an exact, case-sensitive title before creating it. Choose the lookup project separately: it can be the source project, the destination, or another Personal project you own. The lookup checks only that project and does not guarantee uniqueness.
 
+In Personal and Team, a same-project after-save or after-completion rule can make one task change only when the exact title is open, or only when it is absent. For example: “When I complete a high-priority task, create ‘Count remaining stock’ if ‘Restock checklist’ is open in this project.” Check one example with the exact title and one without it. If Daymark cannot check the title, it leaves the original save or completion in place and makes no rule change.
+
 The assistant can look beyond the first page of projects. If a name is ambiguous, it should ask which project you mean. The proposal and examples number projects with matching names, such as “Accounts” (project 1) and “Accounts” (project 2). Open **Rule details** to check their exact IDs. Renaming a project does not change its ID.
 
 The rule can create one unlinked, unassigned task. The destination must pass any applicable before-save check from the rule revision that started the work. Daymark does not apply an unrelated Personal rule that happens to be on. Team lookup and creation stay in the same Team project. If your request includes unsupported behavior, the assistant should ask before narrowing it.

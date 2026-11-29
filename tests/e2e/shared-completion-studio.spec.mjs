@@ -27,6 +27,10 @@ const handoffRequest = team => 'After completion, create a high priority handoff
   + (team ? ' Link it to the completed task and assign it to Leo.' : '');
 const lookupRequest = 'Create a Dispatch audit unless “Dispatch  audit” is already open here.';
 const lookupTitle = 'Dispatch  audit', createdTitle = 'Dispatch audit';
+const restockTitle = 'Restock checklist', stockTitle = 'Count remaining stock';
+const positiveLookupRequest = create => create
+  ? `When I complete a high-priority task, create “${stockTitle}” if “${restockTitle}” is open here.`
+  : `After saving a high-priority task, add the tag “count” if “${restockTitle}” is open here.`;
 const nearTitles = [createdTitle, 'A\u0000B', 'A⟦U+0000⟧B'];
 const priorityRequest = 'When I complete a task tagged urgent, set its priority to high and change nothing else.';
 const sourceDueInstant = '2026-03-08T10:30:09.417Z';
@@ -96,7 +100,30 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
       const addTag = user.currentUserMessage === addTagRequest;
       const offer = addTag || changeDue || update || lookup || handoff || edited || user.currentUserMessage === 'Propose a follow-up.';
         const text = { text: `Reply to ${user.currentUserMessage}`, usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2 };
-        const propose = offer => ({ ...text, calls: [{ id: 'offer', name: 'offer_proposal', arguments: studioOffer(offer) }] });
+       const propose = offer => ({ ...text, calls: [{ id: 'offer', name: 'offer_proposal', arguments: studioOffer(offer) }] });
+       if ([true, false].some(create => user.currentUserMessage === positiveLookupRequest(create))) {
+         const create = user.currentUserMessage === positiveLookupRequest(true);
+         const hook = create ? 'TaskCompleted' : 'TaskCreated';
+         const { domain, fingerprint } = create ? model : createdModel;
+         const status = create ? 'CREATED' : 'UPDATED';
+         const source = { language: 'keir/3', name: 'stock-check', domain: { ...domain, fingerprint }, entrypoint: hook,
+           steps: [
+             { id: 'source', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
+             { id: 'lookup', call: 'tasks.openMatch', args: { projectId: cel('source.projectId'), title: { literal: restockTitle } } },
+             { id: 'applies', let: cel('source.priority == "high" && lookup.matches') },
+             { id: 'change', when: 'applies', call: create ? 'tasks.create' : 'tasks.update',
+               args: create ? { projectId: cel('source.projectId'), title: { literal: stockTitle } } : { addTag: { literal: 'count' } } },
+           ], return: { record: { status: cel(`applies ? "${status}" : "NO_OP"`) } } };
+         const input = { title: 'Inspect delivery', priority: 'high', tags: [], occurredAt, sourceDueAt: null };
+         const near = restockTitle + 's';
+         return propose(composedOffer({ bindings: { TaskBeforeComplete: null, TaskBeforeCreate: null, TaskCreated: null, TaskCompleted: null,
+           [hook]: JSON.stringify(source) }, cases: [
+           { ...input, id: 'exact', openTitles: [near, restockTitle], expect: create
+             ? { project: 'SAME_PROJECT', title: stockTitle, priority: 'normal', notes: '', tags: [], dueAt: null, linked: false, assigneeId: null }
+             : { sourceAfter: { priority: 'high', dueAt: null, tags: ['count'] } } },
+           { ...input, id: 'near', openTitles: [near], expect: null },
+         ] }, projectId));
+       }
        const lookupUpdateHook = ['TaskCreated', 'TaskCompleted'].find(hook => user.currentUserMessage === exactLookupUpdateRequest(hook));
        if (lookupUpdateHook) {
          const { id, title, projectId } = exactReference;
@@ -1355,6 +1382,68 @@ test('same-project exact lookup is readable and checks both outcomes', async ({ 
     await expect(saved).not.toContainText(/tasks\.openMatch|sha256:/);
     await page.screenshot({ path: info.outputPath('lookup-proof.png') });
   } finally { await host.app.close(); host.db.close(); }
+});
+
+for (const scope of ['PERSONAL', 'TEAM']) for (const create of [true, false])
+test(`${scope}: positive exact open-title lookup ${create ? 'creates after completion' : 'updates after save'}`, async ({ page, browser }) => {
+  const host = await fixture(), team = scope === 'TEAM';
+  try {
+    await page.setViewportSize(team ? { width: 390, height: 844 } : { width: 1440, height: 960 });
+    await enter(page, host, scope);
+    await send(page, positiveLookupRequest(create));
+    const proposal = page.getByRole('region', { name: 'Current proposal' });
+    const saved = page.getByRole('region', { name: 'Saved draft' });
+    const condition = /An open task titled “Restock checklist”.*exact, case-sensitive title/;
+    await expect(proposal.getByText(condition)).toBeVisible();
+    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+    await expect(saved.getByText(condition)).toBeVisible();
+    await saved.getByText('Checked examples').click();
+    await expect(saved.getByText(create ? /In the isolated example: Create “Count remaining stock”/ : /In the isolated example: Saved priority: high.*count/)).toBeVisible();
+    await expect(saved.getByText(create ? /In the isolated example: Create nothing/ : /In the isolated example: Do not update/)).toBeVisible();
+    await saved.getByRole('button', { name: 'Approve this draft' }).click();
+    await expect(saved.getByText('Approved · Not on yet', { exact: true })).toBeVisible();
+    await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
+    await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+    const projectId = host.requests.at(-1).currentContext.beforeCreateProjects[0].id;
+    if (team && create) {
+      const member = await browser.newContext();
+      try {
+        const headers = await signIn(member.request, host, 'leo');
+        expect((await member.request.get(`${host.origin}/api/shared-studio/${encodeURIComponent(`TEAM:${projectId}`)}`, { headers })).status()).toBe(403);
+      } finally { await member.close(); }
+    }
+    const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+    async function native(path, data) {
+      const response = await page.request.fetch(`${host.origin}/api/${path}`, { method: data ? 'POST' : 'GET', data,
+        headers: { origin: host.origin, 'x-session-context': contextToken, ...(path === 'tasks' && { 'x-task-create-id': randomUUID() }) } });
+      expect(response.ok(), await response.text()).toBe(true);
+      return response.json();
+    }
+    const make = (title, priority = 'normal') => native('tasks', { projectId, title, priority });
+    const run = async (title, priority = 'high') => {
+      const task = await make(title, priority);
+      if (create) await native(`tasks/${task.id}/complete`, {});
+      const reaction = `tasks/${task.id}/reaction${create ? '' : '?trigger=TaskCreated'}`;
+      await expect.poll(async () => (await native(reaction)).state).toBe('FINISHED');
+      return { task, reaction, result: await native(reaction) };
+    };
+    await make(restockTitle + 's');
+    const skipped = await run('Inspect delivery');
+    expect(skipped.result).toMatchObject({ receipt: null, outcome: { classification: 'COMPLETED', result: { status: 'NO_OP' } } });
+    const witness = await make(restockTitle);
+    const matched = await run('Inspect delivery');
+    expect(matched.result.receipt).toMatchObject({ effect: 'CONFIRMED' });
+    const affected = await native(`tasks/${matched.result.receipt.value.id}`);
+    expect(affected).toMatchObject(create ? { projectId, title: stockTitle } : { id: matched.task.id, projectId, tags: ['count'] });
+    expect(await native(matched.reaction)).toMatchObject({ originalKey: matched.result.originalKey, receipt: matched.result.receipt });
+    const lowPriority = await run('Inspect delivery', 'low');
+    expect(lowPriority.result.receipt).toBeNull();
+    if (create) {
+      await native(`tasks/${witness.id}/complete`, {});
+      expect((await run('Inspect delivery')).result.receipt).toBeNull();
+    }
+    expect(host.writes()).toBe(1);
+  } finally { await page.close(); await host.app.close(); host.db.close(); }
 });
 
 for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: complete creation fields read plainly in the proposal and proof`, async ({ page }, info) => {
