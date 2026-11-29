@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { createApp } from '../../src/app.mjs';
 import { createCompiler } from '../../src/compiler.mjs';
 import { readAuthoringConfig } from '../../src/authoring-config.mjs';
+import { AuthoringError } from '../../src/authoring-provider.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { openData, taskService } from '../../src/data.mjs';
 import { teamProjectService } from '../../src/team-native.mjs';
@@ -30,8 +31,11 @@ const lookupRequest = 'Create a Dispatch audit unless “Dispatch  audit” is a
 const lookupTitle = 'Dispatch  audit', createdTitle = 'Dispatch audit';
 const restockTitle = 'Restock checklist', stockTitle = 'Count remaining stock';
 const eightTagRequest = 'Create one follow-up after completion if any of eight receipt tags match.';
+const teamScopeQuestion = 'Could the same gate also cover existing tasks?';
+const teamInterruptedQuestion = 'Will newly added matching tasks get their own review?';
 const orLookupRequest = 'On completion, create Count remaining stock if the task is high priority or Restock checklist is open here.';
 const groupedLookupRequest = 'On completion, create Count remaining stock for high-priority tasks tagged stock, or if Restock checklist is open here.';
+const groupedUpdateRequest = 'On completion, if the task has the intake tag or Low priority, clear its due date, set High priority and add ready.';
 const positiveLookupRequest = create => create
   ? `When I complete a high-priority task, create “${stockTitle}” if “${restockTitle}” is open here.`
   : `After saving a high-priority task, add the tag “count” if “${restockTitle}” is open here.`;
@@ -78,7 +82,9 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
     },
   }, authoring: {
     config: providerOff ? readAuthoringConfig({}) : { status: 'ready', provider: 'openai', model: 'fixture', reserveMicros: 10, maxMicros: 1000 },
-    checkpointFault({ phase }) { if (lost && phase === 'SHARED_CONFIRM') throw new Error('Synthetic lost response'); },
+    checkpointFault({ phase }) {
+      if (phase === 'SHARED_CONFIRM' && (typeof lost === 'function' ? lost() : lost)) throw new Error('Synthetic lost response');
+    },
      providerFactory: () => ({ reserveMicros: 10, maxMicros: 1000, async complete(input) {
        const usage = { inputTokens: 20, outputTokens: 4 };
        if (input.toolResult?.id === 'note-context') {
@@ -95,8 +101,17 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
        const teamScope = user.hostContext.target.scope === 'TEAM';
        const projectId = beforeCreateProjects[0].id;
       requests.push(user);
-      assert.equal(input.continuation, undefined);
-      assert.equal(input.toolResult, undefined);
+       assert.equal(input.continuation, undefined);
+       assert.equal(input.toolResult, undefined);
+       if (teamScope) {
+         assert.match(input.instructions, /turning on a rule affects only tasks people add while that revision is selected/);
+         assert.match(input.instructions, /the rule it started with, or no rule if none was selected when it was added/);
+         assert.match(input.instructions, /wait for agreement before offering a future-only rule/);
+         if (user.currentUserMessage === teamScopeQuestion)
+           return { text: '', usage, calls: [{ id: 'scope-question', name: 'ask_clarification',
+             arguments: { question: 'Which tasks should this cover?' } }] };
+         if (user.currentUserMessage === teamInterruptedQuestion) throw new AuthoringError('PROVIDER_REPLY_BODY_INTERRUPTED');
+       }
        if (user.currentUserMessage === contextRequest)
          return { text: '', usage, calls: [{ id: 'note-context', name: 'search_tasks',
            arguments: { projectId: exactReference.projectId, query: exactReference.title, tag: '', after: '', includeNotes: 'yes' } }] };
@@ -208,10 +223,26 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
           return propose(ownedLookupUpdateOffer(intakeProjects[0], intakeProjects[1], user.currentContext.ownedProjectUpdateModels[ownedUpdateHook], ownedUpdateHook));
        if (user.currentUserMessage === ownedProjectRequest)
           return propose(ownedProjectOffer(user.currentContext.ownedProjectModels.TaskCompleted, 'TaskCompleted', intakeProjects[0], intakeProjects[1]));
-       if (user.currentUserMessage === createdUpdateRequest)
-          return propose(createdUpdateOffer(projectId, createdModel));
-       const completionDue = teamScope ? sourceDueInstant : null;
-       if (user.currentUserMessage === completedUpdateRequest(completionDue))
+        if (user.currentUserMessage === createdUpdateRequest)
+           return propose(createdUpdateOffer(projectId, createdModel));
+        const completionDue = teamScope ? sourceDueInstant : null;
+        if (user.currentUserMessage === groupedUpdateRequest) {
+          const hook = 'TaskCompleted';
+          const offer = sourceUpdateOffer(projectId, user.currentContext.completionUpdateModel, hook);
+          const source = JSON.parse(offer.bindings[hook]);
+          source.steps[1].let = cel('"intake" in source.tags || source.priority == "low"');
+          offer.bindings[hook] = JSON.stringify(source);
+          const [changed, unchanged, skip] = offer.cases[hook];
+          const baseline = { ...skip, priority: 'normal', tags: [] };
+          offer.cases[hook] = [
+            { ...changed, priority: 'normal' },
+            unchanged,
+            baseline,
+            { ...baseline, id: 'priority-only', priority: 'low', expect: { sourceAfter: { priority: 'high', dueAt: null, tags: ['ready'] } } },
+          ];
+          return propose(offer);
+        }
+        if (user.currentUserMessage === completedUpdateRequest(completionDue))
           return propose(sourceUpdateOffer(projectId, user.currentContext.completionUpdateModel, 'TaskCompleted', completionDue));
        if ([fieldGateRequest, linkedGateRequest].includes(user.currentUserMessage))
           return propose(teamGateOffer(projectId,
@@ -757,7 +788,7 @@ test(`${scope}: after-${created ? 'save' : 'completion'} source update in Studio
     app = host.app;
     await page.setViewportSize(team ? { width: 390, height: 844 } : { width: 1440, height: 960 });
     await enter(page, host, scope);
-    await send(page, created ? createdUpdateRequest : completedUpdateRequest(dueAt));
+    await send(page, created ? createdUpdateRequest : team ? completedUpdateRequest(dueAt) : groupedUpdateRequest);
     const proposal = page.getByRole('region', { name: 'Current proposal' });
     const stage = proposal.getByRole('region', { name: created ? 'After save' : 'After completion' });
     for (const text of [`Update the ${source} once.`, 'Set priority to high.', 'Add tag “ready”.',
@@ -767,11 +798,21 @@ test(`${scope}: after-${created ? 'save' : 'completion'} source update in Studio
     await proposal.getByRole('button', { name: 'Confirm and check' }).click();
     const saved = page.getByRole('region', { name: 'Saved draft' });
     await saved.getByText('Checked examples').click();
-    await expect(saved.getByText(new RegExp(`In the isolated example: Saved priority: high.*${dueAt ? 'Due ' : 'No due date'}.*Saved tags`))).toBeVisible();
+    await expect(saved.getByText(new RegExp(`In the isolated example: Saved priority: high.*${dueAt ? 'Due ' : 'No due date'}.*Saved tags.*intake`))).toBeVisible();
     await expect(saved.getByText(/In the isolated example: The update leaves the task unchanged/)).toBeVisible();
     await expect(saved.getByText(`In the isolated example: Do not update the ${source}.`)).toBeVisible();
     await saved.getByRole('button', { name: 'Approve this draft' }).click();
     await expect(saved.getByText('Approved · Off')).toBeVisible();
+    if (!team && !created) {
+      await expect(saved.getByLabel('Grouped conditions')).toContainText(/Exact tag: “intake” or Priority: low/);
+      await expect(saved.getByRole('region', { name: 'After completion' }).getByText('Clear the due date.', { exact: true })).toBeVisible();
+      await page.getByRole('button', { name: 'Back to Customizations' }).click();
+      const card = page.getByRole('article', { name: 'Untitled customization' });
+      await expect(card.getByText(/Only when \(this task has the tag “intake” or this task has Low priority\).*Priority High\. Add tag “ready”\. Clear the due date\./)).toBeVisible();
+      await card.getByText('Full behavior and limits', { exact: true }).click();
+      await expect(card.getByText(/set its priority to High, add the tag “ready” to that task, and clear its due date, but only if/)).toBeVisible();
+      await card.getByRole('button', { name: /Continue changes/ }).click();
+    }
     await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
     await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
     await page.screenshot({ path: info.outputPath('source-update.png') });
@@ -1070,9 +1111,19 @@ for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390]) test(
     await page.screenshot({ path: info.outputPath('joined-lifecycle.png') });
     await saved.getByRole('button', { name: 'Approve this draft' }).click();
     await expect(saved.getByText('Approved · Off')).toBeVisible();
-    await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
-    await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
-    const session = await (await page.request.get(`${host.origin}/api/session`)).json();
+     await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
+     await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+     if (scope === 'PERSONAL') {
+       await page.getByRole('button', { name: 'Back to Customizations' }).click();
+       const card = page.getByRole('article', { name: 'Untitled customization' });
+       await expect(card.getByRole('heading', { name: /What’s in use:.*Archive receipt/ })).toBeVisible();
+       await expect(card.getByText(/Only the after-completion stage is shown here.*Archive receipt/)).toBeVisible();
+       await expect(card.getByText('Full behavior and limits', { exact: true })).toHaveCount(0);
+       await card.getByRole('button', { name: /^Open/ }).click();
+       await triggerText(saved);
+       await expect(saved.getByRole('region', { name: 'Before save' })).toBeVisible();
+     }
+     const session = await (await page.request.get(`${host.origin}/api/session`)).json();
     const headers = { origin: host.origin, 'x-session-context': session.contextToken };
     const projectId = host.requests.at(-1).currentContext.beforeCreateProjects[0].id;
     const make = (notes, priority = 'normal') => page.request.post(`${host.origin}/api/tasks`, {
@@ -1594,7 +1645,7 @@ test(`${scope}: eight tag alternatives ${mode} examples`, async ({ page }) => {
   } finally { await page.close(); await host.app.close(); host.db.close(); }
 });
 
-for (const width of [1440, 390]) test(`Team failed request keeps the earlier rule behind an explicit action at ${width}`, async ({ page }) => {
+for (const width of [1440, 390]) test(`Team unresolved turns keep the earlier rule behind an explicit action at ${width}`, async ({ page }) => {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
   const host = await fixture();
   try {
@@ -1606,12 +1657,43 @@ for (const width of [1440, 390]) test(`Team failed request keeps the earlier rul
     await expect(saved.getByRole('status')).toHaveText('Approved · Off');
     const revision = host.db.prepare('SELECT revision_id,draft_version FROM team_drafts WHERE project_id=?');
     const original = revision.get(host.team.id);
-    await send(page, `${eightTagRequest} missing`);
-
     const open = saved.getByRole('button', { name: 'Open earlier saved rule' });
     const turnOn = saved.getByRole('button', { name: 'Turn on', exact: true });
     const name = saved.getByRole('heading', { name: `Create “${stockTitle}”` });
-    await expect(saved.getByText('This request created no draft. The earlier saved rule is unchanged.')).toBeInViewport();
+    const noDraft = saved.getByText('This request created no draft. The earlier saved rule is unchanged.');
+    const jump = page.getByRole('button', { name: 'Jump to latest' });
+    const plain = 'Should this apply to tasks already in the project?';
+    await send(page, plain);
+    await expect(page.getByText(`Reply to ${plain}`, { exact: true })).toBeVisible();
+    await expect(open).toBeInViewport();
+    await expect(name).toBeInViewport();
+    await expect(turnOn).toHaveCount(0);
+    await expect(noDraft).toHaveCount(0);
+    await open.click();
+    await expect(turnOn).toBeInViewport();
+
+    await send(page, teamScopeQuestion);
+    await expect(page.getByText('Which tasks should this cover?', { exact: true })).toBeVisible();
+    if (await jump.isVisible()) await jump.click();
+    await expect(open).toBeInViewport();
+    await expect(turnOn).toHaveCount(0);
+    await expect(noDraft).toHaveCount(0);
+
+    await send(page, teamInterruptedQuestion);
+    const readback = page.getByRole('button', { name: 'Check saved work', exact: true });
+    await expect(readback).toBeVisible();
+    const read = page.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname.startsWith('/api/shared-studio/'));
+    await readback.click();
+    expect((await (await read).json()).conversation.code).toBe('PROVIDER_REPLY_BODY_INTERRUPTED');
+    await expect(page.getByRole('status').filter({ hasText: 'Checked. This message is saved; no new proposal was received.' })).toBeVisible();
+    await expect(turnOn).toHaveCount(0);
+    await expect(noDraft).toHaveCount(0);
+    expect(host.requests).toHaveLength(4);
+
+    await send(page, `${eightTagRequest} missing`);
+    await expect(page.getByText(/Daymark couldn’t prepare a proposal/)).toBeVisible();
+    if (await jump.isVisible()) await jump.click();
+    await expect(noDraft).toBeInViewport();
     await expect(open).toBeInViewport();
     await expect(name).toBeInViewport();
     await expect(saved.getByText('Version 1', { exact: true })).toBeVisible();
@@ -1633,9 +1715,321 @@ for (const width of [1440, 390]) test(`Team failed request keeps the earlier rul
     await expect(saved.getByRole('status')).toHaveText('In use now');
     await expect(saved.getByRole('button', { name: 'Turn off for new tasks' })).toBeEnabled();
     expect(revision.get(host.team.id)).toEqual(original);
-    expect(host.requests).toHaveLength(3);
+    expect(host.requests).toHaveLength(6);
     expect(host.repairs).toHaveLength(2);
     expect(host.writes()).toBe(0);
+  } finally { await host.app.close(); host.db.close(); }
+});
+
+for (const width of [1440, 390]) test(`Team busy Confirm restores an unchanged offer by readback at ${width}`, async ({ page, browser }) => {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+  const host = await fixture(), other = await browser.newContext();
+  const studio = host.origin + '/api/shared-studio/' + encodeURIComponent(`TEAM:${host.team.id}`);
+  const confirm = page.getByRole('button', { name: 'Confirm and check' });
+  let releaseCompile, posts = 0;
+  page.on('request', request => { if (request.method() === 'POST' && request.url() === `${studio}/confirm`) posts++; });
+  try {
+    await enter(page, host, 'TEAM');
+    await send(page, 'Propose a follow-up.');
+    await expect(confirm).toBeEnabled();
+    host.db.prepare("UPDATE project_members SET role='ADMIN' WHERE user_id='leo' AND project_id=?").run(host.team.id);
+    const headers = await signIn(other.request, host, 'leo');
+    releaseCompile = host.hold();
+    const otherTurn = await other.request.post(`${studio}/turn`, { headers, data: {
+      operationId: randomUUID(), expectedVersion: 0, expectedDraftVersion: 0, text: `${eightTagRequest} valid`,
+    } });
+    expect(otherTurn.ok(), await otherTurn.text()).toBe(true);
+    await expect.poll(host.awaiting).toBe(true);
+
+    const rejected = page.waitForResponse(response => response.url() === `${studio}/confirm` && response.status() === 409);
+    const readBack = page.waitForResponse(response => response.url() === studio && response.request().method() === 'GET');
+    await confirm.click();
+    const input = (await rejected).request().postDataJSON();
+    expect((await (await readBack).json()).conversation).toMatchObject({
+      runId: input.runId, version: input.expectedVersion, offer: { digest: input.offerDigest }, canConfirm: true, confirmation: null,
+    });
+    await expect(confirm).toBeEnabled();
+    await expect(page.getByRole('alert')).toHaveText('Confirmation was not accepted. The same offer is still available.');
+    expect(posts).toBe(1);
+    expect(host.db.prepare('SELECT count(*) AS n FROM team_revisions').get().n).toBe(0);
+    expect(host.compilations()).toBe(2);
+  } finally { releaseCompile?.(); await other.close(); await page.close(); await host.app.close(); host.db.close(); }
+});
+
+for (const width of [1440, 390]) test(`Team late Approved Off read preserves activation and Stop at ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+  const host = await fixture();
+  const studio = host.origin + '/api/shared-studio/' + encodeURIComponent(`TEAM:${host.team.id}`);
+  const saved = page.getByRole('region', { name: 'Saved draft' });
+  const turnOn = saved.getByRole('button', { name: 'Turn on', exact: true });
+  const stop = saved.getByRole('button', { name: 'Turn off for new tasks', exact: true });
+  const held = Promise.withResolvers(), release = Promise.withResolvers();
+  let posts = 0;
+  page.on('request', request => { if (request.method() === 'POST' && request.url() === `${studio}/activate`) posts++; });
+  try {
+    await enter(page, host, 'TEAM');
+    await send(page, 'Propose a follow-up.');
+    await page.getByRole('button', { name: 'Confirm and check' }).click();
+    await saved.getByRole('button', { name: 'Approve this draft' }).click();
+    await expect(saved.getByRole('status')).toHaveText('Approved · Off');
+    await page.route(studio, async route => {
+      const response = await route.fetch();
+      held.resolve(await response.json());
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await page.getByRole('button', { name: 'Read saved state' }).click();
+    const old = await held.promise;
+    expect(old.review.on).toBe(false);
+    const activated = page.waitForResponse(response => response.url() === `${studio}/activate`);
+    await turnOn.click();
+    const current = await (await activated).json();
+    expect(current.review).toMatchObject({ on: true, draftVersion: old.review.draftVersion });
+    expect(current.conversation).toMatchObject({ runId: old.conversation.runId, version: old.conversation.version });
+    await expect(stop).toBeEnabled();
+    const late = page.waitForResponse(response => response.url() === studio && response.request().method() === 'GET');
+    release.resolve();
+    expect((await (await late).json()).review.on).toBe(false);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(saved.getByRole('status')).toHaveText('In use now');
+    await expect(turnOn).toHaveCount(0);
+    await expect(stop).toBeEnabled();
+    expect(posts).toBe(1);
+    expect(host.writes()).toBe(0);
+  } finally { release.resolve(); await page.close(); await host.app.close(); host.db.close(); }
+});
+
+for (const width of [1440, 390]) test(`Team late activation cannot undo a verified Stop at ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+  const host = await fixture();
+  const studio = host.origin + '/api/shared-studio/' + encodeURIComponent(`TEAM:${host.team.id}`);
+  const deactivate = `${host.origin}/api/projects/${host.team.id}/capability/deactivations`;
+  const saved = page.getByRole('region', { name: 'Saved draft' });
+  const turnOn = saved.getByRole('button', { name: 'Turn on', exact: true });
+  const stop = saved.getByRole('button', { name: 'Turn off for new tasks', exact: true });
+  const selection = () => host.db.prepare('SELECT revision_id,generation FROM team_selections WHERE project_id=?').get(host.team.id);
+  const held = Promise.withResolvers(), release = Promise.withResolvers();
+  let activations = 0, stops = 0;
+  page.on('request', request => {
+    if (request.method() !== 'POST') return;
+    if (request.url() === `${studio}/activate`) activations++;
+    if (request.url() === deactivate) stops++;
+  });
+  try {
+    await enter(page, host, 'TEAM');
+    await send(page, 'Propose a follow-up.');
+    await page.getByRole('button', { name: 'Confirm and check' }).click();
+    await saved.getByRole('button', { name: 'Approve this draft' }).click();
+    await expect(saved.getByRole('status')).toHaveText('Approved · Off');
+    await page.route(`${studio}/activate`, async route => {
+      const response = await route.fetch();
+      held.resolve(await response.json());
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await turnOn.click();
+    const older = await held.promise;
+    const active = selection();
+    expect(older.review.activeTeam).toMatchObject({ status: 'on', generation: active.generation });
+    expect(active.revision_id).not.toBeNull();
+
+    await page.getByRole('button', { name: 'Read saved state' }).click();
+    await stop.click();
+    const offRead = page.waitForResponse(response => response.url() === studio && response.request().method() === 'GET');
+    await saved.getByRole('button', { name: 'Confirm stop for new tasks' }).click();
+    await expect(saved.getByText('Approved · Off', { exact: true })).toBeVisible();
+    const stopped = { revision_id: null, generation: active.generation + 1 };
+    expect((await (await offRead).json()).review.activeTeam).toEqual({ status: 'off', generation: stopped.generation });
+    expect(selection()).toEqual(stopped);
+    const late = page.waitForResponse(response => response.url() === `${studio}/activate`);
+    release.resolve();
+    expect((await (await late).json()).review.on).toBe(true);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(saved.getByText('Approved · Off', { exact: true })).toBeVisible();
+    await expect(turnOn).toBeEnabled();
+    await expect(stop).toHaveCount(0);
+    expect(selection()).toEqual(stopped);
+    expect([activations, stops, host.writes()]).toEqual([1, 1, 0]);
+  } finally { release.resolve(); await page.close(); await host.app.close(); host.db.close(); }
+});
+
+for (const width of [1440, 390]) test(`Team late pre-Confirm snapshot cannot reopen a settled offer at ${width}`, async ({ page, browser }, info) => {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+  let dropReply = false, releaseCompile;
+  const staleHeld = Promise.withResolvers(), staleRelease = Promise.withResolvers();
+  const host = await fixture({ lost: () => dropReply });
+  const studio = `${host.origin}/api/shared-studio/${encodeURIComponent(`TEAM:${host.team.id}`)}`;
+  const saved = page.getByRole('region', { name: 'Saved draft' });
+  const confirm = page.getByRole('button', { name: 'Confirm and check' });
+  const read = page.getByRole('button', { name: 'Read saved state', exact: true });
+  let confirmations = 0;
+  page.on('request', request => { if (request.method() === 'POST' && request.url() === `${studio}/confirm`) confirmations++; });
+  try {
+    await enter(page, host, 'TEAM');
+    await send(page, `${eightTagRequest} valid`);
+    await confirm.click();
+    await saved.getByRole('button', { name: 'Approve this draft' }).click();
+    await expect(saved.getByRole('status')).toHaveText('Approved · Off');
+    await send(page, 'Propose a follow-up.');
+    await expect(confirm).toBeEnabled();
+    await page.route(studio, async route => {
+      const response = await route.fetch();
+      staleHeld.resolve(await response.json());
+      await staleRelease.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await read.click();
+    const stale = await staleHeld.promise;
+    expect(stale.conversation).toMatchObject({ status: 'AWAITING_USER', canConfirm: true });
+    releaseCompile = host.hold();
+    dropReply = true;
+    await confirm.click();
+    await expect.poll(host.awaiting).toBe(true);
+    await expect(page.getByText('Saving and checking the confirmed offer…', { exact: true })).toBeVisible();
+    await expect(saved.getByRole('button', { name: 'Turn on', exact: true })).toHaveCount(0);
+    await expect(page.getByText(/No draft was saved|This request created no draft/)).toHaveCount(0);
+    releaseCompile();
+    await expect(page.getByRole('alert')).toContainText('The confirmation reply is unavailable');
+    await read.click();
+    await expect(saved.getByText('Version 2', { exact: true })).toBeVisible();
+    await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeEnabled();
+    const late = page.waitForResponse(response => response.url() === studio && response.request().method() === 'GET');
+    staleRelease.resolve();
+    expect((await (await late).json()).conversation.offer.digest).toBe(stale.conversation.offer.digest);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(confirm).toHaveCount(0);
+    await expect(saved.getByText('Version 2', { exact: true })).toBeVisible();
+
+    dropReply = false;
+    const other = await browser.newContext();
+    try {
+      host.db.prepare("UPDATE project_members SET role='ADMIN' WHERE user_id='leo' AND project_id=?").run(host.team.id);
+      const headers = await signIn(other.request, host, 'leo');
+      const turn = await other.request.post(`${studio}/turn`, { headers, data: { operationId: randomUUID(), expectedVersion: 0,
+        expectedDraftVersion: 2, text: `${eightTagRequest} valid` } });
+      expect(turn.ok(), await turn.text()).toBe(true);
+      let offer;
+      await expect.poll(async () => {
+        ({ conversation: offer } = await (await other.request.get(studio, { headers })).json());
+        return offer?.canConfirm;
+      }).toBe(true);
+      const result = await other.request.post(`${studio}/confirm`, { headers, data: { runId: offer.runId,
+        expectedVersion: offer.version, offerDigest: offer.offer.digest } });
+      expect(result.ok(), await result.text()).toBe(true);
+      const { review } = await result.json();
+      const approval = await other.request.post(`${studio}/approve`, { headers, data: { token: review.token } });
+      expect(approval.ok(), await approval.text()).toBe(true);
+    } finally { await other.close(); }
+    await read.click();
+    await expect(saved.getByText('Version 3', { exact: true })).toBeVisible();
+    const open = saved.getByRole('button', { name: 'Open saved rule', exact: true });
+    const activate = saved.getByRole('button', { name: 'Turn on', exact: true });
+    await expect(open).toBeInViewport();
+    await expect(saved.getByRole('button', { name: 'Open earlier saved rule' })).toHaveCount(0);
+    await expect(activate).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath('newer-team-rule-closed.png') });
+    await open.press('Enter');
+    await expect(saved.getByRole('heading')).toBeFocused();
+    await expect(activate).toBeInViewport();
+    await expect(activate).toBeEnabled();
+    await page.screenshot({ path: info.outputPath('newer-team-rule-open.png') });
+    expect(confirmations).toBe(2);
+    expect(host.db.prepare('SELECT count(*) AS n FROM team_revisions WHERE project_id=?').get(host.team.id).n).toBe(3);
+    expect(host.requests).toHaveLength(3);
+    expect(host.writes()).toBe(0);
+  } finally { staleRelease.resolve(); releaseCompile?.(); await page.close(); await host.app.close(); host.db.close(); }
+});
+
+test('an unrelated later receipt cannot settle a lost Confirm; exact paged history can', async ({ page }) => {
+  let dropReply = true;
+  const host = await fixture({ lost: () => dropReply });
+  const studio = `${host.origin}/api/shared-studio/${encodeURIComponent(`TEAM:${host.team.id}`)}`;
+  const read = page.getByRole('button', { name: 'Read saved state', exact: true });
+  try {
+    await enter(page, host, 'TEAM');
+    await send(page, 'Propose a follow-up.');
+    const pendingRequest = page.waitForRequest(request => request.method() === 'POST' && request.url() === `${studio}/confirm`);
+    await page.getByRole('button', { name: 'Confirm and check' }).click();
+    const pending = (await pendingRequest).postDataJSON();
+    await expect(page.getByRole('alert')).toContainText('The confirmation reply is unavailable');
+    dropReply = false;
+    const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+    const headers = { origin: host.origin, 'x-session-context': contextToken };
+    let version = pending.expectedVersion;
+    async function turn(text, ready) {
+      const result = await page.request.post(`${studio}/turn`, { headers, data: {
+        operationId: randomUUID(), expectedVersion: version++, expectedDraftVersion: 1, text,
+      } });
+      expect(result.ok(), await result.text()).toBe(true);
+      let latest;
+      await expect.poll(async () => {
+        ({ conversation: latest } = await (await page.request.get(studio, { headers })).json());
+        return latest?.status;
+      }, { intervals: [50, 100] }).toBe(ready);
+      return latest;
+    }
+    for (let i = 0; i < 10; i++) await turn(`Discuss potential rules ${i}.`, 'IDLE');
+    const newer = await turn(`${eightTagRequest} valid`, 'AWAITING_USER');
+    const confirmed = await page.request.post(`${studio}/confirm`, { headers, data: { runId: newer.runId,
+      expectedVersion: newer.version, offerDigest: newer.offer.digest } });
+    expect(confirmed.ok(), await confirmed.text()).toBe(true);
+    const latest = (await confirmed.json()).conversation;
+    expect(latest.before).not.toBeNull();
+    expect(latest.messages.some(message => message.id === `${pending.runId}-confirm`)).toBe(false);
+    let wrongHistory = true, historyReads = 0;
+    await page.route(url => url.pathname.endsWith('/history'), async route => {
+      historyReads++;
+      const response = await route.fetch();
+      const history = await response.json();
+      if (wrongHistory) for (const message of history.messages)
+        if (message.id === `${pending.runId}-confirm`) message.receipt.offerDigest = newer.offer.digest;
+      await route.fulfill({ response, json: history });
+    });
+    const actions = page.getByRole('region', { name: 'Saved draft' });
+    await page.reload();
+    await expect(actions.getByText('Version 2', { exact: true })).toBeVisible();
+    await expect(page.getByRole('alert')).toContainText('The confirmation reply is unavailable');
+    const wrongRead = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/history'));
+    await read.click();
+    await wrongRead;
+    await expect(actions.getByRole('button', { name: 'Approve this draft' })).toHaveCount(0);
+    wrongHistory = false;
+    await read.click();
+    await expect(actions.getByRole('button', { name: 'Approve this draft' })).toBeEnabled();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    expect(historyReads).toBe(2);
+    expect(host.db.prepare('SELECT count(*) AS n FROM team_revisions WHERE project_id=?').get(host.team.id).n).toBe(2);
+    expect(host.writes()).toBe(0);
+  } finally { await page.close(); await host.app.close(); host.db.close(); }
+});
+
+for (const width of [1440, 390]) test(`Personal grouped OR agrees in the list and Studio at ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+  const host = await fixture();
+  try {
+    await enter(page, host, 'PERSONAL');
+    await send(page, groupedLookupRequest);
+    await page.getByRole('button', { name: 'Confirm and check' }).click();
+    const saved = page.getByRole('region', { name: 'Saved draft' });
+    const grouped = /When \( \( Priority: high and Exact tag: “stock” \) or An open task titled “Restock checklist”/;
+    const listGrouped = '((this task has High priority and this task has the tag “stock”) or this task’s project has an open task titled exactly “Restock checklist”)';
+    await expect(saved.getByText(grouped)).toBeVisible();
+    await saved.getByRole('button', { name: 'Approve this draft' }).click();
+    await expect(saved.getByRole('status')).toHaveText('Approved · Off');
+    const back = page.getByRole('button', { name: 'Back to Customizations' });
+    await back.click();
+    const card = page.getByRole('article', { name: 'Untitled customization' });
+    await expect(card.getByText(`Only when ${listGrouped}.`, { exact: false })).toBeVisible();
+    await card.getByText('Full behavior and limits', { exact: true }).click();
+    await expect(card.getByText(`but only if ${listGrouped}.`, { exact: false })).toBeVisible();
+    await card.getByRole('button', { name: /Continue changes/ }).click();
+    await expect(saved.getByText(grouped)).toBeVisible();
+    await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
+    await expect(saved.getByRole('status')).toHaveText('In use now');
+    await back.click();
+    await expect(card.getByRole('heading', { name: /What’s in use:/ })).toBeVisible();
+    await expect(card.getByText(`Only when ${listGrouped}.`, { exact: false })).toBeVisible();
+    expect(host.requests).toHaveLength(1);
   } finally { await host.app.close(); host.db.close(); }
 });
 

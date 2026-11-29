@@ -86,8 +86,8 @@ const validateOffer = {
   PERSONAL: ajv.compile(tools(false).at(-1).parameters),
   TEAM: ajv.compile(tools(true).at(-1).parameters),
 };
-function rejectOffer(code, path) {
-  throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), { diagnostics: [{ code, path }] });
+function rejectOffer(code, path, repairHint) {
+  throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), { diagnostics: [{ code, path }], repairHint });
 }
 function offerShapeError(errors) {
   // Ajv reports a failed anyOf after its branches. Prefer the closest branch,
@@ -194,8 +194,13 @@ Give independent examples for each used hook, with projectId for every example. 
 Joined rules keep their admitted revision for later events. Generated insertion only uses the originating revision's applicable
  save check and does not start another workflow. A later human completion of a generated Personal task can run the standalone
  completion rule in use then. A rule that needs a creation binding does not run on that task.
-Use TaskBeforeComplete only if beforeCompleteModel is discovered (Team). It is a read-only decision for the original task:
-use input.title, input.priority, input.tags, input.hasNotes and input.hasDueDate with exact comparisons and AND, OR or NOT.
+ Use TaskBeforeComplete only if beforeCompleteModel is discovered (Team). It is a read-only decision for the original task:
+ use input.title, input.priority, input.tags, input.hasNotes and input.hasDueDate with exact comparisons and AND, OR or NOT.
+ In Team, turning on a rule affects only tasks people add while that revision is selected. At completion, each original uses
+ the rule it started with, or no rule if none was selected when it was added. This new rule cannot create reviews for or block
+ completion of existing tasks, even if their fields match or are edited later. Only originals started under this revision can
+ run its completion gate against their own linked review. Explain this in discussion and proposals. If asked to cover existing
+ tasks, explain the limit and wait for agreement before offering a future-only rule.
 To use a verified linked task, first call tasks.linkedTask unconditionally with parentTaskId=input.taskId and
 originEventId=input.creationEventId, and compare its status to MISSING, OPEN or COMPLETED. Pair that with linked
 TaskCreated in this same revision. Never use names, other tasks or actor IDs as proof. Missing is not completed.
@@ -658,9 +663,14 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                rejectOffer('UNSUPPORTED_DESCRIPTION', `/bindings/${hook}`);
               if (description[TASK_CREATED]?.when && description[TASK_CREATED].conditions.some(c => c.field === 'status'))
                 rejectOffer('AFTER_SAVE_STATUS_EXAMPLE_UNAVAILABLE', `/bindings/${TASK_CREATED}`);
-              for (const hook of hooks) if (description[hook].when && !decisiveExamples(bundle.bindings[hook], description[hook],
-                (example, _index, title) => example.openTitles.includes(title) || hook === TASK_CREATED && example.title === title))
-                rejectOffer('OR_WITNESSES_REQUIRED', `/cases/${hook}`);
+               for (const hook of hooks) {
+                 if (!description[hook].when) continue;
+                 const feedback = [];
+                 if (!decisiveExamples(bundle.bindings[hook], description[hook],
+                   (example, _index, title) => example.openTitles.includes(title) || hook === TASK_CREATED && example.title === title, feedback))
+                   rejectOffer('OR_WITNESSES_REQUIRED', `/cases/${hook}`,
+                     [...feedback, 'Numbers are one-based. Fix the examples, keep the agreed behavior and independent expectations, and call this tool once more.'].join(' '));
+               }
              checkLinkedSourceExamples(description[BEFORE_COMPLETE]?.gate, bundle.cases[BEFORE_COMPLETE]);
              const behavior = presentation(actor, key, description, bundle.cases, format);
            if (!behavior) return unavailable;
@@ -803,7 +813,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const selectedRule = picked?.manifest?.format && (on ? saved : revision(actor, key, { draft: picked }, authorize));
     const selectedBehavior = selectedRule && (on ? behavior : presentation(actor, key, selectedRule.description, selectedRule.cases, selectedRule.harness));
     const activeTeam = !team ? null : !state.selection.available || selected && !selectedBehavior && (!picked || picked.manifest?.format)
-      ? { status: 'unavailable' } : !selected ? { status: 'off' }
+      ? { status: 'unavailable', generation: state.selection.generation }
+      : !selected ? { status: 'off', generation: state.selection.generation }
         : { status: 'on', behavior: selectedBehavior || null, generation: state.selection.generation,
           version: on ? state.draftVersion : state.selection.activation
             ? db.prepare("SELECT json_extract(input,'$.expectedDraftVersion') AS version FROM team_activations WHERE project_id=? AND id=?")
@@ -862,6 +873,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         ? empty('UNKNOWN') : view.confirmation ?? null;
       const behavior = confirmableOffer(actor, key, lease, row, proposal);
       return { offer: behavior ? { ...behavior, target: key, digest: hash(proposal) } : null, confirmation,
+        baseDraftVersion: JSON.parse(row.state).baseDraft?.draftVersion ?? null,
         canConfirm: !!behavior, offerStale: !!proposal?.description && !behavior };
     },
   };

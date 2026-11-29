@@ -6,7 +6,7 @@ import { taskRuleDescription } from './task-rule-description.mjs';
 import { evidenceSummary } from './authoring-example.mjs';
 import { SHARED_MANIFEST, completionOffer, completionProofMatches, completionReportMatches, readCompletionManifest, scopedCompletionManifest, sharedHook, sharedHost } from './shared-completion-contract.mjs';
 import { checkSharedCompletion } from './shared-completion.mjs';
-import { BUNDLE_MANIFEST, COMPOSED_MANIFEST, isTaskBundle, bundleHooks, presentHooks, primaryHook, cachedBundleProof, cachedTaskBundle, checkTaskBundle, compileTaskBundle } from './shared-task-bundle.mjs';
+import { BUNDLE_MANIFEST, COMPOSED_MANIFEST, isTaskBundle, bundleDescriptionOptions, bundleHooks, presentHooks, primaryHook, cachedBundleProof, cachedTaskBundle, checkTaskBundle, compileTaskBundle } from './shared-task-bundle.mjs';
 
 const conflict = () => { throw new AppError(409, 'This extension changed. Review the current version before trying again.'); };
 const deleted = () => { const error = new AppError(410, 'This customization was deleted. Return to your customizations.'); error.code = 'CUSTOMIZATION_DELETED'; throw error; };
@@ -128,7 +128,14 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
   function description(row, item) {
     if (item?.legacy) return undefined;
     try {
-      if (item) return taskRuleDescription(JSON.parse(item.artifactBytes.toString('utf8')), definition(row));
+      if (item) {
+        const manifest = item.bundle?.manifest;
+        const primary = taskRuleDescription(JSON.parse(item.artifactBytes.toString('utf8')), definition(row),
+          manifest && bundleDescriptionOptions(manifest.format));
+        if (manifest && presentHooks(manifest).length > 1 && primary.coverage !== 'unavailable')
+          return { ...primary, coverage: 'partial', reason: 'PRIMARY_HOOK_ONLY' };
+        return primary;
+      }
     } catch { /* Unverified descriptions never borrow another revision's facts. */ }
     return { coverage: 'unavailable', reason: 'IDENTITY_UNAVAILABLE' };
   }

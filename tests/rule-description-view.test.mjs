@@ -169,6 +169,19 @@ test('combined changes and copied update values remain concrete without inventin
   assert.doesNotMatch(result.summary, /priority unchanged|due date unchanged|already present.*kept/);
 });
 
+test('a grouped due-absence alternative never promises to keep an existing due date', () => {
+  const conditions = [{ field: 'dueAbsent', step: 'read' }, { field: 'priority', value: 'low', step: 'read' }];
+  const when = { op: 'any', children: [0, 1] };
+  for (const dueAt of [{ kind: 'clear' }, { kind: 'eventOffset', seconds: 3600 }]) {
+    const result = describeRule({ ...update({ dueAt }, conditions), when }, projectName);
+    assert.equal(result.complete, true);
+    assert.match(result.onlyWhen, /no due date when its details are read or this task has Low priority/);
+    assert.match(result.summary, dueAt.kind === 'clear' ? /clear its due date/ : /set its due date to exactly 1 elapsed hour/);
+    assert.doesNotMatch(result.summary, /already present.*kept|due date unchanged|give it a due date/);
+    if (dueAt.kind === 'clear') assert.equal(result.then, 'Update this task. Clear the due date.');
+  }
+});
+
 test('partial and unavailable descriptions never promise full scope or preserved fields', () => {
   const partial = describeRule({ ...update({ dueAt: { kind: 'eventOffset', seconds: 90 } }), coverage: 'partial', conditions: undefined }, projectName);
   assert.equal(partial.complete, false);

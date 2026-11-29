@@ -825,10 +825,14 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: repairs OR witnesses o
     const reply = argumentsForOffer => ({ text: '', usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2,
       calls: [{ id: toolResult ? 'repair' : 'offer', name: 'offer_proposal', arguments: argumentsForOffer }] });
     if (toolResult) {
-      const { diagnostics, remainingAttempts, saved } = JSON.parse(toolResult.output);
+      const { diagnostics, remainingAttempts, saved, next } = JSON.parse(toolResult.output);
       assert.deepEqual({ diagnostics, remainingAttempts, saved }, { diagnostics: [issue], remainingAttempts: 1, saved: false });
       assert.deepEqual(tools.map(tool => tool.name), ['offer_proposal']);
-      assert.doesNotMatch(toolResult.output, /privateUnknown|private-synthetic-title/);
+      assert.doesNotMatch(toolResult.output, /privateUnknown|private-synthetic-title|private-unrelated-tag|Check stock/);
+      if (scope === 'PERSONAL') {
+        assert.match(next, /Condition 1 \(tag\).*Apply example 1 and skip example 3 differ in unrelated facts: title\./);
+        assert.match(next, /Condition 2 \(priority\).*Apply example 2 and skip example 3 differ in unrelated facts: tags\./);
+      }
       assert.equal(f.service().sharedCompletion.review('maya', f.target, lease).draftVersion, 0);
       return reply(correct);
     }
@@ -844,7 +848,7 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: repairs OR witnesses o
     const source = { language: 'keir/3', name: 'stock-followup', entrypoint: hook, domain: { ...domain, fingerprint },
       steps: [
         { id: 'task', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
-        { id: 'applies', let: cel('"stock" in task.tags || task.priority == "high"') },
+        { id: 'applies', let: cel('"stock" in task.tags || task.priority == "low"') },
         { id: 'followup', call: 'tasks.create', when: 'applies', args: { projectId: cel('task.projectId'), title: { literal: 'Check stock' } } },
       ], return: { record: { status: cel('applies ? "CREATED" : "NO_OP"') } } };
     const expect = { title: 'Check stock', dueAt: null, linked: false, assigneeId: null, project: 'SAME_PROJECT',
@@ -852,14 +856,14 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: repairs OR witnesses o
     const skip = { title: 'Inspect stock', tags: [], priority: 'normal', openTitles: [], occurredAt, expect: null };
     correct = studioOffer(composedOffer({
       bindings: { TaskBeforeCreate: null, TaskBeforeComplete: null, TaskCreated: null, [hook]: JSON.stringify(source) },
-      cases: [{ ...skip, tags: ['stock'], expect }, { ...skip, priority: 'high', expect }, skip],
+      cases: [{ ...skip, tags: ['stock'], expect }, { ...skip, priority: 'low', expect }, skip],
     }, f.projectId));
     const first = structuredClone(correct);
     if (wrong) first.cases[hook][0].expect.title = 'Wrong expected title';
     else {
       assert.match(instructions, /Vary only the condition under test; keep every unrelated fact fixed\./);
       first.cases[hook][0].title = 'private-synthetic-title';
-      Object.assign(first.cases[hook][1], { title: 'Inspect deliveries', tags: ['other'] });
+      first.cases[hook][1].tags = ['private-unrelated-tag'];
     }
     return reply(first);
   });
@@ -877,7 +881,7 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: repairs OR witnesses o
   const offered = await send(0, 0);
   assert.equal(f.counters().called, 2);
   assert.equal(JSON.parse(f.db.prepare('SELECT state FROM authoring_conversations WHERE run_id=?').get(offered.runId).state).offerDiagnostic, undefined);
-  assert.doesNotMatch(JSON.stringify(offered), /CAPABILITY_UNKNOWN|OR_WITNESSES_REQUIRED|privateUnknown|private-synthetic-title/);
+  assert.doesNotMatch(JSON.stringify(offered), /CAPABILITY_UNKNOWN|OR_WITNESSES_REQUIRED|privateUnknown|private-synthetic-title|unrelated facts/);
   const checked = await confirm(offered);
   assert.equal(checked.passed, true);
   assert.equal(checked.eligible, true);
@@ -896,6 +900,39 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: repairs OR witnesses o
     assert.equal(api().review('maya', f.target, lease).token, null);
     assert.equal(f.counters().called, 3);
   }
+});
+
+test('after-save OR offer and proof both count the open source as an exact lookup match', async t => {
+  const hook = 'TaskCreated', title = 'Intake checklist';
+  const f = setup(t, 'PERSONAL', ({ input, toolResult }) => {
+    assert.equal(toolResult, undefined);
+    const { createdModel } = JSON.parse(input).currentContext;
+    const offer = sourceUpdateOffer(f.projectId, createdModel, hook);
+    const source = JSON.parse(offer.bindings[hook]);
+    source.steps.splice(1, 0, { id: 'lookup', call: 'tasks.openMatch',
+      args: { projectId: cel('source.projectId'), title: { literal: title } } });
+    source.steps[2].let = cel('"intake" in source.tags || lookup.matches || lookup.matches');
+    offer.bindings[hook] = JSON.stringify(source);
+    const base = { ...offer.cases[hook][2], tags: [] };
+    const apply = row => ({ ...row, expect: { sourceAfter: { priority: 'high', dueAt: null, tags: [...row.tags, 'ready'] } } });
+    offer.cases[hook] = [
+      base,
+      apply({ ...base, id: 'tag', tags: ['intake'] }),
+      apply({ ...base, id: 'other-open', openTitles: [title] }),
+      apply({ ...base, id: 'source-open', title }),
+    ];
+    return { text: '', usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2,
+      calls: [{ id: 'offer', name: 'offer_proposal', arguments: studioOffer(offer) }] };
+  });
+  const api = f.service().sharedCompletion;
+  await api.turn('maya', f.target, { operationId: randomUUID(), expectedVersion: 0, expectedDraftVersion: 0, text: 'Prepare the intake rule.' }, lease);
+  const { conversation } = await api.wait('maya', f.target, lease);
+  f.assertProvider();
+  assert.equal(conversation.canConfirm, true);
+  const checked = await api.confirm('maya', f.target, { runId: conversation.runId, expectedVersion: conversation.version,
+    offerDigest: conversation.offer.digest }, lease);
+  assert.equal(checked.conversation.confirmation.eligible, true);
+  assert.equal(f.counters().called, 1);
 });
 
 test('preflight withholds invalid source and does not expose unauthorized teammate identities', async t => {

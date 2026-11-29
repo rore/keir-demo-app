@@ -315,6 +315,8 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
         const offerCode = offer?.invalidOfferCode;
         const remaining = offerCode && !repairOffer ? 1 : 0;
         const issues = offerCode && diagnostics(error.diagnostics ?? [{ code: 'INVALID_TOOL_ARGUMENTS', path: '/arguments' }]);
+        const next = remaining && typeof error.repairHint === 'string' && error.repairHint.isWellFormed()
+          && Buffer.byteLength(error.repairHint) <= 4096 && error.repairHint;
         if (offerCode) {
           const retained = offer.retainOfferDiagnostic ? { diagnostics: issues } : {};
           repairOffer = { name: call.name, code: offerCode, ...retained };
@@ -322,7 +324,7 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
         }
         state.pending = { id: call.id, output: JSON.stringify({ ok: false, code: error.code,
            ...(offerCode && { saved: false, diagnostics: issues,
-             remainingAttempts: remaining, ...(remaining && { next: 'Correct only the reported format or field, keep the same agreed behavior, and call this tool once more.' }) }) }) };
+              remainingAttempts: remaining, ...(remaining && { next: next || 'Correct only the reported format or field, keep the same agreed behavior, and call this tool once more.' }) }) }) };
         outcome = 'REJECTED';
       }
       const settled = { name: call.name, ...(!(outcome === 'REJECTED' && repairOffer?.name === call.name) && { arguments: call.arguments }), outcome,

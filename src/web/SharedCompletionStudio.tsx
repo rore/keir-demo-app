@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import StudioComposer from "./StudioComposer";
 import { AssistantSetup, canConfigureAssistant } from "./Studio";
 import TeamCapability, { replyText } from "./TeamCapability";
-import { elapsedTime, readableTime } from "./rule-description";
+import { elapsedTime, exactTitleText, readableTime } from "./rule-description";
 import type { GuardCondition } from "./rule-description";
 
 type CreateFields = { notes: string; tags: string[]; priority: string | null };
@@ -48,13 +48,15 @@ type Behavior = CompletionBehavior | { gate: { when: GateCondition; linked: bool
    examples: { project: string; projectRef?: string; tags: string[]; priority: string; hasNotes: boolean; hasDueDate: boolean; openTitles?: string[];
      openProjects?: (ProjectLabel & { titles: string[] })[]; referenceTasks?: ReferenceTask[]; expect: Decision }[];
 } } | { stages: Behavior[]; stageHooks?: string[] };
-type ConfirmResult = { status: string; passed: boolean | null; eligible: boolean | null };
-type Message = { sequence: number; id: string; role: string; text: string; offer?: Behavior | null; receipt?: ConfirmResult };
+type ConfirmResult = { status: string; draftVersion: number | null; passed: boolean | null; eligible: boolean | null };
+type ConfirmInput = { runId: string; expectedVersion: number; offerDigest: string };
+type PendingConfirm = ConfirmInput & { target: string; rejected?: true };
+type Message = { sequence: number; id: string; role: string; text: string; offer?: Behavior | null; receipt?: ConfirmResult & { offerDigest?: string } };
 type Page = { messages: Message[]; before: number | null };
 type Conversation = Page & { version: number; runId: string; status: string; code?: string | null; offer: (Behavior & { digest: string }) | null;
-  canConfirm: boolean; offerStale?: boolean; confirmation: ConfirmResult | null };
+  canConfirm: boolean; offerStale?: boolean; confirmation: ConfirmResult | null; baseDraftVersion?: number | null };
 type Check = { known: boolean; task: TaskResult | Decision | null };
-export type ActiveTeam = { status: "off" | "unavailable" } | {
+export type ActiveTeam = { status: "off"; generation: number } | { status: "unavailable"; generation: number | null } | {
   status: "on"; behavior: Behavior | null; label: string | null; generation: number; version: number | null;
 };
 type Review = { scope: "PERSONAL" | "TEAM"; name: string; draftVersion: number; behavior: Behavior | null; checked: Check[] | Check[][] | null;
@@ -64,8 +66,7 @@ type Snapshot = { availability: { available: boolean; code?: string | null }; co
 type Request = <T>(path: string, method?: string, body?: object, signal?: AbortSignal) => Promise<T>;
 
 function ExactTitle({ value, quoted = true }: { value: string; quoted?: boolean }) {
-  const display = value.replace(/[⟦\p{Cc}\p{Cf}\p{White_Space}\p{Default_Ignorable_Code_Point}]/gu, char =>
-    char === " " ? char : `⟦U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟧`);
+  const display = exactTitleText(value);
   return <span className="exact-title" style={{ whiteSpace: "break-spaces", overflowWrap: "anywhere" }}>
     {quoted ? `“${display}”` : display}
   </span>;
@@ -337,6 +338,13 @@ const confirmationText: Record<string, string> = {
   UNKNOWN: "Daymark could not verify whether a draft was saved. Read saved state. Do not confirm again.",
 };
 const running = (conversation?: Conversation | null) => conversation?.status === "RUNNING" || conversation?.status === "CANCELLING";
+const terminalConfirm = (result?: ConfirmResult) =>
+  !!result && ["UNSAVED", "SAVED_UNCHECKED", "CHECK_FAILED", "CHECKED"].includes(result.status);
+const confirms = ({ messages }: Page, pending: PendingConfirm) => messages.some(message =>
+  message.role === "host" && message.id === `${pending.runId}-confirm` &&
+  message.receipt?.offerDigest === pending.offerDigest && terminalConfirm(message.receipt));
+const hasConfirmReceipt = (conversation: Conversation) => conversation.messages.some(message =>
+  message.role === "host" && message.id === `${conversation.runId}-confirm` && terminalConfirm(message.receipt));
 const teamScope = "The rule in use applies only to new tasks people add. Existing tasks keep the rule they started with.";
 function behaviorLabel(behavior: Behavior) {
   const stages = "stages" in behavior ? behavior.stages : [behavior];
@@ -374,6 +382,7 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
 }) {
   const path = "shared-studio/" + encodeURIComponent(target);
   const draftKey = draftScope ? `daymark-shared-studio-draft:${draftScope}:${target}` : null;
+  const confirmKey = draftKey && `${draftKey}:confirm`;
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null), [text, setText] = useState(() => {
     if (drafts.has(path)) return drafts.get(path) ?? "";
     try { return draftKey ? (sessionStorage.getItem(draftKey) ?? "").slice(0, 8192) : ""; }
@@ -381,7 +390,16 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
   });
   const [history, setHistory] = useState<Page | null>(null), [error, setError] = useState("");
   const [replyReadback, setReplyReadback] = useState<{ runId: string; checked: boolean } | null>(null);
-  const [busy, setBusy] = useState(""), [atEnd, setAtEnd] = useState(true), [uncertain, setUncertain] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(() => {
+    try {
+      const value = confirmKey && JSON.parse(sessionStorage.getItem(confirmKey) ?? "null");
+      if (value?.target === target && typeof value.runId === "string" && Number.isSafeInteger(value.expectedVersion)
+          && /^sha256:[a-f0-9]{64}$/.test(value.offerDigest)) return value;
+    } catch { /* The server still qualifies offers and enforces one save. */ }
+    return null;
+  });
+  const pendingRef = useRef(pendingConfirm);
+  const [busy, setBusy] = useState(""), [atEnd, setAtEnd] = useState(true);
   const [setupOpen, setSetupOpen] = useState(false), [stopToken, setStopToken] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(false);
   const [openedEarlierRule, setOpenedEarlierRule] = useState<string | null>(null);
@@ -392,8 +410,17 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
   const savedHeading = useRef<HTMLHeadingElement>(null);
   const anchor = useRef<{ sequence: string; offset: number } | null>(null);
   const snapshotRef = useRef<Snapshot | null>(null);
+  const snapshotOrder = useRef({ issued: 0, applied: 0, teamGeneration: -1 });
   const requestRef = useRef(request); requestRef.current = request;
   const lifecycle = useRef<AbortController | null>(null);
+  function rememberConfirm(value: PendingConfirm | null) {
+    pendingRef.current = value;
+    setPendingConfirm(value);
+    try {
+      if (confirmKey && value) sessionStorage.setItem(confirmKey, JSON.stringify(value));
+      else if (confirmKey) sessionStorage.removeItem(confirmKey);
+    } catch { /* Keep the exact confirmation in this view. */ }
+  }
   function changeText(value: string) {
     drafts.set(path, value || null);
     try {
@@ -403,12 +430,22 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
     setText(value);
   }
   const conversation = snapshot?.conversation, review = snapshot?.review;
+  const uncertain = pendingConfirm?.target === target;
   const teamRuleOn = !!teamControls && review?.on;
   useEffect(() => { if (teamRuleOn) setShowControls(true); }, [teamRuleOn]);
-  const failedTeamOffer = review?.scope === "TEAM" && review.behavior &&
+  const confirmation = conversation?.confirmation;
+  const confirmationPending = confirmation && ["PREPARING", "UNKNOWN"].includes(confirmation.status);
+  const confirmationNeedsAttention = confirmationPending || confirmation?.status === "UNSAVED";
+  const failedTeamOffer = review?.scope === "TEAM" && review.behavior && !uncertain &&
     conversation?.status === "BLOCKED" && conversation.code === "SHARED_OFFER_INVALID" && !conversation.confirmation;
-  const earlierRule = failedTeamOffer && !review.on ? `${conversation.runId}:${review.draftVersion}` : null;
+  const earlierRule = review?.scope === "TEAM" && review.behavior && !review.on && conversation && !conversation.offer &&
+    confirmation?.draftVersion !== review.draftVersion ? `${conversation.runId}:${review.draftVersion}` : null;
   const earlierRuleClosed = !!earlierRule && openedEarlierRule !== earlierRule;
+  const baseDraftVersion = conversation?.baseDraftVersion;
+  const confirmedVersion = confirmation?.draftVersion;
+  const predatesTurn = !!review && (
+    typeof baseDraftVersion === "number" && review.draftVersion <= baseDraftVersion ||
+    typeof confirmedVersion === "number" && review.draftVersion < confirmedVersion);
   const currentDecision = conversation?.offer?.digest ?? (review?.behavior ? review.draftVersion : null);
   const lastDecision = useRef<typeof currentDecision>(null);
   const messages = [...(history?.messages ?? []), ...(conversation?.messages ?? [])];
@@ -416,11 +453,23 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
   const before = history ? history.before : conversation?.before;
   const latestMessage = conversation?.messages.at(-1)?.sequence;
   const lastMessage = useRef<typeof latestMessage>(undefined);
-  const accept = (next: Snapshot) => {
+  const accept = (next: Snapshot, readConfirm = false, order = ++snapshotOrder.current.issued) => {
+    if (order < snapshotOrder.current.applied) return;
+    const teamGeneration = next.review.activeTeam?.generation;
+    // A delayed control reply can arrive after a read has already verified a later selection.
+    if (typeof teamGeneration === "number" && teamGeneration < snapshotOrder.current.teamGeneration) return;
     const previous = snapshotRef.current;
     const oldRun = previous?.conversation, newRun = next.conversation;
-    if (oldRun && (!newRun || oldRun.version > newRun.version
-        || oldRun.version === newRun.version && !running(oldRun) && running(newRun) && !oldRun.offer)) return;
+    if (previous && previous.review.draftVersion > next.review.draftVersion) return;
+    if (oldRun && (!newRun || oldRun.version > newRun.version)) return;
+    if (oldRun && newRun && oldRun.version === newRun.version &&
+        (oldRun.runId !== newRun.runId ||
+         !running(oldRun) && running(newRun) && !oldRun.offer ||
+         oldRun.confirmation && !newRun.confirmation ||
+         oldRun.offerStale && newRun.offer ||
+         hasConfirmReceipt(oldRun) && !hasConfirmReceipt(newRun))) return;
+    snapshotOrder.current.applied = order;
+    if (typeof teamGeneration === "number") snapshotOrder.current.teamGeneration = teamGeneration;
     snapshotRef.current = next;
     setSnapshot(next);
     if (next.conversation?.messages.length) setHistory(previous => {
@@ -432,12 +481,27 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
       return { before: previous ? previous.before : oldRun!.before,
         messages: [...(previous?.messages ?? []), ...older] };
     });
-    if (next.conversation?.confirmation && !["UNKNOWN", "PREPARING"].includes(next.conversation.confirmation.status)) setUncertain(false);
+    const pending = pendingRef.current;
+    // The stored receipt ID is derived from the immutable run ID bound to the admitted version.
+    if (!readConfirm || pending?.target !== target) return;
+    const sameRun = newRun?.runId === pending.runId && newRun.version === pending.expectedVersion;
+    if (newRun && (sameRun || newRun.version > pending.expectedVersion) && confirms(newRun, pending)) {
+      rememberConfirm(null);
+    } else if (pending.rejected) {
+      rememberConfirm(null);
+      if (sameRun && newRun?.canConfirm && newRun.offer?.digest === pending.offerDigest)
+        setError("Confirmation was not accepted. The same offer is still available.");
+      else if (newRun?.offerStale || newRun?.offer || !sameRun)
+        setError("This offer has changed. Nothing was saved by this confirmation.");
+      else setError("This confirmation was not accepted. Review the saved state.");
+    }
   };
-  async function refresh(signal = lifecycle.current?.signal) {
+  async function refresh(signal = lifecycle.current?.signal, readConfirm = false) {
+    // GETs keep their start order; POST results establish a barrier when they return.
+    const order = ++snapshotOrder.current.issued;
     const next = await requestRef.current<Snapshot>(path, "GET", undefined, signal);
     if (signal?.aborted) return;
-    accept(next);
+    accept(next, readConfirm, order);
     if (snapshotRef.current === next) return next;
   }
   useEffect(() => {
@@ -454,13 +518,33 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
     requestAnimationFrame(() => (setupInvoker.current?.isConnected ? setupInvoker.current : heading.current)?.focus({ preventScroll: true }));
   }
   const live = running(conversation);
-  const confirmation = conversation?.confirmation;
-  const confirmationNeedsAttention = confirmation && ["PREPARING", "UNKNOWN", "UNSAVED"].includes(confirmation.status);
   const replyFailed = conversation?.status === "BLOCKED" && !!conversation.code &&
     (conversation.code.startsWith("PROVIDER_REPLY_") || ["PROVIDER_RESPONSE_INVALID", "PROVIDER_TIMEOUT", "PROVIDER_UNAVAILABLE"].includes(conversation.code));
   const replyRecovery = replyFailed && !uncertain && !error ? conversation : null;
   const checkedReply = replyRecovery && replyReadback?.runId === replyRecovery.runId ? replyReadback : null;
   async function readSavedState() {
+    const pending = pendingRef.current;
+    if (pending?.target === target) {
+      const signal = lifecycle.current?.signal;
+      setError("");
+      try {
+        const saved = (await refresh(signal, true))?.conversation;
+        if (pendingRef.current !== pending || !saved || saved.version <= pending.expectedVersion) return;
+        let before = saved.before;
+        while (before !== null && pendingRef.current === pending && !signal?.aborted) {
+          const page = await requestRef.current<Page>(`${path}/history?before=${before}`, "GET", undefined, signal);
+          if (pendingRef.current !== pending || signal?.aborted) return;
+          if (confirms(page, pending)) { rememberConfirm(null); return; }
+          if (page.before !== null && page.before >= before) return;
+          before = page.before;
+        }
+      } catch {
+        if (!signal?.aborted && pendingRef.current === pending)
+          setError(pending.rejected ? "Saved state is unavailable. The confirmation was not accepted."
+            : "The saved confirmation could not be read. Do not confirm again.");
+      }
+      return;
+    }
     if (!replyRecovery) {
       setError("");
       await refresh().catch(() => setError("Saved state is unavailable."));
@@ -529,32 +613,35 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
     } catch { setError("Earlier messages are unavailable."); }
     finally { setBusy(""); }
   }
-  async function send(command: string, body: object) {
+  function confirmOffer(input: ConfirmInput) {
+    if (pendingRef.current || action.current) return;
+    const pending = { ...input, target };
+    rememberConfirm(pending);
+    void send("confirm", input, pending);
+  }
+  async function send(command: string, body: object, pending?: PendingConfirm) {
     if (action.current) return;
     action.current = true; setBusy(command); setError("");
+    const signal = lifecycle.current?.signal;
     try {
-      const next = await requestRef.current<Snapshot>(path + "/" + command, "POST", body, lifecycle.current?.signal);
-      if (!lifecycle.current?.signal.aborted) {
-        accept(next);
+      const next = await requestRef.current<Snapshot>(path + "/" + command, "POST", body, signal);
+      if (!signal?.aborted) {
+        accept(next, !!pending);
         if (["confirm", "activate", "disable"].includes(command)) requestAnimationFrame(() => {
           if (document.activeElement === document.body) savedHeading.current?.focus({ preventScroll: true });
         });
       }
-      if (command === "turn") { changeText(""); setUncertain(false); }
+      if (command === "turn") changeText("");
     } catch (failure) {
-      if (command === "confirm" && failure instanceof Error && "status" in failure && failure.status === 409) {
-        const previous = snapshotRef.current;
-        if (previous?.conversation?.offer) {
-          snapshotRef.current = { ...previous, conversation: { ...previous.conversation, offer: null, canConfirm: false, offerStale: true } };
-          setSnapshot(snapshotRef.current);
-        }
-        setError("This offer has changed. Nothing was saved by this confirmation.");
-        await refresh().catch(() => {});
+      if (signal?.aborted) return;
+      if (pending && pendingRef.current !== pending) return;
+      if (pending && failure instanceof Error && "status" in failure && failure.status === 409) {
+        snapshotOrder.current.applied = ++snapshotOrder.current.issued;
+        rememberConfirm({ ...pending, rejected: true });
+        await readSavedState();
         return;
       }
-      if (command === "confirm") setUncertain(true);
-      setError(command === "confirm" ? "The confirmation reply is unavailable. Read saved state; do not confirm again."
-        : "The action could not be verified. Read saved state before continuing.");
+      if (!pending) setError("The action could not be verified. Read saved state before continuing.");
     } finally { action.current = false; setBusy(""); }
   }
   const stop = async () => {
@@ -585,12 +672,14 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
       {teamControls ? <p>{teamControls.project.name} · Team admin</p>
         : <p>Personal{review && (review.name !== "Untitled customization" || !review.behavior && !conversation?.offer) && ` · ${review.name}`}</p>}
     </header>
-    {error && <p role="alert">{error}</p>}
+    {error ? <p role="alert">{error}</p> : uncertain && !busy && !confirmationPending &&
+      <p role="alert">{pendingConfirm?.rejected ? "The confirmation was not accepted. Read saved state before continuing."
+        : "The confirmation reply is unavailable. Read saved state; do not confirm again."}</p>}
     <div ref={list} className="rs-messages" aria-label="Studio conversation" tabIndex={0} onScroll={measure}>
       {before && <button type="button" disabled={!!busy} onClick={() => void older()}>Load earlier messages</button>}
       {unique.map(message => <article data-sequence={message.sequence} className={`rs-message ${message.role === "user" ? "rs-yours" : "rs-assistant"}`} key={message.id}>
         <strong>{message.role === "user" ? "You" : message.role === "assistant" ? "Daymark assistant" : "Daymark"}</strong>
-         {message.receipt?.status === "UNSAVED" && confirmationNeedsAttention && confirmation.status === "UNSAVED" ? null
+          {message.receipt?.status === "UNSAVED" && confirmationNeedsAttention && confirmation?.status === "UNSAVED" ? null
            : message.receipt?.status === "CHECKED" ? <p>{message.receipt.eligible
            ? "The draft was saved and its examples matched." : "The examples passed, but the draft did not qualify for approval."}</p>
            : message.role === "assistant" ? replyText(message.text) : <p>{message.text}</p>}
@@ -601,9 +690,9 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
         <div className="shared-decision">
            <h3>{behaviorLabel(conversation.offer)}</h3>
            <p className="state-badge">Proposal · Not on</p>
-          <button type="button" className="rs-primary" disabled={!conversation.canConfirm || !!busy || uncertain} onClick={() => void send("confirm", {
-           runId: conversation.runId, expectedVersion: conversation.version, offerDigest: conversation.offer!.digest,
-         })}>Confirm and check</button>
+           {!uncertain && <button type="button" className="rs-primary" disabled={!conversation.canConfirm || !!busy} onClick={() => confirmOffer({
+             runId: conversation.runId, expectedVersion: conversation.version, offerDigest: conversation.offer!.digest,
+           })}>Confirm and check</button>}
          <p className="shared-action-note">Saves this draft and checks the examples.</p>
         </div>
         {review?.scope === "TEAM" && <p>{teamScope}</p>}
@@ -611,18 +700,18 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
         <Proposal value={conversation.offer} personal={review?.scope === "PERSONAL"} />
       </section>}
       {conversation?.offerStale && <p role="status">This offer is no longer current. Review the saved state or ask for a new proposal.</p>}
-      {confirmationNeedsAttention && <p role="status">{confirmationText[confirmation.status]}</p>}
+       {confirmation && confirmationNeedsAttention && <p role="status">{confirmationText[confirmation.status]}</p>}
        {review?.behavior && <section ref={savedCard} className="shared-proposal" aria-label="Saved draft">
          <div className="shared-decision">
-           {failedTeamOffer && <p>This request created no draft. The earlier saved rule is unchanged.</p>}
+            {failedTeamOffer && <p>This request created no draft.{review.draftVersion === baseDraftVersion && " The earlier saved rule is unchanged."}</p>}
            <h3 ref={savedHeading} tabIndex={-1}>{review.scope === "PERSONAL" ? personalLabel(review, review.behavior) : behaviorLabel(review.behavior)}</h3>
            <p className="shared-decision-state"><span>Version {review.draftVersion}</span>
              <span className={`state-badge${review.on ? " in-use" : ""}`} role="status">{review.on ? "In use now" : review.approved ? "Approved · Off" : "Draft · Off"}</span></p>
            {earlierRuleClosed && <button type="button" onClick={() => {
              setOpenedEarlierRule(earlierRule);
              requestAnimationFrame(() => savedHeading.current?.focus({ preventScroll: true }));
-           }}>Open earlier saved rule</button>}
-           {!earlierRuleClosed && review.token && !uncertain && <button type="button" className="rs-primary" disabled={!!busy || live || !!conversation?.offer} onClick={() => void send(
+            }}>{predatesTurn ? "Open earlier saved rule" : "Open saved rule"}</button>}
+            {!earlierRuleClosed && review.token && !uncertain && !confirmationPending && <button type="button" className="rs-primary" disabled={!!busy || live || !!conversation?.offer} onClick={() => void send(
              review.approved ? "activate" : "approve", { token: review.token },
            )}>{review.approved ? "Turn on" : "Approve this draft"}</button>}
            {teamControls ? <div ref={setTeamStopSlot} /> : review.on && personalStop}
