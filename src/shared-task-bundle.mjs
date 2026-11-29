@@ -13,6 +13,8 @@ export const BUNDLE_MANIFEST = 'daymark.shared-task-bundle/1';
 export const COMPOSED_MANIFEST = 'daymark.shared-task-bundle/2';
 export const TEAM_GATE_MANIFEST = 'daymark.shared-task-bundle/3';
 export const isTaskBundle = format => [BUNDLE_MANIFEST, COMPOSED_MANIFEST, TEAM_GATE_MANIFEST].includes(format);
+// The standalone and original bundle readers keep their existing lookup rules.
+export const bundleDescriptionOptions = format => ({ positiveSameProjectLookup: format === COMPOSED_MANIFEST || format === TEAM_GATE_MANIFEST });
 const bundleCheck = 'daymark.shared-task-bundle-check/1';
 const composedCheck = 'daymark.shared-task-bundle-check/2';
 export const bundleHooks = Object.freeze([BEFORE_CREATE, TASK_CREATED, TASK_HOOK]);
@@ -44,8 +46,11 @@ const unavailable = () => new AppError(503, 'The exact shared task revision is u
 const exactKeys = (value, keys) => value && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 function bundleCases(hook, cases, harness = harnessFor(hook)) {
   if (hook === BEFORE_CREATE || hook === BEFORE_COMPLETE || ownedProjectCheck(harness)) return completionCases(cases, harness);
-  if (!Array.isArray(cases) || cases.some(c => typeof c?.projectId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(c.projectId)))
+  if (!Array.isArray(cases))
     throw new AppError(400, 'Choose a project for each lifecycle example.');
+  const invalidProject = cases.findIndex(c => typeof c?.projectId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(c.projectId));
+  if (invalidProject !== -1) throw Object.assign(new AppError(400, 'Choose a project for each lifecycle example.'),
+    { casePath: `/${invalidProject}/projectId` });
   const normalized = completionCases(cases.map(({ projectId, ...example }) => example), harness);
   return normalized.map((c, i) => ({ ...c, projectId: cases[i].projectId }));
 }
@@ -62,7 +67,13 @@ export function taskBundleOffer(input, format = BUNDLE_MANIFEST) {
         || Buffer.byteLength(input.bindings[hook]) > 65536))
       throw new AppError(400, 'Supply source and independent examples for at least one supported hook.');
     const sources = Object.fromEntries(hooks.map(hook => [hook, input.bindings[hook]]));
-    const cases = Object.fromEntries(hooks.map(hook => [hook, bundleCases(hook, input.cases[hook], bindingHarness(hook, sources[hook], format))]));
+    const cases = Object.fromEntries(hooks.map(hook => {
+      try { return [hook, bundleCases(hook, input.cases[hook], bindingHarness(hook, sources[hook], format))]; }
+      catch (error) {
+        if (error instanceof AppError && error.status === 400) error.examplePath = `/cases/${hook}${error.casePath ?? ''}`;
+        throw error;
+      }
+    }));
     if (Buffer.byteLength(json(cases)) > 32000) throw new AppError(400, 'The combined examples are too large.');
     return { sources, cases };
   }
@@ -126,7 +137,7 @@ export function bundleProofMatches(bundle, revisionId, report) {
     && (!legacy || bundle.bindings[TASK_CREATED].write?.capability === 'tasks.create' && !!bundle.bindings[TASK_HOOK].write)
     && (!bundle.bindings[BEFORE_COMPLETE]?.usesLinkedTask || bundle.bindings[TASK_CREATED]?.cases.some(c => c.expect?.linked))
     && present.every(hook => report.reports[hook]?.exampleIdentity === bundle.bindings[hook].exampleIdentity
-      && completionProofMatches(bundle.bindings[hook], revisionId, report.reports[hook]));
+      && completionProofMatches(bundle.bindings[hook], revisionId, report.reports[hook], bundleDescriptionOptions(bundle.manifest.format)));
 }
 
 export async function checkTaskBundle(bundle, revisionId, actor, members, check) {

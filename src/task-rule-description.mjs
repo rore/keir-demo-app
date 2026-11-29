@@ -12,7 +12,7 @@ const keys = (value, allowed) => value && typeof value === 'object' && !Array.is
   && Object.keys(value).every(key => allowed.includes(key));
 
 // Saved source/artifact digests are checked by the caller; this verifies the selected host definition.
-export function taskRuleDescription(artifact, definition) {
+export function taskRuleDescription(artifact, definition, { positiveSameProjectLookup = false } = {}) {
   const hook = definition?.pins?.hook;
   const unavailable = reason => ({ coverage: 'unavailable', hook, reason });
   try {
@@ -277,10 +277,12 @@ export function taskRuleDescription(artifact, definition) {
         const condition = exactTaskCondition(expr, id, read.taskId);
         if (condition) return [condition];
       }
-      if ((ownedUpdate || exactCreate) && reads.get(expr?.record?.name)?.kind === 'sourceMatch' && field(expr, expr.record.name, 'matches')) {
-        const { title, projectId } = reads.get(expr.record.name);
+      const match = reads.get(expr?.record?.name);
+      if (match?.kind === 'sourceMatch' && field(expr, expr.record.name, 'matches')
+          && (ownedUpdate || exactCreate || positiveSameProjectLookup && !owned && match.projectId === undefined)) {
+        const { title, projectId } = match;
         used.add(expr.record.name);
-        return [{ field: 'openMatch', title, projectId }];
+        return [{ field: 'openMatch', title, ...(projectId !== undefined && { projectId }) }];
       }
       if (call(expr, '_&&_', 2)) {
         const left = conditions(expr.args[0], raw.args?.[0]), right = conditions(expr.args[1], raw.args?.[1]);
