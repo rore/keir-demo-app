@@ -180,7 +180,8 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
           const status = cancelled ? 'CANCELLED' : accepted ? result.status : 'BLOCKED';
           const code = cancelled ? 'CANCELLED' : !accepted ? 'STALE_CONTEXT' : result.code ? codeFor(result.code) : null;
            const proposal = accepted ? result.proposal : undefined;
-           const offerDiagnostic = shared && code === 'SHARED_OFFER_INVALID' ? result.diagnostics?.[0] : undefined;
+            const offerDiagnostic = shared && ['SHARED_OFFER_INVALID', 'PROVIDER_REPLY_BODY_INTERRUPTED'].includes(code)
+              ? result.diagnostics?.[0] : undefined;
           const text = code ? safeMessage(code) : accepted ? result.message?.slice(0, 8192) : null;
           append(row, `${runId}-assistant`, 'assistant', text, undefined, shared && proposal);
           db.prepare(`UPDATE authoring_dispatches SET outcome='UNKNOWN' WHERE conversation_id=? AND owner_id=? AND run_id=? AND outcome IS NULL`).run(id, actor, runId);

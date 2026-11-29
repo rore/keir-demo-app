@@ -247,7 +247,10 @@ matches result in the conjunction. Use paired examples with identical candidate 
 only the exact title to the denial example. Do not propose other reads. Use independent ALLOW and DENY examples.
 Use discovered project IDs in examples. Team checks new tasks people start in this project, not generated tasks from
 earlier pinned rules. Ask before narrowing a broader request. Personal also checks guard-aware generated tasks.
- Exact tag membership means the tag value matches exactly; other tags are allowed unless the person explicitly restricts them.
+  Exact tag membership means the tag value matches exactly; other tags are allowed unless the person explicitly restricts them.
+  When the hook supports a condition on the triggering task's title, compare the full title for exact, case-sensitive equality.
+  Prefix, substring, and pattern matching are unsupported. Explain the limit and ask which exact title or other supported
+  condition to use. Wait for explicit agreement before offering a narrower or different condition.
  Generated insertions do not dispatch creation rules. Do not exclude human tasks by the generated title to prevent recursion.
  Leave onError empty; do not invent exceptions or convert an unverified operation into a no-op.
  For each requested hook, fill the structured bindings object with a lowercase name, the exact domain id, version and

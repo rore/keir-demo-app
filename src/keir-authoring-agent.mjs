@@ -343,10 +343,12 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
   } catch (error) {
     const code = error instanceof AuthoringError ? error.code : 'TOOL_FAILED';
     const status = code === 'CANCELLED' ? 'CANCELLED' : 'BLOCKED';
+    const retained = code === 'PROVIDER_REPLY_BODY_INTERRUPTED' && state.inFlight?.kind === 'provider'
+      ? repairOffer?.diagnostics : undefined;
     if (journalOpen && !checkpointFailed && ownState()) {
       try { if (context.current() === true) resultCheckpoint('UNKNOWN'); } catch { /* The host finalizer retains an unresolved dispatch. */ }
     }
-    return terminal({ status, code });
+    return terminal({ status, code, ...(retained && { diagnostics: retained }) });
   } finally {
     if (admitted && ownState()) {
       recordTime();
