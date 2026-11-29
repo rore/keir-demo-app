@@ -187,13 +187,14 @@ function setup(t, scope, complete) {
     providerFactory: () => ({ reserveMicros: 10, maxMicros: 100, async complete(input) {
       try {
       called++;
-       if (complete) return complete(input);
+       if (complete) return await complete(input);
        const repair = input.toolResult && JSON.parse(input.toolResult.output);
         if (repair) {
            const issue = missingRepair() ? missingAssignee : {
              'repair-required': missingAssignee,
             'repair-examples': { code: 'INVALID_HOOK_EXAMPLES', path: '/cases/TaskCompleted/0/occurredAt' },
-          }[mode] ?? { code: mode === 'invalid' ? 'BINDING_DID_NOT_COMPILE' : 'UNSUPPORTED_DESCRIPTION', path: '/bindings/TaskCompleted' };
+           }[mode] ?? (mode === 'invalid' ? { code: 'SYNTAX_INVALID', path: '/bindings/TaskCompleted/name' }
+             : { code: 'UNSUPPORTED_DESCRIPTION', path: '/bindings/TaskCompleted' });
           assert.deepEqual(repair.diagnostics, [issue]);
           assert.equal(repair.remainingAttempts, 1);
           assert.doesNotMatch(input.toolResult.output, /private-sample/);
@@ -275,6 +276,7 @@ function setup(t, scope, complete) {
   }
   return { db, lifecycle, capability, runtime, tasks, shared, projectId, extensionId, target, offer,
     service: () => service, counters: () => ({ compiled, called }), loseReply: () => { loseReply = true; },
+    assertProvider: () => { if (providerFailure) throw providerFailure; },
     beforeCompilerReply: fn => { beforeCompilerReply = fn; }, compilerResult: () => compilerResult,
     restart: async () => { await service.close(); make(); },
     create: (actor, title) => tasks.createTask(actor, { title, projectId, tags: ['for audit'] }, { operationId: randomUUID() }),
@@ -812,6 +814,88 @@ test('Shared Studio sends the same title matching limits to both scopes and save
   assert.match(guides[0], /compare the full title for exact, case-sensitive equality/);
   assert.match(guides[0], /Prefix, substring, and pattern matching are unsupported\./);
   assert.match(guides[0], /Wait for explicit agreement before offering a narrower or different condition\./);
+});
+
+for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: repairs OR witnesses or a safe compiler diagnostic before offering`, async t => {
+  const hook = scope === 'TEAM' ? 'TaskCreated' : 'TaskCompleted';
+  const issue = scope === 'TEAM' ? { code: 'CAPABILITY_UNKNOWN', path: '/bindings/TaskCreated/steps/0/call' }
+    : { code: 'OR_WITNESSES_REQUIRED', path: '/cases/TaskCompleted' };
+  let correct, wrong = false;
+  const f = setup(t, scope, ({ input, instructions, toolResult, tools }) => {
+    const reply = argumentsForOffer => ({ text: '', usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2,
+      calls: [{ id: toolResult ? 'repair' : 'offer', name: 'offer_proposal', arguments: argumentsForOffer }] });
+    if (toolResult) {
+      const { diagnostics, remainingAttempts, saved } = JSON.parse(toolResult.output);
+      assert.deepEqual({ diagnostics, remainingAttempts, saved }, { diagnostics: [issue], remainingAttempts: 1, saved: false });
+      assert.deepEqual(tools.map(tool => tool.name), ['offer_proposal']);
+      assert.doesNotMatch(toolResult.output, /privateUnknown|private-synthetic-title/);
+      assert.equal(f.service().sharedCompletion.review('maya', f.target, lease).draftVersion, 0);
+      return reply(correct);
+    }
+    const { currentContext: ctx } = JSON.parse(input);
+    if (scope === 'TEAM') {
+      correct = studioOffer(teamGateOffer(f.projectId, { TaskBeforeCreate: ctx.beforeCreateModel, TaskBeforeComplete: ctx.beforeCompleteModel,
+        TaskCreated: ctx.createdModel, TaskCompleted: ctx.model }, true));
+      const invalid = structuredClone(correct);
+      invalid.bindings[hook].steps[0].call = 'tasks.privateUnknown';
+      return reply(invalid);
+    }
+    const { domain, fingerprint } = ctx.model;
+    const source = { language: 'keir/3', name: 'stock-followup', entrypoint: hook, domain: { ...domain, fingerprint },
+      steps: [
+        { id: 'task', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
+        { id: 'applies', let: cel('"stock" in task.tags || task.priority == "high"') },
+        { id: 'followup', call: 'tasks.create', when: 'applies', args: { projectId: cel('task.projectId'), title: { literal: 'Check stock' } } },
+      ], return: { record: { status: cel('applies ? "CREATED" : "NO_OP"') } } };
+    const expect = { title: 'Check stock', dueAt: null, linked: false, assigneeId: null, project: 'SAME_PROJECT',
+      notes: '', tags: [], priority: 'normal' };
+    const skip = { title: 'Inspect stock', tags: [], priority: 'normal', openTitles: [], occurredAt, expect: null };
+    correct = studioOffer(composedOffer({
+      bindings: { TaskBeforeCreate: null, TaskBeforeComplete: null, TaskCreated: null, [hook]: JSON.stringify(source) },
+      cases: [{ ...skip, tags: ['stock'], expect }, { ...skip, priority: 'high', expect }, skip],
+    }, f.projectId));
+    const first = structuredClone(correct);
+    if (wrong) first.cases[hook][0].expect.title = 'Wrong expected title';
+    else {
+      assert.match(instructions, /Vary only the condition under test; keep every unrelated fact fixed\./);
+      first.cases[hook][0].title = 'private-synthetic-title';
+      Object.assign(first.cases[hook][1], { title: 'Inspect deliveries', tags: ['other'] });
+    }
+    return reply(first);
+  });
+  const api = () => f.service().sharedCompletion;
+  async function send(expectedVersion, expectedDraftVersion) {
+    await api().turn('maya', f.target, { operationId: randomUUID(), expectedVersion, expectedDraftVersion, text: 'Prepare a follow-up.' }, lease);
+    const { conversation } = await api().wait('maya', f.target, lease);
+    f.assertProvider();
+    assert.equal(conversation.canConfirm, true, JSON.stringify(conversation));
+    return conversation;
+  }
+  const confirm = async c => (await api().confirm('maya', f.target, {
+    runId: c.runId, expectedVersion: c.version, offerDigest: c.offer.digest,
+  }, lease)).conversation.confirmation;
+  const offered = await send(0, 0);
+  assert.equal(f.counters().called, 2);
+  assert.equal(JSON.parse(f.db.prepare('SELECT state FROM authoring_conversations WHERE run_id=?').get(offered.runId).state).offerDiagnostic, undefined);
+  assert.doesNotMatch(JSON.stringify(offered), /CAPABILITY_UNKNOWN|OR_WITNESSES_REQUIRED|privateUnknown|private-synthetic-title/);
+  const checked = await confirm(offered);
+  assert.equal(checked.passed, true);
+  assert.equal(checked.eligible, true);
+  await api().decide('maya', f.target, lease, 'approve', api().review('maya', f.target, lease).token);
+  await f.restart();
+  const review = api().review('maya', f.target, lease);
+  assert.equal(review.approved, true);
+  assert.equal(review.eligible, true);
+  assert.equal(review.on, false);
+  assert.equal(f.counters().called, 2);
+  if (scope === 'PERSONAL') {
+    wrong = true;
+    const failed = await confirm(await send(offered.version, checked.draftVersion));
+    assert.equal(failed.passed, false);
+    assert.equal(failed.eligible, false);
+    assert.equal(api().review('maya', f.target, lease).token, null);
+    assert.equal(f.counters().called, 3);
+  }
 });
 
 test('preflight withholds invalid source and does not expose unauthorized teammate identities', async t => {

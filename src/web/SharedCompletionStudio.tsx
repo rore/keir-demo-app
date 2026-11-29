@@ -384,6 +384,7 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
   const [busy, setBusy] = useState(""), [atEnd, setAtEnd] = useState(true), [uncertain, setUncertain] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false), [stopToken, setStopToken] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(false);
+  const [openedEarlierRule, setOpenedEarlierRule] = useState<string | null>(null);
   const [teamStopSlot, setTeamStopSlot] = useState<HTMLDivElement | null>(null);
   const heading = useRef<HTMLHeadingElement>(null), setupInvoker = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null), follow = useRef(true), action = useRef(false);
@@ -404,6 +405,10 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
   const conversation = snapshot?.conversation, review = snapshot?.review;
   const teamRuleOn = !!teamControls && review?.on;
   useEffect(() => { if (teamRuleOn) setShowControls(true); }, [teamRuleOn]);
+  const failedTeamOffer = review?.scope === "TEAM" && review.behavior &&
+    conversation?.status === "BLOCKED" && conversation.code === "SHARED_OFFER_INVALID" && !conversation.confirmation;
+  const earlierRule = failedTeamOffer && !review.on ? `${conversation.runId}:${review.draftVersion}` : null;
+  const earlierRuleClosed = !!earlierRule && openedEarlierRule !== earlierRule;
   const currentDecision = conversation?.offer?.digest ?? (review?.behavior ? review.draftVersion : null);
   const lastDecision = useRef<typeof currentDecision>(null);
   const messages = [...(history?.messages ?? []), ...(conversation?.messages ?? [])];
@@ -609,22 +614,29 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
       {confirmationNeedsAttention && <p role="status">{confirmationText[confirmation.status]}</p>}
        {review?.behavior && <section ref={savedCard} className="shared-proposal" aria-label="Saved draft">
          <div className="shared-decision">
+           {failedTeamOffer && <p>This request created no draft. The earlier saved rule is unchanged.</p>}
            <h3 ref={savedHeading} tabIndex={-1}>{review.scope === "PERSONAL" ? personalLabel(review, review.behavior) : behaviorLabel(review.behavior)}</h3>
            <p className="shared-decision-state"><span>Version {review.draftVersion}</span>
              <span className={`state-badge${review.on ? " in-use" : ""}`} role="status">{review.on ? "In use now" : review.approved ? "Approved · Off" : "Draft · Off"}</span></p>
-          {review.token && !uncertain && <button type="button" className="rs-primary" disabled={!!busy || live || !!conversation?.offer} onClick={() => void send(
-           review.approved ? "activate" : "approve", { token: review.token },
-         )}>{review.approved ? "Turn on" : "Approve this draft"}</button>}
+           {earlierRuleClosed && <button type="button" onClick={() => {
+             setOpenedEarlierRule(earlierRule);
+             requestAnimationFrame(() => savedHeading.current?.focus({ preventScroll: true }));
+           }}>Open earlier saved rule</button>}
+           {!earlierRuleClosed && review.token && !uncertain && <button type="button" className="rs-primary" disabled={!!busy || live || !!conversation?.offer} onClick={() => void send(
+             review.approved ? "activate" : "approve", { token: review.token },
+           )}>{review.approved ? "Turn on" : "Approve this draft"}</button>}
            {teamControls ? <div ref={setTeamStopSlot} /> : review.on && personalStop}
          </div>
+         {!earlierRuleClosed && <>
            {review.scope === "TEAM" && <p>{teamScope}</p>}
-          {!review.on && <p className="shared-action-note">{review.approved ? "The checked rule can be turned on separately."
-            : review.eligible ? "Examples checked and ready for review."
-            : review.checked ? "These examples do not qualify the draft for approval." : "Checked examples are unavailable."}</p>}
-        {review.occupied && <p>A rule already uses one or more of these hooks. {review.scope === "PERSONAL"
-          ? <>Turn off {review.occupants.length ? review.occupants.map(name => `“${name}”`).join(", ") : "the current rule"} before turning this one on.</>
-          : "This Studio will not replace it automatically."}</p>}
-         <Proposal value={review.behavior} checked={review.checked} personal={review.scope === "PERSONAL"} />
+           {!review.on && <p className="shared-action-note">{review.approved ? "The checked rule can be turned on separately."
+             : review.eligible ? "Examples checked and ready for review."
+             : review.checked ? "These examples do not qualify the draft for approval." : "Checked examples are unavailable."}</p>}
+           {review.occupied && <p>A rule already uses one or more of these hooks. {review.scope === "PERSONAL"
+             ? <>Turn off {review.occupants.length ? review.occupants.map(name => `“${name}”`).join(", ") : "the current rule"} before turning this one on.</>
+             : "This Studio will not replace it automatically."}</p>}
+           <Proposal value={review.behavior} checked={review.checked} personal={review.scope === "PERSONAL"} />
+         </>}
       </section>}
        {review && !review.on && <p className="shared-current-use">{review.scope === "TEAM"
         ? review.activeTeam?.status === "on" ? "Another rule is on for new tasks." : review.activeTeam?.status === "off"

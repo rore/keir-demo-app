@@ -86,6 +86,13 @@ function diagnostics(bytes) {
   } catch { throw failure('COMPILER_FAILED'); }
 }
 
+export function sourceRepairDiagnostic(item) {
+  if (typeof item?.code !== 'string' || !Object.hasOwn(messages, item.code) || typeof item.path !== 'string') return null;
+  // Lowering turns argument and return arrays into records. Only map shared structural positions.
+  const location = /^\/source(\/(?:name|domain(?:\/(?:id|version|fingerprint))?|steps(?:\/(?:0|[1-9][0-9]?)(?:\/(?:id|call|when|let)(?:\/(?:cel|literal|type))?)?)?))$/.exec(item.path);
+  return { code: item.code, path: location?.[1] ?? '' };
+}
+
 function childEnvironment(directory) {
   // Node otherwise copies its coverage directory even into an explicit environment.
   const env = { NODE_V8_COVERAGE: undefined };
