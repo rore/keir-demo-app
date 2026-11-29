@@ -72,7 +72,15 @@ test('native Team field and linked completion gates respect authority, admission
     incomplete, () => {}, undefined, TEAM_GATE_MANIFEST), 'incomplete', 'maya', ['leo', 'sam'], () => {});
   assert.equal(missingWitness.passed, true);
   assert.equal(missingWitness.eligible, false);
-  const a = await activate(linkedOffer(' A'));
+  const wrongDecision = linkedOffer(' A');
+  wrongDecision.cases.TaskBeforeComplete.find(c => c.linkedStatus === 'OPEN').expect = { decision: 'ALLOW', message: '' };
+  const wrongProof = await checkTaskBundle(await compileTaskBundle(compiler, 'TEAM', project,
+    wrongDecision, () => {}, undefined, TEAM_GATE_MANIFEST), 'wrong-decision', 'maya', ['leo', 'sam'], () => {});
+  assert.equal(wrongProof.passed, false);
+  assert.equal(wrongProof.eligible, false);
+  const earlier = linkedOffer(' A');
+  earlier.cases.TaskBeforeComplete.pop(); // The retained format never required a decisive source pair.
+  const a = await activate(earlier);
   const root = await make('sam', { title: 'Check receipt A', tags: ['receipt', 'urgent'] });
   await assert.rejects(finish(root), { status: 503 });
   open(root);

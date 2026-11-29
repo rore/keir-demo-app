@@ -192,7 +192,7 @@ export function teamGateOffer(projectId, models, linked = false, suffix = '') {
     const hit = proposal.cases.TaskCreated[0], title = hit.expect.title, tags = ['receipt', 'urgent'];
     Object.assign(hit, { title, tags });
     for (const example of proposal.cases.TaskBeforeComplete) Object.assign(example, { title, tags });
-    proposal.cases.TaskBeforeComplete.push({ ...base, id: 'near-miss', tags: ['receipts'], linkedStatus: 'MISSING', expect: decide(false) });
+    proposal.cases.TaskBeforeComplete.push({ ...base, id: 'no-exact-tag', title, tags: ['urgent'], linkedStatus: 'MISSING', expect: decide(false) });
   }
   return composedOffer(proposal, projectId);
 }

@@ -90,10 +90,10 @@ export function scopedCompletionManifest(scope, subject, source, artifact, cases
 
 export const completionHarness = manifest => Object.hasOwn(manifest, 'harness') ? manifest.harness : LEGACY_CHECK;
 
-export function readCompletionManifest(scope, subject, manifest, source, artifact, cases) {
+export function readCompletionManifest(scope, subject, manifest, source, artifact, cases, aggregateExamples = false) {
   try {
     const harness = completionHarness(manifest);
-    cases = completionCases(cases, harness);
+    cases = completionCases(cases, harness, aggregateExamples);
     if (typeof source !== 'string' || !source.length || !source.isWellFormed() || Buffer.byteLength(source) > 65536
         || !(artifact instanceof Uint8Array) || !artifact.byteLength || artifact.byteLength > 1048576
         || !keys(manifest?.hooks, hooks) || json(manifest) !== json(scopedCompletionManifest(scope, subject, source, artifact, cases, harness)))
@@ -119,7 +119,7 @@ export function completionOffer(input) {
   return { hook, harness, source, cases: completionCases(input.cases, harness) };
 }
 
-export function completionCases(cases, harness = TAG_CHECK) {
+export function completionCases(cases, harness = TAG_CHECK, aggregateExamples = false) {
   const invalid = (casePath = '') => Object.assign(new AppError(400, 'Supply independent bounded completion examples.'), { casePath });
   if (![LEGACY_CHECK, SHARED_CHECK, COMPLETION_GATE_CHECK].includes(harness) && !guardCheck(harness) && !hasLookupCases(harness)) throw invalid();
   const lookup = hasLookupCases(harness), full = harness !== LEGACY_CHECK, owned = ownedProjectCheck(harness);
@@ -146,7 +146,7 @@ export function completionCases(cases, harness = TAG_CHECK) {
       && projectRefValid(row.id) && projectRefValid(row.projectId) && title(row.title)
       && priority(row.priority) && canonicalTags(row.tags) && due(row.dueAt) && ['OPEN', 'COMPLETED'].includes(row.status))
     && new Set(rows.map(row => row.id)).size === rows.length;
-  if (!Array.isArray(cases) || !cases.length || cases.length > 8) throw invalid();
+  if (!Array.isArray(cases) || !cases.length || !aggregateExamples && cases.length > 8) throw invalid();
   const ids = new Set();
   for (const [index, c] of cases.entries()) {
     const invalidCase = (field = '') => invalid(`/${index}${field}`);
@@ -275,6 +275,51 @@ export function completionReportBound(binding, revisionId, report) {
 
 export function completionReportMatches(binding, revisionId, report) {
   return completionReportBound(binding, revisionId, report) && report.passed === true && completionChecksPass(binding, report.checks);
+}
+
+function decisiveExamples(binding, report, { conditions, when }) {
+  const { cases, hook, manifest, write } = binding;
+  const created = hook === TASK_CREATED;
+  if (created && conditions.some(c => c.field === 'status')) return false;
+  function passes(node, values) {
+    if (typeof node === 'number') return values[node];
+    return node.op === 'all' ? node.children.every(child => passes(child, values)) : node.children.some(child => passes(child, values));
+  }
+  const rows = cases.map(({ id, expect, ...facts }, i) => {
+    const { sourceDueAt, ...input } = facts;
+    const dueAt = Object.hasOwn(facts, 'sourceDueAt') ? sourceDueAt : write.capability === 'tasks.update' ? facts.occurredAt : null;
+    const source = { ...input, sourceDueAt: dueAt, openTitles: [...facts.openTitles].sort() };
+    const values = conditions.map(({ field, value }) => {
+      switch (field) {
+        case 'openMatch': return report.checks[i].openMatches[0].matches;
+        case 'noOpenMatch': return !report.checks[i].openMatches[0].matches;
+        case 'tag': return source.tags.includes(value);
+        case 'status': return value === (created ? 'OPEN' : 'COMPLETED');
+        case 'dueAbsent': return dueAt === null;
+        default: return source[field] === value;
+      }
+    });
+    return { source, values, applies: !!expect };
+  });
+  if (rows.some(row => passes(when, row.values) !== row.applies)) return false;
+  const identities = conditions.map(({ field, value, title }) => json([field, value ?? title]));
+  const variable = new Map();
+  conditions.forEach(({ field }, index) => {
+    if (field !== 'status' && (field !== 'projectId' || manifest.scope !== 'TEAM')) variable.set(identities[index], index);
+  });
+  return variable.size > 0 && [...variable].every(([identity, index]) => {
+    const { field, value, title } = conditions[index];
+    function otherFacts({ source }) {
+      const facts = { ...source };
+      if (field === 'tag') facts.tags = facts.tags.filter(tag => tag !== value);
+      else if (field === 'openMatch' || field === 'noOpenMatch') facts.openTitles = facts.openTitles.filter(open => open !== title);
+      else delete facts[field === 'dueAbsent' ? 'sourceDueAt' : field];
+      return json(facts);
+    }
+    return rows.some(a => a.applies && rows.some(b => !b.applies && a.values[index] !== b.values[index]
+      && a.values.every((truth, i) => truth === b.values[i] || identities[i] === identity)
+      && otherFacts(a) === otherFacts(b)));
+  });
 }
 
 export function completionProofMatches(binding, revisionId, report, options) {
@@ -406,6 +451,11 @@ export function completionProofMatches(binding, revisionId, report, options) {
     if (hasLookupCases(binding.harness)) {
       const lookup = description.conditions.find(c => c.field === 'noOpenMatch' || c.field === 'openMatch');
       if (!completionReportMatches(binding, revisionId, report)) return false;
+      if (description.when) {
+        if (!report.checks.every(c => lookup ? c.openMatches.length === 1 && c.openMatches[0].title === lookup.title : c.openMatches.length === 0))
+          return false;
+        return decisiveExamples(binding, report, description);
+      }
       if (!lookup) return report.checks.every(c => c.openMatches.length === 0);
       if (!report.checks.every(c => c.openMatches.length === 1 && c.openMatches[0].title === lookup.title)) return false;
       const applies = new Set(), skips = new Set();

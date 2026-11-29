@@ -328,14 +328,37 @@ export function taskRuleDescription(artifact, definition, { positiveSameProjectL
         }
       }
     }
-    let guard, knownConditions;
+    let guard, knownConditions, when;
     if (!Object.hasOwn(write, 'when')) knownConditions = [];
     else {
       const index = indices.get(write.when), binding = steps[index];
       if (index < writeIndex && binding?.op === 'BIND' && !Object.hasOwn(binding, 'when')) {
-        used.add(binding.id); guard = expression(binding.value, index); knownConditions = conditions(guard, expression(binding.value, index, 0, false));
+        used.add(binding.id);
+        guard = expression(binding.value, index);
+        const raw = expression(binding.value, index, 0, false);
+        knownConditions = conditions(guard, raw);
+        // Keep the historical description for rules already represented as a flat conjunction.
+        if (!knownConditions && positiveSameProjectLookup && scopedLookup && !owned) {
+          const leaves = [];
+          function group(expr, source) {
+            if (call(expr, '_&&_', 2) || call(expr, '_||_', 2)) {
+              const children = expr.args.map((part, i) => group(part, source?.args?.[i]));
+              if (children.every(child => child !== undefined)) return { op: expr.name === '_||_' ? 'any' : 'all', children };
+              return;
+            }
+            const leaf = conditions(expr, source);
+            if (leaf?.length === 1) return leaves.push(leaf[0]) - 1;
+          }
+          const tree = group(guard, raw);
+          if (tree !== undefined) {
+            knownConditions = leaves;
+            when = tree;
+          }
+        }
       }
-      if (!knownConditions || scopedLookup && knownConditions.filter(c => ['noOpenMatch', 'openMatch'].includes(c.field)).length > 1) complete = false;
+       if (!knownConditions || scopedLookup && (when
+         ? [...reads.values()].filter(read => read.kind === 'sourceMatch').length > 1
+         : knownConditions.filter(c => ['noOpenMatch', 'openMatch'].includes(c.field)).length > 1)) complete = false;
     }
     if (ownedUpdate && !knownConditions?.some(c => ['noOpenMatch', 'openMatch'].includes(c.field) && c.projectId)) complete = false;
     if (exact && new Set(knownConditions?.filter(c => c.taskId).map(c => c.taskId)).size !== 1) complete = false;
@@ -439,6 +462,7 @@ export function taskRuleDescription(artifact, definition, { positiveSameProjectL
       ...(exactCreate && { exactCreate: true }),
       ...(!create && pins.definitionId === SHARED_COMPLETED_UPDATE && { completedUpdate: true }),
       ...(knownConditions ? { conditions: knownConditions } : {}),
+      ...(when && { when }),
       action: { capability: write.capability, step: write.id, target: create ? 'newTask' : 'triggeringTask', fields } };
     if (!complete) description.reason = 'Some checked conditions, values or behavior are not described.';
     return description;

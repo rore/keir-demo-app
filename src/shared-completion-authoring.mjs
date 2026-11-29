@@ -158,30 +158,28 @@ function lowerOffer(scope, args) {
   return { bindings, cases };
 }
 
-// Check the examples for the behavior actually described by a new linked offer.
-// A different, explicitly constrained rule is still subject to its own normal checks.
-function checkLinkedTagExamples(description, cases) {
-  const gate = description[BEFORE_COMPLETE]?.gate;
-  if (!gate?.linked || gate.when.op !== 'all' || gate.when.children.length !== 2) return;
-  const tag = gate.when.children.find(part => part.field === 'tag');
-  const other = gate.when.children.find(part => part !== tag);
-  if (!tag || other.op !== 'not' || other.children[0].field !== 'linkedStatus' || other.children[0].value !== 'COMPLETED') return;
-  const created = description[TASK_CREATED];
-  const conditions = created?.conditions.filter(part => part.field !== 'status' || part.value !== 'OPEN');
-  const matchingCreate = created?.action?.fields.parentTaskId && conditions?.length === 1
-    && conditions[0].field === 'tag' && conditions[0].value === tag.value;
-  const title = matchingCreate && created.action.fields.title.kind === 'literal' ? created.action.fields.title.value : undefined;
-  const hasTag = example => example.tags.includes(tag.value);
-  const witnesses = (examples, match, miss) =>
-    examples.some(c => hasTag(c) && c.tags.length > 1 && match(c))
-    && (title === undefined || examples.some(c => hasTag(c) && c.title === title && match(c)))
-    && examples.some(c => !hasTag(c) && c.tags.length && miss(c));
-  if (matchingCreate && !witnesses(cases[TASK_CREATED], c => c.expect?.linked === true, c => c.expect === null))
-    rejectOffer('TAG_WITNESSES_REQUIRED', `/cases/${TASK_CREATED}`);
-  const waiting = c => c.linkedStatus === 'MISSING' || c.linkedStatus === 'OPEN';
-  if (!witnesses(cases[BEFORE_COMPLETE], c => waiting(c) && c.expect.decision === 'DENY',
-    c => waiting(c) && c.expect.decision === 'ALLOW'))
-    rejectOffer('TAG_WITNESSES_REQUIRED', `/cases/${BEFORE_COMPLETE}`);
+function checkLinkedSourceExamples(gate, cases) {
+  if (!gate?.linked) return;
+  const leaves = node => 'op' in node ? node.children.flatMap(leaves) : [node];
+  const source = leaves(gate.when).filter(({ field }) => field !== 'linkedStatus' && field !== 'projectId');
+  const matches = (facts, { field, value }) => field === 'tag' ? facts.tags.includes(value) : facts[field] === value;
+  // Confirm checks the expected decisions against the real program. At offer
+  // time, require a pair that isolates a source predicate at the same link state.
+  const paired = source.some(({ field, value }) => {
+    const groups = new Map();
+    const otherPredicates = source.filter(part => part.field === field && part.value !== value);
+    for (const { id, expect, ...facts } of cases) {
+      const hit = matches(facts, { field, value });
+      const otherMatches = otherPredicates.map(part => matches(facts, part));
+      if (field === 'tag') facts.tags = facts.tags.filter(tag => tag !== value);
+      else delete facts[field];
+      const other = groups.get(json([facts, otherMatches, !hit]));
+      if (other && other !== expect.decision) return true;
+      groups.set(json([facts, otherMatches, hit]), expect.decision);
+    }
+    return false;
+  });
+  if (source.length && !paired) rejectOffer('LINKED_SOURCE_WITNESS_REQUIRED', `/cases/${BEFORE_COMPLETE}`);
 }
 
 const instructions = `Discuss a task customization for the opened target using currentContext and the ordered transcript.
@@ -204,10 +202,9 @@ TaskCreated in this same revision. Never use names, other tasks or actor IDs as 
 If Daymark cannot verify the lookup, completion stays blocked. Use one Boolean condition for both decision and message:
 DENY plus a short literal correction when it matches, otherwise ALLOW plus an empty message.
  Give independent ALLOW/DENY examples. Use linkedStatus null if there is no linked read; otherwise give a matched set
- with identical task facts in all three linked states and show the decision for each. Do not omit a state or infer an exception.
- For a linked rule conditioned only on exact tag membership, show in both hooks that the exact tag still matches alongside
- another tag and a near-miss tag does not match. The gate's near miss must allow completion with no completed linked task.
- If the linked task has a fixed title, include a matching human task with that same title in both hooks.
+  with identical task facts in all three linked states and show the decision for each. Do not omit a state or infer an exception.
+  If a linked gate also depends on task facts, include a pair that changes the decision by changing one source condition.
+  Keep the linked state and other task facts the same in that pair.
  In Personal only, use a discovered ownedProjectModels entry when creation or exact open-title lookup uses another owned Personal project.
  In Personal, beforeCreateProjects shows the first page. Pass beforeCreateProjectsNext as before to discover_projects, then use each returned next cursor until null.
  A partial list cannot show that a name is missing or unique. Before choosing a fixed project by name, finish paging. If names collide, or discovery cannot finish,
@@ -284,6 +281,8 @@ For each example also specify the triggering task’s priority. To check copied 
  For before-save and same-project effect examples use exact saved titles in openTitles ([] if none). During TaskCreated the triggering task is also open.
   Give two examples with identical triggering task facts and other open titles. Add only the exact lookup title
   to one example and show the requested write on the matching or nonmatching side. This lookup does not guarantee uniqueness.
+  New after-save and after-completion offers in this release support up to eight examples per hook and cannot use OR.
+  Saved rules keep their original conditions and examples. Ask before changing a request that needs OR or more examples.
 The host owns all preparation and checks. Do not ask for syntax, save, approve or turn on in chat. Do not replay historic tool calls.`;
 const handlers = {
   discover_projects: discoverProjectsHandler,
@@ -482,7 +481,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
             : lookup && { openTitles }), expected: taskResult(expect, person, ownedLabel) };
       });
     } catch { return null; }
-    const value = { conditions, title: fields.title ?? null, due: fields.dueAt ?? null, linked: !!fields.parentTaskId, assignee, examples,
+    const value = { conditions, ...(description.when && { when: description.when }),
+      title: fields.title ?? null, due: fields.dueAt ?? null, linked: !!fields.parentTaskId, assignee, examples,
       ...([CREATED_CHECK, OWNED_CREATED_CHECK, OWNED_CREATED_UPDATE_CHECK, EXACT_CREATED_CHECK, EXACT_CREATED_CREATE_CHECK,
         EXACT_CREATED_LOOKUP_UPDATE_CHECK].includes(harness) && { afterCreate: true }),
       ...(owned && { ownedProjects: true, destination }),
@@ -647,10 +647,17 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
              const { artifact, host } = bundle.bindings[hook];
              return [hook, taskRuleDescription(JSON.parse(artifact), host, bundleDescriptionOptions(format))];
            }));
-            for (const hook of hooks) if (description[hook].coverage !== 'complete' || input.bindings[hook].steps.some(step => step.onError?.length))
-              rejectOffer('UNSUPPORTED_DESCRIPTION', `/bindings/${hook}`);
-            if (format === TEAM_GATE_MANIFEST) checkLinkedTagExamples(description, bundle.cases);
-            const behavior = presentation(actor, key, description, bundle.cases, format);
+             for (const hook of hooks) if (description[hook].coverage !== 'complete' || input.bindings[hook].steps.some(step => step.onError?.length))
+               rejectOffer('UNSUPPORTED_DESCRIPTION', `/bindings/${hook}`);
+             if (description[TASK_CREATED]?.when && description[TASK_CREATED].conditions.some(c => c.field === 'status'))
+               rejectOffer('AFTER_SAVE_STATUS_EXAMPLE_UNAVAILABLE', `/bindings/${TASK_CREATED}`);
+             checkLinkedSourceExamples(description[BEFORE_COMPLETE]?.gate, bundle.cases[BEFORE_COMPLETE]);
+             // Rollback stage: read and run expanded saved rules, but leave new expanded offers to the next release.
+             for (const hook of [TASK_CREATED, TASK_HOOK]) {
+               if (description[hook]?.when) rejectOffer('EXPANDED_OFFER_UNAVAILABLE', `/bindings/${hook}`);
+               if (bundle.cases[hook]?.length > 8) rejectOffer('EXPANDED_OFFER_UNAVAILABLE', `/cases/${hook}`);
+             }
+             const behavior = presentation(actor, key, description, bundle.cases, format);
            if (!behavior) return unavailable;
            const cases = Object.fromEntries(Object.keys(args.bindings).map(hook => [hook, bundle.cases[hook] ?? null]));
            return { ...unavailable, description, harness: format, artifactDigest: bundle.executableIdentity,

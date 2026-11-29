@@ -44,14 +44,17 @@ function bindingHarness(hook, source, format) {
 }
 const unavailable = () => new AppError(503, 'The exact shared task revision is unavailable.');
 const exactKeys = (value, keys) => value && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-function bundleCases(hook, cases, harness = harnessFor(hook)) {
+const aggregateExamples = (format, harness) => format !== BUNDLE_MANIFEST
+  && [CREATED_CHECK, CREATED_UPDATE_CHECK, TAG_CHECK, COMPLETED_UPDATE_CHECK].includes(harness);
+const examplesTooLarge = cases => Buffer.byteLength(json(cases)) > 32000;
+function bundleCases(hook, cases, harness = harnessFor(hook), aggregate = false) {
   if (hook === BEFORE_CREATE || hook === BEFORE_COMPLETE || ownedProjectCheck(harness)) return completionCases(cases, harness);
   if (!Array.isArray(cases))
     throw new AppError(400, 'Choose a project for each lifecycle example.');
   const invalidProject = cases.findIndex(c => typeof c?.projectId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(c.projectId));
   if (invalidProject !== -1) throw Object.assign(new AppError(400, 'Choose a project for each lifecycle example.'),
     { casePath: `/${invalidProject}/projectId` });
-  const normalized = completionCases(cases.map(({ projectId, ...example }) => example), harness);
+  const normalized = completionCases(cases.map(({ projectId, ...example }) => example), harness, aggregate);
   return normalized.map((c, i) => ({ ...c, projectId: cases[i].projectId }));
 }
 
@@ -67,14 +70,16 @@ export function taskBundleOffer(input, format = BUNDLE_MANIFEST) {
         || Buffer.byteLength(input.bindings[hook]) > 65536))
       throw new AppError(400, 'Supply source and independent examples for at least one supported hook.');
     const sources = Object.fromEntries(hooks.map(hook => [hook, input.bindings[hook]]));
+    const rawCases = Object.fromEntries(hooks.map(hook => [hook, input.cases[hook]]));
+    if (examplesTooLarge(rawCases)) throw Object.assign(new AppError(400, 'The combined examples are too large.'), { examplePath: '/cases' });
     const cases = Object.fromEntries(hooks.map(hook => {
-      try { return [hook, bundleCases(hook, input.cases[hook], bindingHarness(hook, sources[hook], format))]; }
+      const harness = bindingHarness(hook, sources[hook], format);
+      try { return [hook, bundleCases(hook, rawCases[hook], harness, aggregateExamples(format, harness))]; }
       catch (error) {
         if (error instanceof AppError && error.status === 400) error.examplePath = `/cases/${hook}${error.casePath ?? ''}`;
         throw error;
       }
     }));
-    if (Buffer.byteLength(json(cases)) > 32000) throw new AppError(400, 'The combined examples are too large.');
     return { sources, cases };
   }
   if (!exactKeys(input, ['bindings', 'cases']) || !exactKeys(input.bindings, [...bundleHooks, 'TaskBeforeComplete'])
@@ -84,7 +89,7 @@ export function taskBundleOffer(input, format = BUNDLE_MANIFEST) {
     throw new AppError(400, 'Supply the three supported bindings and separate examples for each.');
   const sources = Object.fromEntries(bundleHooks.map(hook => [hook, input.bindings[hook]]));
   const cases = Object.fromEntries(bundleHooks.map(hook => [hook, bundleCases(hook, input.cases[hook])]));
-  if (Buffer.byteLength(json(cases)) > 32000) throw new AppError(400, 'The combined examples are too large.');
+  if (examplesTooLarge(cases)) throw new AppError(400, 'The combined examples are too large.');
   return { sources, cases };
 }
 
@@ -110,17 +115,19 @@ export function readTaskBundle(scope, subject, sources, artifacts, cases, expect
   const gate = format === TEAM_GATE_MANIFEST;
   const present = composed || gate ? allHooks.filter(hook => sources && Object.hasOwn(sources, hook)) : bundleHooks;
   if (gate ? scope !== 'TEAM' || !present.includes(BEFORE_COMPLETE) : present.includes(BEFORE_COMPLETE)) throw unavailable();
-  if (!present.length || !exactKeys(sources, present) || !exactKeys(artifacts, present) || !exactKeys(cases, present)) throw unavailable();
+  if (!present.length || !exactKeys(sources, present) || !exactKeys(artifacts, present) || !exactKeys(cases, present)
+      || (composed || gate) && examplesTooLarge(cases)) throw unavailable();
   const bindings = {}, hooks = Object.fromEntries(allHooks.map(hook => [hook, null]));
   for (const hook of present) {
     const source = sources[hook], bytes = artifacts[hook];
     if (typeof source !== 'string' || !source.isWellFormed() || Buffer.byteLength(source) > 65536
         || !(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > 1048576) throw unavailable();
-    const harness = bindingHarness(hook, source, format), inputs = bundleCases(hook, cases[hook], harness);
+    const harness = bindingHarness(hook, source, format), aggregate = aggregateExamples(format, harness);
+    const inputs = bundleCases(hook, cases[hook], harness, aggregate);
     if (scope === 'TEAM' && inputs.some(c => c.projectId !== subject)) throw unavailable();
     const local = hook === BEFORE_CREATE || hook === BEFORE_COMPLETE || ownedProjectCheck(harness) ? inputs : inputs.map(({ projectId, ...c }) => c);
     const fragment = scopedCompletionManifest(scope, subject, source, bytes, local, harness);
-    bindings[hook] = { ...readCompletionManifest(scope, subject, fragment, source, bytes, local),
+    bindings[hook] = { ...readCompletionManifest(scope, subject, fragment, source, bytes, local, aggregate),
       cases: inputs, exampleIdentity: digest(json(inputs)) };
     hooks[hook] = { ...fragment.hooks[hook], harness, caseDigest: fragment.caseDigest };
   }

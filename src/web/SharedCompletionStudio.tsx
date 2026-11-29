@@ -15,6 +15,7 @@ type TaskResult = ({ title: string; dueAt: string | null; linked: boolean; assig
 type Decision = { decision: "ALLOW" | "DENY"; message: string };
 type CompletionBehavior = {
   conditions: ({ field: string; value: string | null; sourceProject?: ProjectLabel } & ReadCondition)[];
+  when?: ConditionTree<number>;
   destination?: ProjectLabel | null;
   title: { kind: string; value?: string; prefix?: string; suffix?: string } | null;
   due: { kind: string; seconds?: number; value?: string } | null;
@@ -30,7 +31,16 @@ type CompletionBehavior = {
   examples: { title: string; tags: string[]; occurredAt: string; priority?: string; sourceDueAt?: string | null; openTitles?: string[];
       project?: string; projectRef?: string; openProjects?: (ProjectLabel & { titles: string[] })[]; referenceTasks?: ReferenceTask[]; expected: TaskResult | null }[];
 };
-type GateCondition = { op: "all" | "any" | "not"; children: GateCondition[] } | { field: string; value: string | boolean | null };
+type ConditionGroup<T> = { op: "all" | "any" | "not"; children: ConditionTree<T>[] };
+type ConditionTree<T> = ConditionGroup<T> | T;
+type GateLeaf = { field: string; value: string | boolean | null };
+type GateCondition = ConditionTree<GateLeaf>;
+function groupedCondition<T>(node: ConditionTree<T>, leaf: (value: T) => React.ReactNode): React.ReactNode {
+  if (typeof node !== "object" || node === null || !("op" in node)) return leaf(node as T);
+  if (node.op === "not") return <>not ({groupedCondition(node.children[0], leaf)})</>;
+  return <>( {node.children.map((part, i) => <span key={i}>{i > 0 && (node.op === "all" ? " and " : " or ")}
+    {groupedCondition(part, leaf)}</span>)} )</>;
+}
 type Behavior = CompletionBehavior | { gate: { when: GateCondition; linked: boolean; message: string; examples: {
   title: string; priority: string; tags: string[]; hasNotes: boolean; hasDueDate: boolean; linkedStatus: string | null; expect: Decision;
 }[] } } | { guard: {
@@ -188,9 +198,7 @@ function Proposal({ value, checked, personal, summary }: { value: Behavior; chec
   if ("gate" in value) {
     const { when, linked, message, examples } = value.gate;
     const linkedLabel: Record<string, string> = { MISSING: "missing", OPEN: "open", COMPLETED: "completed" };
-    function condition(c: GateCondition): React.ReactNode {
-      if ("op" in c) return c.op === "not" ? <>not ({condition(c.children[0])})</>
-        : <>( {c.children.map((part, i) => <span key={i}>{i > 0 && (c.op === "all" ? " and " : " or ")}{condition(part)}</span>)} )</>;
+    function gateLeaf(c: GateLeaf): React.ReactNode {
       if (c.field === "linkedStatus") return `the verified linked task is ${linkedLabel[String(c.value)]}`;
       if (c.field === "hasNotes") return "the original has notes";
       if (c.field === "hasDueDate") return "the original has a due date";
@@ -201,7 +209,7 @@ function Proposal({ value, checked, personal, summary }: { value: Behavior; chec
     const result = (decision: Decision) => decision.decision === "ALLOW" ? "Allow normal completion." : <>Keep the task open. <ExactTitle value={decision.message} /></>;
     return <>
       <p><strong>Before completing the original task</strong></p>
-      <p>Keep the task open when {condition(when)}. Show <ExactTitle value={message} />. Otherwise allow normal completion.</p>
+      <p>Keep the task open when {groupedCondition(when, gateLeaf)}. Show <ExactTitle value={message} />. Otherwise allow normal completion.</p>
       {linked && <p>Only the linked task from this original’s verified after-save receipt counts. If Daymark cannot verify it, the original stays open.</p>}
       {!summary && <details><summary>{checked ? "Checked examples" : "Expected examples · Not checked"}</summary>
         <ol>{examples.map((c, i) => <li key={i}><ExactTitle value={c.title} /> · {c.priority} priority · {c.hasNotes ? "Has notes" : "No notes"} · {c.hasDueDate ? "Has a due date" : "No due date"}
@@ -260,7 +268,8 @@ function Proposal({ value, checked, personal, summary }: { value: Behavior; chec
   </>;
   return <>
     <p><strong>{value.afterCreate ? "After a new task is saved" : "After a task is completed"}</strong></p>
-    {value.conditions.length > 0 && <ul aria-label="All conditions must match">{value.conditions.map((c, i) => <li key={i}>{condition(c, source, labels)}</li>)}</ul>}
+    {value.when ? <p aria-label="Grouped conditions">When {groupedCondition(value.when, index => condition(value.conditions[index], source, labels))}</p>
+      : value.conditions.length > 0 && <ul aria-label="All conditions must match">{value.conditions.map((c, i) => <li key={i}>{condition(c, source, labels)}</li>)}</ul>}
     {combinedUpdate ? <>
       <p>Update the {source} once. Leave its other fields as they are.</p>
       {value.conditions.some(c => c.lookupProject) && <p>The lookup checks for an open title. Only the triggering task can change.</p>}
@@ -291,7 +300,8 @@ function Proposal({ value, checked, personal, summary }: { value: Behavior; chec
       {" "}{value.linked ? `Link it to the ${source}.` : "Do not link it."}{" "}
       {value.assignee ? `Assign it to ${value.assignee}.` : "Leave it unassigned."}</p>
     {value.conditions.length > 0 && <p>If the conditions do not match, create nothing.</p>}
-    {value.conditions.some(c => c.field === "noOpenMatch") && <p>If Daymark cannot verify the lookup, it does not create the task. This is not a uniqueness guarantee.</p>}
+    {value.conditions.some(c => c.field === "noOpenMatch" || value.when && c.field === "openMatch")
+      && <p>If Daymark cannot verify the lookup, it does not create the task. This is not a uniqueness guarantee.</p>}
     <p>Daymark still checks task permissions and save rules. {value.afterCreate ? "An earlier save" : "An earlier completion"} will not run again.</p>
     </>}
     {!summary && <details><summary>{checked ? "Checked examples" : "Expected examples · Not checked"}</summary>
