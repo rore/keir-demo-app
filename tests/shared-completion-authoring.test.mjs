@@ -27,6 +27,7 @@ const cel = value => ({ cel: value });
 const occurredAt = '2026-03-07T16:00:00.417Z';
 const discussion = 'What can this rule do on completion?';
 const request = 'Offer a follow-up for work tagged for audit.';
+const missingAssignee = { code: 'REQUIRED_FIELD', path: '/cases/TaskCompleted/0/expect/assigneeId' };
 const authoringConfig = { status: 'ready', provider: 'openai', model: 'fixture', reserveMicros: 10, maxMicros: 100 };
 
 test('Personal Studio context is bounded, read-only and needs message consent through both strict providers', async t => {
@@ -166,6 +167,7 @@ test('Personal Studio context is bounded, read-only and needs message consent th
 function setup(t, scope) {
   const db = openData(':memory:'), actual = createCompiler(), team = scope === 'TEAM';
   let compiled = 0, called = 0, mode = 'normal', loseReply = false, service, providerFailure, beforeCompilerReply, compilerResult;
+  const missingRepair = () => mode === 'repair-text' || mode === 'repair-wrong-tool';
   const compiler = { async compile(...args) {
     compiled++;
     const result = compilerResult = await actual.compile(...args);
@@ -186,8 +188,15 @@ function setup(t, scope) {
       try {
       called++;
        const repair = input.toolResult && JSON.parse(input.toolResult.output);
-       if (repair) assert.deepEqual(repair.diagnostics, [{ code: mode === 'invalid' ? 'BINDING_DID_NOT_COMPILE' : 'UNSUPPORTED_DESCRIPTION',
-         path: '/bindings/TaskCompleted' }]);
+        if (repair) {
+           const issue = missingRepair() ? missingAssignee : {
+             'repair-required': missingAssignee,
+            'repair-examples': { code: 'INVALID_HOOK_EXAMPLES', path: '/cases/TaskCompleted/0/occurredAt' },
+          }[mode] ?? { code: mode === 'invalid' ? 'BINDING_DID_NOT_COMPILE' : 'UNSUPPORTED_DESCRIPTION', path: '/bindings/TaskCompleted' };
+          assert.deepEqual(repair.diagnostics, [issue]);
+          assert.equal(repair.remainingAttempts, 1);
+          assert.doesNotMatch(input.toolResult.output, /private-sample/);
+        }
        const message = repair ? JSON.parse(input.continuation) : JSON.parse(input.input);
        const { model } = message.currentContext;
       assert.equal(message.hostContext.target.scope, scope);
@@ -196,11 +205,13 @@ function setup(t, scope) {
       assert.equal(Object.hasOwn(model.capabilities['tasks.create'].parameters, 'assigneeId'), team);
        assert.deepEqual(input.tools.map(tool => tool.name), repair ? ['offer_proposal'] : ['ask_clarification',
           ...(!team ? ['discover_projects', 'find_personal_tasks', 'discover_customizations', 'inspect_customization', 'search_tasks'] : []), 'offer_proposal']);
-       const reply = { text: 'I can create a follow-up after completion.', usage: { inputTokens: 4, outputTokens: 4 }, estimatedMicros: 2,
-         continuation: input.input };
-      if (message.currentUserMessage === discussion) return { ...reply, calls: [], continuation: 'not-for-a-later-turn' };
-      assert.deepEqual(message.transcript.messages.map(row => row.role), ['user', 'assistant']);
-      assert.equal(message.transcript.messages[0].text, discussion);
+        const reply = { text: 'I can create a follow-up after completion.', usage: { inputTokens: 4, outputTokens: 4 }, estimatedMicros: 2,
+          continuation: input.input };
+       if (repair && missingRepair()) return { ...reply, text: 'private-sample-repair-text', calls: mode === 'repair-text' ? []
+         : [{ id: 'wrong-repair', name: 'ask_clarification', arguments: { question: 'private-sample-repair-question' } }] };
+       if (message.currentUserMessage === discussion) return { ...reply, calls: [], continuation: 'not-for-a-later-turn' };
+       assert.deepEqual(message.transcript.messages.map(row => row.role), missingRepair() ? [] : ['user', 'assistant']);
+       if (!missingRepair()) assert.equal(message.transcript.messages[0].text, discussion);
       const source = { language: 'keir/3', name: 'audit-follow-up', domain: { ...model.domain, fingerprint: model.fingerprint },
         entrypoint: 'TaskCompleted', steps: [
           { id: 'task', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
@@ -231,9 +242,16 @@ function setup(t, scope) {
       ];
       if (mode === 'ineligible') cases.shift();
       if (['no-effect', 'extra-read', 'read-expression'].includes(mode)) cases.shift();
-        return { ...reply, calls: [{ id: repair ? 'repair' : 'offer', name: 'offer_proposal', arguments: studioOffer(composedOffer({
-         bindings: { TaskBeforeComplete: null, TaskBeforeCreate: null, TaskCreated: null, TaskCompleted: JSON.stringify(source) }, cases,
-        }, projectId)) }] };
+        const argumentsForOffer = studioOffer(composedOffer({
+          bindings: { TaskBeforeComplete: null, TaskBeforeCreate: null, TaskCreated: null, TaskCompleted: JSON.stringify(source) }, cases,
+        }, projectId));
+         if ((mode === 'repair-required' || missingRepair()) && !repair) delete argumentsForOffer.cases.TaskCompleted[0].expect.assigneeId;
+        if (mode === 'repair-examples') {
+          const example = argumentsForOffer.cases.TaskCompleted[0];
+          if (repair) example.expect['private-sample-key'] = 'private-sample-value';
+          else example.occurredAt = 'private-sample-value';
+        }
+        return { ...reply, calls: [{ id: repair ? 'repair' : 'offer', name: 'offer_proposal', arguments: argumentsForOffer }] };
       } catch (error) { providerFailure = error; throw error; }
     } }),
   });
@@ -242,13 +260,13 @@ function setup(t, scope) {
   async function offer(setMode = 'normal') {
     mode = setMode;
     const agent = service.sharedCompletion;
-    for (const [expectedVersion, text] of [discussion, request].entries()) {
+     for (const [expectedVersion, text] of (missingRepair() ? [request] : [discussion, request]).entries()) {
       await agent.turn('maya', target, { operationId: randomUUID(), expectedVersion, expectedDraftVersion: 0, text }, lease);
       await agent.wait('maya', target, lease);
     }
     const conversation = agent.read('maya', target, lease).conversation;
     if (providerFailure) throw providerFailure;
-     const rejected = ['invalid', 'unrepresentable', 'extra-read', 'read-expression'].includes(mode);
+     const rejected = missingRepair() || ['invalid', 'unrepresentable', 'extra-read', 'read-expression', 'repair-examples'].includes(mode);
      assert.equal(conversation.status, rejected ? 'BLOCKED' : 'AWAITING_USER', JSON.stringify({ conversation,
        dispatches: db.prepare('SELECT kind,outcome FROM authoring_dispatches WHERE run_id=? ORDER BY ordinal').all(conversation.runId) }));
      if (rejected) assert.equal(conversation.code, 'SHARED_OFFER_INVALID');
@@ -313,7 +331,7 @@ test('Shared Studio repairs malformed programs once through both strict provider
             assert.deepEqual({ ...result, next: undefined }, {
               ok: false, saved: false, code: 'INVALID_TOOL_ARGUMENTS', remainingAttempts: 1, next: undefined,
               diagnostics: missingWitness ? [{ code: 'TAG_WITNESSES_REQUIRED', path: '/cases/TaskBeforeComplete' }]
-                : [{ code: 'INVALID_OFFER_SHAPE', path: repeat ? '/bindings/TaskBeforeComplete' : '/bindings/TaskCreated/steps/0' }],
+                 : [{ code: 'WRONG_FIELD_TYPE', path: repeat ? '/bindings/TaskBeforeComplete' : '/bindings/TaskCreated/steps/0/call' }],
             });
           }
           const args = repair && !repeat ? valid : invalid;
@@ -359,7 +377,7 @@ test('Shared Studio repairs malformed programs once through both strict provider
       assert.equal(rejected.code, 'SHARED_OFFER_INVALID');
       assert.equal(rejected.offer, null);
       assert.equal(rejected.canConfirm, false);
-      assert.doesNotMatch(JSON.stringify(rejected), /INVALID_OFFER_SHAPE|beforeCompleteModel/);
+       assert.doesNotMatch(JSON.stringify(rejected), /WRONG_FIELD_TYPE|beforeCompleteModel/);
       const saved = db.prepare('SELECT state,view FROM authoring_conversations WHERE run_id=?').get(rejected.runId);
       assert.doesNotMatch(JSON.stringify(saved), /beforeCompleteModel|completionUpdateModel/);
       assert.equal(db.prepare('SELECT revision_id FROM team_drafts WHERE project_id=?').get(projectId).revision_id, null);
@@ -374,6 +392,64 @@ test('Shared Studio repairs malformed programs once through both strict provider
       assert.equal(db.prepare('SELECT revision_id FROM team_selections WHERE project_id=?').get(projectId).revision_id, null);
     } finally { await service.close(); }
   }
+});
+
+for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: after-completion offer repairs a required field once and records only a safe terminal reason`, async t => {
+  const table = scope === 'TEAM' ? 'team_revisions' : 'extension_revisions';
+  const snapshot = db => ['tasks', table, 'team_selections', 'extension_selections'].map(name => db.prepare(`SELECT * FROM ${name} ORDER BY rowid`).all());
+  const fixed = setup(t, scope), rejected = setup(t, scope);
+  const before = snapshot(fixed.db);
+  const input = await fixed.offer('repair-required');
+  const api = fixed.service().sharedCompletion;
+  assert.deepEqual(fixed.counters(), { compiled: 1, called: 3 }); // Discussion, rejected offer, one repair.
+  assert.equal(JSON.parse(fixed.db.prepare('SELECT state FROM authoring_conversations WHERE run_id=?').get(input.runId).state).offerDiagnostic, undefined);
+  assert.deepEqual(snapshot(fixed.db), before);
+  const checked = (await api.confirm('maya', fixed.target, input, lease)).conversation.confirmation;
+  assert.equal(checked.eligible, true);
+  assert.equal(checked.passed, true);
+  const after = snapshot(fixed.db);
+  assert.deepEqual([after[0], ...after.slice(2)], [before[0], ...before.slice(2)]);
+  assert.equal(after[1].length, before[1].length + 1);
+  assert.deepEqual(fixed.counters(), { compiled: 2, called: 3 });
+
+  const beforeReject = snapshot(rejected.db);
+  const blocked = await rejected.offer('repair-examples');
+  assert.deepEqual(rejected.counters(), { compiled: 0, called: 3 });
+  assert.deepEqual(snapshot(rejected.db), beforeReject);
+  await rejected.restart();
+  const read = rejected.service().sharedCompletion.read('maya', rejected.target, lease).conversation;
+  assert.equal(read.status, 'BLOCKED');
+  assert.equal(read.offer, null);
+  assert.equal(read.canConfirm, false);
+  assert.equal(read.confirmation, null);
+  const row = rejected.db.prepare('SELECT state,view FROM authoring_conversations WHERE run_id=?').get(blocked.runId);
+  assert.deepEqual(JSON.parse(row.state).offerDiagnostic, { code: 'UNEXPECTED_FIELD', path: '/cases/TaskCompleted/0/expect' });
+  assert.doesNotMatch(JSON.stringify({ row, read }), /private-sample/);
+  assert.doesNotMatch(JSON.stringify(read), /UNEXPECTED_FIELD/);
+});
+
+for (const [scope, mode] of [['TEAM', 'repair-text'], ['PERSONAL', 'repair-wrong-tool']])
+test(`${scope}: a repair without the offer tool keeps the first safe reason private (${mode})`, async t => {
+  const f = setup(t, scope);
+  const tables = ['tasks', 'team_drafts', 'team_revisions', 'team_selections', 'extension_revisions', 'extension_selections'];
+  const snapshot = () => tables.map(table => f.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+  const before = snapshot();
+  const blocked = await f.offer(mode);
+  assert.deepEqual(f.counters(), { called: 2, compiled: 0 });
+  assert.deepEqual(f.db.prepare('SELECT kind,outcome FROM authoring_dispatches WHERE run_id=? ORDER BY ordinal').all(blocked.runId)
+    .map(({ kind, outcome }) => [kind, outcome]), [['provider', 'SUCCESS'], ['tool', 'REJECTED'], ['provider', 'SUCCESS']]);
+  await f.restart();
+  const read = f.service().sharedCompletion.read('maya', f.target, lease).conversation;
+  assert.equal(read.status, 'BLOCKED');
+  assert.equal(read.code, 'SHARED_OFFER_INVALID');
+  assert.equal(read.offer, null);
+  assert.equal(read.canConfirm, false);
+  assert.equal(read.confirmation, null);
+  const row = f.db.prepare('SELECT state,view FROM authoring_conversations WHERE run_id=?').get(blocked.runId);
+  assert.deepEqual(JSON.parse(row.state).offerDiagnostic, missingAssignee);
+  assert.doesNotMatch(JSON.stringify({ read, row }), /private-sample-repair/);
+  assert.doesNotMatch(JSON.stringify(read), /REQUIRED_FIELD|assigneeId/);
+  assert.deepEqual(snapshot(), before);
 });
 
 test('Team decisions, source updates and Personal owned-project offers fit both strict provider schemas', async t => {

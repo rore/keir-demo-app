@@ -259,7 +259,10 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
       state.usage.inputTokens += response.usage.inputTokens; state.usage.outputTokens += response.usage.outputTokens;
       state.continuation = response.continuation; state.pending = undefined; message = undefined;
       resultCheckpoint('SUCCESS', response.estimatedMicros);
-      if (repairOffer && response.calls[0]?.name !== repairOffer.name) return terminal({ status: 'BLOCKED', code: repairOffer.code });
+      if (repairOffer && response.calls[0]?.name !== repairOffer.name) {
+        const { code, diagnostics } = repairOffer;
+        return terminal({ status: 'BLOCKED', code, ...(diagnostics && { diagnostics }) });
+      }
       if (!response.calls.length) return terminal({ status: 'IDLE', message: response.text });
       const call = response.calls[0];
       check(); consume('tools');
@@ -308,14 +311,17 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
         } else if (size(event) > 131072) fail('BYTE_LIMIT');
       } catch (error) {
         if (!(error instanceof AuthoringError) || error.code !== 'INVALID_TOOL_ARGUMENTS') throw error;
-         const offerCode = Object.hasOwn(hostTools, call.name) && hostTools[call.name].invalidOfferCode;
+        const offer = Object.hasOwn(hostTools, call.name) ? hostTools[call.name] : null;
+        const offerCode = offer?.invalidOfferCode;
         const remaining = offerCode && !repairOffer ? 1 : 0;
+        const issues = offerCode && diagnostics(error.diagnostics ?? [{ code: 'INVALID_TOOL_ARGUMENTS', path: '/arguments' }]);
         if (offerCode) {
-          repairOffer = { name: call.name, code: offerCode };
-          if (!remaining) event = { status: 'BLOCKED', code: offerCode };
+          const retained = offer.retainOfferDiagnostic ? { diagnostics: issues } : {};
+          repairOffer = { name: call.name, code: offerCode, ...retained };
+          if (!remaining) event = { status: 'BLOCKED', code: offerCode, ...retained };
         }
         state.pending = { id: call.id, output: JSON.stringify({ ok: false, code: error.code,
-          ...(offerCode && { saved: false, diagnostics: diagnostics(error.diagnostics ?? [{ code: 'INVALID_TOOL_ARGUMENTS', path: '/arguments' }]),
+           ...(offerCode && { saved: false, diagnostics: issues,
              remainingAttempts: remaining, ...(remaining && { next: 'Correct only the reported format or field, keep the same agreed behavior, and call this tool once more.' }) }) }) };
         outcome = 'REJECTED';
       }

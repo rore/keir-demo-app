@@ -120,7 +120,7 @@ export function completionOffer(input) {
 }
 
 export function completionCases(cases, harness = TAG_CHECK) {
-  const invalid = () => new AppError(400, 'Supply independent bounded completion examples.');
+  const invalid = (casePath = '') => Object.assign(new AppError(400, 'Supply independent bounded completion examples.'), { casePath });
   if (![LEGACY_CHECK, SHARED_CHECK, COMPLETION_GATE_CHECK].includes(harness) && !guardCheck(harness) && !hasLookupCases(harness)) throw invalid();
   const lookup = hasLookupCases(harness), full = harness !== LEGACY_CHECK, owned = ownedProjectCheck(harness);
   const exact = exactTaskCheck(harness), ownedGuard = harness === OWNED_GUARD_CHECK;
@@ -148,20 +148,31 @@ export function completionCases(cases, harness = TAG_CHECK) {
     && new Set(rows.map(row => row.id)).size === rows.length;
   if (!Array.isArray(cases) || !cases.length || cases.length > 8) throw invalid();
   const ids = new Set();
-  for (const c of cases) {
+  for (const [index, c] of cases.entries()) {
+    const invalidCase = (field = '') => invalid(`/${index}${field}`);
+    function checkCandidate(candidate) {
+      try { completionCases([candidate], GUARD_CHECK); }
+      catch (error) {
+        if (error instanceof AppError && error.status === 400) throw invalidCase(error.casePath.slice(2));
+        throw error;
+      }
+    }
     if (ownedGuard) {
       const { referenceTasks: tasks, openProjects, ...candidate } = c ?? {};
-      if (!referenceTasks(tasks, false) || !projectRows(openProjects) || Object.hasOwn(candidate, 'openTitles') || ids.has(candidate.id)) throw invalid();
-      completionCases([candidate], GUARD_CHECK);
+      if (!referenceTasks(tasks, false)) throw invalidCase('/referenceTasks');
+      if (!projectRows(openProjects)) throw invalidCase('/openProjects');
+      if (Object.hasOwn(candidate, 'openTitles') || ids.has(candidate.id)) throw invalidCase();
+      checkCandidate(candidate);
       ids.add(candidate.id);
       continue;
     }
     if (harness === COMPLETION_GATE_CHECK) {
-      if (!keys(c, ['id', 'projectId', 'title', 'priority', 'tags', 'hasNotes', 'hasDueDate', 'linkedStatus', 'expect'])
-          || !title(c.title) || ![null, 'MISSING', 'OPEN', 'COMPLETED'].includes(c.linkedStatus)) throw invalid();
+      if (!keys(c, ['id', 'projectId', 'title', 'priority', 'tags', 'hasNotes', 'hasDueDate', 'linkedStatus', 'expect'])) throw invalidCase();
+      if (!title(c.title)) throw invalidCase('/title');
+      if (![null, 'MISSING', 'OPEN', 'COMPLETED'].includes(c.linkedStatus)) throw invalidCase('/linkedStatus');
       const { title: _title, linkedStatus, ...candidate } = c;
-      completionCases([candidate], GUARD_CHECK);
-      if (ids.has(c.id)) throw invalid();
+      checkCandidate(candidate);
+      if (ids.has(c.id)) throw invalidCase();
       ids.add(c.id); continue;
     }
     if (harness === GUARD_CHECK) {
@@ -169,32 +180,35 @@ export function completionCases(cases, harness = TAG_CHECK) {
       const openTitles = Object.hasOwn(c ?? {}, 'openTitles');
       if (!keys(c, ['id', 'projectId', 'priority', 'tags', 'hasNotes', 'hasDueDate', 'expect', ...(openTitles ? ['openTitles'] : [])]) || typeof c.id !== 'string'
           || !/^[A-Za-z0-9_-]{1,64}$/.test(c.id) || ids.has(c.id) || typeof c.projectId !== 'string'
-          || !/^[A-Za-z0-9_-]{1,128}$/.test(c.projectId) || !priority(c.priority) || !canonicalTags(c.tags)
-          || typeof c.hasNotes !== 'boolean' || typeof c.hasDueDate !== 'boolean'
-          || openTitles && (!Array.isArray(c.openTitles) || c.openTitles.length > 8 || new Set(c.openTitles).size !== c.openTitles.length
-            || c.openTitles.some(value => !title(value)))
-          || !keys(e, ['decision', 'message']) || typeof e.message !== 'string' || !e.message.isWellFormed()
-          || Buffer.byteLength(e.message) > 256 || (e.decision === 'ALLOW' ? e.message !== '' : e.decision !== 'DENY' || !e.message.trim())) throw invalid();
+          || !/^[A-Za-z0-9_-]{1,128}$/.test(c.projectId) || !priority(c.priority)
+          || typeof c.hasNotes !== 'boolean' || typeof c.hasDueDate !== 'boolean') throw invalidCase();
+      if (!canonicalTags(c.tags)) throw invalidCase('/tags');
+      if (openTitles && !titles(c.openTitles)) throw invalidCase('/openTitles');
+      if (!keys(e, ['decision', 'message']) || typeof e.message !== 'string' || !e.message.isWellFormed()
+          || Buffer.byteLength(e.message) > 256 || (e.decision === 'ALLOW' ? e.message !== '' : e.decision !== 'DENY' || !e.message.trim()))
+        throw invalidCase('/expect');
       ids.add(c.id);
       continue;
     }
     const dueInput = (owned || exact || createdChecks.includes(harness) || harness === COMPLETED_UPDATE_CHECK || dueChecks.includes(harness))
       && Object.hasOwn(c ?? {}, 'sourceDueAt');
-    if (!keys(c, dueInput ? [...inputFields, 'sourceDueAt'] : inputFields) || (owned || exact) && !dueInput
-        || dueInput && !due(c.sourceDueAt) || typeof c.id !== 'string'
-        || !/^[A-Za-z0-9_-]{1,64}$/.test(c.id) || ids.has(c.id) || !title(c.title) || !instant(c.occurredAt)
-        || full && !priority(c.priority)) throw invalid();
-    if (!canonicalTags(c.tags)) throw invalid();
-    if (exact && !referenceTasks(c.referenceTasks, true)) throw invalid();
-    if (owned ? !projectRefValid(c.projectId) || !projectRows(c.openProjects)
-       || !c.openProjects.some(row => row.projectId === c.projectId)
-       : lookup && !exact && !titles(c.openTitles)) throw invalid();
+    if ((owned || exact) && !dueInput || dueInput && !due(c.sourceDueAt)) throw invalidCase('/sourceDueAt');
+    if (!keys(c, dueInput ? [...inputFields, 'sourceDueAt'] : inputFields) || typeof c.id !== 'string'
+        || !/^[A-Za-z0-9_-]{1,64}$/.test(c.id) || ids.has(c.id)) throw invalidCase();
+    if (!title(c.title)) throw invalidCase('/title');
+    if (!instant(c.occurredAt)) throw invalidCase('/occurredAt');
+    if (full && !priority(c.priority)) throw invalidCase('/priority');
+    if (!canonicalTags(c.tags)) throw invalidCase('/tags');
+    if (exact && !referenceTasks(c.referenceTasks, true)) throw invalidCase('/referenceTasks');
+    if (owned && !projectRefValid(c.projectId)) throw invalidCase('/projectId');
+    if (owned && (!projectRows(c.openProjects) || !c.openProjects.some(row => row.projectId === c.projectId))) throw invalidCase('/openProjects');
+    if (!owned && lookup && !exact && !titles(c.openTitles)) throw invalidCase('/openTitles');
     ids.add(c.id);
     const e = c.expect;
     if (combinedUpdateChecks.includes(harness) && dueInput && keys(e, ['sourceAfter'])
         && keys(e.sourceAfter, ['priority', 'dueAt', 'tags']) && priority(e.sourceAfter.priority)
         && due(e.sourceAfter.dueAt) && canonicalTags(e.sourceAfter.tags)) continue;
-    if ((ownedUpdates.includes(harness) || exact && !owned) && e !== null) throw invalid();
+    if ((ownedUpdates.includes(harness) || exact && !owned) && e !== null) throw invalidCase('/expect');
     if ([PRIORITY_CHECK, ...dueChecks].includes(harness) && keys(e, ['sourcePriority']) && priority(e.sourcePriority)) continue;
     if (dueInput && dueChecks.includes(harness) && keys(e, ['sourceDueAt']) && due(e.sourceDueAt)) continue;
     if (harness === TAG_CHECK && keys(e, ['sourceTags']) && canonicalTags(e.sourceTags)) continue;
@@ -203,7 +217,8 @@ export function completionCases(cases, harness = TAG_CHECK) {
         || e.assigneeId !== null && (typeof e.assigneeId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(e.assigneeId))
          || full && ((owned ? !projectRefValid(e.project) || !c.openProjects.some(row => row.projectId === e.project) || e.linked || e.assigneeId !== null
            : e.project !== SAME_PROJECT) || typeof e.notes !== 'string' || !e.notes.isWellFormed() || e.notes.length > 4000
-          || !canonicalTags(e.tags) || !priority(e.priority)))) throw invalid();
+           || !canonicalTags(e.tags) || !priority(e.priority)))) throw invalidCase('/expect');
+
   }
   return JSON.parse(json(cases));
 }

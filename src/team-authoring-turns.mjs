@@ -109,8 +109,8 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
     const state = createAuthoringState({ ownerId: actor, sessionId: lease.sessionId, conversationId: id, runId });
     Object.assign(state, { version: input.expectedVersion, definitionId, projectId, handles: start, baseDraft: start });
     const base = shared && scoped.base();
-    const encoded = () => JSON.stringify({ definitionId, ...(shared ? { targetKey: projectId, base } : { projectId }),
-      sessionId: lease.sessionId, baseDraft: start, handles: state.handles });
+    const encoded = offerDiagnostic => JSON.stringify({ definitionId, ...(shared ? { targetKey: projectId, base } : { projectId }),
+      sessionId: lease.sessionId, baseDraft: start, handles: state.handles, offerDiagnostic });
     const row = { id, owner_id: actor };
      const transcript = authoringTranscript(prior ? db.prepare(`SELECT payload FROM authoring_messages
        WHERE conversation_id=? AND owner_id=? ORDER BY sequence DESC`).iterate(prior.id, actor) : []);
@@ -179,12 +179,13 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
             && (!shared || json(base) === json(scoped.base()));
           const status = cancelled ? 'CANCELLED' : accepted ? result.status : 'BLOCKED';
           const code = cancelled ? 'CANCELLED' : !accepted ? 'STALE_CONTEXT' : result.code ? codeFor(result.code) : null;
-          const proposal = accepted ? result.proposal : undefined;
+           const proposal = accepted ? result.proposal : undefined;
+           const offerDiagnostic = shared && code === 'SHARED_OFFER_INVALID' ? result.diagnostics?.[0] : undefined;
           const text = code ? safeMessage(code) : accepted ? result.message?.slice(0, 8192) : null;
           append(row, `${runId}-assistant`, 'assistant', text, undefined, shared && proposal);
           db.prepare(`UPDATE authoring_dispatches SET outcome='UNKNOWN' WHERE conversation_id=? AND owner_id=? AND run_id=? AND outcome IS NULL`).run(id, actor, runId);
           db.prepare('UPDATE authoring_conversations SET status=?,updated_at=?,state=?,view=? WHERE id=? AND run_id=?')
-            .run(status, Date.now(), encoded(), JSON.stringify({ code, proposal }), id, runId);
+             .run(status, Date.now(), encoded(offerDiagnostic), JSON.stringify({ code, proposal }), id, runId);
         });
       } finally { live.delete(runId); }
     })();

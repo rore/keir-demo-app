@@ -13,7 +13,7 @@ import { completionReportBound, readCompletionManifest,
   EXACT_CREATED_CREATE_CHECK, EXACT_COMPLETED_CREATE_CHECK,
   EXACT_CREATED_LOOKUP_UPDATE_CHECK, EXACT_COMPLETED_LOOKUP_UPDATE_CHECK,
   guardCheck, ownedProjectCheck, hasLookupCases, sourceExpectation, SHARED_MANIFEST, sharedHost, sharedHook } from './shared-completion-contract.mjs';
-import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, isTaskBundle, bundleDescriptionOptions, allHooks, presentHooks, harnessFor, compileTaskBundle, readTaskBundle, taskBundleOffer } from './shared-task-bundle.mjs';
+import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, isTaskBundle, bundleDescriptionOptions, allHooks, presentHooks, harnessFor, compileTaskBundle, readTaskBundle } from './shared-task-bundle.mjs';
 import { projectAccess, taskAccess, teamProjectService } from './team-native.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
 
@@ -81,13 +81,50 @@ const tools = team => [AUTHORING_TOOLS.find(item => item.name === 'ask_clarifica
         TaskCreated: effectExamples(team, createdCase),
         TaskCompleted: effectExamples(team, completionCase) }),
    })];
-const ajv = new Ajv({ ownProperties: true });
+const ajv = new Ajv({ ownProperties: true, allErrors: true });
 const validateOffer = {
   PERSONAL: ajv.compile(tools(false).at(-1).parameters),
   TEAM: ajv.compile(tools(true).at(-1).parameters),
 };
 function rejectOffer(code, path) {
   throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), { diagnostics: [{ code, path }] });
+}
+function offerShapeError(errors) {
+  // Ajv reports a failed anyOf after its branches. Prefer the closest branch,
+  // falling back to the union location if equally plausible branches disagree.
+  const pending = [];
+  for (const { keyword, schemaPath, instancePath, params } of errors) {
+    let code = { required: 'REQUIRED_FIELD', additionalProperties: 'UNEXPECTED_FIELD',
+      type: 'WRONG_FIELD_TYPE', enum: 'UNSUPPORTED_FIELD_VALUE' }[keyword] ?? 'INVALID_OFFER_SHAPE';
+    // This schema has fixed property names and indexed arrays. Never append an
+    // additional-property name (supplied by the model) or include a value/message.
+    let path = instancePath + (keyword === 'required' ? `/${params.missingProperty}` : '') || '/arguments';
+    let cost = 1;
+    if (keyword === 'anyOf') {
+      const prefix = `${schemaPath}/`, branches = new Map();
+      while (pending.at(-1)?.schemaPath.startsWith(prefix)
+          && (pending.at(-1).instancePath === instancePath || pending.at(-1).instancePath.startsWith(`${instancePath}/`))) {
+        const item = pending.pop(), branchPath = item.schemaPath.slice(prefix.length).split('/', 1)[0];
+        const branch = branches.get(branchPath) ?? { cost: 0, directTypeError: false };
+        branch.cost += item.cost;
+        branch.directTypeError ||= item.schemaPath === `${prefix}${branchPath}/type`;
+        branch.first = item;
+        branches.set(branchPath, branch);
+      }
+      const candidates = [...branches.values()].sort((a, b) => a.directTypeError - b.directTypeError || a.cost - b.cost);
+      const best = candidates[0];
+      if (best) {
+        cost = best.cost;
+        if (candidates.every(branch => branch.directTypeError !== best.directTypeError || branch.cost !== cost
+            || branch.first.code === best.first.code && branch.first.path === best.first.path)) {
+          ({ code, path } = best.first);
+        }
+      }
+    }
+    pending.push({ schemaPath, instancePath, code, path, cost });
+  }
+  const { code, path } = pending[0];
+  rejectOffer(code, path);
 }
 function namedEntries(entries, key, decode, path) {
   if (new Set(entries.map(entry => entry[key])).size !== entries.length) rejectOffer('DUPLICATE_NAME', path);
@@ -97,7 +134,7 @@ const sourceValue = value => value.type === null ? { literal: value.literal } : 
 const sourceRecord = (entries, path) => ({ record: namedEntries(entries, 'name', entry => sourceValue(entry.value), path) });
 function lowerOffer(scope, args) {
   const validate = validateOffer[scope];
-  if (!validate(args)) rejectOffer('INVALID_OFFER_SHAPE', validate.errors[0].instancePath || '/arguments');
+  if (!validate(args)) offerShapeError(validate.errors);
   const bindings = {}, cases = {};
   for (const hook of allHooks) {
     const input = args.bindings[hook], examples = args.cases[hook];
@@ -252,7 +289,7 @@ const handlers = {
   discover_projects: discoverProjectsHandler,
   ...personalContextHandlers,
   find_personal_tasks: { readOnly: true, run(host, args) { return { output: host.taskSelection(args) }; } },
-   offer_proposal: { invalidOfferCode: 'SHARED_OFFER_INVALID', async run(host, args, { signal }) {
+   offer_proposal: { invalidOfferCode: 'SHARED_OFFER_INVALID', retainOfferDiagnostic: true, async run(host, args, { signal }) {
     let proposal;
     try { proposal = await host.offer(args, signal); } catch (error) {
       if (error.status === 400) throw new AuthoringError('INVALID_TOOL_ARGUMENTS');
@@ -595,9 +632,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         async offer(input, signal) {
           const args = lowerOffer(scope, input);
           const format = args.bindings[BEFORE_COMPLETE] !== null ? TEAM_GATE_MANIFEST : COMPOSED_MANIFEST;
-          const { sources } = taskBundleOffer(args, format);
-         const captured = base(), live = team ? null : lifecycle.bundleSelection(actor);
-         const hooks = Object.keys(sources);
+          const captured = base(), live = team ? null : lifecycle.bundleSelection(actor);
+          const hooks = allHooks.filter(hook => args.bindings[hook] !== null);
          const selections = live && Object.fromEntries(hooks.map(hook => [hook, live[hook]]));
          const unavailable = { target: key, base: captured, description: null };
          const check = () => {
@@ -620,7 +656,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
            return { ...unavailable, description, harness: format, artifactDigest: bundle.executableIdentity,
              ...(selections && { selections }), presentationDigest: hash(behavior), offer: { bindings: args.bindings, cases } };
           } catch (error) {
-            if (error instanceof AuthoringError || error.status === 400) throw error;
+             if (error instanceof AuthoringError) throw error;
+             if (error.status === 400 && error.examplePath) rejectOffer('INVALID_HOOK_EXAMPLES', error.examplePath);
+             if (error.status === 400) throw error;
             if (error.status === 422 && hooks.includes(error.rejectedHook))
               rejectOffer('BINDING_DID_NOT_COMPILE', `/bindings/${error.rejectedHook}`);
             return unavailable;
