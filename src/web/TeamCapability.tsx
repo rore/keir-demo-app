@@ -135,31 +135,43 @@ export default function TeamCapability({ project, request, scopeControl, back, b
     if (confirmation) controlHeading.current?.focus();
     else { if (!busy) controlInvoker.current?.focus(); controlInvoker.current = null; }
   }, [confirmation?.body.operationId]);
+  function clearSavedWork() {
+    serial.current++; setState(null); setDiscussion(null); setEvidence(null); setCases([]); setMembers([]); setChoiceReceipt(null);
+    setRevisionPage(null); setTargetRevisionId(""); setConfirmation(null); setSetupOpen(false); setSetupNotice("");
+  }
   function failure(e: unknown) {
     if (lifetime.current.signal.aborted || (e as Error).name === "AbortError") return;
     const status = (e as { status?: number }).status;
-    if ([401, 403, 404].includes(status ?? 0)) {
-      serial.current++; setState(null); setDiscussion(null); setEvidence(null); setCases([]); setMembers([]); setChoiceReceipt(null);
-      setRevisionPage(null); setTargetRevisionId(""); setConfirmation(null); setSetupOpen(false); setSetupNotice("");
-    }
+    if ([401, 403, 404].includes(status ?? 0)) clearSavedWork();
     setError(e instanceof Error ? e.message : "Saved Team state could not be read.");
   }
   async function refresh(initial = false) {
     const read = ++serial.current;
+    const { signal } = lifetime.current;
+    const current = () => read === serial.current && !signal.aborted;
     setError("");
     try {
-      const access = await request<{ members: { id: string; name: string }[] }>(`projects/${project.id}/members`, "GET", undefined, lifetime.current.signal);
-      const thread = await request<Discussion>(chat, "GET", undefined, lifetime.current.signal);
-      const next = await request<State>(base, "GET", undefined, lifetime.current.signal);
-      if (read !== serial.current || lifetime.current.signal.aborted) return;
+      const access = await request<{ project: { id: string; mode: string; role?: string }; members: { id: string; name: string }[] }>(
+        `projects/${project.id}/members`, "GET", undefined, signal);
+      if (!current()) return;
+      if (access.project.id !== project.id || access.project.mode !== "TEAM" || access.project.role !== "ADMIN") {
+        clearSavedWork();
+        setError("Only project admins can open Studio.");
+        return;
+      }
+      const thread = await request<Discussion>(chat, "GET", undefined, signal);
+      if (!current()) return;
+      const next = await request<State>(base, "GET", undefined, signal);
+      if (!current()) return;
       if (initial || next.draft?.revisionId !== stateRef.current?.draft?.revisionId) {
         setCases(next.examples); edits.current++; setEvidence(null);
       }
       setState(next); setMembers(access.members); setDiscussion(thread);
       await readRevisions(undefined, read);
-       if (next.evidence && !next.draft?.manifest?.format) await readEvidence(next.evidence.id, next, read, initial);
+      if (!current()) return;
+      if (next.evidence && !next.draft?.manifest?.format) await readEvidence(next.evidence.id, next, read, initial);
       return next;
-    } catch (e) { if (read === serial.current) failure(e); }
+    } catch (e) { if (current()) failure(e); }
   }
   async function readRevisions(after?: string, read = ++serial.current) {
     try {

@@ -14,6 +14,7 @@ import { installTeamRevision } from '../../src/team-runtime.mjs';
 import { seedTaskEffectBinding } from '../fixtures/task-effect-schema.mjs';
 import { admitTaskDraft, seedEarlierTeamDiscussion } from '../fixtures/task-authoring.mjs';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
+import { navigate } from '../fixtures/workspace-ui.mjs';
 import { handoffArgs, handoffExpected } from '../fixtures/shared-creation.mjs';
 import { beforeCreateOffer, correction, guardRequest } from '../fixtures/shared-before-create.mjs';
 import { authoredTaskBundle, bundleRequest, completedUpdateRequest, composedOffer, createdUpdateOffer, createdUpdateRequest, exactCreateOffer, exactCreateRequest,
@@ -1238,7 +1239,7 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: before-create decision
     expect(refused.status()).toBe(422);
     expect(await refused.json()).toMatchObject({ code: 'RULE_DENIED', message: correction });
     expect(await (await api(`task-create-operations/${op}`, 'GET')).json()).toMatchObject({ state: 'NOT_CREATED', code: 'RULE_DENIED' });
-    await page.getByRole('button', { name: 'Back to tasks', exact: false }).click();
+    await navigate(page, 'Tasks');
     const input = page.getByRole('textbox', { name: 'New task title' });
     await input.fill(fields.title);
     await page.getByRole('button', { name: 'Details', exact: true }).click();
