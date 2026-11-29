@@ -180,10 +180,10 @@ export default function Customizations({ request, changed, beforeSelectionChange
           </div>
           <div className="customization-copy"><p className="customization-identity">Saved name</p><h2>{item.extension!.name}</h2>
             {item.retired && <p>This earlier customization cannot run or be resumed. Its saved source, examples and history remain available.</p>}
-            {!item.retired && behavior && <div className="customization-behavior"><h3>What’s in use: {behavior.title}</h3><p>{behavior.complete ? [behavior.onlyWhen, behavior.then].filter(Boolean).join(" ") : behavior.summary}
+           {!item.retired && behavior && <div className="customization-behavior" style={selected?.ruleDescription?.when !== undefined ? { whiteSpace: "break-spaces" } : undefined}><h3>What’s in use: {behavior.title}</h3><p>{behavior.complete ? [behavior.onlyWhen, behavior.then].filter(Boolean).join(" ") : behavior.summary}
               {!behavior.complete && " Open the conversation for the remaining details and limits."}</p>
               {behavior.complete && <details><summary>Full behavior and limits</summary><p>{behavior.summary}</p></details>}</div>}
-            {!item.retired && proposed && <div className="customization-behavior"><h3>Proposed changes: {proposed.title}</h3><p>{proposed.complete ? [proposed.onlyWhen, proposed.then].filter(Boolean).join(" ") : proposed.summary}
+           {!item.retired && proposed && <div className="customization-behavior" style={item.draft?.ruleDescription?.when !== undefined ? { whiteSpace: "break-spaces" } : undefined}><h3>Proposed changes: {proposed.title}</h3><p>{proposed.complete ? [proposed.onlyWhen, proposed.then].filter(Boolean).join(" ") : proposed.summary}
               {!proposed.complete && " Open the conversation for the remaining details and limits."}</p>
               {proposed.complete && <details><summary>Full behavior and limits</summary><p>{proposed.summary}</p></details>}</div>}
             {!item.retired && !behavior && inUse && <p>The behavior description is unavailable. Open the conversation to inspect what’s in use.</p>}

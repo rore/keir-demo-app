@@ -509,6 +509,24 @@ test('renewal retains safe diagnostics without replaying a rejected offer or exp
   assert.ok(f.events.every(event => event === 'discover'));
 });
 
+test('context renewal carries a bounded host repair hint only to the existing repair attempt', async () => {
+  const offer = call('offer_proposal', { source: 'private-original-value' });
+  const f = fixture([offer, offer]);
+  const diagnostic = { code: 'WITNESS_REQUIRED', path: '/examples' };
+  const hint = 'Examples 1 and 3 differ in an unrelated field.';
+  f.provider.preflight = request => { if (request.toolResult) throw new AuthoringError('CONTEXT_LIMIT'); };
+  const result = await runKeirTurn({ ...f, tools: [tool('offer_proposal', 'Offer a rule.', { source: { type: 'string' } })],
+    hostTools: { offer_proposal: { invalidOfferCode: 'OFFER_INVALID', retainOfferDiagnostic: true, run() {
+      throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), { diagnostics: [diagnostic], repairHint: hint });
+    } } },
+    input: { id: 'initial', text: 'Prepare a rule.', expectedVersion: 0 } });
+  assert.deepEqual(result, { status: 'BLOCKED', code: 'OFFER_INVALID', diagnostics: [diagnostic] });
+  const repair = JSON.parse(f.requests[1].input).renewedContext.lastTool.result;
+  assert.deepEqual(repair, { ok: false, code: 'INVALID_TOOL_ARGUMENTS', saved: false, diagnostics: [diagnostic], remainingAttempts: 1, next: hint });
+  assert.doesNotMatch(f.requests[1].input, /private-original-value/);
+  assert.equal(f.requests.length, 2);
+});
+
 test('renewed discussion never gains preparation authority from provider calls or read text', async () => {
   const f = fixture([call('discover_catalog'), call('compile_draft', { sourceJson: '{}', expectedDraftVersion: 0 })]);
   const transcript = { messages: [{ role: 'assistant', text: 'Keep the exact independent example: λ😀' }], truncated: false };

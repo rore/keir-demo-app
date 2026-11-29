@@ -277,7 +277,7 @@ export function completionReportMatches(binding, revisionId, report) {
   return completionReportBound(binding, revisionId, report) && report.passed === true && completionChecksPass(binding, report.checks);
 }
 
-export function decisiveExamples(binding, { conditions, when }, lookupMatches) {
+export function decisiveExamples(binding, { conditions, when }, lookupMatches, feedback) {
   const { cases, hook, manifest, write } = binding;
   const created = hook === TASK_CREATED;
   if (created && conditions.some(c => c.field === 'status')) return false;
@@ -299,15 +299,24 @@ export function decisiveExamples(binding, { conditions, when }, lookupMatches) {
         default: return source[field] === value;
       }
     });
-    return { source, values, applies: !!expect };
+    return { source, values, applies: !!expect, number: i + 1 };
   });
-  if (rows.some(row => passes(when, row.values) !== row.applies)) return false;
+  const mismatch = rows.find(row => passes(when, row.values) !== row.applies);
+  if (mismatch) {
+    feedback?.push(`Example ${mismatch.number}: its apply/skip expectation disagrees with the condition tree.`);
+    return false;
+  }
   const identities = conditions.map(({ field, value, title }) => json([field, value ?? title]));
   const variable = new Map();
   conditions.forEach(({ field }, index) => {
     if (field !== 'status' && (field !== 'projectId' || manifest.scope !== 'TEAM')) variable.set(identities[index], index);
   });
-  return variable.size > 0 && [...variable].every(([identity, index]) => {
+  if (!variable.size) {
+    feedback?.push('No condition in this tree can vary in these examples.');
+    return false;
+  }
+  let decisive = true;
+  for (const [identity, index] of variable) {
     const { field, value, title } = conditions[index];
     function otherFacts({ source }) {
       const facts = { ...source };
@@ -316,10 +325,28 @@ export function decisiveExamples(binding, { conditions, when }, lookupMatches) {
       else delete facts[field === 'dueAbsent' ? 'sourceDueAt' : field];
       return json(facts);
     }
-    return rows.some(a => a.applies && rows.some(b => !b.applies && a.values[index] !== b.values[index]
-      && a.values.every((truth, i) => truth === b.values[i] || identities[i] === identity)
-      && otherFacts(a) === otherFacts(b)));
-  });
+    let near;
+    const witnessed = rows.some(a => a.applies && rows.some(b => {
+      if (b.applies || a.values[index] === b.values[index]
+          || !a.values.every((truth, i) => truth === b.values[i] || identities[i] === identity)) return false;
+      const left = otherFacts(a), right = otherFacts(b);
+      if (left === right) return true;
+      if (feedback && !near) near = { apply: a.number, skip: b.number, left, right };
+      return false;
+    }));
+    if (witnessed) continue;
+    if (!feedback) return false;
+    decisive = false;
+    const prefix = `Condition ${index + 1} (${field}) has no independent apply/skip pair.`;
+    if (near) {
+      const left = JSON.parse(near.left), right = JSON.parse(near.right);
+      const different = ['projectId', 'title', 'priority', 'tags', 'occurredAt', 'sourceDueAt', 'openTitles']
+        .filter(key => json(left[key]) !== json(right[key]));
+      feedback.push(`${prefix} Apply example ${near.apply} and skip example ${near.skip} differ in unrelated facts: ${different.join(', ')}.`);
+    } else feedback.push(`${prefix} Start from a shared baseline and change only this condition's facts.`);
+    if (feedback.length === 8) break;
+  }
+  return decisive;
 }
 
 export function completionProofMatches(binding, revisionId, report, options) {
