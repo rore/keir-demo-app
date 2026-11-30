@@ -103,15 +103,16 @@ export function taskBundleOffer(input, format = BUNDLE_MANIFEST) {
   return { sources, cases };
 }
 
-export async function compileTaskBundle(compiler, scope, subject, input, check, signal, format = BUNDLE_MANIFEST, harness) {
+export async function compileTaskBundle(compiler, scope, subject, input, check, signal, format = BUNDLE_MANIFEST, harness, wireBindings) {
   if (format === TEAM_GATE_MANIFEST && scope !== 'TEAM') throw unavailable();
   const { sources, cases } = taskBundleOffer(input, format), artifacts = {};
   for (const hook of Object.keys(sources)) {
     check();
     const harness = bindingHarness(hook, sources[hook], format);
-    const result = await compiler.compile(Buffer.from(sources[hook]), { definition: sharedHost(scope, harness), signal });
+    const definition = sharedHost(scope, harness);
+    const result = await compiler.compile(Buffer.from(sources[hook]), { definition, signal });
     if (!result.artifact) throw Object.assign(new AppError(422, 'A binding in the shared task revision did not compile.'),
-      result.diagnostics?.length ? { rejectedHook: hook, repairDiagnostic: sourceRepairDiagnostic(result.diagnostics[0]) } : {});
+      result.diagnostics?.length ? { rejectedHook: hook, repairDiagnostic: sourceRepairDiagnostic(result.diagnostics[0], wireBindings?.[hook], definition) } : {});
     artifacts[hook] = result.artifact;
   }
   check();

@@ -314,6 +314,105 @@ function setup(t, scope, complete) {
   };
 }
 
+for (const [scope, provider, hook] of [['PERSONAL', 'openai', 'TaskCompleted'], ['TEAM', 'anthropic', 'TaskCreated']]) {
+  test(`${scope}: compiler repair keeps safe wire locations through ${provider}`, async t => {
+    const db = openData(':memory:'), compiler = createCompiler(), team = scope === 'TEAM';
+    const lifecycle = createLifecycle(db, { compiler }), capability = createTeamCapability(db, { compiler });
+    const projectId = taskService(db).createProject('maya', { name: 'Inspection queue', mode: scope }).id;
+    const extensionId = randomUUID(), operationId = randomUUID();
+    if (!team) transaction(db, () => lifecycle.admit('maya', { extensionId, operationId,
+      hash: sharedStudioCreationHash(operationId), name: 'Inspection follow-up' }, permit));
+    const target = `${scope}:${team ? projectId : extensionId}`;
+    const config = readAuthoringConfig({ KEIR_AI_PROVIDER: provider, KEIR_AI_MAX_USD: '10',
+      KEIR_AI_MODEL: team ? 'claude-haiku-5-5' : 'gpt-5.6-terra', OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
+    const path = `/bindings/${hook}/steps`;
+    const issue = team ? { code: 'DATAFLOW_UNAVAILABLE', path: `${path}/1/let/cel` }
+      : { code: 'NOMINAL_MISMATCH', path: `${path}/2/args/1/value/cel` };
+    const unmapped = { code: 'FIELD_UNKNOWN', path: `${path}/2/args` };
+    const reordered = { code: 'NOMINAL_MISMATCH', path: `${path}/2/args/0/value/cel` };
+    const returnIssue = { code: 'DATAFLOW_UNAVAILABLE', path: `/bindings/${hook}/return/0/value/cel` };
+    const privateName = 'privateSentinelBinding';
+    let calls = 0, mode, valid, bad, failure;
+    const service = createAuthoringService({ db, lifecycle, teamCapability: capability, config, sharedCompletionCompiler: compiler,
+      async fetchImpl(_url, { body }) {
+        try {
+          const wire = JSON.parse(body), last = (wire.input ?? wire.messages).at(-1);
+          const schema = wire.tools.find(tool => tool.name === 'offer_proposal');
+          const repair = ++calls % 2 === 0;
+          if (!repair) {
+            const { currentContext } = JSON.parse(team ? last.content[0].text : last.content);
+            const model = team ? currentContext.createdModel : currentContext.model;
+            const source = { name: 'inspection-follow-up',
+              domain: { ...model.domain, fingerprint: model.fingerprint }, steps: [
+                { id: 'item', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
+                { id: 'matches', let: cel('"staged" in item.tags') },
+                { id: 'followup', call: 'tasks.create', when: 'matches',
+                  args: { title: { literal: 'Review shelf label' }, projectId: cel('item.projectId') } },
+              ], return: { record: { status: cel('matches ? "CREATED" : "NO_OP"') } } };
+            const cases = [['staged', { title: 'Review shelf label', project: 'SAME_PROJECT', notes: '', priority: 'normal',
+              tags: [], dueAt: null, linked: false, assigneeId: null }], ['staged-extra', null]].map(([tag, expect]) =>
+              ({ title: 'Count shelf labels', tags: [tag], priority: 'normal', occurredAt, openTitles: [], expect }));
+            valid = studioOffer(composedOffer({ bindings: { TaskBeforeComplete: null, TaskBeforeCreate: null,
+              TaskCompleted: null, TaskCreated: null, [hook]: JSON.stringify(source) }, cases }, projectId));
+            const args = valid.bindings[hook].steps[2].args;
+            if (mode === 'reordered') args.reverse();
+            bad = structuredClone(valid);
+            const step = bad.bindings[hook].steps[2];
+            if (mode === 'unmapped') step.args[1].name = privateName;
+            else if (mode === 'return') bad.bindings[hook].return[0].value.cel = `${privateName}.status`;
+            else if (team) {
+              step.id = privateName;
+              bad.bindings[hook].steps[1].let.cel = `"staged" in ${privateName}.tags`;
+            } else step.args.find(arg => arg.name === 'projectId').value.cel = 'item.id';
+          } else {
+            assert.deepEqual(wire.tools.map(tool => tool.name), ['offer_proposal']);
+            const feedback = JSON.parse(team ? last.content[0].content : last.output);
+            assert.deepEqual(feedback.diagnostics, [{ unmapped, reordered, return: returnIssue }[mode] ?? issue]);
+            assert.equal(feedback.remainingAttempts, 1);
+            assert.equal(feedback.saved, false);
+            assert.doesNotMatch(JSON.stringify(feedback), /privateSentinelBinding|item\.id|staged|Review shelf label/);
+            assert.match(feedback.next, team || mode === 'return' ? /earlier steps.*guard/s : /declared.*ProjectId/s);
+          }
+          const offer = repair && !['repeat', 'unmapped'].includes(mode) ? valid : bad;
+          assert.equal(schema.strict, true);
+          assert.equal(new Ajv().compile(schema.parameters ?? schema.input_schema)(offer), true);
+          const name = schema.name, id = `compiler-offer-${calls}`;
+          return Response.json({ usage: { input_tokens: 20, output_tokens: 4 }, ...(team
+            ? { stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name, input: offer }] }
+            : { status: 'completed', output: [{ type: 'function_call', call_id: id, name, arguments: JSON.stringify(offer) }] }) });
+        } catch (error) { failure = error; throw error; }
+      },
+    });
+    t.after(async () => { await service.close(); await capability.close(); db.close(); });
+    const tables = ['tasks', 'extension_revisions', 'extension_approvals', 'extension_selections', 'team_revisions', 'team_approvals', 'team_selections'];
+    const rows = () => tables.map(table => db.prepare(`SELECT * FROM ${table}`).all());
+    const baseline = rows(), api = service.sharedCompletion;
+    const modes = team ? ['repeat', 'repair'] : ['repeat', 'unmapped', 'reordered', 'return', 'repair'];
+    for (const [expectedVersion, nextMode] of modes.entries()) {
+      mode = nextMode;
+      await api.turn('maya', target, { operationId: randomUUID(), expectedVersion, expectedDraftVersion: 0,
+        text: 'After the supported event, create a shelf-label review for tasks tagged staged.' }, lease);
+      const { conversation } = await api.wait('maya', target, lease);
+      if (failure) throw failure;
+      assert.equal(calls, 2 * (expectedVersion + 1));
+      if (mode === 'repeat' || mode === 'unmapped') {
+        assert.equal(conversation.status, 'BLOCKED');
+        assert.equal(conversation.code, 'SHARED_OFFER_INVALID');
+        assert.equal(conversation.offer, null);
+        assert.doesNotMatch(JSON.stringify(conversation), /privateSentinelBinding|NOMINAL_MISMATCH|DATAFLOW_UNAVAILABLE|FIELD_UNKNOWN/);
+        const { state, view } = db.prepare('SELECT state,view FROM authoring_conversations WHERE run_id=?').get(conversation.runId);
+        assert.deepEqual(JSON.parse(state).offerDiagnostic, mode === 'unmapped' ? unmapped : issue);
+        assert.doesNotMatch(state + view, /privateSentinelBinding|item\.id/);
+      } else {
+        assert.equal(conversation.canConfirm, true, JSON.stringify(conversation));
+        assert.deepEqual(conversation.offer.stageHooks, [hook]);
+        assert.match(JSON.stringify(conversation.offer), /Review shelf label/);
+      }
+      assert.deepEqual(rows(), baseline);
+    }
+  });
+}
+
 test('Shared Studio repairs malformed programs once through both strict providers without inventing a hook', async t => {
   const db = openData(':memory:'), actual = createCompiler();
   let compiles = 0;

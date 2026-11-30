@@ -731,7 +731,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
          };
          try {
             const subject = team ? id : actor;
-            const bundle = await compileTaskBundle(compiler, scope, subject, args, check, signal, format);
+             const bundle = await compileTaskBundle(compiler, scope, subject, args, check, signal, format, undefined, input.bindings);
              const supportedCheck = issueGroupedGuardLookup ? GROUPED_GUARD_LOOKUP_CHECK : issueCatalogRules ? CATALOG_CHECK : bundle.manifest.harness;
              const options = { ...bundleDescriptionOptions({ format, harness: supportedCheck }), priorityInequality: true };
            const description = Object.fromEntries(hooks.map(hook => {
@@ -779,8 +779,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
              if (error.status === 400 && error.examplePath) rejectOffer('INVALID_HOOK_EXAMPLES', error.examplePath);
              if (error.status === 400) throw error;
              if (error.status === 422 && hooks.includes(error.rejectedHook)) {
-               const { code = 'BINDING_DID_NOT_COMPILE', path = '' } = error.repairDiagnostic ?? {};
-               rejectOffer(code, `/bindings/${error.rejectedHook}${path}`);
+                const { code = 'BINDING_DID_NOT_COMPILE', path = '', hint } = error.repairDiagnostic ?? {};
+                rejectOffer(code, `/bindings/${error.rejectedHook}${path}`,
+                  hint && `${hint} Keep the agreed behavior and independent examples, and call this tool once more.`);
              }
             return unavailable;
           }
