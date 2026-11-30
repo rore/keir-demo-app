@@ -32,6 +32,8 @@ In Personal and Team, a same-project after-save or after-completion rule can mak
 
 Use **and** or **or** to combine supported conditions in these rules. Studio shows the groups so you can tell what has to match together. For an **or** rule, check examples that show each condition can change the outcome on its own. For example, with “high priority or ‘Restock checklist’ is open,” check high priority alone, the exact open title alone, and neither.
 
+In Shared Studio, try “After completion, create a follow-up unless the task has the exact tag `archived`.” In the examples, keep the other facts fixed and add only `archived` to the task that should be skipped. A different tag such as `archived-copy` does not count.
+
 Keep examples short and reuse them across comparisons when the other facts stay the same. Studio limits the combined size of the examples.
 
 After-save examples start with an open task. Studio cannot check an **or** rule that depends on whether that task was already completed before the rule ran.
@@ -59,6 +61,8 @@ After saving or completing a Personal task, a rule can read one existing task by
 Review the **After save** or **After completion** examples and choose **Confirm and check**. Approve the checked draft before turning it on. If the result is uncertain, open the original task in Tasks and choose **Check result** in Personal or **Check again** in Team. These actions read the saved result without running the rule again.
 
 In a Personal **Before save** rule, you can check one exact task ID in a Personal project you own, one case-sensitive open title in a chosen owned Personal project, or both. The rule makes no task changes. If Daymark cannot verify a required read, it does not save the new task.
+
+Use **and** and **or** in Personal and Team **Before save** rules that only use the new task’s fields. For example: “Block saving if the task is high priority and has no notes, or if it has the exact tag `blocked`.” Check each condition with an allowed and a denied example that differ only in the relevant input. Read the exact message Daymark will show when it blocks saving.
 
 The isolated Team review fixture uses scripted replies for linked review and high-priority triage. It exercises the real compiler, isolated native checks and task lifecycle. It does not qualify live interpretation, provider quality or arbitrary requests.
 

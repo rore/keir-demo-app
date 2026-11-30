@@ -496,7 +496,8 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
     },
     async confirmTaskBundle(actor, projectId, input, authorize, { signal, saved, checked, prepared } = {}) {
       access(actor, projectId, authorize);
-      fields(input, ['expectedDraftVersion', 'expectedSelectionGeneration', 'offer', ...(Object.hasOwn(input, 'format') ? ['format'] : [])]);
+       fields(input, ['expectedDraftVersion', 'expectedSelectionGeneration', 'offer', ...(Object.hasOwn(input, 'format') ? ['format'] : []),
+         ...(Object.hasOwn(input, 'harness') ? ['harness'] : [])]);
       version(input.expectedDraftVersion); version(input.expectedSelectionGeneration);
       return operation(15000, signal, async lease => {
         const expected = input.expectedDraftVersion, id = randomUUID(), outgoing = draft(projectId).revision_id;
@@ -505,7 +506,7 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
           if (selectionView(projectId).generation !== input.expectedSelectionGeneration) throw conflict();
         };
         const before = () => check(expected, outgoing, true), after = () => check(expected + 1, id);
-         const bundle = await compileTaskBundle(sharedCompiler, 'TEAM', projectId, input.offer, before, lease.signal, input.format ?? BUNDLE_MANIFEST);
+          const bundle = await compileTaskBundle(sharedCompiler, 'TEAM', projectId, input.offer, before, lease.signal, input.format ?? BUNDLE_MANIFEST, input.harness);
         prepared?.(bundle.executableIdentity);
         const { manifest, sources, cases, artifacts } = bundle;
          const source = bounded({ parameters: { kind: manifest.format }, sources, cases }, 262144, 'Source bundle');

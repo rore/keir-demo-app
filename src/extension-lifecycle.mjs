@@ -131,7 +131,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       if (item) {
         const manifest = item.bundle?.manifest;
         const primary = taskRuleDescription(JSON.parse(item.artifactBytes.toString('utf8')), definition(row),
-          manifest && bundleDescriptionOptions(manifest.format));
+           manifest && bundleDescriptionOptions(manifest));
         if (manifest && presentHooks(manifest).length > 1 && primary.coverage !== 'unavailable')
           return { ...primary, coverage: 'partial', reason: 'PRIMARY_HOOK_ONLY' };
         return primary;
@@ -626,7 +626,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       return rows.map(({ name }) => Buffer.from(name).toString('utf8'));
     },
     async confirmTaskBundle(owner, input, authorize, { signal, saved, checked, prepared } = {}) {
-      const { extensionId, revisionId, draftVersion, selections, offer, format = BUNDLE_MANIFEST } = input;
+      const { extensionId, revisionId, draftVersion, selections, offer, format = BUNDLE_MANIFEST, harness } = input;
       const exact = (version, id) => {
         authorize(); abort(signal);
         const state = draft(owner, extensionId);
@@ -638,7 +638,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
           || Object.entries(selections).some(([hook, selected]) => json(selected) !== json(live[hook]))) conflict();
       };
       const before = () => exact(draftVersion, revisionId);
-      const bundle = await compileTaskBundle(compiler, 'PERSONAL', owner, offer, before, signal, format);
+      const bundle = await compileTaskBundle(compiler, 'PERSONAL', owner, offer, before, signal, format, harness);
       const primary = primaryHook(bundle.manifest), hooks = presentHooks(bundle.manifest);
       if (json(Object.keys(selections).sort()) !== json([...hooks].sort())) conflict();
       prepared?.(bundle.executableIdentity);

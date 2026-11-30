@@ -11,8 +11,23 @@ const field = (node, record, name) => node?.kind === 'field' && !node.testOnly &
 const keys = (value, allowed) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).every(key => allowed.includes(key));
 
+function groupedConditions(expr, leaf, raw = expr) {
+  const conditions = [];
+  function group(node, source) {
+    if (call(node, '_&&_', 2) || call(node, '_||_', 2)) {
+      const children = node.args.map((part, i) => group(part, source?.args?.[i]));
+      if (children.every(child => child !== undefined)) return { op: node.name === '_||_' ? 'any' : 'all', children };
+      return;
+    }
+    const match = leaf(node, source);
+    if (match?.length === 1) return conditions.push(match[0]) - 1;
+  }
+  const when = group(expr, raw);
+  if (when !== undefined) return { conditions, when };
+}
+
 // Saved source/artifact digests are checked by the caller; this verifies the selected host definition.
-export function taskRuleDescription(artifact, definition, { positiveSameProjectLookup = false } = {}) {
+export function taskRuleDescription(artifact, definition, { positiveSameProjectLookup = false, sourceComposition = false, groupedGuardLookup = false } = {}) {
   const hook = definition?.pins?.hook;
   const unavailable = reason => ({ coverage: 'unavailable', hook, reason });
   try {
@@ -223,10 +238,12 @@ export function taskRuleDescription(artifact, definition, { positiveSameProjectL
           if (nested?.length === 1 && nested[0].field === 'tag') return [{ ...nested[0], negated: !nested[0].negated }];
         }
       }
-      const conditions = guardConditions(decision.args[0]);
-      if (!conditions || steps.some(step => !used.has(step.id)) || ownedReads && !read && !lookup)
-        return unavailable('The before-save conditions could not be fully described.');
-      return { coverage: 'complete', hook, ...(ownedReads && { ownedReads: true }), guard: { conditions, message: message.args[1].value.trim() } };
+       const flat = guardConditions(decision.args[0]);
+       const guard = flat ? { conditions: flat }
+         : sourceComposition && !ownedReads && (!lookup || groupedGuardLookup) ? groupedConditions(decision.args[0], guardConditions) : null;
+       if (!guard || steps.some(step => !used.has(step.id)) || ownedReads && !read && !lookup)
+         return unavailable('The before-save conditions could not be fully described.');
+       return { coverage: 'complete', hook, ...(ownedReads && { ownedReads: true }), guard: { ...guard, message: message.args[1].value.trim() } };
     }
     const writes = steps.filter(step => step.op === 'CALL' && ['tasks.create', 'tasks.update'].includes(step.capability));
     if (shared && !writes.length && !ownedUpdate && !exact) {
@@ -315,8 +332,12 @@ export function taskRuleDescription(artifact, definition, { positiveSameProjectL
           used.add(selected.record.name); return [{ field: 'tag', value: expr.args[0].value, step: selected.record.name }];
         }
       }
-      if (call(expr, '!_', 1)) {
-        const selected = expr.args[0], read = reads.get(selected?.record?.name);
+       if (call(expr, '!_', 1)) {
+         const selected = expr.args[0], read = reads.get(selected?.record?.name);
+         if (sourceComposition && scopedLookup && !owned && call(selected, '@in', 2)) {
+           const tag = conditions(selected)?.[0];
+           if (tag) return [{ ...tag, negated: true }];
+         }
         if (read?.kind === 'task' && selected?.kind === 'field' && selected.testOnly && selected.name === 'dueAt') {
           used.add(selected.record.name); return [{ field: 'dueAbsent', step: selected.record.name }];
         }
@@ -337,23 +358,10 @@ export function taskRuleDescription(artifact, definition, { positiveSameProjectL
         guard = expression(binding.value, index);
         const raw = expression(binding.value, index, 0, false);
         knownConditions = conditions(guard, raw);
-        // Keep the historical description for rules already represented as a flat conjunction.
-        if (!knownConditions && positiveSameProjectLookup && scopedLookup && !owned) {
-          const leaves = [];
-          function group(expr, source) {
-            if (call(expr, '_&&_', 2) || call(expr, '_||_', 2)) {
-              const children = expr.args.map((part, i) => group(part, source?.args?.[i]));
-              if (children.every(child => child !== undefined)) return { op: expr.name === '_||_' ? 'any' : 'all', children };
-              return;
-            }
-            const leaf = conditions(expr, source);
-            if (leaf?.length === 1) return leaves.push(leaf[0]) - 1;
-          }
-          const tree = group(guard, raw);
-          if (tree !== undefined) {
-            knownConditions = leaves;
-            when = tree;
-          }
+         // Keep the historical description for rules already represented as a flat conjunction.
+         if (!knownConditions && positiveSameProjectLookup && scopedLookup && !owned) {
+           const group = groupedConditions(guard, conditions, raw);
+           if (group) ({ conditions: knownConditions, when } = group);
         }
       }
        if (!knownConditions || scopedLookup && (when

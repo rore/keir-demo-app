@@ -44,7 +44,8 @@ function groupedCondition<T>(node: ConditionTree<T>, leaf: (value: T) => React.R
 type Behavior = CompletionBehavior | { gate: { when: GateCondition; linked: boolean; message: string; examples: {
   title: string; priority: string; tags: string[]; hasNotes: boolean; hasDueDate: boolean; linkedStatus: string | null; expect: Decision;
 }[] } } | { guard: {
-   team: boolean; bundle?: boolean; message: string; conditions: ((GuardCondition | { field: "openMatch" | "title" | "status" | "dueAbsent"; value: string }) & ReadCondition & { projectRef?: string })[];
+    team: boolean; bundle?: boolean; message: string; when?: ConditionTree<number>;
+    conditions: ((GuardCondition | { field: "openMatch" | "title" | "status" | "dueAbsent"; value: string }) & ReadCondition & { projectRef?: string })[];
    examples: { project: string; projectRef?: string; tags: string[]; priority: string; hasNotes: boolean; hasDueDate: boolean; openTitles?: string[];
      openProjects?: (ProjectLabel & { titles: string[] })[]; referenceTasks?: ReferenceTask[]; expect: Decision }[];
 } } | { stages: Behavior[]; stageHooks?: string[] };
@@ -53,7 +54,7 @@ type ConfirmInput = { runId: string; expectedVersion: number; offerDigest: strin
 type PendingConfirm = ConfirmInput & { target: string; rejected?: true };
 type Message = { sequence: number; id: string; role: string; text: string; offer?: Behavior | null; receipt?: ConfirmResult & { offerDigest?: string } };
 type Page = { messages: Message[]; before: number | null };
-type Conversation = Page & { version: number; runId: string; status: string; code?: string | null; offer: (Behavior & { digest: string }) | null;
+type Conversation = Page & { id: string; version: number; runId: string; status: string; code?: string | null; offer: (Behavior & { digest: string }) | null;
   canConfirm: boolean; offerStale?: boolean; confirmation: ConfirmResult | null; baseDraftVersion?: number | null };
 type Check = { known: boolean; task: TaskResult | Decision | null };
 export type ActiveTeam = { status: "off"; generation: number } | { status: "unavailable"; generation: number | null } | {
@@ -62,8 +63,34 @@ export type ActiveTeam = { status: "off"; generation: number } | { status: "unav
 type Review = { scope: "PERSONAL" | "TEAM"; name: string; draftVersion: number; behavior: Behavior | null; checked: Check[] | Check[][] | null;
   eligible: boolean; approved: boolean; on: boolean; occupied: boolean; occupants: string[]; token: string | null; inUse: string | null; disableToken: string | null;
   legacyDraft: boolean; activeTeam: ActiveTeam | null; earlierPersonal?: { behavior: Behavior; version: number | null } };
-type Snapshot = { availability: { available: boolean; code?: string | null }; conversation: Conversation | null; review: Review; savedControls?: boolean; canContinue?: boolean };
+type Snapshot = { availability: { available: boolean; code?: string | null }; conversation: Conversation | null; review: Review; savedControls?: boolean; canContinue?: boolean;
+  recoveredConfirm?: { runId: string; expectedVersion: number; receipt: (ConfirmResult & { offerDigest: string }) | null } };
 type Request = <T>(path: string, method?: string, body?: object, signal?: AbortSignal) => Promise<T>;
+type Discussions = { items: { id: string; title: string; createdAt: number }[]; before: string | null };
+type StudioProps = {
+  target: string; request: Request; back: () => void; backLabel?: string; drafts: Map<string, string | null>; draftScope: string | null;
+  teamControls?: { project: { id: string; name: string }; operationScope: string | null; openEarlier: () => void };
+};
+const discussionIdValid = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+const studioPath = (target: string) => "shared-studio/" + encodeURIComponent(target);
+const studioDraftKey = (scope: string | null, path: string) => scope && `daymark-shared-studio-draft:${scope}:${path}`;
+function tabValue(key: string | null) {
+  try { return key ? sessionStorage.getItem(key) : null; } catch { return null; }
+}
+function storeTab(key: string | null, value: string | null) {
+  try {
+    if (key && value) sessionStorage.setItem(key, value);
+    else if (key) sessionStorage.removeItem(key);
+  } catch { /* The current view still works without tab storage. */ }
+}
+function readConfirmMarker(raw: string | null, target: string): PendingConfirm | null {
+  try {
+    const value = raw && JSON.parse(raw);
+    if (value?.target === target && discussionIdValid(value.runId) && Number.isSafeInteger(value.expectedVersion)
+      && value.expectedVersion > 0 && /^sha256:[a-f0-9]{64}$/.test(value.offerDigest)) return value;
+  } catch { /* Leave unrecognized storage untouched. */ }
+  return null;
+}
 
 function ExactTitle({ value, quoted = true }: { value: string; quoted?: boolean }) {
   const display = exactTitleText(value);
@@ -147,7 +174,7 @@ const condition = ({ field, value, lookupProject, sourceProject, taskId, referen
   if (field === "openMatch" || field === "noOpenMatch") return <>{field === "openMatch" ? "An" : "No"} open task titled <ExactTitle value={value!} /> in {lookupProject
     ? projectLabel(lookupProject.name, lookupProject.ref) : `the ${source}’s project`} (exact, case-sensitive title).</>;
   if (field === "title") return <>Exact title: <ExactTitle value={value!} quoted={false} /></>;
-  if (field === "tag") return <>Exact tag: <ExactTitle value={value!} /></>;
+  if (field === "tag") return <>{negated ? "Does not have exact tag" : "Exact tag:"} <ExactTitle value={value!} /></>;
   const label = { projectId: "Project", priority: "Priority", status: "Status" }[field];
   return label ? `${label}: ${value}` : "The task has no due date.";
 };
@@ -226,26 +253,28 @@ function Proposal({ value, checked, personal, summary }: { value: Behavior; chec
     </>;
   }
   if ("guard" in value) {
-    const { team, bundle, message, conditions, examples } = value.guard;
-    const decision = (result: TaskResult | Decision | null) => !result || !("decision" in result) ? "The decision could not be verified."
-      : result.decision === "ALLOW" ? "Allow normal save checks to continue." : <>Do not save. <ExactTitle value={result.message} /></>;
+     const { team, bundle, message, conditions, when, examples } = value.guard;
+     const decision = (result: TaskResult | Decision | null) => !result || !("decision" in result) ? "The decision could not be verified."
+       : result.decision === "ALLOW" ? "Allow normal save checks to continue." : <>Do not save. <ExactTitle value={result.message} /></>;
+     const guardCondition = (c: typeof conditions[number]) => c.taskId ? referenceCondition(c, labels)
+       : c.field === "tag" ? <>{c.negated ? "Does not have exact tag" : "Has exact tag"} <ExactTitle value={c.value} /></>
+       : c.field === "projectId" ? <>Project: {projectLabel(c.value, c.projectRef)}</>
+       : c.field === "openMatch" ? <>An open task has the exact title <ExactTitle value={c.value} /> in {c.lookupProject
+         ? projectLabel(c.lookupProject.name, c.lookupProject.ref) : "this project"}</>
+       : c.field === "tagCount" ? `More than ${c.value} distinct tags`
+       : c.field === "priority" ? `Priority: ${c.value}`
+       : c.field === "hasNotes" ? c.value ? "Has notes" : "Has no notes"
+       : c.value ? "Has a due date" : "Has no due date";
     return <>
       <p><strong>Before saving a new task</strong></p>
       <p>{bundle ? "Checks new tasks people start and tasks generated by this admitted revision."
         : team ? "Checks new tasks people start in this Team project. It does not check tasks generated by earlier pinned rules."
         : "Checks your new Personal tasks, including tasks created by rules that support before-save checks."}</p>
-      <ul aria-label="All conditions must match">{conditions.map((c, i) => <li key={i}>{
-         c.taskId ? referenceCondition(c, labels)
-           : c.field === "tag" ? <>{c.negated ? "Does not have exact tag" : "Has exact tag"} <ExactTitle value={c.value} />.</>
-          : c.field === "projectId" ? <>Project: {projectLabel(c.value, c.projectRef)}.</>
-           : c.field === "openMatch" ? <>An open task has the exact title <ExactTitle value={c.value} /> in {c.lookupProject
-             ? projectLabel(c.lookupProject.name, c.lookupProject.ref) : "this project"}.</>
-          : c.field === "tagCount" ? `More than ${c.value} distinct tags.`
-          : c.field === "priority" ? `Priority: ${c.value}.`
-          : c.field === "hasNotes" ? c.value ? "Has notes." : "Has no notes."
-          : c.value ? "Has a due date." : "Has no due date."
-      }</li>)}</ul>
-      <p>If all conditions match, do not save. Show <ExactTitle value={message} />.</p>
+       {when ? <p aria-label="Grouped conditions">Do not save when {groupedCondition(when, index => guardCondition(conditions[index]))}.
+         Show <ExactTitle value={message} />.</p> : <>
+         <ul aria-label="All conditions must match">{conditions.map((c, i) => <li key={i}>{guardCondition(c)}{!c.taskId && "."}</li>)}</ul>
+         <p>If all conditions match, do not save. Show <ExactTitle value={message} />.</p>
+       </>}
       <p>If they do not match, normal save checks still apply. If Daymark cannot check the rule, it does not save the task.</p>
       {!summary && <details><summary>{checked ? "Checked examples" : "Expected examples · Not checked"}</summary>
         <ol>{examples.map((c, i) => <li key={i}>
@@ -340,6 +369,10 @@ const confirmationText: Record<string, string> = {
 const running = (conversation?: Conversation | null) => conversation?.status === "RUNNING" || conversation?.status === "CANCELLING";
 const terminalConfirm = (result?: ConfirmResult) =>
   !!result && ["UNSAVED", "SAVED_UNCHECKED", "CHECK_FAILED", "CHECKED"].includes(result.status);
+const sameOfferAvailable = (conversation: Conversation, { runId, expectedVersion, offerDigest }: ConfirmInput) =>
+  conversation.runId === runId && conversation.version === expectedVersion && conversation.canConfirm &&
+  conversation.confirmation === null && conversation.offer?.digest === offerDigest;
+const sameOfferAfterRejection = "Confirmation was not accepted. The same offer is still available.";
 const confirms = ({ messages }: Page, pending: PendingConfirm) => messages.some(message =>
   message.role === "host" && message.id === `${pending.runId}-confirm` &&
   message.receipt?.offerDigest === pending.offerDigest && terminalConfirm(message.receipt));
@@ -376,30 +409,128 @@ export function TeamActiveRule({ active }: { active: ActiveTeam | null }) {
   </section>;
 }
 
-export default function SharedCompletionStudio({ target, request, back, backLabel = "Back to Customizations", drafts, draftScope, teamControls }: {
-  target: string; request: Request; back: () => void; backLabel?: string; drafts: Map<string, string | null>; draftScope: string | null;
-  teamControls?: { project: { id: string; name: string }; operationScope: string | null; openEarlier: () => void };
+export default function SharedCompletionStudio(props: StudioProps) {
+  return props.teamControls ? <TeamDiscussions {...props} /> : <Discussion {...props} />;
+}
+
+function TeamDiscussions(props: StudioProps) {
+  const { target, request, draftScope, back, backLabel = "Back to Customizations" } = props;
+  const path = studioPath(target), legacyKey = studioDraftKey(draftScope, target);
+  const selectionKey = legacyKey && `${legacyKey}:discussion`;
+  const legacyConfirmKey = legacyKey && `${legacyKey}:confirm`;
+  const [legacyMarker, setLegacyMarker] = useState(() => tabValue(legacyConfirmKey));
+  const [legacyRead, setLegacyRead] = useState<"reading" | "unavailable" | null>(null);
+  const legacyPending = readConfirmMarker(legacyMarker, target);
+  const recovery = useRef<AbortController | null>(null);
+  const [selected, setSelected] = useState<string | null>(() => {
+    const id = tabValue(selectionKey);
+    return discussionIdValid(id) ? id : null;
+  });
+  const [archived, setArchived] = useState<string | null>(null);
+  const [initialError, setInitialError] = useState(false);
+  const initial = useRef<Snapshot | null>(null);
+  const bootstrapRequest = useRef(request); bootstrapRequest.current = request;
+  function stopLegacyRead() {
+    recovery.current?.abort();
+    recovery.current = null;
+    setLegacyRead(null);
+  }
+  function select(id: string, snapshot: Snapshot | null = null) {
+    stopLegacyRead();
+    initial.current = snapshot;
+    storeTab(selectionKey, id);
+    setSelected(id);
+    setArchived(null);
+  }
+  useEffect(() => () => recovery.current?.abort(), []);
+  async function recoverLegacyConfirm() {
+    if (!legacyPending || recovery.current) return;
+    const controller = new AbortController();
+    recovery.current = controller;
+    setLegacyRead("reading");
+    const { runId, expectedVersion, offerDigest } = legacyPending;
+    const params = new URLSearchParams({ runId, expectedVersion: String(expectedVersion), offerDigest });
+    if (legacyPending.rejected === true) params.set("rejected", "true");
+    try {
+      const snapshot = await bootstrapRequest.current<Snapshot>(`${path}/discussions/confirmation?${params}`, "GET", undefined, controller.signal);
+      if (controller.signal.aborted) return;
+      const { recoveredConfirm: found, conversation } = snapshot;
+      if (!conversation || conversation.version < expectedVersion || conversation.version === expectedVersion && conversation.runId !== runId
+        || found?.runId !== runId || found.expectedVersion !== expectedVersion
+        || (found.receipt === null ? legacyPending.rejected !== true || !sameOfferAvailable(conversation, legacyPending)
+          : found.receipt.offerDigest !== offerDigest || !terminalConfirm(found.receipt))
+        || tabValue(legacyConfirmKey) !== legacyMarker) {
+        setLegacyRead("unavailable");
+        return;
+      }
+      storeTab(legacyConfirmKey, null);
+      setLegacyMarker(null);
+      select(conversation.id, snapshot);
+    } catch { if (!controller.signal.aborted) setLegacyRead("unavailable"); }
+    finally { if (recovery.current === controller) recovery.current = null; }
+  }
+  useEffect(() => {
+    if (selected) return;
+    const controller = new AbortController();
+    void bootstrapRequest.current<Snapshot>(path, "GET", undefined, controller.signal).then(snapshot => {
+      if (controller.signal.aborted) return;
+      select(snapshot.conversation?.id ?? "new", snapshot);
+    }).catch(() => { if (!controller.signal.aborted) setInitialError(true); });
+    return () => controller.abort();
+  }, [path, selected]);
+  if (!selected) return <section className="read-studio shared-completion-studio" aria-label="Customization Studio">
+    <header className="rs-chat-head">
+      <button type="button" className="quiet-button shared-studio-back" onClick={back}>{backLabel}</button>
+      <h1>Customization Studio</h1>
+      <p>{props.teamControls?.project.name} · Team admin</p>
+    </header>
+    {initialError ? <p role="alert">Studio is unavailable for this target.</p> : <p role="status">Reading Team Studio…</p>}
+  </section>;
+  const id = archived ?? selected;
+  const recoveredRun = !archived ? initial.current?.recoveredConfirm?.runId : undefined;
+  return <Discussion key={`${id}:${archived ? "history" : "current"}:${recoveredRun ?? ""}`} {...props} discussionId={id} archived={!!archived}
+    legacyPending={legacyPending} legacyControl={!archived && legacyPending && <>
+      <button type="button" disabled={legacyRead === "reading"} onClick={() => void recoverLegacyConfirm()}>Read earlier confirmation</button>
+      {legacyRead === "unavailable" && <p role="alert">The earlier confirmation could not be verified. It has not been sent again.</p>}
+    </>}
+    initial={archived ? null : initial.current} selectDiscussion={select} viewDiscussion={id => {
+      stopLegacyRead();
+      initial.current = null;
+      setArchived(id);
+    }} returnToDiscussion={() => setArchived(null)} />;
+}
+
+function Discussion({ target, request, back, backLabel = "Back to Customizations", drafts, draftScope, teamControls,
+  discussionId, archived, initial = null, selectDiscussion, viewDiscussion, returnToDiscussion, legacyPending, legacyControl }: StudioProps & {
+  discussionId?: string; archived?: boolean; initial?: Snapshot | null; selectDiscussion?: (id: string, snapshot?: Snapshot) => void;
+  viewDiscussion?: (id: string) => void; returnToDiscussion?: () => void;
+  legacyPending?: PendingConfirm | null; legacyControl?: React.ReactNode;
 }) {
-  const path = "shared-studio/" + encodeURIComponent(target);
-  const draftKey = draftScope ? `daymark-shared-studio-draft:${draftScope}:${target}` : null;
+  const path = studioPath(target);
+  function endpoint(command = "", before?: number) {
+    const query = new URLSearchParams();
+    if (discussionId) query.set("discussion", discussionId);
+    if (before !== undefined) query.set("before", String(before));
+    return `${path}${command ? "/" + command : ""}${query.size ? "?" + query : ""}`;
+  }
+  const draftPath = endpoint(), draftKey = studioDraftKey(draftScope, discussionId ? `${target}:${discussionId}` : target);
+  const unassignedTextKey = discussionId ? studioDraftKey(draftScope, target) : null;
   const confirmKey = draftKey && `${draftKey}:confirm`;
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null), [text, setText] = useState(() => {
-    if (drafts.has(path)) return drafts.get(path) ?? "";
+  const firstTurnKey = discussionId === "new" && draftKey ? `${draftKey}:operation` : null;
+  const [firstTurn, setFirstTurn] = useState(() => tabValue(firstTurnKey));
+  const [discussionList, setDiscussionList] = useState<Discussions | null>(null);
+  const historyHeading = useRef<HTMLHeadingElement>(null);
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(initial), [text, setText] = useState(() => {
+    if (drafts.has(draftPath)) return drafts.get(draftPath) ?? "";
     try { return draftKey ? (sessionStorage.getItem(draftKey) ?? "").slice(0, 8192) : ""; }
     catch { return ""; }
   });
   const [history, setHistory] = useState<Page | null>(null), [error, setError] = useState("");
   const [replyReadback, setReplyReadback] = useState<{ runId: string; checked: boolean } | null>(null);
-  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(() => {
-    try {
-      const value = confirmKey && JSON.parse(sessionStorage.getItem(confirmKey) ?? "null");
-      if (value?.target === target && typeof value.runId === "string" && Number.isSafeInteger(value.expectedVersion)
-          && /^sha256:[a-f0-9]{64}$/.test(value.offerDigest)) return value;
-    } catch { /* The server still qualifies offers and enforces one save. */ }
-    return null;
-  });
+  const [pendingConfirm, setPendingConfirm] = useState(() => readConfirmMarker(tabValue(confirmKey), target));
   const pendingRef = useRef(pendingConfirm);
   const [busy, setBusy] = useState(""), [atEnd, setAtEnd] = useState(true);
+  const [stopPending, setStopPending] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false), [stopToken, setStopToken] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(false);
   const [openedEarlierRule, setOpenedEarlierRule] = useState<string | null>(null);
@@ -409,8 +540,8 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
   const proposalCard = useRef<HTMLElement>(null), savedCard = useRef<HTMLElement>(null);
   const savedHeading = useRef<HTMLHeadingElement>(null);
   const anchor = useRef<{ sequence: string; offset: number } | null>(null);
-  const snapshotRef = useRef<Snapshot | null>(null);
-  const snapshotOrder = useRef({ issued: 0, applied: 0, teamGeneration: -1 });
+  const snapshotRef = useRef<Snapshot | null>(initial);
+  const snapshotOrder = useRef({ issued: 0, applied: 0, teamGeneration: initial?.review.activeTeam?.generation ?? -1 });
   const requestRef = useRef(request); requestRef.current = request;
   const lifecycle = useRef<AbortController | null>(null);
   function rememberConfirm(value: PendingConfirm | null) {
@@ -422,14 +553,17 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
     } catch { /* Keep the exact confirmation in this view. */ }
   }
   function changeText(value: string) {
-    drafts.set(path, value || null);
-    try {
-      if (draftKey && value) sessionStorage.setItem(draftKey, value);
-      else if (draftKey) sessionStorage.removeItem(draftKey);
-    } catch { /* The draft remains available in this tab while signed in. */ }
+    drafts.set(draftPath, value || null);
+    storeTab(draftKey, value);
     setText(value);
   }
+  function rememberFirstTurn(value: string | null) {
+    storeTab(firstTurnKey, value);
+    setFirstTurn(value);
+  }
   const conversation = snapshot?.conversation, review = snapshot?.review;
+  const legacyMatches = !!legacyPending && legacyPending.runId === conversation?.runId &&
+    legacyPending.expectedVersion === conversation.version && legacyPending.offerDigest === conversation.offer?.digest;
   const uncertain = pendingConfirm?.target === target;
   const teamRuleOn = !!teamControls && review?.on;
   useEffect(() => { if (teamRuleOn) setShowControls(true); }, [teamRuleOn]);
@@ -438,12 +572,13 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
   const confirmationNeedsAttention = confirmationPending || confirmation?.status === "UNSAVED";
   const failedTeamOffer = review?.scope === "TEAM" && review.behavior && !uncertain &&
     conversation?.status === "BLOCKED" && conversation.code === "SHARED_OFFER_INVALID" && !conversation.confirmation;
-  const earlierRule = review?.scope === "TEAM" && review.behavior && !review.on && conversation && !conversation.offer &&
-    confirmation?.draftVersion !== review.draftVersion ? `${conversation.runId}:${review.draftVersion}` : null;
+  const earlierRule = review?.scope === "TEAM" && review.behavior && !review.on && !conversation?.offer &&
+    (conversation || discussionId === "new") && confirmation?.draftVersion !== review.draftVersion
+    ? `${conversation?.runId ?? "new"}:${review.draftVersion}` : null;
   const earlierRuleClosed = !!earlierRule && openedEarlierRule !== earlierRule;
   const baseDraftVersion = conversation?.baseDraftVersion;
   const confirmedVersion = confirmation?.draftVersion;
-  const predatesTurn = !!review && (
+  const predatesTurn = !!review && (discussionId === "new" ||
     typeof baseDraftVersion === "number" && review.draftVersion <= baseDraftVersion ||
     typeof confirmedVersion === "number" && review.draftVersion < confirmedVersion);
   const currentDecision = conversation?.offer?.digest ?? (review?.behavior ? review.draftVersion : null);
@@ -454,6 +589,7 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
   const latestMessage = conversation?.messages.at(-1)?.sequence;
   const lastMessage = useRef<typeof latestMessage>(undefined);
   const accept = (next: Snapshot, readConfirm = false, order = ++snapshotOrder.current.issued) => {
+    if (discussionId && (discussionId === "new" ? next.conversation !== null : next.conversation?.id !== discussionId)) return;
     if (order < snapshotOrder.current.applied) return;
     const teamGeneration = next.review.activeTeam?.generation;
     // A delayed control reply can arrive after a read has already verified a later selection.
@@ -489,8 +625,8 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
       rememberConfirm(null);
     } else if (pending.rejected) {
       rememberConfirm(null);
-      if (sameRun && newRun?.canConfirm && newRun.offer?.digest === pending.offerDigest)
-        setError("Confirmation was not accepted. The same offer is still available.");
+      if (newRun && sameOfferAvailable(newRun, pending))
+        setError(sameOfferAfterRejection);
       else if (newRun?.offerStale || newRun?.offer || !sameRun)
         setError("This offer has changed. Nothing was saved by this confirmation.");
       else setError("This confirmation was not accepted. Review the saved state.");
@@ -499,7 +635,7 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
   async function refresh(signal = lifecycle.current?.signal, readConfirm = false) {
     // GETs keep their start order; POST results establish a barrier when they return.
     const order = ++snapshotOrder.current.issued;
-    const next = await requestRef.current<Snapshot>(path, "GET", undefined, signal);
+    const next = await requestRef.current<Snapshot>(endpoint(), "GET", undefined, signal);
     if (signal?.aborted) return;
     accept(next, readConfirm, order);
     if (snapshotRef.current === next) return next;
@@ -507,9 +643,10 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
   useEffect(() => {
     const controller = new AbortController();
     lifecycle.current = controller;
-    void refresh(controller.signal).catch(() => { if (!controller.signal.aborted) setError("Studio is unavailable for this target."); });
+    if (!initial || running(initial.conversation))
+      void refresh(controller.signal).catch(() => { if (!controller.signal.aborted) setError("Studio is unavailable for this discussion."); });
     return () => controller.abort();
-  }, [path]);
+  }, [draftPath]);
   useLayoutEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
   function closeSetup(unconfirmed: boolean) {
     setSetupOpen(false);
@@ -518,11 +655,58 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
     requestAnimationFrame(() => (setupInvoker.current?.isConnected ? setupInvoker.current : heading.current)?.focus({ preventScroll: true }));
   }
   const live = running(conversation);
+  const stopping = stopPending || conversation?.status === "CANCELLING";
+  const working = !archived && (live || busy === "turn" || busy === "confirm");
+  const progress = working && (stopping ? "Stopping this request…"
+    : busy === "confirm" || confirmation?.status === "PREPARING" ? confirmationText.PREPARING : "Working on your request…");
+  const canRestoreText = !archived && !text && !busy && !working && !firstTurn && !!snapshot && !!tabValue(unassignedTextKey);
+  function restoreUnsentText() {
+    if (!canRestoreText || action.current || !unassignedTextKey || !draftKey || drafts.get(draftPath)) return;
+    try {
+      const earlier = sessionStorage.getItem(unassignedTextKey);
+      if (!earlier || sessionStorage.getItem(draftKey)) return;
+      if (earlier.length > 8192) throw new Error("Earlier text exceeds the composer limit");
+      sessionStorage.setItem(draftKey, earlier);
+      if (sessionStorage.getItem(draftKey) !== earlier) throw new Error("Could not verify restored text");
+      drafts.set(draftPath, earlier);
+      setText(earlier);
+      setError("");
+      storeTab(unassignedTextKey, null);
+      document.getElementById("studio-message")?.focus();
+    } catch { setError("Earlier unsent text is still saved separately. It could not be restored here."); }
+  }
   const replyFailed = conversation?.status === "BLOCKED" && !!conversation.code &&
     (conversation.code.startsWith("PROVIDER_REPLY_") || ["PROVIDER_RESPONSE_INVALID", "PROVIDER_TIMEOUT", "PROVIDER_UNAVAILABLE"].includes(conversation.code));
   const replyRecovery = replyFailed && !uncertain && !error ? conversation : null;
   const checkedReply = replyRecovery && replyReadback?.runId === replyRecovery.runId ? replyReadback : null;
+  function finishFirstTurn(next: Snapshot) {
+    const id = next.conversation?.id;
+    if (!id || id === "new" || !selectDiscussion) throw new Error("Missing discussion");
+    rememberFirstTurn(null);
+    changeText("");
+    selectDiscussion(id, next);
+  }
   async function readSavedState() {
+    if (archived) {
+      await refresh().catch(() => setError("This saved discussion is unavailable."));
+      return;
+    }
+    if (firstTurn) {
+      const signal = lifecycle.current?.signal;
+      setError("");
+      try {
+        const next = await requestRef.current<Snapshot & { operation: { id: string; discussionId: string; runId: string; version: number } }>(
+          `${path}/discussions/operations/${encodeURIComponent(firstTurn)}`, "GET", undefined, signal);
+        if (signal?.aborted) return;
+        const { conversation: saved, operation } = next;
+        if (operation.id !== firstTurn || operation.version !== 1 || !saved || saved.id !== operation.discussionId
+            || saved.version < 1 || saved.version === 1 && saved.runId !== operation.runId) throw new Error("Wrong discussion");
+        finishFirstTurn(next);
+      } catch {
+        if (!signal?.aborted) setError("The original submission could not be found. It has not been sent again.");
+      }
+      return;
+    }
     const pending = pendingRef.current;
     if (pending?.target === target) {
       const signal = lifecycle.current?.signal;
@@ -532,7 +716,7 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
         if (pendingRef.current !== pending || !saved || saved.version <= pending.expectedVersion) return;
         let before = saved.before;
         while (before !== null && pendingRef.current === pending && !signal?.aborted) {
-          const page = await requestRef.current<Page>(`${path}/history?before=${before}`, "GET", undefined, signal);
+          const page = await requestRef.current<Page>(endpoint("history", before), "GET", undefined, signal);
           if (pendingRef.current !== pending || signal?.aborted) return;
           if (confirms(page, pending)) { rememberConfirm(null); return; }
           if (page.before !== null && page.before >= before) return;
@@ -567,7 +751,7 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
   const [includeTaskNotes, setIncludeTaskNotes] = useState(false);
   useEffect(() => setIncludeTaskNotes(false), [path]);
   useEffect(() => {
-    if (!live && busy !== "confirm") return;
+    if (archived || !live && busy !== "confirm") return;
     const timer = window.setTimeout(() => { void refresh().catch(() => {}); }, 250);
     return () => window.clearTimeout(timer);
   }, [snapshot, live, busy]);
@@ -603,7 +787,7 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
     if (!before || !list.current || busy) return;
     setBusy("history");
     try {
-      const page = await requestRef.current<Page>(`${path}/history?before=${before}`, "GET", undefined, lifecycle.current?.signal);
+      const page = await requestRef.current<Page>(endpoint("history", before), "GET", undefined, lifecycle.current?.signal);
       const node = list.current;
       if (!node) return;
       const top = node.getBoundingClientRect().top;
@@ -613,25 +797,45 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
     } catch { setError("Earlier messages are unavailable."); }
     finally { setBusy(""); }
   }
+  async function readDiscussions(more = false) {
+    if (busy) return;
+    const signal = lifecycle.current?.signal;
+    setBusy("history"); setError("");
+    try {
+      const before = more && discussionList?.before;
+      const next = await requestRef.current<Discussions>(`${path}/discussions${before ? "?before=" + encodeURIComponent(before) : ""}`,
+        "GET", undefined, signal);
+      if (!signal?.aborted) setDiscussionList(before ? { ...next, items: [...(discussionList?.items ?? []), ...next.items] } : next);
+    } catch { if (!signal?.aborted) setError("Discussion history is unavailable."); }
+    finally { setBusy(""); }
+  }
+  const showingHistory = discussionList !== null;
+  useLayoutEffect(() => { if (showingHistory) historyHeading.current?.focus(); }, [showingHistory]);
   function confirmOffer(input: ConfirmInput) {
-    if (pendingRef.current || action.current) return;
+    if (pendingRef.current || action.current || legacyMatches) return;
     const pending = { ...input, target };
     rememberConfirm(pending);
     void send("confirm", input, pending);
   }
-  async function send(command: string, body: object, pending?: PendingConfirm) {
+  async function send(command: string, body: object, pending?: PendingConfirm, firstOperation?: string) {
     if (action.current) return;
     action.current = true; setBusy(command); setError("");
     const signal = lifecycle.current?.signal;
     try {
-      const next = await requestRef.current<Snapshot>(path + "/" + command, "POST", body, signal);
+      const next = await requestRef.current<Snapshot>(endpoint(command), "POST", body, signal);
       if (!signal?.aborted) {
+        if (firstOperation) {
+          if (next.conversation?.version !== 1 || !next.conversation.messages.some(message => message.id === firstOperation && message.role === "user"))
+            throw new Error("Unverified first submission");
+          finishFirstTurn(next);
+          return;
+        }
         accept(next, !!pending);
         if (["confirm", "activate", "disable"].includes(command)) requestAnimationFrame(() => {
           if (document.activeElement === document.body) savedHeading.current?.focus({ preventScroll: true });
         });
+        if (command === "turn") changeText("");
       }
-      if (command === "turn") changeText("");
     } catch (failure) {
       if (signal?.aborted) return;
       if (pending && pendingRef.current !== pending) return;
@@ -641,14 +845,25 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
         await readSavedState();
         return;
       }
-      if (!pending) setError("The action could not be verified. Read saved state before continuing.");
+      if (firstOperation) {
+        const rejected = failure instanceof Error && "status" in failure && [400, 409, 429].includes(Number(failure.status));
+        if (rejected) rememberFirstTurn(null);
+        setError(rejected ? "Daymark did not start this discussion. Read saved state before sending." :
+          "The submission reply is unavailable. Check saved result before continuing.");
+      } else if (!pending) setError("The action could not be verified. Read saved state before continuing.");
     } finally { action.current = false; setBusy(""); }
   }
   const stop = async () => {
-    if (!conversation) return;
+    if (!conversation || !live || stopping) return;
+    const signal = lifecycle.current?.signal;
+    setStopPending(true);
+    setError("");
     try {
-      accept(await requestRef.current<Snapshot>(path + "/cancel", "POST", { runId: conversation.runId, expectedVersion: conversation.version }, lifecycle.current?.signal));
-    } catch { setError("Stop could not be verified. Read saved state."); }
+      const next = await requestRef.current<Snapshot>(endpoint("cancel"), "POST", { runId: conversation.runId, expectedVersion: conversation.version }, signal);
+      if (!signal?.aborted) accept(next);
+    } catch {
+      if (!signal?.aborted) setError("Stop could not be verified. Read saved state.");
+    } finally { setStopPending(false); }
   };
   const turnOffButton = useRef<HTMLButtonElement>(null);
   const activeTeam = review?.activeTeam;
@@ -671,11 +886,35 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
       <h1 ref={heading} tabIndex={-1}>Customization Studio</h1>
       {teamControls ? <p>{teamControls.project.name} · Team admin</p>
         : <p>Personal{review && (review.name !== "Untitled customization" || !review.behavior && !conversation?.offer) && ` · ${review.name}`}</p>}
+      {teamControls && !archived && <div className="shared-studio-tools">
+        <button type="button" disabled={discussionId === "new" || !!busy} onClick={() => selectDiscussion?.("new")}>New discussion</button>
+        <button type="button" disabled={!!busy} onClick={() => void readDiscussions()}>History</button>
+      </div>}
+      {archived && <div className="shared-studio-tools">
+        <button type="button" onClick={returnToDiscussion}>Return to discussion</button>
+        <button type="button" onClick={() => discussionId && selectDiscussion?.(discussionId)}>Resume this discussion</button>
+      </div>}
     </header>
-    {error ? <p role="alert">{error}</p> : uncertain && !busy && !confirmationPending &&
+    {error ? <p role="alert">{error}</p> : firstTurn && !busy ?
+      <p role="alert">Check the original submission. Checking won’t send it again.</p> : !archived && uncertain && !busy && !confirmationPending &&
       <p role="alert">{pendingConfirm?.rejected ? "The confirmation was not accepted. Read saved state before continuing."
         : "The confirmation reply is unavailable. Read saved state; do not confirm again."}</p>}
     <div ref={list} className="rs-messages" aria-label="Studio conversation" tabIndex={0} onScroll={measure}>
+      {discussionList && <section className="shared-proposal" aria-label="Discussion history">
+        <h2 ref={historyHeading} tabIndex={-1}>Discussion history</h2>
+        <p>Opening history does not change a saved rule.</p>
+        {discussionList.items.filter(item => item.id !== discussionId).map(item => <div key={item.id}>
+          <button type="button" onClick={() => viewDiscussion?.(item.id)}>{item.title || "Saved discussion"}</button>
+          <small> {new Date(item.createdAt).toLocaleString()}</small>
+        </div>)}
+        {discussionList.before && <button type="button" disabled={!!busy} onClick={() => void readDiscussions(true)}>Load more discussions</button>}
+        <button type="button" onClick={() => setDiscussionList(null)}>Close history</button>
+      </section>}
+      {archived && <h2>Saved discussion · Read only</h2>}
+      {discussionId === "new" && <section className="customization-empty" aria-label="New discussion">
+        <h2>New discussion</h2>
+        <p>What would you like Daymark to do? Earlier discussions and rules are unchanged.</p>
+      </section>}
       {before && <button type="button" disabled={!!busy} onClick={() => void older()}>Load earlier messages</button>}
       {unique.map(message => <article data-sequence={message.sequence} className={`rs-message ${message.role === "user" ? "rs-yours" : "rs-assistant"}`} key={message.id}>
         <strong>{message.role === "user" ? "You" : message.role === "assistant" ? "Daymark assistant" : "Daymark"}</strong>
@@ -690,18 +929,19 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
         <div className="shared-decision">
            <h3>{behaviorLabel(conversation.offer)}</h3>
            <p className="state-badge">Proposal · Not on</p>
-           {!uncertain && <button type="button" className="rs-primary" disabled={!conversation.canConfirm || !!busy} onClick={() => confirmOffer({
+            {!uncertain && !archived && !legacyMatches && <button type="button" className="rs-primary" disabled={!conversation.canConfirm || !!busy} onClick={() => confirmOffer({
              runId: conversation.runId, expectedVersion: conversation.version, offerDigest: conversation.offer!.digest,
            })}>Confirm and check</button>}
-         <p className="shared-action-note">Saves this draft and checks the examples.</p>
+          {!archived && <p className="shared-action-note">Saves this draft and checks the examples.</p>}
         </div>
         {review?.scope === "TEAM" && <p>{teamScope}</p>}
         {review?.legacyDraft && <p>Confirm saves this as the current draft. The earlier Team revision stays in saved history. Any active rule stays on.</p>}
         <Proposal value={conversation.offer} personal={review?.scope === "PERSONAL"} />
       </section>}
       {conversation?.offerStale && <p role="status">This offer is no longer current. Review the saved state or ask for a new proposal.</p>}
-       {confirmation && confirmationNeedsAttention && <p role="status">{confirmationText[confirmation.status]}</p>}
-       {review?.behavior && <section ref={savedCard} className="shared-proposal" aria-label="Saved draft">
+        {confirmation && confirmationNeedsAttention && (confirmation.status !== "PREPARING" || !working) &&
+          <p role="status">{confirmationText[confirmation.status]}</p>}
+       {!archived && review?.behavior && <section ref={savedCard} className="shared-proposal" aria-label="Saved draft">
          <div className="shared-decision">
             {failedTeamOffer && <p>This request created no draft.{review.draftVersion === baseDraftVersion && " The earlier saved rule is unchanged."}</p>}
            <h3 ref={savedHeading} tabIndex={-1}>{review.scope === "PERSONAL" ? personalLabel(review, review.behavior) : behaviorLabel(review.behavior)}</h3>
@@ -711,7 +951,7 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
              setOpenedEarlierRule(earlierRule);
              requestAnimationFrame(() => savedHeading.current?.focus({ preventScroll: true }));
             }}>{predatesTurn ? "Open earlier saved rule" : "Open saved rule"}</button>}
-            {!earlierRuleClosed && review.token && !uncertain && !confirmationPending && <button type="button" className="rs-primary" disabled={!!busy || live || !!conversation?.offer} onClick={() => void send(
+             {!archived && !earlierRuleClosed && review.token && !uncertain && !confirmationPending && <button type="button" className="rs-primary" disabled={!!busy || live || !!conversation?.offer} onClick={() => void send(
              review.approved ? "activate" : "approve", { token: review.token },
            )}>{review.approved ? "Turn on" : "Approve this draft"}</button>}
            {teamControls ? <div ref={setTeamStopSlot} /> : review.on && personalStop}
@@ -736,9 +976,9 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
          <p className="shared-decision-state">{review.earlierPersonal.version !== null && <>Version {review.earlierPersonal.version} · </>}In use now</p>
          {personalStop}
        </section>}
-      {!conversation && review && !review.behavior && <p>Describe what should happen when you save or complete a task.</p>}
+       {!discussionId && !conversation && review && !review.behavior && <p>Describe what should happen when you save or complete a task.</p>}
        {review?.legacyDraft && !conversation?.offer && <p>Open More to read or continue the earlier Team draft.</p>}
-       {teamControls && <details className="shared-studio-tools" onToggle={event => {
+        {teamControls && !archived && <details className="shared-studio-tools" onToggle={event => {
          if (event.currentTarget.open) setShowControls(true);
        }}>
          <summary>More</summary>
@@ -763,34 +1003,47 @@ export default function SharedCompletionStudio({ target, request, back, backLabe
         else if (list.current) list.current.scrollTop = list.current.scrollHeight;
        measure();
      }}>Jump to latest</button>}
-      {live && <button type="button" onClick={() => void stop()} disabled={conversation?.status === "CANCELLING"}>Stop</button>}
       {replyRecovery && <p id="studio-reply-recovery" role="status">
         {checkedReply?.checked ? "Checked. This message is saved; no new proposal was received."
           : checkedReply ? "Daymark couldn’t check saved work." : "See what Daymark kept."}{" "}
         Checking won’t send your message again.
       </p>}
        <button type="button" className="shared-readback" aria-describedby={replyRecovery ? "studio-reply-recovery" : undefined}
-         onClick={() => void readSavedState()}>{replyRecovery ? "Check saved work" : "Read saved state"}</button>
+         disabled={!!firstTurn && !!busy} onClick={() => void readSavedState()}>{firstTurn ? "Check saved result" : replyRecovery ? "Check saved work" : "Read saved state"}</button>
+       {legacyControl}
+       {canRestoreText && <button type="button" onClick={restoreUnsentText}>Restore earlier unsent text here</button>}
+       {snapshot?.recoveredConfirm?.receipt === null && <p role="status">{sameOfferAfterRejection}</p>}
+       {initial?.recoveredConfirm?.receipt && <p role="status">Earlier confirmation recovered. {
+         confirmationText[initial.recoveredConfirm.receipt.status] ?? (initial.recoveredConfirm.receipt.eligible
+           ? "The draft was saved and its examples matched." : "The examples passed, but the draft did not qualify for approval.")
+       }</p>}
      </div>
      {!teamControls && !review?.on && !review?.earlierPersonal && personalStop}
     {snapshot && !snapshot.availability.available && <div className="rs-setup-notice">
       <p role="status">{canConfigureAssistant(snapshot.availability) ? "Set up the assistant to create or change a customization." : "The assistant is unavailable. You can still use Tasks and review saved work."}</p>
       {canConfigureAssistant(snapshot.availability) && <button ref={setupInvoker} onClick={() => setSetupOpen(true)}>Configure</button>}
     </div>}
-    {review?.scope === "PERSONAL" && snapshot?.availability.available && <label className="shared-studio-tools">
+     {review?.scope === "PERSONAL" && snapshot?.availability.available && <label className="shared-studio-tools">
       <input type="checkbox" checked={includeTaskNotes} disabled={!!busy || live}
         onChange={event => setIncludeTaskNotes(event.currentTarget.checked)} /> Allow task-note excerpts for this message
-    </label>}
-    <StudioComposer text={text} change={changeText} isLocked={() => action.current}
-      canSend={!!snapshot?.availability.available && !!text.trim() && !busy && !live}
+     </label>}
+     {!archived && <div className={`shared-request-progress${working ? " working" : ""}`} role="group" aria-label="Current request">
+       <p id="shared-request-status" role="status">{progress}</p>
+       {working && <button type="button" aria-describedby="shared-request-status"
+         disabled={!live || stopping} onClick={() => void stop()}>Stop this request</button>}
+     </div>}
+     {!archived && <StudioComposer text={text} change={changeText} isLocked={() => action.current || !!firstTurn}
+       canSend={!!snapshot?.availability.available && !!text.trim() && !busy && !live && !firstTurn}
       submit={event => {
         event.preventDefault();
-        if (!snapshot?.availability.available || !review || !text.trim() || live || action.current) return;
-        const notes = review.scope === "PERSONAL" && includeTaskNotes;
-        setIncludeTaskNotes(false);
-        void send("turn", { operationId: crypto.randomUUID(), expectedVersion: conversation?.version ?? 0,
-          expectedDraftVersion: review.draftVersion, text, ...(notes && { includeTaskNotes: true }) });
-      }} />
+         if (!snapshot?.availability.available || !review || !text.trim() || live || action.current || firstTurn) return;
+         const notes = review.scope === "PERSONAL" && includeTaskNotes;
+         const operationId = crypto.randomUUID(), fresh = discussionId === "new";
+         if (fresh) rememberFirstTurn(operationId);
+         setIncludeTaskNotes(false);
+         void send("turn", { operationId, expectedVersion: conversation?.version ?? 0,
+           expectedDraftVersion: review.draftVersion, text, ...(notes && { includeTaskNotes: true }) }, undefined, fresh ? operationId : undefined);
+       }} />}
     {setupOpen && review && <AssistantSetup team={review.scope === "TEAM"} request={request} close={closeSetup}
       beginSave={() => {}} saved={() => closeSetup(false)} />}
   </section>;

@@ -453,6 +453,9 @@
 .shared-proposal button + .shared-action-note { margin: 8px 0 0; }
 .shared-proposal .shared-action-note, .shared-current-use { color: var(--muted); }
 .shared-studio-tools { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 12px; }
+.shared-request-progress.working { display: flex; align-items: center; gap: 8px; padding: 4px 12px; }
+.shared-request-progress p { min-width: 0; margin: 0; }
+.shared-request-progress button { flex: none; }
 .read-studio :is(.shared-readback, .shared-jump) {
   border-color: transparent; background: transparent; color: var(--green); text-decoration: underline; text-underline-offset: 3px;
 }

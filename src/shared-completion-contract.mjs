@@ -279,34 +279,39 @@ export function completionReportMatches(binding, revisionId, report) {
 
 export function decisiveExamples(binding, { conditions, when }, lookupMatches, feedback) {
   const { cases, hook, manifest, write } = binding;
-  const created = hook === TASK_CREATED;
+  const created = hook === TASK_CREATED, guard = hook === BEFORE_CREATE;
   if (created && conditions.some(c => c.field === 'status')) return false;
+  const tree = when ?? { op: 'all', children: conditions.map((_, index) => index) };
   function passes(node, values) {
     if (typeof node === 'number') return values[node];
     return node.op === 'all' ? node.children.every(child => passes(child, values)) : node.children.some(child => passes(child, values));
   }
   const rows = cases.map(({ id, expect, ...facts }, i) => {
     const { sourceDueAt, ...input } = facts;
-    const dueAt = Object.hasOwn(facts, 'sourceDueAt') ? sourceDueAt : write.capability === 'tasks.update' ? facts.occurredAt : null;
-    const source = { ...input, sourceDueAt: dueAt, openTitles: [...facts.openTitles].sort() };
-    const values = conditions.map(({ field, value, title }) => {
+    const dueAt = Object.hasOwn(facts, 'sourceDueAt') ? sourceDueAt : write?.capability === 'tasks.update' ? facts.occurredAt : null;
+    const source = { ...input, ...(!guard && { sourceDueAt: dueAt }), openTitles: [...(facts.openTitles ?? [])].sort() };
+    const values = conditions.map(({ field, value, title = value, negated }) => {
       switch (field) {
         case 'openMatch': return lookupMatches(facts, i, title);
         case 'noOpenMatch': return !lookupMatches(facts, i, title);
-        case 'tag': return source.tags.includes(value);
+        case 'tag': return source.tags.includes(value) !== Boolean(negated);
+        case 'tagCount': return source.tags.length > value;
         case 'status': return value === (created ? 'OPEN' : 'COMPLETED');
         case 'dueAbsent': return dueAt === null;
         default: return source[field] === value;
       }
     });
-    return { source, values, applies: !!expect, number: i + 1 };
+    return { source, values, applies: guard ? expect.decision === 'DENY' : !!expect, number: i + 1 };
   });
-  const mismatch = rows.find(row => passes(when, row.values) !== row.applies);
+  const branches = guard ? 'deny/allow' : 'apply/skip';
+  const mismatch = rows.find(row => passes(tree, row.values) !== row.applies);
   if (mismatch) {
-    feedback?.push(`Example ${mismatch.number}: its apply/skip expectation disagrees with the condition tree.`);
+    feedback?.push(`Example ${mismatch.number}: its ${branches} expectation disagrees with the condition tree.`);
     return false;
   }
-  const identities = conditions.map(({ field, value, title }) => json([field, value ?? title]));
+  // A Boolean guard input flips both of its predicates in the same example pair.
+  const identities = conditions.map(({ field, value, title }) =>
+    json([field, guard && typeof value === 'boolean' ? null : value ?? title]));
   const variable = new Map();
   conditions.forEach(({ field }, index) => {
     if (field !== 'status' && (field !== 'projectId' || manifest.scope !== 'TEAM')) variable.set(identities[index], index);
@@ -317,10 +322,11 @@ export function decisiveExamples(binding, { conditions, when }, lookupMatches, f
   }
   let decisive = true;
   for (const [identity, index] of variable) {
-    const { field, value, title } = conditions[index];
+    const { field, value, title = value } = conditions[index];
     function otherFacts({ source }) {
       const facts = { ...source };
       if (field === 'tag') facts.tags = facts.tags.filter(tag => tag !== value);
+      else if (field === 'tagCount') delete facts.tags;
       else if (field === 'openMatch' || field === 'noOpenMatch') facts.openTitles = facts.openTitles.filter(open => open !== title);
       else delete facts[field === 'dueAbsent' ? 'sourceDueAt' : field];
       return json(facts);
@@ -337,10 +343,10 @@ export function decisiveExamples(binding, { conditions, when }, lookupMatches, f
     if (witnessed) continue;
     if (!feedback) return false;
     decisive = false;
-    const prefix = `Condition ${index + 1} (${field}) has no independent apply/skip pair.`;
+    const prefix = `Condition ${index + 1} (${field}) has no independent ${branches} pair.`;
     if (near) {
       const left = JSON.parse(near.left), right = JSON.parse(near.right);
-      const different = ['projectId', 'title', 'priority', 'tags', 'occurredAt', 'sourceDueAt', 'openTitles']
+      const different = ['projectId', 'title', 'priority', 'tags', 'occurredAt', 'sourceDueAt', 'openTitles', 'hasNotes', 'hasDueDate']
         .filter(key => json(left[key]) !== json(right[key]));
       feedback.push(`${prefix} Apply example ${near.apply} and skip example ${near.skip} differ in unrelated facts: ${different.join(', ')}.`);
     } else feedback.push(`${prefix} Start from a shared baseline and change only this condition's facts.`);
@@ -437,10 +443,15 @@ export function completionProofMatches(binding, revisionId, report, options) {
     return [...groups.values()].some(states => states.size === 3 && new Set(states.values()).size === 2);
   }
   if (binding.harness === GUARD_CHECK) {
-    const description = taskRuleDescription(JSON.parse(binding.artifact), binding.host);
+    const description = taskRuleDescription(JSON.parse(binding.artifact), binding.host, options);
     if (description.coverage !== 'complete' || !completionReportMatches(binding, revisionId, report)
-        || binding.manifest.scope === 'TEAM' && cases.some(c => c.projectId !== binding.manifest.subject)) return false;
+         || binding.manifest.scope === 'TEAM' && cases.some(c => c.projectId !== binding.manifest.subject)) return false;
     const lookup = description.guard.conditions.find(c => c.field === 'openMatch');
+    if (description.guard.when) {
+      if (!report.checks.every(({ openMatches }) => lookup
+        ? openMatches.length === 1 && openMatches[0].title === lookup.value : openMatches.length === 0)) return false;
+      return decisiveExamples(binding, description.guard, (_facts, i) => report.checks[i].openMatches[0].matches);
+    }
     const allow = new Set(), deny = new Set();
     for (const [i, { id, expect, openTitles, ...input }] of cases.entries()) {
       const matches = report.checks[i].openMatches;
@@ -478,7 +489,7 @@ export function completionProofMatches(binding, revisionId, report, options) {
     if (hasLookupCases(binding.harness)) {
       const lookup = description.conditions.find(c => c.field === 'noOpenMatch' || c.field === 'openMatch');
       if (!completionReportMatches(binding, revisionId, report)) return false;
-      if (description.when) {
+       if (description.when || options?.sourceComposition && description.conditions.some(c => c.negated)) {
         if (!report.checks.every(c => lookup ? c.openMatches.length === 1 && c.openMatches[0].title === lookup.title : c.openMatches.length === 0))
           return false;
         return decisiveExamples(binding, description, (_facts, i) => report.checks[i].openMatches[0].matches);
