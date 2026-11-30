@@ -413,6 +413,125 @@ for (const [scope, provider, hook] of [['PERSONAL', 'openai', 'TaskCompleted'], 
   });
 }
 
+test('Team tag-only revision uses the checked typed assignee, even when names match', async t => {
+  for (const assigneeId of ['leo', 'sam']) await t.test(`saved assignee ${assigneeId}`, async t => {
+    const actor = 'maya', db = openData(':memory:'), compiler = createCompiler();
+    const lifecycle = createLifecycle(db, { compiler }), capability = createTeamCapability(db, { compiler });
+    db.prepare("UPDATE users SET name='Alex' WHERE id IN ('leo','sam')").run();
+    const projectId = taskService(db).createProject(actor, { name: 'Inspection queue', mode: 'TEAM' }).id;
+    const projects = teamProjectService(db), target = `TEAM:${projectId}`;
+    const other = assigneeId === 'leo' ? 'sam' : 'leo';
+    for (const userId of [assigneeId, other]) projects.addMember(actor, projectId, { userId });
+    const expected = [
+      { parameter: 'projectId', type: 'ProjectId', source: 'trigger', field: 'projectId' },
+      { parameter: 'parentTaskId', type: 'TaskId', source: 'trigger', field: 'taskId' },
+      { parameter: 'assigneeId', type: 'UserId', source: 'literal', value: assigneeId },
+    ].map(ref => ({ hook: 'TaskCreated', capability: 'tasks.create', ...ref }));
+    let conversation, phase = 'original', dispatches = 0, providerFailure;
+    const service = createAuthoringService({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler,
+      config: authoringConfig, providerFactory: () => ({ reserveMicros: 10, maxMicros: 100, async complete(request) {
+        try {
+          dispatches++;
+          const input = JSON.parse(request.input), ctx = input.currentContext;
+          if (phase === 'original') {
+            assert.equal(ctx.savedActionReferences, undefined);
+          } else if (phase === 'removed' || phase === 'revoked') {
+            assert.equal(ctx.savedActionReferences, null);
+          } else {
+            assert.deepEqual(ctx.savedActionReferences, expected);
+            assert.equal(ctx.currentDraft.revisionId, capability.state(actor, projectId).draft.revisionId);
+            assert.equal(ctx.members.filter(member => member.name === 'Alex').length, 2);
+            assert.doesNotMatch(JSON.stringify(ctx.savedActionReferences), /"cel"|"steps"|"artifact"|"sourceDigest"/);
+          }
+          const reply = { text: '', usage: { inputTokens: 4, outputTokens: 4 }, estimatedMicros: 2, calls: [] };
+          if (phase === 'removed' || phase === 'revoked') {
+            assert.equal(ctx.members.some(member => member.id === assigneeId), phase === 'revoked');
+            return { ...reply, text: 'The saved reference is unavailable.' };
+          }
+          if (phase === 'revise') {
+            const transcript = authoringTranscript(Array.from({ length: 16 }, (_, i) => ({ payload: JSON.stringify({
+              role: i % 2 ? 'user' : 'assistant', text: 'x'.repeat(920),
+            }) })));
+            assert.equal(Buffer.byteLength(JSON.stringify(transcript)), 15208);
+            for (const provider of ['openai', 'anthropic']) {
+              const config = readAuthoringConfig({ KEIR_AI_PROVIDER: provider, KEIR_AI_MAX_USD: '20',
+                KEIR_AI_MODEL: provider === 'openai' ? 'gpt-5.6-terra' : 'claude-haiku-5-5',
+                OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
+              createAuthoringProvider(config, { fetchImpl() { assert.fail('Preflight must never dispatch'); } })
+                .preflight({ ...request, input: JSON.stringify({ ...input, transcript, currentUserMessage: input.currentUserMessage.padEnd(4600, 'r') }) });
+            }
+          }
+          const draft = teamGateOffer(projectId, { TaskBeforeCreate: ctx.beforeCreateModel, TaskBeforeComplete: ctx.beforeCompleteModel,
+            TaskCreated: ctx.createdModel, TaskCompleted: ctx.model }, true);
+          const tag = phase === 'original' ? 'pallet' : 'oversize';
+          for (const hook of ['TaskCreated', 'TaskBeforeComplete']) {
+            const binding = JSON.parse(draft.bindings[hook]);
+            binding.steps[1].let.cel = binding.steps[1].let.cel.replace('"receipt"', JSON.stringify(tag));
+            if (hook === 'TaskCreated') binding.steps.at(-1).args.assigneeId.literal = phase === 'wrong' ? other
+              : phase === 'original' ? assigneeId : ctx.savedActionReferences.find(ref => ref.parameter === 'assigneeId').value;
+            draft.bindings[hook] = JSON.stringify(binding);
+            for (const c of draft.cases[hook]) {
+              c.tags = c.tags.map(value => value === 'receipt' ? tag : value);
+              if (c.expect?.assigneeId) c.expect.assigneeId = assigneeId;
+            }
+          }
+          return { ...reply, calls: [{ id: `typed-${dispatches}`, name: 'offer_proposal', arguments: studioOffer(draft) }] };
+        } catch (error) { providerFailure = error; throw error; }
+      } }),
+    });
+    t.after(async () => { await service.close(); await capability.close(); db.close(); });
+    const api = service.sharedCompletion;
+    const send = draftVersion => api.turn(actor, target, { operationId: randomUUID(), expectedVersion: conversation?.version ?? 0,
+      expectedDraftVersion: draftVersion, text: phase === 'original' ? 'Set up linked pallet review for Alex.'
+        : 'Match oversize items instead and keep the same assignee.' }, lease, { discussionId: conversation?.id ?? 'new' });
+    async function submit(draftVersion) {
+      const sent = await send(draftVersion);
+      conversation = (await api.wait(actor, target, lease, sent.conversation.id)).conversation;
+      if (providerFailure) throw providerFailure;
+    }
+    async function confirm() {
+      assert.ok(conversation.offer);
+      conversation = (await api.confirm(actor, target, { runId: conversation.runId, expectedVersion: conversation.version,
+        offerDigest: conversation.offer.digest }, lease, undefined, conversation.id)).conversation;
+      return conversation.confirmation;
+    }
+    await submit(0);
+    const original = await confirm();
+    assert.equal(original.eligible, true);
+    await api.decide(actor, target, lease, 'approve', api.review(actor, target, lease).token);
+    await api.decide(actor, target, lease, 'activate', api.review(actor, target, lease).token);
+    phase = 'revise';
+    await assert.rejects(send(0), { status: 409 });
+    assert.equal(dispatches, 1);
+    await submit(original.draftVersion);
+    const revised = await confirm();
+    assert.equal(revised.eligible, true);
+    assert.notEqual(revised.revisionId, original.revisionId);
+    assert.equal(capability.state(actor, projectId).selection.revisionId, original.revisionId);
+    projects.removeMember(actor, projectId, assigneeId);
+    phase = 'removed';
+    await submit(revised.draftVersion);
+    assert.equal(conversation.offer, null);
+    projects.addMember(actor, projectId, { userId: assigneeId });
+    if (assigneeId === 'leo') {
+      phase = 'wrong';
+      await submit(revised.draftVersion);
+      assert.equal((await confirm()).status, 'CHECK_FAILED');
+      assert.equal(api.review(actor, target, lease).token, null);
+    } else {
+      const { selection, eligibility } = capability.state(actor, projectId);
+      assert.equal(eligibility.eligible, true);
+      await capability.revoke(actor, projectId, { operationId: randomUUID(), targetRevisionId: revised.revisionId,
+        expectedSelectionRevisionId: selection.revisionId, expectedSelectionGeneration: selection.generation });
+      phase = 'revoked';
+      await submit(revised.draftVersion);
+      assert.equal(conversation.offer, null);
+    }
+    assert.equal(capability.state(actor, projectId).selection.revisionId, original.revisionId);
+    assert.equal(dispatches, 4);
+  });
+});
+
 test('Shared Studio repairs malformed programs once through both strict providers without inventing a hook', async t => {
   const db = openData(':memory:'), actual = createCompiler();
   let compiles = 0;
@@ -737,7 +856,11 @@ test('Team decisions, source updates and Personal owned-project offers fit both 
           const owned = currentUserMessage.startsWith('Owned ');
           const ownedHook = ['TaskCreated', 'TaskCompleted'].find(hook => currentUserMessage.startsWith(ownedLookupUpdateRequest(hook)));
           const exactHook = ['TaskCreated', 'TaskCompleted', 'TaskBeforeCreate'].find(hook => currentUserMessage === exactReadRequest(hook));
-          const createHook = ['TaskCreated', 'TaskCompleted'].find(hook => currentUserMessage === exactCreateRequest(hook));
+           const createHook = ['TaskCreated', 'TaskCompleted'].find(hook => currentUserMessage === exactCreateRequest(hook));
+           if (createHook && ctx.currentDraft.revisionId) {
+             assert.deepEqual(ctx.savedActionReferences, [{ hook: createHook, capability: 'tasks.create',
+               parameter: 'projectId', type: 'ProjectId', source: 'literal', value: destination }]);
+           }
           const lookupUpdateHook = ['TaskCreated', 'TaskCompleted'].find(hook => currentUserMessage === exactLookupUpdateRequest(hook));
           const completedUpdate = [completedUpdateRequest(), `Personal: ${completedUpdateRequest()}`].includes(currentUserMessage);
           const personalScope = owned || ownedHook || exactHook || createHook || lookupUpdateHook || currentUserMessage.startsWith('Personal: ');
@@ -841,14 +964,24 @@ test('Team decisions, source updates and Personal owned-project offers fit both 
         const stage = conversation.offer.stages[0];
         assert.deepEqual(conversation.offer.stageHooks, [hook]);
         assert.equal((stage.guard ?? stage).conditions.find(c => c.taskId)?.taskId, referenceId);
-        if (request === exactCreateRequest) assert.equal(stage.destination.ref, destination);
+         if (request === exactCreateRequest) assert.equal(stage.destination.ref, destination);
+         if (request === exactCreateRequest && hook === 'TaskCompleted') {
+           const { conversation: checked } = await api.confirm('maya', target, { runId: conversation.runId,
+             expectedVersion: conversation.version, offerDigest: conversation.offer.digest }, lease);
+           assert.equal(checked.confirmation.eligible, true);
+           await api.turn('maya', target, { operationId: randomUUID(), expectedVersion: checked.version,
+             expectedDraftVersion: checked.confirmation.draftVersion, text: request(hook) }, lease);
+           const { conversation: revised } = await api.wait('maya', target, lease);
+           if (wireFailure) throw wireFailure;
+           assert.equal(revised.canConfirm, true);
+         }
         if (request === exactLookupUpdateRequest) {
           assert.equal(stage.conditions.find(c => c.field === 'noOpenMatch').lookupProject.ref, destination);
           assert.equal(stage.sourcePriority, 'high');
           assert.equal(stage.title, null);
         }
       }
-      assert.equal(calls, 20);
+       assert.equal(calls, 21);
       assert.equal(capability.state('maya', projectId).draftVersion, 0);
     } finally { await service.close(); }
   }

@@ -335,9 +335,11 @@ earlier pinned rules. Ask before narrowing a broader request. Personal also chec
  Leave onError empty; do not invent exceptions or convert an unverified operation into a no-op.
  For each requested hook, fill the structured bindings object with a lowercase name, the exact domain id, version and
  fingerprint from the chosen discovered model, steps and return. The host supplies the entrypoint and language.
- A call step has a capability name in call, an args array of {name,value} entries, when (a previous Boolean step ID or null),
- and onError ([] when unused). A let step has id and let. Return is an array of {name,value} entries: status for an event,
- decision and message for a gate. Values are {cel:"expression"} or {literal:value,type:null} for String or Boolean.
+  A call step has a capability name in call, an args array of {name,value} entries, when (a previous Boolean step ID or null),
+  and onError ([] when unused). A let step has id and let. Return is an array of {name,value} entries: status for an event,
+  decision and message for a gate. Values are {cel:"expression"} or {literal:value,type:null} for String or Boolean.
+  For an unchanged action, keep its verified savedActionReferences, including the exact type and literal or trigger source.
+  If savedActionReferences is null or lacks a needed reference, ask rather than guessing from a display name.
  For a typed literal put its exact type name in type. For exact tag membership use "tag" in source.tags or "tag" in input.tags.${issueCatalogRules
     ? ' For exact absence use !("tag" in source.tags) or !("tag" in input.tags).' : ''}
  CEL receiver exists and lambdas are unavailable. A discovered model does not request a hook or supply its program.
@@ -632,6 +634,43 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       return { binding, cases, harness: binding.harness, description: taskRuleDescription(JSON.parse(binding.artifact), binding.host) };
     } catch { return null; }
   }
+  function savedActionReferences(actor, key, saved, state) {
+    const selected = target(key), team = selected.scope === 'TEAM';
+    // State has already checked the evidence for this exact draft and scope.
+    if (state.draft.revoked || !(team ? state.eligibility.eligible : state.evidence?.eligible === true)) return null;
+    const bindings = saved.bundle ? Object.values(saved.bundle.bindings) : [saved.binding];
+    const members = memberNames(actor, selected);
+    const references = [];
+    for (const { hook, host, write } of bindings) {
+      const rule = saved.bundle ? saved.description[hook] : saved.description;
+      const action = rule?.action;
+      if (rule?.coverage !== 'complete' || write?.capability !== 'tasks.create' || action?.step !== write.id) continue;
+      const { capabilities, types } = JSON.parse(host.dcmBytes);
+      const { parameters } = capabilities[write.capability];
+      for (const parameter of ['projectId', 'parentTaskId', 'assigneeId']) {
+        const value = action.fields[parameter];
+        const declaration = parameters[parameter];
+        if (!value || declaration?.binding !== 'agent' || write.args[parameter]?.type !== declaration.type
+            || types[declaration.type]?.kind !== 'nominal') continue;
+        const reference = { hook, capability: write.capability, parameter, type: declaration.type };
+        if (parameter === 'projectId' && value.kind === 'taskField') {
+          references.push({ ...reference, source: 'trigger', field: 'projectId' });
+        } else if (parameter === 'parentTaskId' && value.kind === 'triggeringTask') {
+          references.push({ ...reference, source: 'trigger', field: 'taskId' });
+        } else if (value.kind === 'literal') {
+          if (parameter === 'assigneeId' && members.has(value.value)) {
+            references.push({ ...reference, source: 'literal', value: value.value });
+          } else if (parameter === 'projectId' && !team) {
+            try {
+              const { ref } = personalProject(actor, value.value);
+              references.push({ ...reference, source: 'literal', value: ref });
+            } catch { /* An unavailable project is not a revision reference. */ }
+          }
+        }
+      }
+    }
+    return references;
+  }
   const guardGeneration = actor => db.prepare('SELECT generation FROM extension_selections WHERE owner_id=? AND hook_id=?').get(actor, BEFORE_CREATE)?.generation;
   function host(actor, key, authorize, prior, includeTaskNotes = false) {
     const { scope, id } = target(key), team = scope === 'TEAM';
@@ -697,8 +736,10 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
          const gate = team && sharedHost(scope, COMPLETION_GATE_CHECK);
         const newest = prior && db.prepare(`SELECT json_extract(payload,'$.offer') AS offer FROM authoring_messages
           WHERE conversation_id=? AND owner_id=? AND json_type(payload,'$.offer')='object' ORDER BY sequence DESC LIMIT 1`).get(prior.id, actor);
-         const previous = newest && JSON.parse(newest.offer), state = current(), saved = revision(actor, key, state, authorize);
-         const projectPage = !team && projects(actor);
+          const previous = newest && JSON.parse(newest.offer), state = current(), saved = revision(actor, key, state, authorize);
+          const currentRule = saved && presentation(actor, key, saved.description, saved.cases, saved.harness);
+          const references = currentRule ? savedActionReferences(actor, key, saved, state) : null;
+          const projectPage = !team && projects(actor);
         return { model: { ...JSON.parse(model.dcmBytes), fingerprint: model.pins.modelDigest },
            ...(includeTaskNotes && !team && { taskNoteExcerptsEnabledForThisMessage: true }),
            completionUpdateModel: { ...JSON.parse(completionUpdate.dcmBytes), fingerprint: completionUpdate.pins.modelDigest },
@@ -714,7 +755,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
            beforeCreateProjects: team ? [state.project] : projectPage.projects,
            ...(!team && { beforeCreateProjectsNext: projectPage.next }),
            ...(previous?.target === key && { priorOffer: presentation(actor, key, previous.description, previous.offer?.cases, previous.harness) }),
-            currentRule: saved && presentation(actor, key, saved.description, saved.cases, saved.harness),
+             currentRule, ...(state.draft && (references === null || references.length > 0) && { savedActionReferences: references }),
           currentDraft: readDraft(), ...(team && { members: teamProjectService(db).members(actor, id).members.map(({ id, name }) => ({ id, name })) }) };
       },
         async offer(input, signal) {
