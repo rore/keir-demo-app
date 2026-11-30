@@ -75,12 +75,14 @@ const value = { anyOf: [
   object({ literal: { type: 'boolean' }, type: { type: 'null' } }),
 ] };
 const fields = examples(object({ name: string, value }));
+const retain = object({ retain: { type: 'string', enum: ['saved'] } });
+const callArguments = examples(object({ name: string, value: { anyOf: [...value.anyOf, retain] } }));
 const program = object({
   name: { ...string, description: 'Lowercase program name, using letters, digits and hyphens. Start with a letter.' },
-  domain: object({ id: string, version: string, fingerprint: string }),
+  domain: { anyOf: [object({ id: string, version: string, fingerprint: string }), retain] },
   steps: examples({ anyOf: [
     object({ id: string, let: value }),
-    object({ id: string, call: string, args: fields, when: nullable(string),
+    object({ id: string, call: string, args: callArguments, when: nullable(string),
       onError: examples(object({ code: string, return: fields })) }),
   ] }),
   return: fields,
@@ -179,7 +181,7 @@ function offerShapeError(errors) {
 }
 function namedEntries(entries, key, decode, path) {
   if (new Set(entries.map(entry => entry[key])).size !== entries.length) rejectOffer('DUPLICATE_NAME', path);
-  return Object.fromEntries(entries.map(entry => [entry[key], decode(entry)]));
+  return Object.fromEntries(entries.map((entry, index) => [entry[key], decode(entry, index)]));
 }
 const sourceValue = value => value.type === null ? { literal: value.literal } : value;
 const sourceRecord = (entries, path) => ({ record: namedEntries(entries, 'name', entry => sourceValue(entry.value), path) });
@@ -196,7 +198,7 @@ function expandExamples(input, path) {
     return example;
   });
 }
-function lowerOffer(scope, args) {
+function lowerOffer(scope, args, retainModel, retainArgument) {
   const validate = validateOffer[scope];
   if (!validate(args)) offerShapeError(validate.errors);
   const bindings = {}, cases = {};
@@ -205,12 +207,15 @@ function lowerOffer(scope, args) {
     if ((input === null) !== (examples === null)) rejectOffer('BINDING_CASES_MISMATCH', `/cases/${hook}`);
     cases[hook] = examples === null ? null : expandExamples(examples, `/cases/${hook}`);
     bindings[hook] = input === null ? null : JSON.stringify({
-      language: 'keir/3', entrypoint: hook, name: input.name, domain: input.domain,
+      language: 'keir/3', entrypoint: hook, name: input.name,
+      domain: Object.hasOwn(input.domain, 'retain') ? retainModel(hook) : input.domain,
       steps: input.steps.map((step, index) => {
         const path = `/bindings/${hook}/steps/${index}`;
         if (Object.hasOwn(step, 'let')) return { id: step.id, let: sourceValue(step.let) };
         return { id: step.id, call: step.call,
-          args: namedEntries(step.args, 'name', entry => sourceValue(entry.value), `${path}/args`),
+          args: namedEntries(step.args, 'name', (entry, argIndex) => Object.hasOwn(entry.value, 'retain')
+            ? retainArgument(hook, input.domain, step, entry, input.steps.slice(0, index), `${path}/args/${argIndex}/value`)
+            : sourceValue(entry.value), `${path}/args`),
           ...(step.when !== null && { when: step.when }),
           ...(step.onError.length && { onError: namedEntries(step.onError, 'code',
             (entry) => sourceRecord(entry.return, `${path}/onError`), `${path}/onError`) }),
@@ -338,7 +343,9 @@ earlier pinned rules. Ask before narrowing a broader request. Personal also chec
   A call step has a capability name in call, an args array of {name,value} entries, when (a previous Boolean step ID or null),
   and onError ([] when unused). A let step has id and let. Return is an array of {name,value} entries: status for an event,
   decision and message for a gate. Values are {cel:"expression"} or {literal:value,type:null} for String or Boolean.
-  For an unchanged action, keep its verified savedActionReferences, including the exact type and literal or trigger source.
+  On a revision, use {"retain":"saved"} as domain to keep that hook's checked model, or as a call argument value to keep
+  its matching savedActionReferences operand on the same hook, model, call and parameter. A retained triggering project needs
+  one earlier unguarded tasks.get(input.taskId). Supply all other program fields and independent examples normally.
   If savedActionReferences is null or lacks a needed reference, ask rather than guessing from a display name.
  For a typed literal put its exact type name in type. For exact tag membership use "tag" in source.tags or "tag" in input.tags.${issueCatalogRules
     ? ' For exact absence use !("tag" in source.tags) or !("tag" in input.tags).' : ''}
@@ -597,9 +604,11 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
   function confirmableOffer(actor, key, lease, row, proposal) {
     if (row.status !== 'AWAITING_USER' || row.cancel_requested || proposal?.target !== key) return null;
     const prior = JSON.parse(row.state);
-    if (prior.sessionId !== lease.sessionId || prior.targetKey !== key || json(prior.base) !== json(proposal.base)) return null;
+    const { retainsDraft, ...base } = proposal.base;
+    if (prior.sessionId !== lease.sessionId || prior.targetKey !== key || json(prior.base) !== json(base)) return null;
     const authorize = () => { access(actor, key, lease); return actor; };
-    if (json(host(actor, key, authorize).base()) !== json(proposal.base)) return null;
+    if (json(host(actor, key, authorize).base()) !== json(base)) return null;
+    if (retainsDraft && !retentionBase(actor, key, authorize)) return null;
     if (proposal.harness === GUARD_CHECK && target(key).scope === 'PERSONAL' && proposal.guardGeneration !== guardGeneration(actor)) return null;
     if (isTaskBundle(proposal.harness) && target(key).scope === 'PERSONAL') {
       const live = lifecycle.bundleSelection(actor);
@@ -634,10 +643,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       return { binding, cases, harness: binding.harness, description: taskRuleDescription(JSON.parse(binding.artifact), binding.host) };
     } catch { return null; }
   }
-  function savedActionReferences(actor, key, saved, state) {
+  function savedActionReferences(actor, key, saved) {
     const selected = target(key), team = selected.scope === 'TEAM';
-    // State has already checked the evidence for this exact draft and scope.
-    if (state.draft.revoked || !(team ? state.eligibility.eligible : state.evidence?.eligible === true)) return null;
     const bindings = saved.bundle ? Object.values(saved.bundle.bindings) : [saved.binding];
     const members = memberNames(actor, selected);
     const references = [];
@@ -671,9 +678,42 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     }
     return references;
   }
+  const checkedDraft = (state, team) => state.draft && !state.draft.revoked
+    && (team ? state.eligibility.eligible : state.evidence?.eligible === true);
+  function retentionBase(actor, key, authorize) {
+    const { scope, id } = target(key), team = scope === 'TEAM';
+    // The authorized state reader checks the evidence for this exact draft and scope.
+    const state = team ? teamCapability.state(actor, id, authorize) : lifecycle.state(actor, id);
+    if (!checkedDraft(state, team)) return null;
+    const saved = revision(actor, key, state, authorize);
+    return saved && presentation(actor, key, saved.description, saved.cases, saved.harness) ? saved : null;
+  }
   const guardGeneration = actor => db.prepare('SELECT generation FROM extension_selections WHERE owner_id=? AND hook_id=?').get(actor, BEFORE_CREATE)?.generation;
   function host(actor, key, authorize, prior, includeTaskNotes = false) {
     const { scope, id } = target(key), team = scope === 'TEAM';
+    let modelCatalog;
+    function authoringModels() {
+      const describe = definition => ({ ...JSON.parse(definition.dcmBytes), fingerprint: definition.pins.modelDigest });
+      const model = harness => describe(sharedHost(scope, harness));
+      const models = harnesses => Object.fromEntries(harnesses.map(harness => {
+        const definition = sharedHost(scope, harness);
+        return [definition.pins.hook, describe(definition)];
+      }));
+      return modelCatalog ??= {
+        model: describe(sharedCompletionDefinition(scope)),
+        completionUpdateModel: model(COMPLETED_UPDATE_CHECK),
+        beforeCreateModel: model(GUARD_CHECK),
+        createdModel: model(CREATED_UPDATE_CHECK),
+        ...(team ? { beforeCompleteModel: model(COMPLETION_GATE_CHECK) } : {
+          ownedProjectModels: models([OWNED_CREATED_CHECK, OWNED_COMPLETED_CHECK]),
+          exactTaskUpdateModels: models([EXACT_CREATED_CHECK, EXACT_COMPLETED_CHECK]),
+          exactTaskCreateModels: models([EXACT_CREATED_CREATE_CHECK, EXACT_COMPLETED_CREATE_CHECK]),
+          exactTaskLookupUpdateModels: models([EXACT_CREATED_LOOKUP_UPDATE_CHECK, EXACT_COMPLETED_LOOKUP_UPDATE_CHECK]),
+          ownedBeforeCreateModel: model(OWNED_GUARD_CHECK),
+          ownedProjectUpdateModels: models([OWNED_CREATED_UPDATE_CHECK, OWNED_COMPLETED_UPDATE_CHECK]),
+        }),
+      };
+    }
     const current = () => {
       authorize();
       const state = team ? teamCapability.state(actor, id, authorize) : lifecycle.state(actor, id);
@@ -725,33 +765,14 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         return { target: { scope, name: team ? state.project.name : state.extension.name } };
       },
       discover() {
-        const models = harnesses => Object.fromEntries(harnesses.map(harness => {
-          const definition = sharedHost(scope, harness);
-          return [definition.pins.hook, { ...JSON.parse(definition.dcmBytes), fingerprint: definition.pins.modelDigest }];
-        }));
-        const model = sharedCompletionDefinition(scope);
-        const completionUpdate = sharedHost(scope, COMPLETED_UPDATE_CHECK);
-        const guard = sharedHost(scope, GUARD_CHECK);
-         const created = sharedHost(scope, CREATED_UPDATE_CHECK);
-         const gate = team && sharedHost(scope, COMPLETION_GATE_CHECK);
         const newest = prior && db.prepare(`SELECT json_extract(payload,'$.offer') AS offer FROM authoring_messages
           WHERE conversation_id=? AND owner_id=? AND json_type(payload,'$.offer')='object' ORDER BY sequence DESC LIMIT 1`).get(prior.id, actor);
           const previous = newest && JSON.parse(newest.offer), state = current(), saved = revision(actor, key, state, authorize);
           const currentRule = saved && presentation(actor, key, saved.description, saved.cases, saved.harness);
-          const references = currentRule ? savedActionReferences(actor, key, saved, state) : null;
+          const references = currentRule && checkedDraft(state, team) ? savedActionReferences(actor, key, saved) : null;
           const projectPage = !team && projects(actor);
-        return { model: { ...JSON.parse(model.dcmBytes), fingerprint: model.pins.modelDigest },
+        return { ...authoringModels(),
            ...(includeTaskNotes && !team && { taskNoteExcerptsEnabledForThisMessage: true }),
-           completionUpdateModel: { ...JSON.parse(completionUpdate.dcmBytes), fingerprint: completionUpdate.pins.modelDigest },
-           beforeCreateModel: { ...JSON.parse(guard.dcmBytes), fingerprint: guard.pins.modelDigest },
-            createdModel: { ...JSON.parse(created.dcmBytes), fingerprint: created.pins.modelDigest },
-             ...(gate && { beforeCompleteModel: { ...JSON.parse(gate.dcmBytes), fingerprint: gate.pins.modelDigest } }),
-             ...(!team && { ownedProjectModels: models([OWNED_CREATED_CHECK, OWNED_COMPLETED_CHECK]),
-               exactTaskUpdateModels: models([EXACT_CREATED_CHECK, EXACT_COMPLETED_CHECK]),
-               exactTaskCreateModels: models([EXACT_CREATED_CREATE_CHECK, EXACT_COMPLETED_CREATE_CHECK]),
-               exactTaskLookupUpdateModels: models([EXACT_CREATED_LOOKUP_UPDATE_CHECK, EXACT_COMPLETED_LOOKUP_UPDATE_CHECK]),
-               ownedBeforeCreateModel: models([OWNED_GUARD_CHECK]).TaskBeforeCreate,
-               ownedProjectUpdateModels: models([OWNED_CREATED_UPDATE_CHECK, OWNED_COMPLETED_UPDATE_CHECK]) }),
            beforeCreateProjects: team ? [state.project] : projectPage.projects,
            ...(!team && { beforeCreateProjectsNext: projectPage.next }),
            ...(previous?.target === key && { priorOffer: presentation(actor, key, previous.description, previous.offer?.cases, previous.harness) }),
@@ -759,7 +780,44 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
           currentDraft: readDraft(), ...(team && { members: teamProjectService(db).members(actor, id).members.map(({ id, name }) => ({ id, name })) }) };
       },
         async offer(input, signal) {
-          const args = lowerOffer(scope, input);
+          let retained, references;
+          const triggered = [];
+          const retainBinding = (hook, path) => {
+            retained ??= retentionBase(actor, key, authorize);
+            const binding = retained?.bundle ? retained.bundle.bindings[hook]
+              : retained?.binding.hook === hook ? retained.binding : null;
+            if (!binding) rejectOffer('SAVED_REFERENCE_UNAVAILABLE', path);
+            const { domainId: id, domainVersion: version, digest: fingerprint } = binding.host.pins.modelRef;
+            const supported = Object.values(authoringModels()).some(model => {
+              const definition = model.entrypoints ? model : model[hook];
+              return definition?.entrypoints[hook] && definition.fingerprint === fingerprint;
+            });
+            if (!supported) rejectOffer('SAVED_REFERENCE_MODEL_UNAVAILABLE', path);
+            return { id, version, fingerprint };
+          };
+          const args = lowerOffer(scope, input, hook => retainBinding(hook, `/bindings/${hook}/domain`),
+            (hook, domain, step, entry, preceding, path) => {
+              const model = retainBinding(hook, path);
+              if (!Object.hasOwn(domain, 'retain') && json(domain) !== json(model)) {
+                rejectOffer('SAVED_REFERENCE_MODEL_MISMATCH', path);
+              }
+              references ??= savedActionReferences(actor, key, retained);
+              const ref = references.find(r => r.hook === hook && r.capability === step.call && r.parameter === entry.name);
+              if (!ref) rejectOffer('SAVED_REFERENCE_UNAVAILABLE', path);
+              if (ref.source === 'literal') return { literal: ref.value, type: ref.type };
+              let read = 'input';
+              if (ref.field === 'projectId') {
+                // Select the only candidate; the checked description below verifies its origin.
+                const reads = preceding.filter(step => step.call === 'tasks.get' && step.when === null
+                  && step.onError.length === 0 && step.args.length === 1 && step.args[0].name === 'taskId'
+                  && Object.hasOwn(step.args[0].value, 'cel'));
+                if (reads.length !== 1 || !/^[A-Za-z][A-Za-z0-9]{0,63}$/.test(reads[0].id))
+                  rejectOffer('SAVED_REFERENCE_UNAVAILABLE', path, 'Use one earlier unguarded tasks.get of input.taskId to retain the triggering project.');
+                read = reads[0].id;
+              }
+              triggered.push({ ...ref, step: step.id, read, path });
+              return { cel: `${read}.${ref.field}` };
+            });
           const format = args.bindings[BEFORE_COMPLETE] !== null ? TEAM_GATE_MANIFEST : COMPOSED_MANIFEST;
           const captured = base(), live = team ? null : lifecycle.bundleSelection(actor);
           const hooks = allHooks.filter(hook => args.bindings[hook] !== null);
@@ -768,17 +826,26 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
          const check = () => {
            const current = selections && lifecycle.bundleSelection(actor);
            if (signal.aborted || json(base()) !== json(captured)
-               || selections && hooks.some(hook => json(selections[hook]) !== json(current[hook]))) throw conflict();
+                || selections && hooks.some(hook => json(selections[hook]) !== json(current[hook]))
+                || retained && !retentionBase(actor, key, authorize)) throw conflict();
          };
          try {
             const subject = team ? id : actor;
              const bundle = await compileTaskBundle(compiler, scope, subject, args, check, signal, format, undefined, input.bindings);
              const supportedCheck = issueGroupedGuardLookup ? GROUPED_GUARD_LOOKUP_CHECK : issueCatalogRules ? CATALOG_CHECK : bundle.manifest.harness;
              const options = { ...bundleDescriptionOptions({ format, harness: supportedCheck }), priorityInequality: true };
-           const description = Object.fromEntries(hooks.map(hook => {
+            const description = Object.fromEntries(hooks.map(hook => {
              const { artifact, host } = bundle.bindings[hook];
               return [hook, taskRuleDescription(JSON.parse(artifact), host, options)];
-           }));
+            }));
+            for (const { hook, step, parameter, field, read, path } of triggered) {
+              const { action } = description[hook];
+              const operand = action?.fields[parameter];
+              const matches = field === 'taskId' ? operand?.kind === 'triggeringTask'
+                : operand?.kind === 'taskField' && operand.field === field && operand.step === read;
+              if (action?.step !== step || !matches)
+                rejectOffer('SAVED_REFERENCE_UNAVAILABLE', path);
+            }
              for (const hook of hooks) if (description[hook].coverage !== 'complete' || input.bindings[hook].steps.some(step => step.onError?.length))
                rejectOffer('UNSUPPORTED_DESCRIPTION', `/bindings/${hook}`);
               if (description[TASK_CREATED]?.when && description[TASK_CREATED].conditions.some(c => c.field === 'status'))
@@ -812,7 +879,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
            const cases = Object.fromEntries(Object.keys(args.bindings).map(hook => [hook, bundle.cases[hook] ?? null]));
             const identity = qualification
               ? readTaskBundle(scope, subject, bundle.sources, bundle.artifacts, bundle.cases, undefined, format, qualification) : bundle;
-            return { ...unavailable, description, harness: format, artifactDigest: identity.executableIdentity,
+             return { ...unavailable, description, harness: format, artifactDigest: identity.executableIdentity,
+               // An older reader may reopen saved rules, but must not confirm a pending retained offer.
+               ...(retained && { base: { ...captured, retainsDraft: true } }),
               ...(qualification && { qualification }),
              ...(selections && { selections }), presentationDigest: hash(behavior), offer: { bindings: args.bindings, cases } };
           } catch (error) {
@@ -872,7 +941,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       try {
         const controls = { signal: active, prepared(artifactDigest) {
           authorize();
-          if (artifactDigest !== proposal.artifactDigest || !currentOffer(actor, targetKey, proposal)) throw conflict();
+          if (artifactDigest !== proposal.artifactDigest || !currentOffer(actor, targetKey, proposal)
+              || proposal.base.retainsDraft && !retentionBase(actor, targetKey, authorize)) throw conflict();
         }, saved(identity) {
           authorize();
           update('RUNNING', { ...empty('SAVED_UNCHECKED'), ...identity });
