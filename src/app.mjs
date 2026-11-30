@@ -116,7 +116,8 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
         && ['RULE_DENIED', 'CHECK_UNAVAILABLE', 'STALE_ATTEMPT', 'NATIVE_REJECTED'].includes(error.code))
       return reply.code(status).send({ operationId: error.operationId, state: error.state, code: error.code, message: error.message });
     reply.code(status).send({ message: status >= 500 && !(error instanceof AppError) ? 'Something could not be saved. Please try again.' : error.message,
-      ...(diagnostics ? { diagnostics } : {}), ...([...AUTHORING_CODES, 'CUSTOMIZATION_DELETED', 'CUSTOMIZATION_BUSY', 'CREATE_PAYLOAD_MISMATCH'].includes(error.code) ? { code: error.code } : {}) });
+       ...(diagnostics ? { diagnostics } : {}), ...([...AUTHORING_CODES, 'CUSTOMIZATION_DELETED', 'CUSTOMIZATION_BUSY', 'CREATE_PAYLOAD_MISMATCH',
+         'DISCUSSION_UNAVAILABLE'].includes(error.code) ? { code: error.code } : {}) });
   });
   app.get('/api/session', request => {
     const session = current(request);
@@ -327,9 +328,13 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
       return lifecycleResponse(key.startsWith('TEAM:')
         ? { ...result, ...ai.team.savedWork(actor, key.slice('TEAM:'.length), lease) } : result);
     };
-    const readStudio = request => {
-      const args = context(request);
-      return studioResponse(args, studio.read(...args));
+    const discussion = (request, allowBefore = false) => {
+      const { discussion, before } = request.query;
+      if (Object.keys(request.query).some(key => key !== 'discussion' && !(allowBefore && key === 'before'))
+        || discussion !== undefined && (typeof discussion !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(discussion))
+        || before !== undefined && (typeof before !== 'string' || !/^[1-9]\d*$/.test(before)))
+        throw new AppError(400, 'Use an exact discussion or history cursor.');
+      return discussion;
     };
     app.post('/api/shared-studio/new-personal', request => {
       noQuery(request);
@@ -341,28 +346,50 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
         hash: sharedStudioCreationHash(operationId), name: 'Untitled customization' }, () => authorize(request)));
       return { extensionId: state.extension.id };
     });
-    app.get('/api/shared-studio/:target', request => { noQuery(request); return readStudio(request); });
+    app.get('/api/shared-studio/:target', request => {
+      const args = context(request);
+      return studioResponse(args, studio.read(...args, discussion(request)));
+    });
+    app.get('/api/shared-studio/:target/discussions', request => {
+      const args = context(request);
+      return lifecycleResponse(studio.discussions(...args, pageQuery(request)));
+    });
+    app.get('/api/shared-studio/:target/discussions/operations/:operationId', request => {
+      noQuery(request);
+      const args = context(request);
+      return studioResponse(args, studio.recoverDiscussion(...args, request.params.operationId));
+    });
+    app.get('/api/shared-studio/:target/discussions/confirmation', request => {
+      const args = context(request), { runId, expectedVersion, offerDigest, rejected } = request.query;
+      if (Object.keys(request.query).length !== (rejected === undefined ? 3 : 4) || rejected !== undefined && rejected !== 'true'
+        || typeof expectedVersion !== 'string' || !/^[1-9]\d*$/.test(expectedVersion))
+        throw new AppError(400, 'Use the original confirmation identity.');
+      return studioResponse(args, studio.recoverConfirmation(...args, { runId, expectedVersion: Number(expectedVersion), offerDigest, rejected: rejected === 'true' }));
+    });
     app.get('/api/shared-studio/:target/history', request => {
-      const [actor, key, lease] = context(request), before = Number(pageQuery(request));
+      const [actor, key, lease] = context(request), id = discussion(request, true), before = Number(request.query.before);
       if (!Number.isSafeInteger(before) || before < 1) throw new AppError(400, 'Use an exact history cursor.');
-      return lifecycleResponse(studio.older(actor, key, before, lease));
+      return lifecycleResponse(studio.older(actor, key, before, lease, id));
     });
     for (const command of ['turn', 'confirm', 'cancel', 'approve', 'activate', 'disable']) app.post(`/api/shared-studio/:target/${command}`, async (request, reply) => {
-      noQuery(request);
-      const [actor, key, lease] = context(request);
+      const args = context(request), [actor, key, lease] = args, id = discussion(request);
       if (['approve', 'activate', 'disable'].includes(command)) {
         if (!request.body || Object.keys(request.body).length !== 1 || typeof request.body.token !== 'string')
           throw new AppError(400, 'Use the exact reviewed draft.');
+        if (id !== undefined) studio.read(...args, id);
         await withSignal(request, reply, signal => studio.decide(actor, key, lease, command, request.body.token, signal));
+        return studioResponse(args, studio.read(...args, id));
       } else if (command === 'confirm') {
-        const result = await withSignal(request, reply, signal => studio.confirm(actor, key, request.body, lease, signal));
-        try { return studioResponse([actor, key, lease], result); }
+        const result = await withSignal(request, reply, signal => studio.confirm(actor, key, request.body, lease, signal, id));
+        try { return studioResponse(args, result); }
         catch (cause) {
           if (cause?.status !== 409) throw cause;
           throw new AppError(503, 'Read the saved confirmation before continuing.');
         }
-      } else await withSignal(request, reply, signal => studio[command](actor, key, request.body, lease, signal));
-      return readStudio(request);
+      }
+      const result = await withSignal(request, reply, () => command === 'turn'
+        ? studio.turn(actor, key, request.body, lease, { discussionId: id }) : studio.cancel(actor, key, request.body, lease, id));
+      return studioResponse(args, result);
     });
   }
   for (const [path, method, bodyLimit] of [['proposals', 'propose', 16384], ['simulations', 'simulate', 32768]]) {

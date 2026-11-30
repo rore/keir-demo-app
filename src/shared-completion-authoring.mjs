@@ -13,7 +13,7 @@ import { completionReportBound, decisiveExamples, readCompletionManifest,
   EXACT_CREATED_CREATE_CHECK, EXACT_COMPLETED_CREATE_CHECK,
   EXACT_CREATED_LOOKUP_UPDATE_CHECK, EXACT_COMPLETED_LOOKUP_UPDATE_CHECK,
   guardCheck, ownedProjectCheck, hasLookupCases, sourceExpectation, SHARED_MANIFEST, sharedHost, sharedHook } from './shared-completion-contract.mjs';
-import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, isTaskBundle, bundleDescriptionOptions, allHooks, presentHooks, harnessFor, compileTaskBundle, readTaskBundle } from './shared-task-bundle.mjs';
+import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, CATALOG_CHECK, GROUPED_GUARD_LOOKUP_CHECK, PRIORITY_INEQUALITY_CHECK, TASK_BUNDLE_EXAMPLE_BYTES, isTaskBundle, bundleDescriptionOptions, allHooks, presentHooks, harnessFor, compileTaskBundle, readTaskBundle } from './shared-task-bundle.mjs';
 import { projectAccess, taskAccess, teamProjectService } from './team-native.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
 
@@ -48,9 +48,24 @@ const referenceTasks = examples(object({ id: string, projectId: string, title: s
 const exactCase = object({ ...ownedFields, referenceTasks, expect: nullable(sourceAfter) });
 const exactOwnedCase = object({ ...ownedCase.properties, referenceTasks });
 const ownedDecisionCase = object({ ...decisionFields, referenceTasks, openProjects: ownedCase.properties.openProjects, expect: decision });
-const effectExamples = (team, sameProject) => {
-  const { sourceDueAt, ...withoutDue } = sameProject.properties;
-  return nullable(examples({ anyOf: [sameProject, object(withoutDue), ...(team ? [] : [ownedCase, exactCase, exactOwnedCase])] }));
+const gateCase = object({ ...decisionFields, expect: decision, title: string,
+  linkedStatus: nullable({ type: 'string', enum: ['MISSING', 'OPEN', 'COMPLETED'] }) });
+const schemaRef = name => ({ $ref: `#/$defs/${name}` });
+const inputFacts = {
+  ...decisionFields, ...ownedFields, openTitles: decisionCase.properties.openTitles,
+  openProjects: ownedCase.properties.openProjects, referenceTasks, linkedStatus: gateCase.properties.linkedStatus,
+};
+const withoutSourceDue = ({ properties: { sourceDueAt, ...facts } }) => object(facts);
+const casesByName = {
+  gate: [gateCase, 'decision'], decision: [decisionCase, 'decision'], ownedDecision: [ownedDecisionCase, 'decision'],
+  created: [createdCase, 'created'], 'created-no-due': [withoutSourceDue(createdCase), 'created'],
+  completed: [completionCase, 'completed'], 'completed-no-due': [withoutSourceDue(completionCase), 'completed'],
+  owned: [ownedCase, 'owned'], exact: [exactCase, 'exact'], exactOwned: [exactOwnedCase, 'owned'],
+};
+const hookExamples = names => {
+  const full = names.map(name => schemaRef(`${name}-case`));
+  return { anyOf: [examples(full.length === 1 ? full[0] : { anyOf: full }),
+    ...names.map(name => schemaRef(`${name}-comparison`)), { type: 'null' }] };
 };
 const taskSelectionTool = tool('find_personal_tasks', 'Find exact task IDs within one owned Personal project; no notes. Use the exact nextAfter cursor.',
    { projectId: string, query: string, after: string });
@@ -70,21 +85,57 @@ const program = object({
   ] }),
   return: fields,
 });
+const offerTool = team => {
+  const owned = team ? [] : ['owned', 'exact', 'exactOwned'];
+  const gate = team ? ['gate'] : [], decisions = team ? ['decision'] : ['decision', 'ownedDecision'];
+  const created = ['created', 'created-no-due', ...owned], completed = ['completed', 'completed-no-due', ...owned];
+  const proposal = tool('offer_proposal',
+   'Offer a structured program and independent examples for each requested hook. Use full cases or one baseline with input changes and an explicit expectation per row. Set bindings and cases to null for every unused hook. This does not save, approve or turn it on.', {
+        bindings: object({ TaskBeforeComplete: team ? nullable(schemaRef('program')) : { type: 'null' }, TaskBeforeCreate: nullable(schemaRef('program')),
+          TaskCompleted: nullable(schemaRef('program')), TaskCreated: nullable(schemaRef('program')) }),
+      cases: object({ TaskBeforeComplete: team ? hookExamples(gate) : { type: 'null' },
+         TaskBeforeCreate: hookExamples(decisions), TaskCreated: hookExamples(created), TaskCompleted: hookExamples(completed) }),
+    });
+  // Reuse repeated schema fragments to fit the existing provider request budget.
+  const definitions = Object.fromEntries(Object.entries(inputFacts).filter(([field]) => field !== 'expect' && (team
+    ? !['openProjects', 'referenceTasks'].includes(field) : field !== 'linkedStatus')).flatMap(([field, value]) => [
+    [`fact-${field}`, value],
+    [`change-${field}`, object({ field: { type: 'string', enum: [field] }, value: schemaRef(`fact-${field}`) })],
+  ]));
+  const $defs = { program, ...definitions };
+  for (const name of new Set([...gate, ...decisions, ...created, ...completed])) {
+    const [{ properties: { expect, ...facts } }, expectation] = casesByName[name];
+    const expectKey = `${expectation}-expect`;
+    $defs[expectKey] = expect;
+    const baseline = Object.fromEntries(Object.keys(facts).map(field => [field, schemaRef(`fact-${field}`)]));
+    $defs[`${name}-case`] = object({ ...baseline, expect: schemaRef(expectKey) });
+    $defs[`${name}-comparison`] = object({
+      baseline: object(baseline),
+      rows: examples(object({
+        changes: examples({ anyOf: Object.keys(facts).map(field => schemaRef(`change-${field}`)) }),
+        expect: schemaRef(expectKey),
+      })),
+    });
+  }
+  return { ...proposal, parameters: { ...proposal.parameters, $defs } };
+};
 const tools = team => [AUTHORING_TOOLS.find(item => item.name === 'ask_clarification'),
-   ...(team ? [] : [discoverProjectsTool, taskSelectionTool, ...personalContextTools]), tool('offer_proposal',
-   'Offer a structured program and independent examples for each requested hook. Set bindings and cases to null for every unused hook. This does not save, approve or turn it on.', {
-       bindings: object({ TaskBeforeComplete: team ? nullable(program) : { type: 'null' }, TaskBeforeCreate: nullable(program),
-         TaskCompleted: nullable(program), TaskCreated: nullable(program) }),
-     cases: object({ TaskBeforeComplete: team ? nullable(examples(object({ ...decisionFields, expect: decision, title: string,
-       linkedStatus: nullable({ type: 'string', enum: ['MISSING', 'OPEN', 'COMPLETED'] }) }))) : { type: 'null' },
-        TaskBeforeCreate: nullable(examples(team ? decisionCase : { anyOf: [decisionCase, ownedDecisionCase] })),
-        TaskCreated: effectExamples(team, createdCase),
-        TaskCompleted: effectExamples(team, completionCase) }),
-   })];
+  ...(team ? [] : [discoverProjectsTool, taskSelectionTool, ...personalContextTools]), offerTool(team)];
 const ajv = new Ajv({ ownProperties: true, allErrors: true });
+// Inline the wire's local refs for Ajv so repair diagnostics retain each anyOf branch's path.
+function validateTool(team) {
+  const { $defs, ...schema } = offerTool(team).parameters;
+  function inline(node) {
+    if (Array.isArray(node)) return node.map(inline);
+    if (node?.$ref) return inline($defs[node.$ref.slice('#/$defs/'.length)]);
+    if (node && typeof node === 'object') return Object.fromEntries(Object.entries(node).map(([key, value]) => [key, inline(value)]));
+    return node;
+  }
+  return ajv.compile(inline(schema));
+}
 const validateOffer = {
-  PERSONAL: ajv.compile(tools(false).at(-1).parameters),
-  TEAM: ajv.compile(tools(true).at(-1).parameters),
+  PERSONAL: validateTool(false),
+  TEAM: validateTool(true),
 };
 function rejectOffer(code, path, repairHint) {
   throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), { diagnostics: [{ code, path }], repairHint });
@@ -132,6 +183,19 @@ function namedEntries(entries, key, decode, path) {
 }
 const sourceValue = value => value.type === null ? { literal: value.literal } : value;
 const sourceRecord = (entries, path) => ({ record: namedEntries(entries, 'name', entry => sourceValue(entry.value), path) });
+function expandExamples(input, path) {
+  if (Array.isArray(input)) return input.map((example, index) => ({ ...example, id: `example-${index + 1}` }));
+  const { baseline, rows } = input;
+  let bytes = 0;
+  return rows.map(({ changes, expect }, index) => {
+    const delta = namedEntries(changes, 'field', entry => entry.value, `${path}/rows/${index}/changes`);
+    const example = { ...baseline, ...delta, expect, id: `example-${index + 1}` };
+    bytes += Buffer.byteLength(JSON.stringify(example));
+    // Bound expansion before serializing the whole suite. The bundle checks the exact combined budget.
+    if (bytes > TASK_BUNDLE_EXAMPLE_BYTES) rejectOffer('INVALID_HOOK_EXAMPLES', '/cases');
+    return example;
+  });
+}
 function lowerOffer(scope, args) {
   const validate = validateOffer[scope];
   if (!validate(args)) offerShapeError(validate.errors);
@@ -139,7 +203,7 @@ function lowerOffer(scope, args) {
   for (const hook of allHooks) {
     const input = args.bindings[hook], examples = args.cases[hook];
     if ((input === null) !== (examples === null)) rejectOffer('BINDING_CASES_MISMATCH', `/cases/${hook}`);
-    cases[hook] = examples?.map((example, index) => ({ ...example, id: `example-${index + 1}` })) ?? null;
+    cases[hook] = examples === null ? null : expandExamples(examples, `/cases/${hook}`);
     bindings[hook] = input === null ? null : JSON.stringify({
       language: 'keir/3', entrypoint: hook, name: input.name, domain: input.domain,
       steps: input.steps.map((step, index) => {
@@ -182,6 +246,10 @@ function checkLinkedSourceExamples(gate, cases) {
   if (source.length && !paired) rejectOffer('LINKED_SOURCE_WITNESS_REQUIRED', `/cases/${BEFORE_COMPLETE}`);
 }
 
+// The reader-first build switches off new offers without disabling saved /4 revisions or existing offers.
+const issueCatalogRules = true;
+const issueGroupedGuardLookup = true;
+const issuePriorityInequality = true;
 const instructions = `Discuss a task customization for the opened target using currentContext and the ordered transcript.
  In Personal, when asked about existing work, page discover_customizations, inspect the exact owned item with inspect_customization,
  and use search_tasks for relevant bounded task context. Keep draft, approval and selected revision distinct. Examples are synthetic.
@@ -190,7 +258,13 @@ const instructions = `Discuss a task customization for the opened target using c
  say so. A partial page or unavailable result cannot prove absence. Never read these details just because a turn started.
  Use any nonempty combination of TaskBeforeCreate (beforeCreateModel), TaskCreated (createdModel, one follow-up creation, one source update or skip),
 and TaskCompleted (model). Use null in both bindings and cases for every unused hook.
-Give independent examples for each used hook, with projectId for every example. Use the event's task and time for reads and offsets.
+ Give independent examples for each used hook, with a projectId in the facts. Use the event's task and time for reads and offsets.
+ Prefer compact cases when comparing scenarios: give one synthetic baseline with the hook's full input facts and no expect.
+ Give a rows array. Each row has changes (an array of {field,value}) and its own explicit expect, using the same outcome shape as a full case.
+ Changes replace whole input fields, including lists. Every row starts from the baseline, never the previous row. Use changes: [] to check
+ the unchanged baseline. For example, to test tag OR Low priority, start with no tags and normal priority; give one row with no changes,
+ one that changes only tags, and one that changes only priority. Write every expected result from the agreed behavior.
+ An array of full cases is also accepted. Both forms use the same limits after expansion.
 Joined rules keep their admitted revision for later events. Generated insertion only uses the originating revision's applicable
  save check and does not start another workflow. A later human completion of a generated Personal task can run the standalone
  completion rule in use then. A rule that needs a creation binding does not run on that task.
@@ -243,13 +317,14 @@ DENY plus a short literal correction when it matches, otherwise ALLOW plus an em
  It makes a decision without writes. Supply referenceTasks and openProjects arrays (empty for reads not used).
  Give a pair for each read, holding other facts fixed, with opposite decisions. Use a different candidate project in the lookup pair.
 Explain unsupported requests and ask before narrowing. TaskBeforeCreate reads normalized candidate project, priority,
-tags, hasNotes and hasDueDate. Use a conjunction of candidate conditions: exact priority/project, tag presence/absence,
-tag count above a threshold, notes or a due date present/absent. For exact project equality, compare input.projectId
+ tags, hasNotes and hasDueDate. ${issueCatalogRules ? 'Group candidate-only conditions with AND or OR' : 'Use a conjunction of candidate conditions'}: exact priority/project, tag presence/absence,
+ tag count above a threshold, notes or a due date present/absent.${issueCatalogRules
+    ? ' For grouped checks, isolate each condition with a DENY/ALLOW pair and use the exact agreed denial message.' : ''} For exact project equality, compare input.projectId
 to a let bound to a literal with type ProjectId. Use a Boolean let and return DENY plus a short
 literal correction when it matches, otherwise ALLOW plus an empty string. No writes. To require an open exact title
 as a denial condition, use one initial tasks.openMatch call on input.projectId with a literal title, then include its
-matches result in the conjunction. Use paired examples with identical candidate data and other open titles, adding
-only the exact title to the denial example. Do not propose other reads. Use independent ALLOW and DENY examples.
+ matches result ${issueGroupedGuardLookup ? 'in an AND/OR group with candidate fields' : 'in the conjunction'}. To show the lookup changes the decision, hold candidate data
+ and other open titles fixed and add only the exact title to the denial example. Do not propose other reads. Use independent ALLOW and DENY examples.
 Use discovered project IDs in examples. Team checks new tasks people start in this project, not generated tasks from
 earlier pinned rules. Ask before narrowing a broader request. Personal also checks guard-aware generated tasks.
   Exact tag membership means the tag value matches exactly; other tags are allowed unless the person explicitly restricts them.
@@ -263,7 +338,8 @@ earlier pinned rules. Ask before narrowing a broader request. Personal also chec
  A call step has a capability name in call, an args array of {name,value} entries, when (a previous Boolean step ID or null),
  and onError ([] when unused). A let step has id and let. Return is an array of {name,value} entries: status for an event,
  decision and message for a gate. Values are {cel:"expression"} or {literal:value,type:null} for String or Boolean.
- For a typed literal put its exact type name in type. For exact tag membership use "tag" in source.tags or "tag" in input.tags.
+ For a typed literal put its exact type name in type. For exact tag membership use "tag" in source.tags or "tag" in input.tags.${issueCatalogRules
+    ? ' For exact absence use !("tag" in source.tags) or !("tag" in input.tags).' : ''}
  CEL receiver exists and lambdas are unavailable. A discovered model does not request a hook or supply its program.
  Examples do not use IDs; Daymark numbers them. Keep each expected outcome independent of the program.
  Set both bindings and cases to null for every unused hook. Use expect: null for a no-effect example.
@@ -290,7 +366,7 @@ For each example also specify the triggering task’s priority. To check copied 
   Give two examples with identical triggering task facts and other open titles. Add only the exact lookup title
   to one example and show the requested write on the matching or nonmatching side. This lookup does not guarantee uniqueness.
   For same-project after-save and after-completion rules, combine supported conditions with AND or OR and preserve the agreed grouping.
-   If the rule uses OR, for each condition that can vary, give two examples where only that condition changes and the write goes
+    If the rule uses OR${issueCatalogRules ? ' or negated tag membership' : ''}, for each condition that can vary, give two examples where only that condition changes and the write goes
    from applying to skipping. Reuse examples where they establish more than one pair. OR_WITNESSES_REQUIRED means the examples
    do not show these pairs. Fix the examples, not the rule. Vary only the condition under test; keep every unrelated fact fixed.
   Keep the combined examples concise. Use as many independent examples as needed within the example byte budget.
@@ -401,7 +477,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       return { gate: { ...gate, when: label(gate.when), examples: cases.map(({ projectId, ...c }) => c) } };
     }
     if (guardCheck(harness)) {
-      const { conditions, message } = description.guard;
+       const { conditions, when, message } = description.guard;
       const showProjectRef = selected.scope === 'PERSONAL' && conditions.some(c => c.field === 'projectId');
       const label = id => {
         const project = projectAccess(db, actor, id);
@@ -411,7 +487,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       };
       try {
         const lookup = conditions.some(c => c.field === 'openMatch');
-        const guard = { team: selected.scope === 'TEAM', message,
+         const guard = { team: selected.scope === 'TEAM', message, ...(when && { when }),
           conditions: conditions.map(c => {
             if (c.taskId) return { ...c, referenceProject: taskLabel(c.taskId) };
             if (c.field === 'openMatch' && c.projectId) return { ...c, lookupProject: personalProject(actor, c.projectId) };
@@ -455,7 +531,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
           label = Buffer.from(db.prepare('SELECT CAST(name AS BLOB) name FROM projects WHERE id=?').get(value).name).toString('utf8');
         } catch { return null; }
       }
-      conditions.push({ field, value: label ?? null });
+       conditions.push({ field, value: label ?? null, ...(negated && { negated }) });
     }
     const fields = description.action?.fields ?? {};
     const full = harness === SHARED_CHECK || hasLookupCases(harness);
@@ -544,7 +620,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         const hooks = presentHooks(bundle.manifest);
         const description = Object.fromEntries(hooks.map(hook => {
           const { artifact, host } = bundle.bindings[hook];
-          return [hook, taskRuleDescription(JSON.parse(artifact), host, bundleDescriptionOptions(bundle.manifest.format))];
+           return [hook, taskRuleDescription(JSON.parse(artifact), host, bundleDescriptionOptions(bundle.manifest))];
         }));
         return { bundle, cases: Object.fromEntries(hooks.map(hook => [hook, bundle.bindings[hook].cases])),
            description, harness: bundle.manifest.format };
@@ -654,28 +730,49 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                || selections && hooks.some(hook => json(selections[hook]) !== json(current[hook]))) throw conflict();
          };
          try {
-           const bundle = await compileTaskBundle(compiler, scope, team ? id : actor, args, check, signal, format);
+            const subject = team ? id : actor;
+            const bundle = await compileTaskBundle(compiler, scope, subject, args, check, signal, format);
+             const supportedCheck = issueGroupedGuardLookup ? GROUPED_GUARD_LOOKUP_CHECK : issueCatalogRules ? CATALOG_CHECK : bundle.manifest.harness;
+             const options = { ...bundleDescriptionOptions({ format, harness: supportedCheck }), priorityInequality: true };
            const description = Object.fromEntries(hooks.map(hook => {
              const { artifact, host } = bundle.bindings[hook];
-             return [hook, taskRuleDescription(JSON.parse(artifact), host, bundleDescriptionOptions(format))];
+              return [hook, taskRuleDescription(JSON.parse(artifact), host, options)];
            }));
              for (const hook of hooks) if (description[hook].coverage !== 'complete' || input.bindings[hook].steps.some(step => step.onError?.length))
                rejectOffer('UNSUPPORTED_DESCRIPTION', `/bindings/${hook}`);
               if (description[TASK_CREATED]?.when && description[TASK_CREATED].conditions.some(c => c.field === 'status'))
                 rejectOffer('AFTER_SAVE_STATUS_EXAMPLE_UNAVAILABLE', `/bindings/${TASK_CREATED}`);
-               for (const hook of hooks) {
-                 if (!description[hook].when) continue;
-                 const feedback = [];
-                 if (!decisiveExamples(bundle.bindings[hook], description[hook],
-                   (example, _index, title) => example.openTitles.includes(title) || hook === TASK_CREATED && example.title === title, feedback))
-                   rejectOffer('OR_WITNESSES_REQUIRED', `/cases/${hook}`,
-                     [...feedback, 'Numbers are one-based. Fix the examples, keep the agreed behavior and independent expectations, and call this tool once more.'].join(' '));
+                let qualification;
+                for (const hook of hooks) {
+                  const rule = description[hook], groupedGuard = rule.guard?.when;
+                  const negatedTag = rule.conditions?.some(c => c.field === 'tag' && c.negated && !c.taskId);
+                    if (groupedGuard && rule.guard.conditions.some(c => c.field === 'openMatch')) {
+                     if (qualification !== PRIORITY_INEQUALITY_CHECK) qualification = GROUPED_GUARD_LOOKUP_CHECK;
+                   }
+                  else if (groupedGuard || negatedTag) qualification ??= CATALOG_CHECK;
+                   if (!rule.when && !groupedGuard && !negatedTag) continue;
+                   const binding = bundle.bindings[hook], condition = groupedGuard ? rule.guard : rule;
+                   const lookup = (example, _index, title) => example.openTitles.includes(title) || hook === TASK_CREATED && example.title === title;
+                   if (rule.normalizedInequality && !issuePriorityInequality)
+                     rejectOffer('UNSUPPORTED_DESCRIPTION', `/bindings/${hook}`);
+                   const historical = !rule.normalizedInequality && decisiveExamples(binding, condition, lookup, undefined, false);
+                   const strictMembership = issuePriorityInequality && rule.hasPriorityMembership;
+                   if (historical && !strictMembership) continue;
+                   const feedback = [];
+                   if (!decisiveExamples(binding, condition, lookup, feedback, strictMembership)) {
+                     rejectOffer(groupedGuard ? 'BEFORE_SAVE_WITNESSES_REQUIRED' : rule.when ? 'OR_WITNESSES_REQUIRED' : 'NEGATED_TAG_WITNESSES_REQUIRED', `/cases/${hook}`,
+                      [...feedback, 'Numbers are one-based. Fix the examples, keep the agreed behavior and independent expectations, and call this tool once more.'].join(' '));
+                   }
+                   if (!historical) qualification = PRIORITY_INEQUALITY_CHECK;
                }
              checkLinkedSourceExamples(description[BEFORE_COMPLETE]?.gate, bundle.cases[BEFORE_COMPLETE]);
              const behavior = presentation(actor, key, description, bundle.cases, format);
            if (!behavior) return unavailable;
            const cases = Object.fromEntries(Object.keys(args.bindings).map(hook => [hook, bundle.cases[hook] ?? null]));
-           return { ...unavailable, description, harness: format, artifactDigest: bundle.executableIdentity,
+            const identity = qualification
+              ? readTaskBundle(scope, subject, bundle.sources, bundle.artifacts, bundle.cases, undefined, format, qualification) : bundle;
+            return { ...unavailable, description, harness: format, artifactDigest: identity.executableIdentity,
+              ...(qualification && { qualification }),
              ...(selections && { selections }), presentationDigest: hash(behavior), offer: { bindings: args.bindings, cases } };
           } catch (error) {
              if (error instanceof AuthoringError) throw error;
@@ -743,9 +840,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         } };
         const { revisionId, draftVersion, generation } = proposal.base, { offer } = proposal;
          if (isTaskBundle(proposal.harness)) {
-           const format = proposal.harness;
-           if (scope === 'TEAM') await teamCapability.confirmTaskBundle(actor, id, { expectedDraftVersion: draftVersion, expectedSelectionGeneration: generation, offer, format }, authorize, controls);
-           else await lifecycle.confirmTaskBundle(actor, { extensionId: id, revisionId, draftVersion, selections: proposal.selections, offer, format }, authorize, controls);
+            const bundle = { offer, format: proposal.harness, ...(proposal.qualification && { harness: proposal.qualification }) };
+            if (scope === 'TEAM') await teamCapability.confirmTaskBundle(actor, id, { expectedDraftVersion: draftVersion, expectedSelectionGeneration: generation, ...bundle }, authorize, controls);
+            else await lifecycle.confirmTaskBundle(actor, { extensionId: id, revisionId, draftVersion, selections: proposal.selections, ...bundle }, authorize, controls);
         } else if (scope === 'TEAM') await teamCapability.confirmSharedCompletion(actor, id, {
           expectedDraftVersion: draftVersion, expectedSelectionGeneration: generation, offer,
         }, authorize, controls);

@@ -11,6 +11,7 @@ const token = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.tes
 const version = value => Number.isSafeInteger(value) && value >= 0;
 const draftMatches = (a, b) => a?.revisionId === b?.revisionId && a?.draftVersion === b?.draftVersion && a?.suiteDigest === b?.suiteDigest;
 const conflict = () => new AppError(409, 'The saved discussion or draft changed. Read it before continuing.');
+const unavailableDiscussion = () => Object.assign(new AppError(404, 'That Team discussion is unavailable.'), { code: 'DISCUSSION_UNAVAILABLE' });
 
 // Use the same durable conversation, operation and spend journal as Personal.
 // The project binding lives in the conversation state and is never taken from the model.
@@ -19,8 +20,22 @@ export function createTeamAuthoringTurns(options) { return createScopedAuthoring
 export function createScopedAuthoringTurns({ db, capability, projects, access, live, availability, provider, budget, reserve,
   recordDispatchResult, safeMessage, codeFor, shared }) {
   const definitionId = shared?.definitionId ?? teamDefinition, targetField = shared ? '$.targetKey' : '$.projectId';
-  const rowFor = (actor, projectId) => db.prepare(`SELECT * FROM authoring_conversations WHERE owner_id=?
-    AND json_extract(state,'$.definitionId')=? AND json_extract(state,'${targetField}')=? ORDER BY created_at DESC LIMIT 1`).get(actor, definitionId, projectId);
+  const scope = `owner_id=? AND json_extract(state,'$.definitionId')=? AND json_extract(state,'${targetField}')=?`;
+  const rowFor = (actor, projectId, id) => db.prepare(`SELECT * FROM authoring_conversations WHERE ${scope}
+    ${id === undefined ? 'ORDER BY created_at DESC, rowid DESC LIMIT 1' : 'AND id=?'}`)
+    .get(actor, definitionId, projectId, ...(id === undefined ? [] : [id]));
+  function teamDiscussion(key) {
+    if (!shared || !key.startsWith('TEAM:')) throw new AppError(400, 'Choose a Team discussion.');
+  }
+  function selectedRow(actor, key, id) {
+    if (id === undefined) return rowFor(actor, key);
+    teamDiscussion(key);
+    if (id === 'new') return undefined;
+    if (!token(id)) throw new AppError(400, 'Choose an exact Team discussion.');
+    const row = rowFor(actor, key, id);
+    if (!row) throw unavailableDiscussion();
+    return row;
+  }
   const savedWork = (actor, projectId, lease, row) => {
     access(actor, projectId, lease);
     const { legacyDraft, revisions } = capability.savedWork(actor, projectId);
@@ -61,9 +76,9 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
     }
     return { before: rows.length > messages.length ? messages.at(-1).sequence : null, messages: messages.reverse() };
   }
-  function read(actor, projectId, lease) {
+  function read(actor, projectId, lease, discussionId) {
     access(actor, projectId, lease);
-    const row = rowFor(actor, projectId);
+    const row = selectedRow(actor, projectId, discussionId);
     const compatibility = shared ? {} : savedWork(actor, projectId, lease, row);
     if (!row) return { availability: availability(), conversation: null, ...compatibility };
     const { proposal, ...view } = JSON.parse(row.view);
@@ -75,7 +90,7 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
     } };
   }
 
-  async function turn(actor, projectId, input, lease, { continueOnly = false } = {}) {
+  async function turn(actor, projectId, input, lease, { continueOnly = false, discussionId } = {}) {
     access(actor, projectId, lease);
     const notesOption = !!input && Object.hasOwn(input, 'includeTaskNotes');
     if (!input || Object.keys(input).length !== (notesOption ? 5 : 4)
@@ -83,16 +98,20 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
         || !token(input.operationId) || !version(input.expectedVersion)
         || !version(input.expectedDraftVersion) || typeof input.text !== 'string' || !input.text.trim() || !input.text.isWellFormed()
         || Buffer.byteLength(input.text) > 8192) throw new AppError(400, 'Send a short request with its saved version.');
-    const prior = rowFor(actor, projectId), hash = digest(json(input));
-    const replay = prior && db.prepare('SELECT body_hash FROM authoring_operations WHERE conversation_id=? AND owner_id=? AND operation_id=?')
-      .get(prior.id, actor, input.operationId);
+    const prior = selectedRow(actor, projectId, discussionId), hash = digest(json(input));
+    if (discussionId === undefined && shared && projectId.startsWith('TEAM:') && db.prepare(
+      `SELECT 1 FROM authoring_conversations WHERE ${scope} LIMIT 1 OFFSET 1`).get(actor, definitionId, projectId)) throw conflict();
+    const fresh = discussionId === 'new';
+    const replay = db.prepare('SELECT conversation_id,body_hash FROM authoring_operations WHERE owner_id=? AND operation_id=?')
+      .get(actor, input.operationId);
     if (replay) {
-      if (replay.body_hash !== hash) throw conflict();
-      return read(actor, projectId, lease);
+      const original = fresh ? rowFor(actor, projectId, replay.conversation_id) : prior;
+      if (!original || original.id !== replay.conversation_id || replay.body_hash !== hash
+        || fresh && original.creation_operation_id !== input.operationId) throw conflict();
+      return read(actor, projectId, lease, fresh ? original.id : discussionId);
     }
     if (continueOnly && !savedWork(actor, projectId, lease, prior).canContinue)
       throw new AppError(409, 'Start a new customization in Shared Studio.');
-    if (db.prepare('SELECT 1 FROM authoring_operations WHERE owner_id=? AND operation_id=? LIMIT 1').get(actor, input.operationId)) throw conflict();
     // Keep the pinned source guidance, not the generic guide's instructions for writing native checks.
     const instructions = loadAuthoringInstructions(shared?.instructions ?? teamConversationInstructions)?.split('\n## Simulate and submit\n', 1)[0];
     const available = availability(Boolean(instructions));
@@ -116,14 +135,15 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
        WHERE conversation_id=? AND owner_id=? ORDER BY sequence DESC`).iterate(prior.id, actor) : []);
     const ctx = { owner: actor, projectId, id, runId, lease, controller, admitted: false, tracked: new Set(),
       ...(shared && projectId.startsWith('PERSONAL:') && { extensionId: projectId.slice('PERSONAL:'.length) }) };
-    const currentRow = () => rowFor(actor, projectId);
+     const currentRow = () => rowFor(actor, projectId, id);
     const ownsRun = saved => saved?.id === id && saved.run_id === runId && saved.version === state.version;
     const current = () => {
       if (controller.signal.aborted) return false;
       try { authorize(); } catch { return false; }
       const saved = currentRow();
       return ctx.admitted ? ownsRun(saved) && JSON.parse(saved.state).sessionId === lease.sessionId && saved.cancel_requested === 0
-         : (saved?.version ?? 0) === input.expectedVersion && draftMatches(start, scoped.readDraft())
+         : (saved?.version ?? 0) === input.expectedVersion && (prior ? saved?.id === prior.id
+           : fresh || !rowFor(actor, projectId)) && draftMatches(start, scoped.readDraft())
            && (!shared || json(base) === json(scoped.base()));
     };
     const context = { ownerId: actor, sessionId: lease.sessionId, conversationId: id, runId, current,
@@ -192,25 +212,26 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
     })();
     if (!ctx.admitted) await ctx.promise;
     else void ctx.promise.catch(() => {});
-    return read(actor, projectId, lease);
+    return read(actor, projectId, lease, fresh ? id : discussionId);
   }
 
-  function cancel(actor, projectId, input, lease) {
+  function cancel(actor, projectId, input, lease, discussionId) {
     access(actor, projectId, lease);
-    const row = rowFor(actor, projectId);
+    const row = selectedRow(actor, projectId, discussionId);
     if (!input || Object.keys(input).length !== 2 || !token(input.runId) || !version(input.expectedVersion)
         || row?.run_id !== input.runId || row?.version !== input.expectedVersion) throw conflict();
     if (row.status === 'RUNNING' || row.status === 'CANCELLING') {
       db.prepare("UPDATE authoring_conversations SET cancel_requested=1,status='CANCELLING' WHERE id=? AND run_id=?").run(row.id, row.run_id);
       live.get(row.run_id)?.controller.abort();
     }
-    return read(actor, projectId, lease);
+    return read(actor, projectId, lease, discussionId);
   }
-  async function confirm(actor, projectId, input, lease, signal) {
+  async function confirm(actor, projectId, input, lease, signal, discussionId) {
     access(actor, projectId, lease);
-    const row = rowFor(actor, projectId);
+    const row = selectedRow(actor, projectId, discussionId);
     if (shared) return shared.confirm({ actor, targetKey: projectId, input, lease, signal, row,
-      current: () => rowFor(actor, projectId), read: () => read(actor, projectId, lease), append });
+      current: () => row && rowFor(actor, projectId, row.id),
+      read: () => read(actor, projectId, lease, discussionId === undefined ? undefined : row?.id), append });
     if (!input || Object.keys(input).length !== 2 || !token(input.runId) || !version(input.expectedVersion)
         || row?.run_id !== input.runId || row.version !== input.expectedVersion || row.status !== 'AWAITING_USER') throw conflict();
     const { proposal } = JSON.parse(row.view), prior = JSON.parse(row.state);
@@ -276,16 +297,61 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
   }
   return { read, turn, cancel, confirm,
     ...(!shared && { savedWork: (actor, projectId, lease) => savedWork(actor, projectId, lease, rowFor(actor, projectId)) }),
-    ...(shared && { older(actor, key, before, lease) {
+    ...(shared && { older(actor, key, before, lease, discussionId) {
       access(actor, key, lease);
-      const row = rowFor(actor, key);
+      const row = selectedRow(actor, key, discussionId);
       if (!row) throw conflict();
       return page(row, actor, key, before);
-    }, async wait(actor, targetKey, lease) {
+    }, discussions(actor, key, lease, before) {
+      access(actor, key, lease);
+      teamDiscussion(key);
+      if (before !== undefined && (!token(before) || before === 'new')) throw conflict();
+      const cursor = before === undefined ? null : selectedRow(actor, key, before).created_at;
+      const rows = db.prepare(`SELECT id, created_at, status, (SELECT json_extract(payload,'$.text')
+        FROM authoring_messages WHERE conversation_id=c.id AND owner_id=c.owner_id ORDER BY sequence LIMIT 1) AS title
+        FROM authoring_conversations c WHERE ${scope} AND (? IS NULL OR (created_at,id)<(?,?))
+        ORDER BY created_at DESC,id DESC LIMIT 21`).all(actor, definitionId, key, cursor, cursor, before ?? null);
+      const items = rows.slice(0, 20).map(({ id, created_at, status, title }) => ({
+        id, status, createdAt: created_at, title: (title ?? 'Saved discussion').slice(0, 120).toWellFormed(),
+      }));
+      return { items, before: rows.length > items.length ? items.at(-1).id : null };
+    }, recoverDiscussion(actor, key, lease, operationId) {
+      access(actor, key, lease);
+      teamDiscussion(key);
+      if (!token(operationId)) throw new AppError(400, 'Use the original discussion operation.');
+      const operation = db.prepare(`SELECT conversation_id AS discussionId, run_id AS runId, admitted_version AS version
+        FROM authoring_operations WHERE owner_id=? AND operation_id=?`).get(actor, operationId);
+      const row = operation && rowFor(actor, key, operation.discussionId);
+      if (!row || row.creation_operation_id !== operationId || operation.version !== 1) throw unavailableDiscussion();
+      return { ...read(actor, key, lease, row.id), operation: { ...operation, id: operationId } };
+    }, recoverConfirmation(actor, key, lease, input) {
+      access(actor, key, lease);
+      teamDiscussion(key);
+      const { runId, expectedVersion, offerDigest, rejected } = input;
+      if (!token(runId) || !version(expectedVersion) || typeof offerDigest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(offerDigest))
+        throw new AppError(400, 'Use the original confirmation identity.');
+      const matches = db.prepare(`SELECT conversation_id FROM authoring_operations
+        WHERE owner_id=? AND run_id=? AND admitted_version=?`).all(actor, runId, expectedVersion)
+        .filter(({ conversation_id }) => rowFor(actor, key, conversation_id));
+      if (matches.length !== 1) throw unavailableDiscussion();
+      const { conversation_id: id } = matches[0];
+      const saved = db.prepare(`SELECT payload FROM authoring_messages WHERE conversation_id=? AND owner_id=? AND message_id=?`)
+        .get(id, actor, `${runId}-confirm`);
+      const message = saved && JSON.parse(saved.payload), receipt = message?.receipt;
+      if (message?.id === `${runId}-confirm` && message.role === 'host' && receipt?.offerDigest === offerDigest
+          && ['UNSAVED', 'SAVED_UNCHECKED', 'CHECK_FAILED', 'CHECKED'].includes(receipt.status))
+        return { ...read(actor, key, lease, id), recoveredConfirm: { runId, expectedVersion, receipt } };
+      // A definite rejection has no receipt. Only the original, still-confirmable offer can settle it.
+      if (!rejected || saved) throw unavailableDiscussion();
+      const snapshot = read(actor, key, lease, id), { conversation } = snapshot;
+      if (conversation.runId !== runId || conversation.version !== expectedVersion || conversation.confirmation !== null
+          || !conversation.canConfirm || conversation.offer?.digest !== offerDigest) throw unavailableDiscussion();
+      return { ...snapshot, recoveredConfirm: { runId, expectedVersion, receipt: null } };
+    }, async wait(actor, targetKey, lease, discussionId) {
       access(actor, targetKey, lease);
-      const row = rowFor(actor, targetKey);
+      const row = selectedRow(actor, targetKey, discussionId);
       await live.get(row?.run_id)?.promise;
-      return read(actor, targetKey, lease);
+      return read(actor, targetKey, lease, discussionId);
     } }),
   };
 }

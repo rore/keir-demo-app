@@ -4,11 +4,14 @@ import { createServer } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createApp } from '../../src/app.mjs';
 import { createCompiler } from '../../src/compiler.mjs';
 import { readAuthoringConfig } from '../../src/authoring-config.mjs';
 import { AuthoringError } from '../../src/authoring-provider.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
+import { completionProofMatches } from '../../src/shared-completion-contract.mjs';
+import { bundleDescriptionOptions, bundleProofMatches, CATALOG_CHECK, COMPOSED_MANIFEST, GROUPED_GUARD_LOOKUP_CHECK, PRIORITY_INEQUALITY_CHECK, readTaskBundle } from '../../src/shared-task-bundle.mjs';
 import { openData, taskService } from '../../src/data.mjs';
 import { teamProjectService } from '../../src/team-native.mjs';
 import { installTeamRevision } from '../../src/team-runtime.mjs';
@@ -51,6 +54,16 @@ const cafeNames = ['Caf\u00e9', 'Cafe\u0301'];
 const afterSaveOnly = 'After saving a receipt, add a check. Leave completion alone.';
 const guardAndCompletion = 'Require notes before saving and archive receipt tasks after completion. Do nothing just after saving.';
 const negatedTagRequest = 'Before saving, block the task if the exact reference does not have the ready tag.';
+const catalogRequest = 'Before saving, block high-priority tasks without notes or tasks tagged blocked. After completion, create a follow-up unless tagged archived.';
+const catalogCorrection = 'Add notes or remove the blocked tag before saving.';
+const catalogTaskTitle = 'Check the completed task';
+const pairedFieldsRequest = 'Before saving, require both notes and a due date, or neither.';
+const pairedFieldsCorrection = 'Add both notes and a due date, or leave both empty.';
+const pausedTitle = 'Receiving paused';
+const pausedCorrection = 'Use normal priority and wait until receiving reopens.';
+const pausedRequest = `Before saving, deny high priority or an open task called ${pausedTitle} in this project.`;
+const priorityParityRequest = 'Follow up on completed inspection tasks tagged packed when priority is not normal.';
+const priorityParityTitle = 'Review the packing slip';
 const contextRequest = 'Check context from my exact reference.';
 async function fixture({ lost = false, loseWrite = false, dueMismatch = false, intake = false, providerOff = false, db = openData(':memory:') } = {}) {
   const team = taskService(db).createProject('maya', { name: 'Fulfillment Team', mode: 'TEAM' });
@@ -66,7 +79,7 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
   const origin = `http://127.0.0.1:${port}`;
   const compiler = createCompiler(), requests = [], repairs = [];
   let compilations = 0, writes = 0, hold, awaiting;
-  const app = await createApp({ db, origin, sharedCompletionWriteReply(receipt) {
+  const options = { origin, staticRoot: process.env.DAYMARK_TEST_STATIC_ROOT, sharedCompletionWriteReply(receipt) {
     writes++;
     if (typeof loseWrite === 'function' ? loseWrite(receipt) : loseWrite) throw new Error('Synthetic lost native write reply');
     return receipt;
@@ -125,6 +138,135 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
       const offer = addTag || changeDue || update || lookup || handoff || edited || user.currentUserMessage === 'Propose a follow-up.';
         const text = { text: `Reply to ${user.currentUserMessage}`, usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2 };
         const propose = offer => ({ ...text, calls: [{ id: 'offer', name: 'offer_proposal', arguments: studioOffer(offer) }] });
+        if (user.currentUserMessage.startsWith(priorityParityRequest)) {
+          const mode = user.currentUserMessage.slice(priorityParityRequest.length).trim();
+          const twoArms = mode.startsWith('arms ');
+          const repeated = mode.startsWith('arms repeated ');
+          const packed = ['arms explicit', 'arms mixed', 'arms no packed high', 'arms no loose high',
+            'arms repeated explicit', 'arms repeated explicit complete'].includes(mode)
+            ? '(source.priority == "low" || source.priority == "high")' : 'source.priority != "normal"';
+          const loose = repeated ? packed : mode === 'arms mixed' || mode === 'arms direct' ? 'source.priority != "low"'
+            : mode === 'arms wrong loose' ? 'source.priority == "normal"' : '(source.priority == "normal" || source.priority == "high")';
+          const comparison = {
+            'negated equality': '! ("normal" == source.priority)',
+            'explicit OR': '(source.priority == "low" || source.priority == "high")',
+            'wrong low only': 'source.priority == "low"',
+          }[mode] ?? 'source.priority != "normal"';
+          const hook = 'TaskCompleted', { domain, fingerprint } = model;
+          const source = {
+            language: 'keir/3', name: 'packing-slip', entrypoint: hook, domain: { ...domain, fingerprint },
+            steps: [
+              { id: 'source', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
+              { id: 'match', let: cel(twoArms
+                ? `("packed" in source.tags && ${packed}) || ("loose" in source.tags && ${loose})`
+                : `"packed" in source.tags && ${comparison}`) },
+              { id: 'followup', when: 'match', call: 'tasks.create',
+                args: { projectId: cel('source.projectId'), title: { literal: priorityParityTitle } } },
+            ], return: { record: { status: cel('match ? "CREATED" : "NO_OP"') } },
+          };
+          const followup = { project: 'SAME_PROJECT', title: priorityParityTitle, priority: 'normal', notes: '',
+            tags: [], dueAt: null, linked: false, assigneeId: null };
+          const rows = [
+            ['low', [], null], ['normal', [], null], ['high', [], null],
+            ['low', ['packed'], followup], ['normal', ['packed'], null], ['high', ['packed'], followup],
+          ];
+          if (twoArms) {
+            rows.splice(2, 1, ['low', ['loose'], repeated ? followup : null], ['normal', ['loose'], repeated ? null : followup]);
+            if (!repeated || mode.endsWith(' complete')) rows.splice(4, 0, ['high', ['loose'], followup]);
+          }
+          const cases = rows.map(([priority, tags, expect], i) => ({ id: `packing-${i}`, priority, tags, expect, title: 'Inspect packing',
+            openTitles: [], occurredAt }));
+          if (mode === 'missing high witness') cases.pop();
+          if (mode === 'arms no packed high' || mode === 'arms no loose high') {
+            const tag = mode.split(' ')[2];
+            cases.splice(cases.findIndex(c => c.priority === 'high' && c.tags.includes(tag)), 1);
+          }
+          const completion = { bindings: { TaskBeforeCreate: null, TaskCreated: null, TaskBeforeComplete: null,
+            [hook]: JSON.stringify(source) }, cases: { [hook]: cases } };
+          if (mode === 'mixed') {
+            const { bindings, cases } = beforeCreateOffer(beforeCreateModel, projectId);
+            const guard = JSON.parse(bindings.TaskBeforeCreate);
+            guard.steps[0].let.cel = 'input.priority == "high" || pause.matches';
+            guard.steps.unshift({ id: 'pause', call: 'tasks.openMatch', args: { projectId: cel('input.projectId'), title: { literal: pausedTitle } } });
+            const [deny, allow] = cases;
+            completion.bindings.TaskBeforeCreate = JSON.stringify(guard);
+            completion.cases.TaskBeforeCreate = [allow, { ...allow, priority: 'high', expect: deny.expect },
+              { ...allow, openTitles: [pausedTitle], expect: deny.expect }];
+          }
+          return propose(composedOffer(completion, projectId));
+        }
+        if (user.currentUserMessage.startsWith(pausedRequest)) {
+          const offer = beforeCreateOffer(beforeCreateModel, projectId);
+          const guard = JSON.parse(offer.bindings.TaskBeforeCreate);
+          const wrong = user.currentUserMessage.endsWith('wrong AND');
+          // Reuse the one observation in two branches. Each row still records one native read.
+          guard.steps[0].let.cel = wrong ? '(input.priority == "high" && pause.matches) || (pause.matches && input.priority == "high")'
+            : '(input.priority == "high" || pause.matches) && (pause.matches || input.priority == "high")';
+          guard.steps.unshift({ id: 'pause', call: 'tasks.openMatch', args: { projectId: cel('input.projectId'), title: { literal: pausedTitle } } });
+          guard.return.record.message = cel(`blocked ? ${JSON.stringify(pausedCorrection)} : ""`);
+          offer.bindings.TaskBeforeCreate = JSON.stringify(guard);
+          const allow = { decision: 'ALLOW', message: '' }, deny = { decision: 'DENY', message: pausedCorrection };
+          const baseline = { ...offer.cases[0], openTitles: [pausedTitle.toLowerCase()], expect: allow };
+          offer.cases = [
+            baseline,
+            { ...baseline, priority: 'high', expect: deny },
+            { ...baseline, openTitles: [...baseline.openTitles, pausedTitle], expect: deny },
+            { ...baseline, priority: 'high', openTitles: [...baseline.openTitles, pausedTitle], expect: deny },
+          ];
+          return propose(composedOffer(offer, projectId));
+        }
+         if (user.currentUserMessage.startsWith(pairedFieldsRequest)) {
+           const offer = beforeCreateOffer(beforeCreateModel, projectId);
+           const guard = JSON.parse(offer.bindings.TaskBeforeCreate);
+           guard.steps[0].let.cel = '(input.hasNotes && !input.hasDueDate) || (!input.hasNotes && input.hasDueDate)';
+           guard.return.record.message = cel(`blocked ? ${JSON.stringify(pairedFieldsCorrection)} : ""`);
+           offer.bindings.TaskBeforeCreate = JSON.stringify(guard);
+           const allow = { decision: 'ALLOW', message: '' }, deny = { decision: 'DENY', message: pairedFieldsCorrection };
+           const baseline = { ...offer.cases[0], expect: allow };
+           offer.cases = [
+             baseline,
+             { ...baseline, hasNotes: true, expect: deny },
+             { ...baseline, hasDueDate: true, expect: deny },
+             { ...baseline, hasNotes: true, hasDueDate: true },
+           ];
+           if (user.currentUserMessage.endsWith('missing due-date witness')) offer.cases.length = 2;
+           if (user.currentUserMessage.endsWith('wrong decision')) offer.cases[1].expect = allow;
+           return propose(composedOffer(offer, projectId));
+         }
+        if (user.currentUserMessage.startsWith(catalogRequest)) {
+          const offer = beforeCreateOffer(beforeCreateModel, projectId);
+          const guard = JSON.parse(offer.bindings.TaskBeforeCreate);
+          guard.steps[0].let.cel = '(input.priority == "high" && !input.hasNotes) || "blocked" in input.tags';
+          guard.return.record.message = cel(`blocked ? ${JSON.stringify(catalogCorrection)} : ""`);
+          offer.bindings.TaskBeforeCreate = JSON.stringify(guard);
+          const [, allow] = offer.cases;
+          const baseline = { ...allow, tags: ['intake'], hasNotes: false };
+          const deny = { decision: 'DENY', message: catalogCorrection };
+          const guards = [
+            baseline,
+            { ...baseline, id: 'high', priority: 'high', expect: deny },
+            { ...baseline, id: 'high-with-notes', priority: 'high', hasNotes: true },
+            { ...baseline, id: 'blocked-tag', tags: ['intake', 'blocked'], expect: deny },
+          ];
+          const completion = {
+            language: 'keir/3', name: 'unarchived-followup', domain: { ...model.domain, fingerprint: model.fingerprint },
+            entrypoint: 'TaskCompleted', steps: [
+              { id: 'source', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
+              { id: 'applies', let: cel('!("archived" in source.tags)') },
+              { id: 'followup', call: 'tasks.create', when: 'applies', args: { projectId: cel('source.projectId'), title: { literal: catalogTaskTitle } } },
+            ], return: { record: { status: cel('applies ? "CREATED" : "NO_OP"') } },
+          };
+          const source = { id: 'unarchived', title: 'Inspect delivery', priority: 'normal', openTitles: [], occurredAt, tags: ['archived-copy'],
+            expect: { project: 'SAME_PROJECT', title: catalogTaskTitle, priority: 'normal', notes: '', tags: [], dueAt: null, linked: false, assigneeId: null } };
+          const completions = [source, { ...source, id: 'archived', tags: ['archived-copy', 'archived'], expect: null }];
+          const mode = user.currentUserMessage.slice(catalogRequest.length).trim();
+          if (mode === 'missing guard witness') guards.pop();
+          if (mode === 'missing tag witness') completions[1].title = 'A different source fact';
+          if (mode === 'wrong denial') guards[1].expect = { ...deny, message: 'Wrong correction.' };
+          if (mode === 'wrong follow-up') source.expect.title = 'Wrong follow-up';
+          return propose(composedOffer({ bindings: { ...offer.bindings, TaskCompleted: JSON.stringify(completion) },
+            cases: { TaskBeforeCreate: guards, TaskCompleted: completions } }, projectId));
+        }
         if (user.currentUserMessage.startsWith(eightTagRequest)) {
           const tags = Array.from({ length: 8 }, (_, i) => `receipt-${i + 1}`);
           const { domain, fingerprint } = model;
@@ -361,9 +503,14 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
         { id: 'near-miss', title: existingTitle, tags: tags.map(tag => tag + 's'), occurredAt, priority: 'normal', openTitles: [], expect: null }],
         }, projectId));
     } }),
-  } });
-  await app.listen({ host: '127.0.0.1', port });
-  return { db, app, origin, team, intakeProjects, requests, repairs, compilations: () => compilations, writes: () => writes, awaiting: () => awaiting,
+  } };
+  async function start(database, factory = createApp) {
+    const app = await factory({ ...options, db: database });
+    await app.listen({ host: '127.0.0.1', port });
+    return app;
+  }
+  const app = await start(db);
+  return { db, app, start, origin, team, intakeProjects, requests, repairs, compilations: () => compilations, writes: () => writes, awaiting: () => awaiting,
     hold: () => { let resolve; hold = new Promise(done => { resolve = done; }); return resolve; } };
 }
 
@@ -390,6 +537,17 @@ async function send(page, text) {
   await box.fill(text);
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(box).toHaveValue('');
+}
+
+function savedBundle(db, scope, projectId, revision) {
+  if (scope === 'TEAM') {
+    const row = db.prepare('SELECT manifest,source_bundle,artifacts FROM team_revisions WHERE revision_id=?').get(revision);
+    const manifest = JSON.parse(row.manifest), source = JSON.parse(row.source_bundle), artifacts = JSON.parse(row.artifacts);
+    return readTaskBundle(scope, projectId, source.sources, Object.fromEntries(Object.entries(manifest.hooks)
+      .filter(([, pins]) => pins).map(([hook, pins]) => [hook, Buffer.from(artifacts[pins.artifactDigest])])), source.cases, manifest);
+  }
+  const { extension_id: extension } = db.prepare('SELECT extension_id FROM extension_revision_links WHERE revision_id=?').get(revision);
+  return createLifecycle(db).taskBundleSource('maya', revision, extension);
 }
 
 for (const { scope, width, code, failureText } of [
@@ -1075,7 +1233,9 @@ for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390]) test(
     app = host.app;
     await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
     await enter(page, host, scope);
-    await expect(page.getByText('Describe what should happen when you save or complete a task.')).toBeVisible();
+    const entry = scope === 'TEAM' ? page.getByRole('region', { name: 'New discussion' })
+      : page.getByText('Describe what should happen when you save or complete a task.');
+    await expect(entry).toBeVisible();
     await expect(page.getByRole('textbox', { name: 'Message to Daymark assistant' })).toHaveCount(1);
     const first = 'What kinds of rules can this project use?';
     await send(page, first);
@@ -1260,6 +1420,560 @@ test('Personal before-create keeps fixed project identity across equivalent name
     expect(count()).toEqual(before);
     expect((await create(second, randomUUID(), 'Allowed in the other project')).statusCode).toBe(201);
   } finally { await plain.close(); await host.app.close(); host.db.close(); }
+});
+
+for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: two priority arms qualify equally under all spellings`, async ({ page }) => {
+  test.setTimeout(45_000);
+  const host = await fixture(), team = scope === 'TEAM';
+  const proposal = page.getByRole('region', { name: 'Current proposal' }), saved = page.getByRole('region', { name: 'Saved draft' });
+  try {
+    await enter(page, host, scope);
+    for (const mode of ['no packed high', 'no loose high', 'wrong loose']) {
+      const count = host.repairs.length;
+      await send(page, `${priorityParityRequest} arms ${mode}`);
+      await expect.poll(() => host.repairs.length, { timeout: 12_000 }).toBe(count + 1);
+      expect(host.repairs.at(-1).diagnostics).toEqual([{ code: 'OR_WITNESSES_REQUIRED', path: '/cases/TaskCompleted' }]);
+      await expect(page.getByRole('group', { name: 'Current request' }).getByRole('status')).toBeEmpty();
+      await expect(proposal).toHaveCount(0);
+    }
+    let description;
+    for (const mode of ['direct', 'explicit', 'mixed']) {
+      await send(page, `${priorityParityRequest} arms ${mode}`);
+      const group = proposal.getByLabel('Grouped conditions');
+      await expect(group).toContainText(/Exact tag: “packed”.*Priority: low or Priority: high.*Exact tag: “loose”.*Priority: normal or Priority: high/,
+        { timeout: 12_000 });
+      description ??= await group.innerText();
+      await expect(group).toHaveText(description);
+      await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+      await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeVisible();
+      await expect(saved.getByLabel('Grouped conditions')).toHaveText(description);
+      const { report } = host.db.prepare(team ? 'SELECT report FROM team_evidence ORDER BY rowid DESC LIMIT 1'
+        : 'SELECT payload AS report FROM extension_evidence ORDER BY rowid DESC LIMIT 1').get();
+      const checked = JSON.parse(report);
+      expect(checked.harness).toBe(PRIORITY_INEQUALITY_CHECK);
+      expect(checked.reports.TaskCompleted.checks.map(c => c.branch))
+        .toEqual(['SKIPPED', 'SKIPPED', 'SKIPPED', 'CREATED', 'CREATED', 'CREATED', 'SKIPPED', 'CREATED']);
+    }
+    expect(host.writes()).toBe(0);
+  } finally { await page.close(); await host.app.close(); host.db.close(); }
+});
+
+for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: repeated priority membership cannot bypass an omitted arm witness`, async ({ page }) => {
+  const host = await fixture(), team = scope === 'TEAM';
+  const proposal = page.getByRole('region', { name: 'Current proposal' });
+  const saved = page.getByRole('region', { name: 'Saved draft' });
+  try {
+    test.setTimeout(45_000);
+    await enter(page, host, scope);
+    for (const mode of ['direct', 'explicit']) {
+      await send(page, `${priorityParityRequest} arms repeated ${mode}`);
+      await expect.poll(() => host.repairs.length, { timeout: 12_000 }).toBe(mode === 'direct' ? 1 : 2);
+      expect(host.repairs.at(-1).diagnostics).toEqual([{ code: 'OR_WITNESSES_REQUIRED', path: '/cases/TaskCompleted' }]);
+      await expect(page.getByRole('group', { name: 'Current request' }).getByRole('status')).toBeEmpty();
+      await expect(proposal).toHaveCount(0);
+    }
+    await expect(saved).toHaveCount(0);
+    for (const mode of ['direct', 'explicit']) {
+      await send(page, `${priorityParityRequest} arms repeated ${mode} complete`);
+      await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+      await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeVisible();
+      const { report } = host.db.prepare(team ? 'SELECT report FROM team_evidence ORDER BY rowid DESC LIMIT 1'
+        : 'SELECT payload AS report FROM extension_evidence ORDER BY rowid DESC LIMIT 1').get();
+      expect(JSON.parse(report).harness).toBe(mode === 'direct' ? PRIORITY_INEQUALITY_CHECK : 'daymark.shared-task-bundle-check/2');
+    }
+  } finally { await page.close(); await host.app.close(); host.db.close(); }
+});
+
+for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: completion priority inequality matches explicit alternatives`, async ({ page }, info) => {
+  const fallback = process.env.DAYMARK_TEST_PRIORITY_FALLBACK;
+  test.setTimeout(fallback ? 65_000 : 45_000);
+  const dir = fallback && mkdtempSync(info.outputPath('priority-rollback-'));
+  const database = dir && join(dir, 'app.sqlite');
+  const host = await fixture({ db: openData(database || ':memory:') }), team = scope === 'TEAM';
+  let app = host.app;
+  const proposal = page.getByRole('region', { name: 'Current proposal' }), saved = page.getByRole('region', { name: 'Saved draft' });
+  const grouping = /Exact tag: “packed” and \( Priority: low or Priority: high \)/;
+  try {
+    await page.setViewportSize(team ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
+    await enter(page, host, scope);
+    await send(page, `${priorityParityRequest} missing high witness`);
+    await expect(page.getByText(/Daymark couldn’t prepare a proposal/)).toBeVisible({ timeout: 12_000 });
+    expect(host.repairs.at(-1).diagnostics).toEqual([{ code: 'OR_WITNESSES_REQUIRED', path: '/cases/TaskCompleted' }]);
+    await send(page, `${priorityParityRequest} wrong low only`);
+    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+    await expect(saved.getByText('These examples do not qualify the draft for approval.', { exact: true })).toBeVisible();
+    await expect(saved.getByRole('button', { name: 'Approve this draft' })).toHaveCount(0);
+    const projectId = host.requests.at(-1).currentContext.beforeCreateProjects[0].id;
+    const proofs = () => host.db.prepare(team ? 'SELECT revision_id,report FROM team_evidence ORDER BY rowid'
+      : 'SELECT revision_id,payload AS report FROM extension_evidence ORDER BY rowid').all();
+    await send(page, `${priorityParityRequest} mixed`);
+    await expect(proposal.getByRole('region', { name: 'Before save' }).getByLabel('Grouped conditions')).toContainText(pausedTitle);
+    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+    await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeVisible();
+    const mixed = proofs().at(-1);
+    const mixedBundle = savedBundle(host.db, scope, projectId, mixed.revision_id);
+    expect(mixedBundle.manifest.harness).toBe(PRIORITY_INEQUALITY_CHECK);
+    expect(bundleProofMatches(mixedBundle, mixed.revision_id, JSON.parse(mixed.report))).toBe(true);
+    for (const mode of ['explicit OR', 'negated equality', fallback ? 'arms explicit' : 'direct']) {
+      await send(page, `${priorityParityRequest} ${mode}`);
+      await expect(proposal.getByLabel('Grouped conditions')).toContainText(grouping);
+      if (fallback && mode === 'arms explicit') {
+        // Use the exact original lease at the service seam. An HTTP server restart signs this browser out.
+        const { id: discussion, run_id: runId, version: expectedVersion, state } = host.db.prepare(
+          "SELECT id,run_id,version,state FROM authoring_conversations WHERE status='AWAITING_USER'").get();
+        const { targetKey, sessionId } = JSON.parse(state);
+        const fromFallback = name => import(pathToFileURL(join(fallback, `src/${name}.mjs`)).href);
+        const [{ createAuthoringService }, { createLifecycle }, { createTeamCapability }] = await Promise.all(
+          ['authoring-service', 'extension-lifecycle', 'team-capability'].map(fromFallback));
+        const compiler = createCompiler(), lifecycle = createLifecycle(host.db, { compiler });
+        const capability = createTeamCapability(host.db, { compiler });
+        const service = createAuthoringService({ db: host.db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler,
+          config: readAuthoringConfig({}), providerFactory() { throw new Error('Confirm must not call a provider'); } });
+        try {
+          const lease = { sessionId, current: () => true };
+          const api = service.sharedCompletion;
+          const { conversation } = api.read('maya', targetKey, lease, team ? discussion : undefined);
+          const result = await api.confirm('maya', targetKey, { runId, expectedVersion, offerDigest: conversation.offer.digest }, lease, undefined,
+            team ? discussion : undefined);
+          expect(result.conversation.confirmation).toMatchObject({ status: 'CHECKED', eligible: true });
+        } finally {
+          await service.close();
+          await capability.close();
+        }
+        await page.getByRole('button', { name: 'Read saved state', exact: true }).click();
+      } else await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+      await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeVisible();
+      await expect(saved.getByLabel('Grouped conditions')).toContainText(grouping);
+      const { revision_id: id, report: bytes } = proofs().at(-1);
+      const bundle = savedBundle(host.db, scope, projectId, id), report = JSON.parse(bytes);
+      expect(bundle.manifest.harness).toBe(mode === 'explicit OR' ? 'daymark.shared-task-bundle-check/2' : PRIORITY_INEQUALITY_CHECK);
+      expect(report.reports.TaskCompleted.checks.map(row => row.branch)).toEqual(mode === 'arms explicit'
+        ? ['SKIPPED', 'SKIPPED', 'SKIPPED', 'CREATED', 'CREATED', 'CREATED', 'SKIPPED', 'CREATED']
+        : ['SKIPPED', 'SKIPPED', 'SKIPPED', 'CREATED', 'SKIPPED', 'CREATED']);
+      expect(bundleProofMatches(bundle, id, report)).toBe(true);
+      await saved.getByRole('button', { name: 'Approve this draft' }).click();
+      await expect(saved.getByText('Approved · Off', { exact: true })).toBeVisible();
+    }
+    await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
+    await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+    if (fallback) {
+      const pins = () => [proofs(), ...(team ? ['team_revisions', 'team_approvals', 'team_selections']
+        : ['extension_revisions', 'extension_approvals', 'extension_selections']).map(table => host.db.prepare(`SELECT * FROM ${table}`).all())];
+      const exact = pins();
+      await app.close();
+      host.db.close();
+      host.db = openData(database);
+      const { createApp: createFallbackApp } = await import(pathToFileURL(join(fallback, 'src/app.mjs')).href);
+      app = await host.start(host.db, createFallbackApp);
+      await page.reload();
+      await page.getByRole('button', { name: /Continue as Maya/ }).click();
+      if (!await saved.isVisible()) {
+        await page.getByRole('button', { name: 'Customizations', exact: true }).click();
+        await page.getByLabel('Personal or Team project').selectOption(projectId);
+        await page.getByRole('button', { name: team ? 'Open Studio' : 'Return to Personal Studio', exact: true }).click();
+      }
+      await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+      await expect(saved.getByLabel('Grouped conditions')).toContainText(grouping);
+      for (const [mode, code] of [['direct', 'UNSUPPORTED_DESCRIPTION'], ['arms explicit', 'OR_WITNESSES_REQUIRED']]) {
+        const count = host.repairs.length;
+        await send(page, `${priorityParityRequest} ${mode}`);
+        await expect.poll(() => host.repairs.length).toBe(count + 1);
+        expect(host.repairs.at(-1).diagnostics[0].code).toBe(code);
+        await expect(page.getByRole('group', { name: 'Current request' }).getByRole('status')).toBeEmpty();
+        await expect(proposal).toHaveCount(0);
+      }
+      await send(page, `${priorityParityRequest} arms repeated explicit`);
+      await expect(proposal.getByRole('button', { name: 'Confirm and check' })).toBeEnabled();
+      expect(pins()).toEqual(exact);
+    }
+    const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+    const api = (route, data) => page.request.fetch(`${host.origin}/api/${route}`, { method: data ? 'POST' : 'GET', data,
+      headers: { origin: host.origin, 'x-session-context': contextToken, 'x-task-create-id': randomUUID() } });
+    const nativeCases = [['low', ['packed'], true], ['high', ['packed'], true], ['normal', ['packed'], false], ['low', ['packed-copy'], false]];
+    if (fallback) nativeCases.push(['low', ['loose'], false], ['normal', ['loose'], true], ['high', ['loose'], true]);
+    for (const [priority, tags, creates] of nativeCases) {
+      const created = await api('tasks', { projectId, title: 'Native packing task', priority, tags });
+      expect(created.status()).toBe(201);
+      const { id } = await created.json();
+      expect((await api(`tasks/${id}/complete`, {})).ok()).toBe(true);
+      const reaction = `tasks/${id}/reaction`;
+      await expect.poll(async () => (await (await api(reaction)).json()).state).toBe('FINISHED');
+      const result = await (await api(reaction)).json();
+      if (creates) {
+        expect(result.receipt).toMatchObject({ effect: 'CONFIRMED' });
+        expect(await (await api(`tasks/${result.receipt.value.id}`)).json()).toMatchObject({ title: priorityParityTitle, projectId });
+      } else expect(result).toMatchObject({ receipt: null, outcome: { result: { status: 'NO_OP' } } });
+    }
+    expect(host.writes()).toBe(fallback ? 4 : 2);
+  } finally {
+    await page.close();
+    await app.close();
+    host.db.close();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390])
+test(`${scope} ${width}: grouped before-save lookup checks exact observed facts`, async ({ page }, info) => {
+  const fallback = process.env.DAYMARK_TEST_GROUPED_LOOKUP_FALLBACK;
+  const directory = fallback && mkdtempSync(info.outputPath('lookup-rollback-'));
+  const database = directory && join(directory, 'app.sqlite');
+  const host = await fixture({ db: openData(database || ':memory:') }), team = scope === 'TEAM';
+  let app = host.app;
+  const saved = page.getByRole('region', { name: 'Saved draft' }), proposal = page.getByRole('region', { name: 'Current proposal' });
+  try {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+    await enter(page, host, scope);
+    await send(page, pairedFieldsRequest);
+    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+    await saved.getByRole('button', { name: 'Approve this draft' }).click();
+    await expect(saved.getByText('Approved · Off')).toBeVisible();
+    const approvals = () => host.db.prepare(team ? 'SELECT * FROM team_approvals' : 'SELECT * FROM extension_approvals').all();
+    const previous = approvals()[0];
+    const projectId = host.requests.at(-1).currentContext.beforeCreateProjects[0].id;
+    expect(savedBundle(host.db, scope, projectId, previous.revision_id).manifest.harness).toBe(CATALOG_CHECK);
+
+    await send(page, `${pausedRequest} wrong AND`);
+    await expect(page.getByText(/Daymark couldn’t prepare a proposal/)).toBeVisible();
+    expect(host.repairs.at(-1).diagnostics).toEqual([{ code: 'BEFORE_SAVE_WITNESSES_REQUIRED', path: '/cases/TaskBeforeCreate' }]);
+    await expect(proposal).toHaveCount(0);
+    await send(page, pausedRequest);
+    const grouping = /Priority: high or An open task has the exact title “Receiving paused” in this project/;
+    await expect(proposal.getByLabel('Grouped conditions')).toContainText(grouping);
+    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+    await expect(saved.getByLabel('Grouped conditions')).toContainText(grouping);
+    await saved.getByText('Checked examples').click();
+    const rows = saved.getByRole('listitem');
+    for (const [i, allowed] of [true, false, false, false].entries()) {
+      const result = allowed ? 'Allow normal save checks to continue.' : `Do not save. “${pausedCorrection}”`;
+      await expect(rows.nth(i)).toContainText(`In the isolated example: ${result}`);
+    }
+    const { revision_id: id, report: bytes } = host.db.prepare(team
+      ? 'SELECT revision_id,report FROM team_evidence ORDER BY rowid DESC LIMIT 1'
+      : 'SELECT revision_id,payload AS report FROM extension_evidence ORDER BY rowid DESC LIMIT 1').get();
+    const bundle = savedBundle(host.db, scope, projectId, id), report = JSON.parse(bytes);
+    expect(bundle.manifest.harness).toBe(GROUPED_GUARD_LOOKUP_CHECK);
+    expect(bundleProofMatches(bundle, id, report)).toBe(true);
+    const observed = report.reports.TaskBeforeCreate.checks;
+    expect(observed.map(row => row.openMatches)).toEqual([false, false, true, true].map(matches => [{ title: pausedTitle, matches }]));
+    for (const openMatches of [[], [{ title: pausedTitle, matches: true }], [{ title: pausedTitle.toLowerCase(), matches: true }],
+      [{ title: pausedTitle, matches: false }, { title: pausedTitle, matches: false }]]) {
+      const invalid = structuredClone(report);
+      invalid.reports.TaskBeforeCreate.checks[1].openMatches = openMatches;
+      expect(bundleProofMatches(bundle, id, invalid)).toBe(false);
+    }
+    expect(completionProofMatches(bundle.bindings.TaskBeforeCreate, id, report.reports.TaskBeforeCreate,
+      bundleDescriptionOptions({ format: COMPOSED_MANIFEST, harness: CATALOG_CHECK }))).toBe(false);
+    await saved.getByRole('button', { name: 'Approve this draft' }).click();
+    await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
+    await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+    expect(approvals()).toContainEqual(previous);
+    if (fallback) {
+      const pins = () => (team ? ['team_revisions', 'team_evidence', 'team_approvals', 'team_selections']
+        : ['extension_revisions', 'extension_evidence', 'extension_approvals', 'extension_selections'])
+        .map(table => host.db.prepare(`SELECT * FROM ${table}`).all());
+      const exact = pins();
+      await app.close();
+      host.db.close();
+      host.db = openData(database);
+      const { createApp: createFallbackApp } = await import(pathToFileURL(join(fallback, 'src/app.mjs')).href);
+      app = await host.start(host.db, createFallbackApp);
+      await page.reload();
+      await page.getByRole('button', { name: /Continue as Maya/ }).click();
+      if (!await saved.isVisible()) {
+        await page.getByRole('button', { name: 'Customizations', exact: true }).click();
+        await page.getByLabel('Personal or Team project').selectOption(projectId);
+        await page.getByRole('button', { name: team ? 'Open Studio' : 'Return to Personal Studio', exact: true }).click();
+      }
+      await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+      await expect(saved.getByLabel('Grouped conditions')).toContainText(grouping);
+      expect(pins()).toEqual(exact);
+      await send(page, pausedRequest);
+      await expect.poll(() => host.repairs.at(-1).diagnostics[0].code).toBe('UNSUPPORTED_DESCRIPTION');
+      await expect(page.getByRole('group', { name: 'Current request' }).getByRole('status')).toBeEmpty();
+      await expect(proposal).toHaveCount(0);
+      expect(pins()).toEqual(exact);
+      await send(page, pairedFieldsRequest);
+      await expect(proposal.getByRole('button', { name: 'Confirm and check' })).toBeEnabled();
+      expect(pins()).toEqual(exact);
+    }
+    if (!team) {
+      await page.getByRole('button', { name: 'Back to Customizations' }).click();
+      await expect(page.getByRole('article', { name: 'Untitled customization' }).getByText(
+        /^Saving is stopped only when .*an open task in this task’s project has the exact title “Receiving paused”/)).toBeVisible();
+    }
+
+    const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+    const post = (path, data) => page.request.post(`${host.origin}/api/${path}`, {
+      headers: { origin: host.origin, 'x-session-context': contextToken, 'x-task-create-id': randomUUID() }, data,
+    });
+    const create = (title, priority = 'normal') => post('tasks', { projectId, title, priority });
+    const other = taskService(host.db).createProject('maya', { name: 'Other receiving area', mode: scope });
+    expect((await post('tasks', { projectId: other.id, title: pausedTitle })).status()).toBe(201);
+    expect((await create(pausedTitle.toLowerCase())).status()).toBe(201);
+    expect((await create('Allowed with other-project and case-only matches')).status()).toBe(201);
+    const marker = await (await create(pausedTitle)).json();
+    expect(marker.title).toBe(pausedTitle);
+    const checkDenied = async priority => {
+      const refused = await create('Do not create this candidate', priority);
+      expect(refused.status()).toBe(422);
+      expect(await refused.json()).toMatchObject({ state: 'NOT_CREATED', code: 'RULE_DENIED', message: pausedCorrection });
+    };
+    await checkDenied('normal');
+    expect((await post(`tasks/${marker.id}/complete`, {})).ok()).toBe(true);
+    expect((await create('Allowed with only a closed exact title')).status()).toBe(201);
+    await checkDenied('high');
+    const prepare = host.db.prepare;
+    try {
+      host.db.prepare = function (sql) {
+        if (sql.includes('title COLLATE BINARY=?')) throw new Error('Synthetic open-task read failure');
+        return prepare.call(this, sql);
+      };
+      const blocked = await create('Do not create this candidate', 'high');
+      expect(blocked.status()).toBe(503);
+      expect(await blocked.json()).toMatchObject({ state: 'NOT_CREATED', code: 'CHECK_UNAVAILABLE' });
+    } finally { host.db.prepare = prepare; }
+    expect(host.db.prepare("SELECT count(*) n FROM tasks WHERE title='Do not create this candidate'").get().n).toBe(0);
+    expect(host.writes()).toBe(0);
+  } finally {
+    await page.close();
+    await app.close();
+    host.db.close();
+    if (directory) rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: catalog opposite Boolean predicates share a witness fact`, async ({ page }, info) => {
+  const fallback = process.env.DAYMARK_TEST_CATALOG_FALLBACK;
+  const directory = fallback && mkdtempSync(info.outputPath('boolean-rollback-'));
+  const path = directory && join(directory, 'app.sqlite');
+  let db = openData(path || ':memory:');
+  const host = await fixture({ db }), team = scope === 'TEAM';
+  let app = host.app;
+  try {
+    await page.setViewportSize(team ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
+    await enter(page, host, scope);
+    const proposal = page.getByRole('region', { name: 'Current proposal' });
+    for (const mode of ['missing due-date witness', 'wrong decision']) {
+      await send(page, `${pairedFieldsRequest} ${mode}`);
+      await expect.poll(() => host.repairs.length).toBe(mode === 'wrong decision' ? 2 : 1);
+      expect(host.repairs.at(-1).diagnostics).toEqual([{ code: 'BEFORE_SAVE_WITNESSES_REQUIRED', path: '/cases/TaskBeforeCreate' }]);
+      await expect(proposal).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+      await expect(page.getByRole('group', { name: 'Current request' }).getByRole('status')).toBeEmpty();
+    }
+    await send(page, pairedFieldsRequest);
+    const grouped = /Has notes and Has no due date.*or.*Has no notes and Has a due date/;
+    await expect(proposal.getByLabel('Grouped conditions')).toContainText(grouped);
+    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+    const saved = page.getByRole('region', { name: 'Saved draft' });
+    await expect(saved.getByLabel('Grouped conditions')).toContainText(grouped);
+    await saved.getByText('Checked examples').click();
+    const rows = saved.getByRole('listitem');
+    for (const [i, allowed] of [true, false, false, true].entries()) {
+      const result = allowed ? 'Allow normal save checks to continue.' : `Do not save. “${pairedFieldsCorrection}”`;
+      await expect(rows.nth(i)).toContainText(`In the isolated example: ${result}`);
+    }
+    await saved.getByRole('button', { name: 'Approve this draft' }).click();
+    await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
+    await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+    const projectId = host.requests.at(-1).currentContext.beforeCreateProjects[0].id;
+    if (fallback) {
+      const tables = team ? ['team_evidence', 'team_approvals', 'team_selections']
+        : ['extension_evidence', 'extension_approvals', 'extension_selections'];
+      const pins = () => tables.map(table => db.prepare(`SELECT * FROM ${table}`).all());
+      const before = pins();
+      await app.close();
+      db.close();
+      db = openData(path);
+      const { createApp: createFallbackApp } = await import(pathToFileURL(join(fallback, 'src/app.mjs')).href);
+      app = await host.start(db, createFallbackApp);
+      await page.reload();
+      await page.getByRole('button', { name: /Continue as Maya/ }).click();
+      if (!await saved.isVisible()) {
+        await page.getByRole('button', { name: 'Customizations', exact: true }).click();
+        await page.getByLabel('Personal or Team project').selectOption(projectId);
+        await page.getByRole('button', { name: team ? 'Open Studio' : 'Return to Personal Studio', exact: true }).click();
+      }
+      await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+      await expect(saved.getByLabel('Grouped conditions')).toContainText(grouped);
+      expect(pins()).toEqual(before);
+    }
+    const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+    const inputs = [{}, { notes: 'Intake details' }, { dueAt: sourceDueInstant }, { notes: 'Intake details', dueAt: sourceDueInstant }];
+    for (const [i, fields] of inputs.entries()) {
+      const response = await page.request.post(`${host.origin}/api/tasks`, {
+        headers: { origin: host.origin, 'x-session-context': contextToken, 'x-task-create-id': randomUUID() },
+        data: { projectId, title: `Paired fields ${i}`, ...fields },
+      });
+      expect(response.status()).toBe(i === 0 || i === 3 ? 201 : 422);
+      if (i === 1 || i === 2) expect(await response.json()).toMatchObject({ code: 'RULE_DENIED', message: pairedFieldsCorrection });
+    }
+    await navigate(page, 'Tasks');
+    await page.getByRole('textbox', { name: 'New task title' }).fill('Intake from Tasks');
+    await page.getByRole('button', { name: 'Details', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'New task', exact: true });
+    const notes = dialog.getByLabel('Notes (optional)', { exact: true });
+    const add = dialog.getByRole('button', { name: 'Add task', exact: true });
+    await notes.fill('Intake details');
+    await add.click();
+    await expect(dialog.getByRole('alert')).toHaveText(`Not added. ${pairedFieldsCorrection}`);
+    await expect(notes).toHaveValue('Intake details');
+    await notes.clear();
+    await add.click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByText('Intake from Tasks', { exact: true })).toBeVisible();
+    expect(host.writes()).toBe(0);
+  } finally {
+    await page.close();
+    await app.close();
+    db.close();
+    if (directory) rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: catalog grouped save and negated membership in Studio and native Tasks`, async ({ page }, info) => {
+  const fallback = process.env.DAYMARK_TEST_CATALOG_FALLBACK;
+  const directory = fallback && mkdtempSync(info.outputPath('catalog-rollback-'));
+  const path = directory && join(directory, 'app.sqlite');
+  let db = openData(path || ':memory:');
+  const host = await fixture({ db }), team = scope === 'TEAM';
+  let app = host.app;
+  try {
+    await page.setViewportSize(team ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
+    await enter(page, host, scope);
+    await send(page, catalogRequest);
+    const proposal = page.getByRole('region', { name: 'Current proposal' });
+    const saved = page.getByRole('region', { name: 'Saved draft' });
+    const grouped = /Do not save when \( \( Priority: high and Has no notes \) or Has exact tag “blocked” \).*Add notes or remove the blocked tag/;
+    const negated = 'Does not have exact tag “archived”';
+    for (const panel of [proposal, saved]) {
+      await expect(panel.getByText(grouped)).toBeVisible();
+      await expect(panel.getByText(negated, { exact: true })).toBeVisible();
+      if (panel === proposal) await panel.getByRole('button', { name: 'Confirm and check' }).click();
+    }
+    const beforeSave = saved.getByRole('region', { name: 'Before save' }), afterCompletion = saved.getByRole('region', { name: 'After completion' });
+    await beforeSave.getByText('Checked examples').click();
+    await expect(beforeSave.getByText(`In the isolated example: Do not save. “${catalogCorrection}”`)).toHaveCount(2);
+    await expect(beforeSave.getByText('In the isolated example: Allow normal save checks to continue.')).toHaveCount(2);
+    await afterCompletion.getByText('Checked examples').click();
+    await expect(afterCompletion.getByText(/In the isolated example: Create “Check the completed task”/)).toBeVisible();
+    await expect(afterCompletion.getByText('In the isolated example: Create nothing.')).toBeVisible();
+    for (const [name, text] of [['grouped', grouped], ['negated', negated]]) {
+      await saved.getByText(text).scrollIntoViewIfNeeded();
+      await page.screenshot({ path: info.outputPath(`catalog-${name}.png`) });
+    }
+
+    const projectId = host.requests.at(-1).currentContext.beforeCreateProjects[0].id;
+    const { revision_id: revision, report: reportBytes } = host.db.prepare(team
+      ? 'SELECT revision_id,report FROM team_evidence' : 'SELECT revision_id,payload AS report FROM extension_evidence').get();
+    const report = JSON.parse(reportBytes);
+    const bundle = savedBundle(host.db, scope, projectId, revision);
+    expect(bundle.manifest).toMatchObject({ format: COMPOSED_MANIFEST, harness: CATALOG_CHECK });
+    expect(bundleProofMatches(bundle, revision, report)).toBe(true);
+    expect(bundleProofMatches(bundle, 'a-different-revision', report)).toBe(false);
+    const previous = { format: COMPOSED_MANIFEST, harness: 'daymark.shared-task-bundle-check/2' };
+    expect(bundleProofMatches(bundle, revision, { ...report, harness: previous.harness })).toBe(false);
+    for (const [hook, binding] of Object.entries(bundle.bindings)) {
+      expect(completionProofMatches(binding, revision, report.reports[hook], bundleDescriptionOptions(previous))).toBe(false);
+    }
+
+    await saved.getByRole('button', { name: 'Approve this draft' }).click();
+    await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
+    await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+    if (fallback) {
+      const exactRows = () => (team ? ['team_revisions', 'team_evidence', 'team_approvals', 'team_selections']
+        : ['extension_revisions', 'extension_evidence', 'extension_approvals', 'extension_selections']).map(table =>
+        db.prepare(`SELECT * FROM ${table}`).all());
+      const pins = exactRows();
+      await app.close();
+      db.close();
+      db = openData(path);
+      const { createApp: createFallbackApp } = await import(pathToFileURL(join(fallback, 'src/app.mjs')).href);
+      app = await host.start(db, createFallbackApp);
+      await page.reload();
+      await page.getByRole('button', { name: /Continue as Maya/ }).click();
+      if (!await saved.isVisible()) {
+        await page.getByRole('button', { name: 'Customizations', exact: true }).click();
+        await page.getByLabel('Personal or Team project').selectOption(projectId);
+        await page.getByRole('button', { name: team ? 'Open Studio' : 'Return to Personal Studio', exact: true }).click();
+      }
+      await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+      await expect(saved.getByText(grouped)).toBeVisible();
+      await expect(saved.getByText(negated, { exact: true })).toBeVisible();
+      expect(exactRows()).toEqual(pins);
+      expect(host.requests).toHaveLength(1);
+    }
+    const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+    const api = (route, data, operation = randomUUID()) => page.request.fetch(`${host.origin}/api/${route}`, { method: data ? 'POST' : 'GET', data,
+      headers: { origin: host.origin, 'x-session-context': contextToken, 'x-task-create-id': operation } });
+    for (const fields of [{ priority: 'high', notes: ' ' }, { priority: 'low', tags: ['blocked'], notes: 'Already has notes' }]) {
+      const operation = randomUUID();
+      const refused = await api('tasks', { projectId, title: 'Denied candidate', ...fields }, operation);
+      expect(refused.status()).toBe(422);
+      expect(await refused.json()).toMatchObject({ state: 'NOT_CREATED', code: 'RULE_DENIED', message: catalogCorrection });
+      expect(await (await api(`task-create-operations/${operation}`)).json()).toEqual(await refused.json());
+    }
+    expect(db.prepare("SELECT count(*) n FROM tasks WHERE title='Denied candidate'").get().n).toBe(0);
+    for (const archived of [false, true]) {
+      const created = await api('tasks', { projectId, title: 'Allowed candidate', priority: 'high', notes: 'Has notes',
+        tags: ['blocked-copy', 'archived-copy', ...(archived ? ['archived'] : [])] });
+      expect(created.status()).toBe(201);
+      const task = await created.json(), reaction = `tasks/${task.id}/reaction`;
+      expect((await api(`tasks/${task.id}/complete`, {})).ok()).toBe(true);
+      await expect.poll(async () => (await (await api(reaction)).json()).state).toBe('FINISHED');
+      const result = await (await api(reaction)).json();
+      if (archived) expect(result).toMatchObject({ receipt: null, outcome: { result: { status: 'NO_OP' } } });
+      else {
+        expect(result.receipt).toMatchObject({ effect: 'CONFIRMED' });
+        expect(await (await api(`tasks/${result.receipt.value.id}`)).json()).toMatchObject({ title: catalogTaskTitle, projectId });
+      }
+    }
+    expect(host.writes()).toBe(1);
+    if (fallback) {
+      await send(page, catalogRequest);
+      await expect(page.getByText(/Daymark couldn’t prepare a proposal/)).toBeVisible();
+      expect(host.repairs.at(-1).diagnostics).toEqual([{ code: 'UNSUPPORTED_DESCRIPTION', path: '/bindings/TaskBeforeCreate' }]);
+      await expect(proposal).toHaveCount(0);
+      await send(page, guardRequest);
+      await expect(proposal.getByRole('button', { name: 'Confirm and check' })).toBeEnabled();
+      await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+    }
+  } finally {
+    await page.close();
+    await app.close();
+    db.close();
+    if (directory) rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+for (const [scope, mode, code] of [
+  ['PERSONAL', 'missing guard witness', 'BEFORE_SAVE_WITNESSES_REQUIRED'],
+  ['TEAM', 'missing tag witness', 'NEGATED_TAG_WITNESSES_REQUIRED'],
+  ['TEAM', 'wrong denial'],
+  ['PERSONAL', 'wrong follow-up'],
+]) test(`${scope}: catalog rejects ${mode}`, async ({ page }) => {
+  const host = await fixture();
+  try {
+    await enter(page, host, scope);
+    await send(page, `${catalogRequest} ${mode}`);
+    const proposal = page.getByRole('region', { name: 'Current proposal' });
+    const saved = page.getByRole('region', { name: 'Saved draft' });
+    if (code) {
+      await expect(page.getByText(/Daymark couldn’t prepare a proposal/)).toBeVisible();
+      const hook = mode.includes('guard') ? 'TaskBeforeCreate' : 'TaskCompleted';
+      expect(host.repairs.map(repair => repair.diagnostics)).toEqual([[{ code, path: `/cases/${hook}` }]]);
+      await expect(proposal).toHaveCount(0);
+      await expect(saved).toHaveCount(0);
+    } else {
+      await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+      await expect(saved.getByText('These examples do not qualify the draft for approval.', { exact: true })).toBeVisible();
+      await expect(saved.getByRole('button', { name: 'Approve this draft' })).toHaveCount(0);
+      const report = host.db.prepare(mode === 'wrong denial' ? 'SELECT passed FROM team_evidence' : 'SELECT passed FROM extension_evidence').get();
+      expect(report.passed).toBe(0);
+    }
+    expect(host.writes()).toBe(0);
+  } finally { await page.close(); await host.app.close(); host.db.close(); }
 });
 
 for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: before-create decision in Studio and native Tasks`, async ({ page }, info) => {
@@ -1721,13 +2435,393 @@ for (const width of [1440, 390]) test(`Team unresolved turns keep the earlier ru
   } finally { await host.app.close(); host.db.close(); }
 });
 
+for (const width of [1440, 390]) test(`Team upgrade restores an unchanged offer after a known Confirm rejection at ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+  const host = await fixture();
+  const studio = `${host.origin}/api/shared-studio/${encodeURIComponent(`TEAM:${host.team.id}`)}`;
+  const confirm = page.getByRole('button', { name: 'Confirm and check' });
+  const release = Promise.withResolvers();
+  let posts = 0;
+  try {
+    await enter(page, host, 'TEAM');
+    await send(page, 'Propose a follow-up.');
+    await expect(confirm).toBeEnabled();
+    const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+    const headers = { origin: host.origin, 'x-session-context': contextToken };
+    const a = (await (await page.request.get(studio, { headers })).json()).conversation;
+    await page.route(url => url.href.split('?')[0] === `${studio}/confirm`, route => {
+      posts++;
+      return route.fulfill({ status: 409, json: { message: 'Studio is busy.' } });
+    });
+    const interrupted = url => url.href === `${studio}?discussion=${a.id}`;
+    await page.route(interrupted, async route => {
+      await release.promise;
+      await route.abort().catch(() => {});
+    }, { times: 1 });
+    await confirm.click();
+    const scopedKey = await page.evaluate(id => Object.keys(sessionStorage).find(key => key.endsWith(`:${id}:confirm`)), a.id);
+    await expect.poll(() => page.evaluate(key => JSON.parse(sessionStorage.getItem(key))?.rejected, scopedKey)).toBe(true);
+    const base = scopedKey.slice(0, -`:${a.id}:confirm`.length);
+    const legacyKey = `${base}:confirm`;
+    const marker = await page.evaluate(({ scopedKey, legacyKey, base }) => {
+      const marker = sessionStorage.getItem(scopedKey);
+      sessionStorage.setItem(legacyKey, marker);
+      sessionStorage.removeItem(scopedKey);
+      sessionStorage.removeItem(`${base}:discussion`);
+      return marker;
+    }, { scopedKey, legacyKey, base });
+    let b;
+    if (width === 390) {
+      const response = await page.request.post(`${studio}/turn?discussion=new`, { headers, data: {
+        operationId: randomUUID(), expectedVersion: 0, expectedDraftVersion: 0, text: 'Later discussion B',
+      } });
+      expect(response.status()).toBe(200);
+      b = (await response.json()).conversation;
+      expect(b.version).toBe(a.version);
+    }
+    await page.reload();
+    release.resolve();
+    const recover = page.getByRole('button', { name: 'Read earlier confirmation', exact: true });
+    if (!await recover.isVisible()) {
+      await page.getByRole('button', { name: 'Customizations', exact: true }).click();
+      await page.getByLabel('Personal or Team project').selectOption(host.team.id);
+      await page.getByRole('button', { name: /^(Open Studio|New customization)$/ }).click();
+    }
+    await expect(recover).toBeEnabled();
+    const query = new URLSearchParams({ runId: a.runId, expectedVersion: String(a.version), offerDigest: a.offer.digest });
+    const endpoint = `${studio}/discussions/confirmation`;
+    expect((await page.request.get(`${endpoint}?${query}`, { headers })).status()).toBe(404);
+    const storage = key => page.evaluate(key => sessionStorage.getItem(key), key);
+    expect(await storage(legacyKey)).toBe(marker);
+    if (b) expect(await storage(`${base}:${b.id}:confirm`)).toBeNull();
+    const recovered = page.waitForResponse(response => response.url().startsWith(`${endpoint}?`) && response.request().method() === 'GET');
+    await recover.click();
+    const response = await recovered;
+    expect(response.status()).toBe(200);
+    const result = await response.json();
+    expect(result.conversation).toMatchObject({ id: a.id, runId: a.runId, version: a.version, offer: { digest: a.offer.digest },
+      canConfirm: true, confirmation: null });
+    expect(result.recoveredConfirm.receipt).toBeNull();
+    await expect(confirm).toBeEnabled();
+    await expect(page.getByText('Confirmation was not accepted. The same offer is still available.', { exact: true })).toBeVisible();
+    expect(await storage(legacyKey)).toBeNull();
+    const wrong = new URLSearchParams(query);
+    wrong.set('offerDigest', 'sha256:' + '0'.repeat(64));
+    expect((await page.request.get(`${endpoint}?${wrong}&rejected=true`, { headers })).status()).toBe(404);
+    expect(posts).toBe(1);
+    expect(host.db.prepare('SELECT count(*) AS n FROM team_revisions').get().n).toBe(0);
+  } finally { release.resolve(); await page.close(); await host.app.close(); host.db.close(); }
+});
+
+for (const width of [1440, 390]) test(`Team upgrade recovers the legacy Confirm in A after B exists at ${width}`, async ({ page, browser }) => {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+  const host = await fixture({ lost: () => true }), other = await browser.newContext();
+  const studio = `${host.origin}/api/shared-studio/${encodeURIComponent(`TEAM:${host.team.id}`)}`;
+  const confirm = page.getByRole('button', { name: 'Confirm and check' });
+  const held = Promise.withResolvers(), release = Promise.withResolvers();
+  let posts = 0;
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().split('?')[0] === `${studio}/confirm`) posts++;
+  });
+  try {
+    await enter(page, host, 'TEAM');
+    await send(page, 'Propose a follow-up.');
+    await confirm.click();
+    await expect(page.getByRole('alert')).toContainText('The confirmation reply is unavailable');
+    const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+    const headers = { origin: host.origin, 'x-session-context': contextToken };
+    const a = (await (await page.request.get(studio, { headers })).json()).conversation;
+    expect(a.confirmation.status).toBe('CHECKED');
+    const { legacyKey, marker } = await page.evaluate(id => {
+      const scoped = Object.keys(sessionStorage).find(key => key.endsWith(`:${id}:confirm`));
+      const marker = sessionStorage.getItem(scoped);
+      const base = scoped.slice(0, -`:${id}:confirm`.length), legacyKey = `${base}:confirm`;
+      sessionStorage.setItem(legacyKey, marker);
+      sessionStorage.removeItem(scoped);
+      sessionStorage.removeItem(`${base}:discussion`);
+      return { legacyKey, marker };
+    }, a.id);
+    const pending = JSON.parse(marker);
+    expect(pending).toMatchObject({ runId: a.runId, expectedVersion: a.version });
+    const newTurn = await page.request.post(`${studio}/turn?discussion=new`, { headers, data: {
+      operationId: randomUUID(), expectedVersion: 0, expectedDraftVersion: 1, text: 'Later Team discussion B',
+    } });
+    expect(newTurn.status()).toBe(200);
+    const b = (await newTurn.json()).conversation;
+    expect(b.version).toBe(a.version);
+    expect(b.id).not.toBe(a.id);
+    await page.reload();
+    const box = page.getByRole('textbox', { name: 'Message to Daymark assistant' });
+    if (!await box.isVisible()) {
+      await page.getByRole('button', { name: 'Customizations', exact: true }).click();
+      await page.getByLabel('Personal or Team project').selectOption(host.team.id);
+      await page.getByRole('button', { name: /^(Open Studio|New customization)$/ }).click();
+    }
+    await expect(page.getByText('Later Team discussion B', { exact: true })).toBeVisible();
+    const storage = key => page.evaluate(key => sessionStorage.getItem(key), key);
+    const bKey = legacyKey.replace(/:confirm$/, `:${b.id}:confirm`);
+    expect(await storage(bKey)).toBeNull();
+    expect(await storage(legacyKey)).toBe(marker);
+
+    const recover = page.getByRole('button', { name: 'Read earlier confirmation', exact: true });
+    const isRecovery = url => url.pathname.endsWith('/discussions/confirmation');
+    await page.route(isRecovery, route => route.fulfill({ status: 404, json: { code: 'DISCUSSION_UNAVAILABLE' } }), { times: 1 });
+    await recover.click();
+    await expect(page.getByRole('alert')).toContainText('The earlier confirmation could not be verified');
+    expect(await storage(legacyKey)).toBe(marker);
+    expect(await storage(bKey)).toBeNull();
+
+    await page.route(url => url.href === `${studio}?discussion=${b.id}`, async route => {
+      const response = await route.fetch();
+      held.resolve(await response.json());
+      await release.promise;
+      await route.fulfill({ response }).catch(() => {}); // Switching discussions can abort the old GET.
+    }, { times: 1 });
+    await page.getByRole('button', { name: 'Read saved state', exact: true }).click();
+    expect((await held.promise).conversation.id).toBe(b.id);
+    const recovered = page.waitForResponse(response => isRecovery(new URL(response.url())));
+    await recover.click();
+    const readback = await recovered;
+    expect(readback.request().method()).toBe('GET');
+    expect((await readback.json()).conversation.id).toBe(a.id);
+    release.resolve();
+    await expect(page.getByText('Propose a follow-up.', { exact: true })).toBeVisible();
+    await expect(page.getByText('Later Team discussion B', { exact: true })).toHaveCount(0);
+    await expect(confirm).toHaveCount(0);
+    expect(await storage(legacyKey)).toBeNull();
+    expect(await storage(bKey)).toBeNull();
+
+    const query = new URLSearchParams({ runId: pending.runId, expectedVersion: String(pending.expectedVersion), offerDigest: pending.offerDigest });
+    const read = (params, request = page.request, auth = headers, path = studio) => request.get(`${path}/discussions/confirmation?${params}`, { headers: auth });
+    for (const [key, value] of [['runId', b.runId], ['expectedVersion', String(a.version + 1)], ['offerDigest', 'sha256:' + '0'.repeat(64)]]) {
+      const wrong = new URLSearchParams(query);
+      wrong.set(key, value);
+      expect((await read(wrong)).status()).toBe(404);
+    }
+    const anotherProject = taskService(host.db).createProject('maya', { name: 'Different Team', mode: 'TEAM' });
+    expect((await read(query, page.request, headers, `${host.origin}/api/shared-studio/${encodeURIComponent(`TEAM:${anotherProject.id}`)}`)).status()).toBe(404);
+    const member = await signIn(other.request, host, 'leo');
+    expect((await read(query, other.request, member)).status()).toBe(403);
+    host.db.prepare("UPDATE project_members SET role='ADMIN' WHERE user_id='leo' AND project_id=?").run(host.team.id);
+    expect((await read(query, other.request, member)).status()).toBe(404);
+    expect(posts).toBe(1);
+    expect(host.db.prepare('SELECT count(*) AS n FROM team_revisions').get().n).toBe(1);
+  } finally { release.resolve(); await other.close(); await page.close(); await host.app.close(); host.db.close(); }
+});
+
+for (const width of [1440, 390]) test(`Team keeps exact drafts and restores unassigned legacy text by choice at ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+  const host = await fixture();
+  const box = page.getByRole('textbox', { name: 'Message to Daymark assistant' });
+  const restore = page.getByRole('button', { name: 'Restore earlier unsent text here', exact: true });
+  const aDraft = 'Unsent text for discussion A', bDraft = 'Unsent text for discussion B';
+  const legacy = 'Earlier unsent text without a discussion ID';
+  const posts = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname.startsWith('/api/shared-studio/')) posts.push(request.url());
+  });
+  const read = key => page.evaluate(key => sessionStorage.getItem(key), key);
+  async function resume(title) {
+    await page.getByRole('button', { name: 'History', exact: true }).click();
+    await page.getByRole('region', { name: 'Discussion history' }).getByRole('button', { name: title, exact: true }).click();
+    await expect(box).toHaveCount(0);
+    await expect(restore).toHaveCount(0);
+    await page.getByRole('button', { name: 'Resume this discussion' }).click();
+  }
+  async function reopen() {
+    await page.reload();
+    if (!await box.isVisible()) {
+      await page.getByRole('button', { name: 'Customizations', exact: true }).click();
+      await page.getByLabel('Personal or Team project').selectOption(host.team.id);
+      await page.getByRole('button', { name: /^(Open Studio|New customization)$/ }).click();
+    }
+  }
+  try {
+    await enter(page, host, 'TEAM');
+    await send(page, 'Discussion A');
+    await expect(page.getByText('Reply to Discussion A', { exact: true })).toBeVisible();
+    await box.fill(aDraft);
+    const aKey = await page.evaluate(value => Object.keys(sessionStorage).find(key => sessionStorage.getItem(key) === value), aDraft);
+    const base = aKey.slice(0, aKey.lastIndexOf(':'));
+    const selectionKey = `${base}:discussion`;
+    await page.getByRole('button', { name: 'New discussion', exact: true }).click();
+    await expect(box).toHaveValue('');
+    await send(page, 'Discussion B');
+    await expect(page.getByText('Reply to Discussion B', { exact: true })).toBeVisible();
+    const bKey = `${base}:${await read(selectionKey)}`;
+    expect(aKey).not.toBe(bKey);
+    await page.evaluate(({ base, legacy, selectionKey }) => {
+      sessionStorage.setItem(base, legacy);
+      sessionStorage.removeItem(selectionKey);
+    }, { base, legacy, selectionKey });
+
+    await reopen();
+    await expect(page.getByText('Discussion B', { exact: true })).toBeVisible();
+    await expect(box).toHaveValue('');
+    expect(await read(base)).toBe(legacy);
+    expect(await read(aKey)).toBe(aDraft);
+    expect(await read(bKey)).toBeNull();
+    await box.fill(bDraft);
+    await expect(restore).toHaveCount(0);
+    await resume('Discussion A');
+    await expect(box).toHaveValue(aDraft);
+    await expect(restore).toHaveCount(0);
+    expect(await read(bKey)).toBe(bDraft);
+
+    await box.fill('');
+    await expect(restore).toBeEnabled();
+    if (width === 390) {
+      await page.evaluate(key => {
+        const set = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (name, value) {
+          if (this === sessionStorage && name === key) {
+            Storage.prototype.setItem = set;
+            throw new DOMException('Synthetic storage failure', 'QuotaExceededError');
+          }
+          return set.call(this, name, value);
+        };
+      }, aKey);
+      await restore.click();
+      await expect(page.getByRole('alert')).toContainText('Earlier unsent text is still saved separately');
+      await expect(box).toHaveValue('');
+      expect(await read(base)).toBe(legacy);
+    }
+    await restore.click();
+    await expect(box).toHaveValue(legacy);
+    expect(await read(aKey)).toBe(legacy);
+    expect(await read(base)).toBeNull();
+    expect(await read(bKey)).toBe(bDraft);
+    await reopen();
+    await expect(box).toHaveValue(legacy);
+    await resume('Discussion B');
+    await expect(box).toHaveValue(bDraft);
+    await expect(restore).toHaveCount(0);
+    expect(posts).toHaveLength(2);
+    expect(posts.every(url => new URL(url).pathname.endsWith('/turn'))).toBe(true);
+    expect(host.requests).toHaveLength(2);
+    expect(host.writes()).toBe(0);
+  } finally { await page.close(); await host.app.close(); host.db.close(); }
+});
+
+for (const width of [1440, 390]) test(`Team fresh discussion recovers its first send and reads exact history at ${width}`, async ({ page, browser }) => {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+  const host = await fixture(), other = await browser.newContext();
+  const studio = host.origin + '/api/shared-studio/' + encodeURIComponent(`TEAM:${host.team.id}`);
+  const box = page.getByRole('textbox', { name: 'Message to Daymark assistant' });
+  const confirm = page.getByRole('button', { name: 'Confirm and check' });
+  const saved = page.getByRole('region', { name: 'Saved draft' });
+  const rows = () => host.db.prepare("SELECT id,version FROM authoring_conversations WHERE json_extract(state,'$.targetKey')=?").all(`TEAM:${host.team.id}`);
+  const selection = () => host.db.prepare('SELECT revision_id,generation FROM team_selections WHERE project_id=?').get(host.team.id);
+  let firstOperation, posted = 0;
+  try {
+    await enter(page, host, 'TEAM');
+    await send(page, 'Propose a follow-up.');
+    await confirm.click();
+    await saved.getByRole('button', { name: 'Approve this draft' }).click();
+    await expect(saved.getByRole('status')).toHaveText('Approved · Off');
+    const [earlier] = rows(), off = selection();
+    const before = host.requests.length;
+    await box.fill('Unsent edit in the first discussion');
+    await page.getByRole('button', { name: 'New discussion', exact: true }).click();
+    await expect(box).toHaveValue('');
+    await expect(saved.getByRole('button', { name: 'Open earlier saved rule' })).toBeVisible();
+    expect(rows()).toEqual([earlier]);
+    expect(selection()).toEqual(off);
+    expect(host.requests.length).toBe(before);
+
+    await page.route(url => url.href === `${studio}/turn?discussion=new`, async route => {
+      posted++;
+      firstOperation = route.request().postDataJSON().operationId;
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      await route.abort();
+    }, { times: 1 });
+    await box.fill('Another fresh Team request');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Check saved result' })).toBeEnabled();
+    await expect.poll(() => host.requests.length).toBe(before + 1);
+    expect(host.requests.at(-1).transcript.messages).toEqual([]);
+    expect(host.requests.at(-1).currentContext.priorOffer).toBeUndefined();
+    const first = rows().find(row => row.id !== earlier.id);
+    expect(first.version).toBe(earlier.version);
+
+    const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+    const headers = { origin: host.origin, 'x-session-context': contextToken };
+    const get = path => page.request.get(studio + path, { headers });
+    const post = (path, data) => page.request.post(studio + path, { headers, data });
+    const original = await (await get(`?discussion=${first.id}`)).json();
+    const newer = await post('/turn?discussion=new', { operationId: randomUUID(),
+      expectedVersion: 0, expectedDraftVersion: 1, text: 'A later independent discussion' });
+    expect(newer.status()).toBe(200);
+    expect((await newer.json()).conversation.id).not.toBe(first.id);
+
+    await page.reload();
+    const customizations = page.getByRole('button', { name: 'Customizations', exact: true });
+    if (!await box.isVisible()) {
+      await customizations.click();
+      await page.getByLabel('Personal or Team project').selectOption(host.team.id);
+      await page.getByRole('button', { name: /^(Open Studio|New customization)$/ }).click();
+    }
+    const recoveryPath = `${studio}/discussions/operations/${firstOperation}`;
+    const readResult = page.getByRole('button', { name: 'Check saved result' });
+    if (width === 390) {
+      await page.route(recoveryPath, route => route.fulfill({ status: 404, json: { code: 'DISCUSSION_UNAVAILABLE' } }), { times: 1 });
+      await readResult.click();
+      await expect(page.getByRole('alert')).toContainText('It has not been sent again.');
+      await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+    }
+    const recovered = page.waitForResponse(response => response.url() === recoveryPath);
+    await readResult.click();
+    const readback = await recovered;
+    expect(readback.request().method()).toBe('GET');
+    expect((await readback.json()).operation).toMatchObject({ id: firstOperation, discussionId: first.id, runId: original.conversation.runId, version: 1 });
+    await expect(page.getByText('Another fresh Team request', { exact: true })).toBeVisible();
+    await expect(page.getByText('A later independent discussion', { exact: true })).toHaveCount(0);
+    expect(posted).toBe(1);
+    expect(rows()).toHaveLength(3);
+
+    await page.getByRole('button', { name: 'History', exact: true }).click();
+    const history = page.getByRole('region', { name: 'Discussion history' });
+    await history.getByRole('button', { name: 'Propose a follow-up.', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Saved discussion · Read only' })).toBeVisible();
+    await expect(page.getByText('The draft was saved and its examples matched.', { exact: true })).toBeVisible();
+    await expect(box).toHaveCount(0);
+    await expect(confirm).toHaveCount(0);
+    await page.getByRole('button', { name: 'Resume this discussion' }).click();
+    await expect(box).toHaveValue('Unsent edit in the first discussion');
+    await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
+    await expect(saved.getByRole('status')).toHaveText('In use now');
+    const active = selection();
+    await page.getByRole('button', { name: 'New discussion', exact: true }).click();
+    await saved.getByRole('button', { name: 'Turn off for new tasks' }).click();
+    await saved.getByRole('button', { name: 'Confirm stop for new tasks' }).click();
+    await expect(saved.getByText('Approved · Off', { exact: true })).toBeVisible();
+    expect(selection()).toEqual({ revision_id: null, generation: active.generation + 1 });
+
+    expect((await get('?discussion=not-a-discussion')).status()).toBe(404);
+    expect((await get('/history?before=2&discussion=not-a-discussion')).status()).toBe(404);
+    expect((await post('/turn', { operationId: randomUUID(), expectedVersion: first.version,
+      expectedDraftVersion: 1, text: 'Ambiguous old client submission' })).status()).toBe(409);
+    expect((await post(`/cancel?discussion=${earlier.id}`, { runId: original.conversation.runId, expectedVersion: first.version })).status()).toBe(409);
+    expect((await post(`/confirm?discussion=${earlier.id}`, { runId: original.conversation.runId,
+      expectedVersion: first.version, offerDigest: 'sha256:' + '0'.repeat(64) })).status()).toBe(409);
+    const member = await signIn(other.request, host, 'leo');
+    expect((await other.request.get(`${studio}/discussions/operations/${firstOperation}`, { headers: member })).status()).toBe(403);
+    host.db.prepare("UPDATE project_members SET role='ADMIN' WHERE user_id='leo' AND project_id=?").run(host.team.id);
+    expect((await other.request.get(`${studio}?discussion=${first.id}`, { headers: member })).status()).toBe(404);
+    expect((await other.request.get(`${studio}/discussions/operations/${firstOperation}`, { headers: member })).status()).toBe(404);
+    expect((await (await other.request.get(`${studio}/discussions`, { headers: member })).json()).items).toEqual([]);
+    expect(host.writes()).toBe(0);
+  } finally { await other.close(); await page.close(); await host.app.close(); host.db.close(); }
+});
+
 for (const width of [1440, 390]) test(`Team busy Confirm restores an unchanged offer by readback at ${width}`, async ({ page, browser }) => {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
   const host = await fixture(), other = await browser.newContext();
   const studio = host.origin + '/api/shared-studio/' + encodeURIComponent(`TEAM:${host.team.id}`);
   const confirm = page.getByRole('button', { name: 'Confirm and check' });
   let releaseCompile, posts = 0;
-  page.on('request', request => { if (request.method() === 'POST' && request.url() === `${studio}/confirm`) posts++; });
+  page.on('request', request => { if (request.method() === 'POST' && request.url().split('?')[0] === `${studio}/confirm`) posts++; });
   try {
     await enter(page, host, 'TEAM');
     await send(page, 'Propose a follow-up.');
@@ -1741,8 +2835,8 @@ for (const width of [1440, 390]) test(`Team busy Confirm restores an unchanged o
     expect(otherTurn.ok(), await otherTurn.text()).toBe(true);
     await expect.poll(host.awaiting).toBe(true);
 
-    const rejected = page.waitForResponse(response => response.url() === `${studio}/confirm` && response.status() === 409);
-    const readBack = page.waitForResponse(response => response.url() === studio && response.request().method() === 'GET');
+    const rejected = page.waitForResponse(response => response.url().split('?')[0] === `${studio}/confirm` && response.status() === 409);
+    const readBack = page.waitForResponse(response => response.url().split('?')[0] === studio && response.request().method() === 'GET');
     await confirm.click();
     const input = (await rejected).request().postDataJSON();
     expect((await (await readBack).json()).conversation).toMatchObject({
@@ -1765,14 +2859,14 @@ for (const width of [1440, 390]) test(`Team late Approved Off read preserves act
   const stop = saved.getByRole('button', { name: 'Turn off for new tasks', exact: true });
   const held = Promise.withResolvers(), release = Promise.withResolvers();
   let posts = 0;
-  page.on('request', request => { if (request.method() === 'POST' && request.url() === `${studio}/activate`) posts++; });
+  page.on('request', request => { if (request.method() === 'POST' && request.url().split('?')[0] === `${studio}/activate`) posts++; });
   try {
     await enter(page, host, 'TEAM');
     await send(page, 'Propose a follow-up.');
     await page.getByRole('button', { name: 'Confirm and check' }).click();
     await saved.getByRole('button', { name: 'Approve this draft' }).click();
     await expect(saved.getByRole('status')).toHaveText('Approved · Off');
-    await page.route(studio, async route => {
+    await page.route(url => url.href.split('?')[0] === studio, async route => {
       const response = await route.fetch();
       held.resolve(await response.json());
       await release.promise;
@@ -1781,13 +2875,13 @@ for (const width of [1440, 390]) test(`Team late Approved Off read preserves act
     await page.getByRole('button', { name: 'Read saved state' }).click();
     const old = await held.promise;
     expect(old.review.on).toBe(false);
-    const activated = page.waitForResponse(response => response.url() === `${studio}/activate`);
+    const activated = page.waitForResponse(response => response.url().split('?')[0] === `${studio}/activate`);
     await turnOn.click();
     const current = await (await activated).json();
     expect(current.review).toMatchObject({ on: true, draftVersion: old.review.draftVersion });
     expect(current.conversation).toMatchObject({ runId: old.conversation.runId, version: old.conversation.version });
     await expect(stop).toBeEnabled();
-    const late = page.waitForResponse(response => response.url() === studio && response.request().method() === 'GET');
+    const late = page.waitForResponse(response => response.url().split('?')[0] === studio && response.request().method() === 'GET');
     release.resolve();
     expect((await (await late).json()).review.on).toBe(false);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -1812,7 +2906,7 @@ for (const width of [1440, 390]) test(`Team late activation cannot undo a verifi
   let activations = 0, stops = 0;
   page.on('request', request => {
     if (request.method() !== 'POST') return;
-    if (request.url() === `${studio}/activate`) activations++;
+    if (request.url().split('?')[0] === `${studio}/activate`) activations++;
     if (request.url() === deactivate) stops++;
   });
   try {
@@ -1821,7 +2915,7 @@ for (const width of [1440, 390]) test(`Team late activation cannot undo a verifi
     await page.getByRole('button', { name: 'Confirm and check' }).click();
     await saved.getByRole('button', { name: 'Approve this draft' }).click();
     await expect(saved.getByRole('status')).toHaveText('Approved · Off');
-    await page.route(`${studio}/activate`, async route => {
+    await page.route(url => url.href.split('?')[0] === `${studio}/activate`, async route => {
       const response = await route.fetch();
       held.resolve(await response.json());
       await release.promise;
@@ -1835,13 +2929,13 @@ for (const width of [1440, 390]) test(`Team late activation cannot undo a verifi
 
     await page.getByRole('button', { name: 'Read saved state' }).click();
     await stop.click();
-    const offRead = page.waitForResponse(response => response.url() === studio && response.request().method() === 'GET');
+    const offRead = page.waitForResponse(response => response.url().split('?')[0] === studio && response.request().method() === 'GET');
     await saved.getByRole('button', { name: 'Confirm stop for new tasks' }).click();
     await expect(saved.getByText('Approved · Off', { exact: true })).toBeVisible();
     const stopped = { revision_id: null, generation: active.generation + 1 };
     expect((await (await offRead).json()).review.activeTeam).toEqual({ status: 'off', generation: stopped.generation });
     expect(selection()).toEqual(stopped);
-    const late = page.waitForResponse(response => response.url() === `${studio}/activate`);
+    const late = page.waitForResponse(response => response.url().split('?')[0] === `${studio}/activate`);
     release.resolve();
     expect((await (await late).json()).review.on).toBe(true);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -1863,7 +2957,7 @@ for (const width of [1440, 390]) test(`Team late pre-Confirm snapshot cannot reo
   const confirm = page.getByRole('button', { name: 'Confirm and check' });
   const read = page.getByRole('button', { name: 'Read saved state', exact: true });
   let confirmations = 0;
-  page.on('request', request => { if (request.method() === 'POST' && request.url() === `${studio}/confirm`) confirmations++; });
+  page.on('request', request => { if (request.method() === 'POST' && request.url().split('?')[0] === `${studio}/confirm`) confirmations++; });
   try {
     await enter(page, host, 'TEAM');
     await send(page, `${eightTagRequest} valid`);
@@ -1872,7 +2966,7 @@ for (const width of [1440, 390]) test(`Team late pre-Confirm snapshot cannot reo
     await expect(saved.getByRole('status')).toHaveText('Approved · Off');
     await send(page, 'Propose a follow-up.');
     await expect(confirm).toBeEnabled();
-    await page.route(studio, async route => {
+    await page.route(url => url.href.split('?')[0] === studio, async route => {
       const response = await route.fetch();
       staleHeld.resolve(await response.json());
       await staleRelease.promise;
@@ -1893,7 +2987,7 @@ for (const width of [1440, 390]) test(`Team late pre-Confirm snapshot cannot reo
     await read.click();
     await expect(saved.getByText('Version 2', { exact: true })).toBeVisible();
     await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeEnabled();
-    const late = page.waitForResponse(response => response.url() === studio && response.request().method() === 'GET');
+    const late = page.waitForResponse(response => response.url().split('?')[0] === studio && response.request().method() === 'GET');
     staleRelease.resolve();
     expect((await (await late).json()).conversation.offer.digest).toBe(stale.conversation.offer.digest);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -1948,7 +3042,7 @@ test('an unrelated later receipt cannot settle a lost Confirm; exact paged histo
   try {
     await enter(page, host, 'TEAM');
     await send(page, 'Propose a follow-up.');
-    const pendingRequest = page.waitForRequest(request => request.method() === 'POST' && request.url() === `${studio}/confirm`);
+    const pendingRequest = page.waitForRequest(request => request.method() === 'POST' && request.url().split('?')[0] === `${studio}/confirm`);
     await page.getByRole('button', { name: 'Confirm and check' }).click();
     const pending = (await pendingRequest).postDataJSON();
     await expect(page.getByRole('alert')).toContainText('The confirmation reply is unavailable');
@@ -2251,28 +3345,71 @@ for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390]) {
   });
 }
 
-for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: stop a shared Confirm and read the same outcome without replay`, async ({ page }) => {
+for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390])
+test(`${scope} at ${width}: shared request progress and Stop settle without replay`, async ({ page }, info) => {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
   const host = await fixture();
   let release;
+  const commands = [];
+  page.on('request', request => {
+    const { pathname } = new URL(request.url());
+    if (request.method() === 'POST' && /^\/api\/shared-studio\/[^/]+\/[^/]+$/.test(pathname))
+      commands.push(pathname.split('/').at(-1));
+  });
+  const work = page.getByRole('group', { name: 'Current request' });
+  const stop = work.getByRole('button', { name: 'Stop this request', exact: true });
+  async function stopWorking(status, capture) {
+    const feedback = work.getByRole('status');
+    await expect(feedback).toHaveText(status);
+    await expect(feedback).toBeInViewport();
+    await expect(stop).toBeInViewport();
+    await expect(stop).toBeEnabled();
+    const statusBounds = await feedback.boundingBox(), stopBounds = await stop.boundingBox();
+    expect(stopBounds.x).toBeGreaterThan(statusBounds.x);
+    expect(stopBounds.y).toBeLessThan(statusBounds.y + statusBounds.height);
+    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+    await page.screenshot({ path: info.outputPath(`${capture}.png`) });
+    const cancelled = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/cancel'));
+    await stop.click();
+    expect((await cancelled).ok()).toBe(true);
+    await expect(stop).toBeDisabled();
+    await expect(feedback).toHaveText('Stopping this request…');
+    release();
+    await expect(stop).toHaveCount(0);
+  }
+  async function readSettled() {
+    const read = page.waitForResponse(response => response.request().method() === 'GET' &&
+      /^\/api\/shared-studio\/[^/]+$/.test(new URL(response.url()).pathname));
+    await page.getByRole('button', { name: 'Read saved state', exact: true }).click();
+    return (await (await read).json()).conversation;
+  }
   try {
     await enter(page, host, scope);
+    release = host.hold();
+    await send(page, 'Propose a follow-up.');
+    await expect.poll(host.awaiting).toBe(true);
+    await stopWorking('Working on your request…', 'proposing');
+    await expect(page.getByText('Authoring stopped. Check saved state; a draft may already have been saved.', { exact: true })).toBeVisible();
+    expect(await readSettled()).toMatchObject({ status: 'CANCELLED', offer: null, confirmation: null });
+    expect(commands).toEqual(['turn', 'cancel']);
+
     await send(page, 'Propose a follow-up.');
     const confirm = page.getByRole('button', { name: 'Confirm and check' });
     await expect(confirm).toBeVisible();
     release = host.hold();
     await confirm.click();
     await expect.poll(host.awaiting).toBe(true);
-    const stop = page.getByRole('button', { name: 'Stop', exact: true });
-    await stop.click();
-    await expect(stop).toBeDisabled();
-    release();
+    await stopWorking('Saving and checking the confirmed offer…', 'checking');
     await expect(page.getByRole('status').filter({ hasText: 'No draft was saved.' })).toBeVisible();
-    await page.getByRole('button', { name: 'Read saved state' }).click();
+    expect(await readSettled()).toMatchObject({ offer: null, confirmation: { status: 'UNSAVED' } });
     await expect(page.getByRole('status').filter({ hasText: 'No draft was saved.' })).toBeVisible();
     await expect(confirm).toHaveCount(0);
-    expect(host.compilations()).toBe(2);
+    expect(commands).toEqual(['turn', 'cancel', 'turn', 'confirm', 'cancel']);
+    expect(host.requests).toHaveLength(2);
+    expect(host.compilations()).toBe(3);
+    expect(host.writes()).toBe(0);
     expect(host.db.prepare('SELECT (SELECT count(*) FROM extension_revisions)+(SELECT count(*) FROM team_revisions) AS n').get().n).toBe(0);
-  } finally { release?.(); await host.app.close(); host.db.close(); }
+  } finally { release?.(); await page.close(); await host.app.close(); host.db.close(); }
 });
 
 test('older messages keep their anchor and typed offer facts support a scoped edit', async ({ page }) => {

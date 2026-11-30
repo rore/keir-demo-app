@@ -1672,6 +1672,7 @@ function TeamStudioAccess({ project, request, backToTasks, children }: {
     try { return await request<T>(path, method, body, signal); }
     catch (error) {
       if (!signal?.aborted && error instanceof ApiError && [403, 404].includes(error.status)
+          && error.code !== "DISCUSSION_UNAVAILABLE"
           && /^(shared-studio\/|projects\/[^/]+\/(?:capability|authoring)(?:\/|$))/.test(path)) setAccess("unavailable");
       throw error;
     }

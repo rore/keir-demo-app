@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import Ajv from 'ajv';
 import { readAuthoringConfig } from '../src/authoring-config.mjs';
+import { createAuthoringProvider } from '../src/authoring-provider.mjs';
 import { createAuthoringService } from '../src/authoring-service.mjs';
+import { authoringTranscript } from '../src/authoring-transcript.mjs';
 import { createCompiler } from '../src/compiler.mjs';
 import { openData, taskService, transaction } from '../src/data.mjs';
 import { createLifecycle, sharedStudioCreationHash } from '../src/extension-lifecycle.mjs';
@@ -29,6 +31,16 @@ const discussion = 'What can this rule do on completion?';
 const request = 'Offer a follow-up for work tagged for audit.';
 const missingAssignee = { code: 'REQUIRED_FIELD', path: '/cases/TaskCompleted/0/expect/assigneeId' };
 const authoringConfig = { status: 'ready', provider: 'openai', model: 'fixture', reserveMicros: 10, maxMicros: 100 };
+
+function compactCases(full, baselineIndex = 0) {
+  const { expect: _expect, ...baseline } = full[baselineIndex];
+  const rows = full.map(({ expect, ...facts }) => ({
+    changes: Object.entries(facts).filter(([field, value]) => JSON.stringify(value) !== JSON.stringify(baseline[field]))
+      .map(([field, value]) => ({ field, value })),
+    expect,
+  }));
+  return { baseline, rows };
+}
 
 test('Personal Studio context is bounded, read-only and needs message consent through both strict providers', async t => {
   const actor = 'maya', db = openData(':memory:'), compiler = createCompiler(), tasks = taskService(db);
@@ -58,6 +70,7 @@ test('Personal Studio context is bounded, read-only and needs message consent th
   const search = (projectId, query, includeNotes) => ({ projectId, query, tag: '', after: '', includeNotes });
   const rows = () => ['tasks', 'extensions', 'extension_revisions', 'extension_evidence', 'extension_approvals', 'extension_selections']
     .map(table => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+  const preflightErrors = [];
   for (const provider of ['openai', 'anthropic']) {
     const openai = provider === 'openai', ajv = new Ajv(), config = readAuthoringConfig({ KEIR_AI_PROVIDER: provider, KEIR_AI_MAX_USD: '20',
       KEIR_AI_MODEL: openai ? 'gpt-5.6-terra' : 'claude-haiku-5-5', OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
@@ -65,6 +78,7 @@ test('Personal Studio context is bounded, read-only and needs message consent th
     transaction(db, () => lifecycle.admit(actor, { extensionId: id, operationId, hash: sharedStudioCreationHash(operationId), name: 'Opened target' }, permit));
     const before = rows();
     let queue, cursor, failure, responseCount = 0, optedIn;
+    const preflight = createAuthoringProvider(config, { fetchImpl() { assert.fail('Preflight must never dispatch'); } });
     const service = createAuthoringService({ db, lifecycle, teamCapability: capability, config, sharedCompletionCompiler: compiler,
       async fetchImpl(_url, { body }) {
         try {
@@ -75,6 +89,21 @@ test('Personal Studio context is bounded, read-only and needs message consent th
             assert.deepEqual(input.hostContext.target, { scope: 'PERSONAL', name: 'Opened target' });
             assert.equal(input.currentContext.taskNoteExcerptsEnabledForThisMessage, optedIn ? true : undefined);
             assert.doesNotMatch(JSON.stringify(input), /Earlier saved rule|Shared saved rule|Private witness text|Foreign rule/);
+            if (responseCount === 0) {
+              const transcript = authoringTranscript(Array.from({ length: 16 }, (_, i) => ({ payload: JSON.stringify({
+                role: i % 2 ? 'user' : 'assistant', text: 'x'.repeat(920),
+              }) })));
+              assert.equal(transcript.truncated, false);
+              assert.equal(Buffer.byteLength(JSON.stringify(transcript)), 15208);
+              const request = 'Keep the earlier rule and revise its returned task title. '.padEnd(4600, 'r');
+              const tools = wire.tools.map(({ name, description, parameters, input_schema }) => ({
+                name, description, parameters: parameters ?? input_schema,
+              }));
+              try {
+                preflight.preflight({ input: JSON.stringify({ ...input, transcript, currentUserMessage: request }),
+                  tools, instructions: wire.instructions ?? wire.system });
+              } catch (error) { preflightErrors.push(`${provider}: ${error.message}`); }
+            }
           } else {
             const { ok, result } = JSON.parse(part.output ?? part.content);
             assert.equal(ok, true);
@@ -162,6 +191,7 @@ test('Personal Studio context is bounded, read-only and needs message consent th
       assert.deepEqual(rows(), before);
     } finally { await service.close(); }
   }
+  assert.deepEqual(preflightErrors, []);
 });
 
 function setup(t, scope, complete) {
@@ -289,7 +319,10 @@ test('Shared Studio repairs malformed programs once through both strict provider
   let compiles = 0;
   const compiler = { async compile(...args) { compiles++; return actual.compile(...args); } };
   const lifecycle = createLifecycle(db, { compiler }), capability = createTeamCapability(db, { compiler });
-  t.after(async () => { await capability.close(); db.close(); });
+  const shared = createSharedCompletion({ db, lifecycle, teamCapability: capability });
+  const runtime = createTeamRuntime({ db, sharedCompletion: shared });
+  const tasks = taskService(db, { team: runtime, sharedCompletion: shared });
+  t.after(async () => { await runtime.close(); await capability.close(); db.close(); });
   for (const provider of ['openai', 'anthropic']) {
     const openai = provider === 'openai';
     const projectId = taskService(db).createProject('maya', { name: 'Gauge checks', mode: 'TEAM' }).id;
@@ -323,9 +356,17 @@ test('Shared Studio repairs malformed programs once through both strict provider
             valid.bindings.TaskCreated = JSON.stringify(created);
             Object.assign(valid.cases.TaskCreated[0].expect, { title: fields.title.literal,
               dueAt: new Date(Date.parse(valid.cases.TaskCreated[0].occurredAt) + 10_800_000).toISOString() });
-            exact = valid;
-            valid = studioOffer(exact);
-            if (omitSourceWitness) valid.cases.TaskBeforeComplete.pop();
+             exact = valid;
+             valid = studioOffer(exact);
+             if (omitSourceWitness) valid.cases.TaskBeforeComplete.pop();
+             if (omitSourceWitness || cleanOffer) {
+               const full = valid.cases.TaskBeforeComplete;
+               valid.cases.TaskBeforeComplete = compactCases(full);
+               const compactBytes = Buffer.byteLength(JSON.stringify(valid.cases.TaskBeforeComplete));
+               const fullBytes = Buffer.byteLength(JSON.stringify(full));
+               assert.ok(compactBytes < fullBytes);
+               if (cleanOffer) t.diagnostic(`${provider}: ${compactBytes} compact bytes vs ${fullBytes} full for linked gate cases`);
+             }
             invalid = structuredClone(valid);
             // Keep both the nested call and bad binding rejection controls.
             if (repeat) invalid.bindings.TaskBeforeComplete = 'beforeCompleteModel';
@@ -342,10 +383,20 @@ test('Shared Studio repairs malformed programs once through both strict provider
           const args = cleanOffer || omitSourceWitness || repair && !repeat ? valid : invalid;
           assert.equal(tool.strict, true);
           assert.equal(validate(args), args === valid, JSON.stringify(validate.errors));
-          if (args === valid) {
-            const withId = structuredClone(valid);
-            withId.cases.TaskBeforeComplete.forEach(example => { example.id = 'same-task'; });
-            assert.equal(validate(withId), false);
+           if (args === valid) {
+             const withId = structuredClone(valid);
+             const cases = withId.cases.TaskBeforeComplete;
+             if (Array.isArray(cases)) cases[0].id = 'same-task';
+             else cases.baseline.id = 'same-task';
+             assert.equal(validate(withId), false);
+             if (!Array.isArray(cases)) {
+               const missingExpectation = structuredClone(valid);
+               delete missingExpectation.cases.TaskBeforeComplete.rows[0].expect;
+               assert.equal(validate(missingExpectation), false);
+               const wrongField = structuredClone(valid);
+               wrongField.cases.TaskBeforeComplete.rows[0].changes = [{ field: 'originEventId', value: 'foreign-event' }];
+               assert.equal(validate(wrongField), false);
+             }
           }
           const name = tool.name, id = `offer-${calls}`;
           return Response.json({ usage: { input_tokens: 20, output_tokens: 4 }, ...(openai
@@ -399,17 +450,38 @@ test('Shared Studio repairs malformed programs once through both strict provider
       assert.equal(calls, 6);
       // The next request is a new user turn, not a repair of the prior proposal.
       omitSourceWitness = false;
-      cleanOffer = true;
-      const corrected = await send(incomplete.version);
-      const result = await api.confirm('maya', target, {
+       cleanOffer = true;
+       const corrected = await send(incomplete.version);
+       const compactRow = db.prepare('SELECT view FROM authoring_conversations WHERE run_id=?').get(corrected.runId);
+       assert.deepEqual(JSON.parse(compactRow.view).proposal.offer, lowered);
+       const result = await api.confirm('maya', target, {
         runId: corrected.runId, expectedVersion: corrected.version, offerDigest: corrected.offer.digest,
       }, lease);
       assert.equal(result.conversation.confirmation?.eligible, true);
       await api.decide('maya', target, lease, 'approve', api.review('maya', target, lease).token);
       assert.equal(api.review('maya', target, lease).approved, true);
-      assert.equal(capability.source('maya', projectId, result.conversation.confirmation.revisionId).manifest.format, TEAM_GATE_MANIFEST);
-      assert.equal(calls, 7, 'The complete offer needs one reply. Confirm and Approve make no calls.');
-      assert.equal(db.prepare('SELECT revision_id FROM team_selections WHERE project_id=?').get(projectId).revision_id, null);
+       const revision = capability.source('maya', projectId, result.conversation.confirmation.revisionId);
+       assert.equal(revision.manifest.format, TEAM_GATE_MANIFEST);
+       assert.deepEqual(revision.sourceBundle.cases.TaskBeforeComplete, lowered.cases.TaskBeforeComplete);
+       assert.equal(calls, 7, 'The complete offer needs one reply. Confirm and Approve make no calls.');
+       assert.equal(db.prepare('SELECT revision_id FROM team_selections WHERE project_id=?').get(projectId).revision_id, null);
+       await api.decide('maya', target, lease, 'activate', api.review('maya', target, lease).token);
+       const make = tags => tasks.createTask('maya', { title: 'Inspect incoming gauges', projectId, tags }, { operationId: randomUUID() });
+       const check = async root => {
+         const admission = db.prepare('SELECT event_id FROM team_admissions WHERE source_task_id=?').get(root.id);
+         assert.equal(await shared.run(admission.event_id), true);
+         return shared.reaction('maya', root.id, false, 'TaskCreated')?.receipt?.value;
+       };
+       const root = await make(['gauge reading']), other = await make(['gauge reading']), miss = await make(['gauge readings']);
+       const linked = await check(root), unrelated = await check(other);
+       assert.equal(tasks.getTask('leo', linked.id).parentTaskId, root.id);
+       assert.equal(tasks.getTask('leo', unrelated.id).parentTaskId, other.id);
+       await check(miss);
+       assert.equal((await tasks.completeTask('maya', miss.id)).status, 'completed');
+       await tasks.completeTask('leo', unrelated.id);
+       await assert.rejects(tasks.completeTask('maya', root.id), { status: 422 });
+       await tasks.completeTask('leo', linked.id);
+       assert.equal((await tasks.completeTask('maya', root.id)).status, 'completed');
     } finally { await service.close(); }
   }
 });
@@ -899,6 +971,100 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: repairs OR witnesses o
     assert.equal(failed.eligible, false);
     assert.equal(api().review('maya', f.target, lease).token, null);
     assert.equal(f.counters().called, 3);
+  }
+});
+
+test('Personal compact grouped OR matches full offers and still requires each independent witness', async t => {
+  const hook = 'TaskCompleted', followUp = 'Check stock', title = 'Inspect stock';
+  let mode = 'full', fullCases, compactBytes, fullBytes;
+  const f = setup(t, 'PERSONAL', ({ input, continuation, toolResult, tools }) => {
+    const { model } = JSON.parse(toolResult ? continuation : input).currentContext;
+    const source = { language: 'keir/3', name: 'grouped-stock-followup', entrypoint: hook, domain: { ...model.domain, fingerprint: model.fingerprint },
+      steps: [
+        { id: 'task', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
+        { id: 'applies', let: cel(`("stock" in task.tags || task.priority == "low") && task.title == "${title}"`) },
+        { id: 'followup', call: 'tasks.create', when: 'applies', args: { projectId: cel('task.projectId'), title: { literal: followUp } } },
+      ], return: { record: { status: cel('applies ? "CREATED" : "NO_OP"') } } };
+    const expect = { title: followUp, dueAt: null, linked: false, assigneeId: null, project: 'SAME_PROJECT',
+      notes: '', tags: [], priority: 'normal' };
+    const skip = { title, tags: [], priority: 'normal', openTitles: [], occurredAt, expect: null };
+    const offer = studioOffer(composedOffer({
+      bindings: { TaskBeforeCreate: null, TaskBeforeComplete: null, TaskCreated: null, [hook]: JSON.stringify(source) },
+      cases: [skip, { ...skip, tags: ['stock'], expect }, { ...skip, priority: 'low', expect },
+        { ...skip, tags: ['stock'], title: `${title} later` }],
+    }, f.projectId));
+    if (mode === 'large') {
+      const openTitles = Array.from({ length: 8 }, (_, i) => `${i}${'界'.repeat(119)}`);
+      offer.cases[hook] = Array.from({ length: 12 }, (_, i) => ({ ...offer.cases[hook][i % 4], openTitles }));
+    }
+    fullCases = offer.cases[hook];
+    const compact = compactCases(fullCases);
+    compactBytes = Buffer.byteLength(JSON.stringify(compact));
+    fullBytes = Buffer.byteLength(JSON.stringify(fullCases));
+    if (mode !== 'full') {
+      offer.cases[hook] = compact;
+      if (mode === 'omit') compact.rows.splice(2, 1);
+      if (mode === 'wrong') compact.rows[1].expect = { ...expect, title: 'Wrong expected title' };
+      if (mode === 'duplicate') compact.rows[1].changes.push({ field: 'tags', value: [] });
+    }
+    const validate = new Ajv().compile(tools.find(tool => tool.name === 'offer_proposal').parameters);
+    assert.ok(validate(offer), JSON.stringify(validate.errors));
+    if (toolResult) assert.equal(JSON.parse(toolResult.output).remainingAttempts, 1);
+    return { text: '', usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2, continuation: input ?? continuation,
+      calls: [{ id: toolResult ? 'repair' : 'offer', name: 'offer_proposal', arguments: offer }] };
+  });
+  const api = f.service().sharedCompletion;
+  let expectedVersion = 0, expectedDraftVersion = 0;
+  const send = async nextMode => {
+    mode = nextMode;
+    await api.turn('maya', f.target, { operationId: randomUUID(), expectedVersion, expectedDraftVersion, text: 'Prepare the grouped stock rule.' }, lease);
+    const { conversation } = await api.wait('maya', f.target, lease);
+    expectedVersion = conversation.version;
+    f.assertProvider();
+    return conversation;
+  };
+  const savedOffer = runId => JSON.parse(f.db.prepare('SELECT view FROM authoring_conversations WHERE run_id=?').get(runId).view).proposal.offer;
+  const confirm = async ({ runId, version, offer }) => (await api.confirm('maya', f.target,
+    { runId, expectedVersion: version, offerDigest: offer.digest }, lease)).conversation.confirmation;
+  const full = await send('full');
+  const fullOffer = savedOffer(full.runId);
+  const compact = await send('compact');
+  assert.ok(full.canConfirm && compact.canConfirm);
+  assert.ok(compactBytes < fullBytes, `${compactBytes} compact bytes versus ${fullBytes} full`);
+  t.diagnostic(`${compactBytes} compact bytes vs ${fullBytes} full for the grouped OR cases`);
+  assert.deepEqual(savedOffer(compact.runId), fullOffer);
+  assert.deepEqual(savedOffer(compact.runId).cases[hook], fullCases.map((row, i) => ({ ...row, id: `example-${i + 1}` })));
+  for (const [variant, code, path] of [
+    ['omit', 'OR_WITNESSES_REQUIRED', `/cases/${hook}`],
+    ['duplicate', 'DUPLICATE_NAME', `/cases/${hook}/rows/1/changes`],
+    ['large', 'INVALID_HOOK_EXAMPLES', '/cases'],
+  ]) {
+    const blocked = await send(variant);
+    assert.equal(blocked.canConfirm, false);
+    assert.deepEqual(JSON.parse(f.db.prepare('SELECT state FROM authoring_conversations WHERE run_id=?').get(blocked.runId).state).offerDiagnostic,
+      { code, path });
+    assert.equal(api.review('maya', f.target, lease).draftVersion, 0);
+  }
+  const wrong = await confirm(await send('wrong'));
+  assert.equal(wrong.passed, false);
+  assert.equal(wrong.eligible, false);
+  expectedDraftVersion = wrong.draftVersion;
+  const checked = await confirm(await send('compact'));
+  assert.equal(checked.passed, true);
+  assert.equal(checked.eligible, true);
+  for (const action of ['approve', 'activate']) await api.decide('maya', f.target, lease, action, api.review('maya', f.target, lease).token);
+  for (const [facts, branch] of [
+    [{ tags: ['stock'] }, 'CREATED'],
+    [{ priority: 'low' }, 'CREATED'],
+    [{ tags: ['stocks'] }, 'NO_OP'],
+    [{ tags: ['stock'], title: `${title} later` }, 'NO_OP'],
+  ]) {
+    const task = await f.tasks.createTask('maya', { title, projectId: f.projectId, ...facts }, { operationId: randomUUID() });
+    await f.tasks.completeTask('maya', task.id);
+    assert.equal(await f.shared.run(f.event(task).id), true);
+    const outcome = f.shared.reaction('maya', task.id);
+    assert.equal(outcome.outcome.result.status, branch);
+    if (branch === 'CREATED') assert.equal(f.tasks.getTask('maya', outcome.receipt.value.id).title, followUp);
   }
 });
 

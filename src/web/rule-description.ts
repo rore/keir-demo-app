@@ -1,14 +1,15 @@
 export type RuleCondition = ({ field: "projectId" | "title" | "tag" | "priority" | "dueAbsent" | "status"; value?: string }
-  | { field: "openMatch" | "noOpenMatch"; projectId?: string; title: string }) & { step?: string };
+  | { field: "openMatch" | "noOpenMatch"; projectId?: string; title: string }) & { step?: string; negated?: boolean };
 type ConditionTree = number | { op: "all" | "any"; children: ConditionTree[] };
 export type RuleValue = { kind: "literal"; value: unknown } | { kind: "taskField"; step: string; field: string }
   | { kind: "eventOffset"; seconds: number } | { kind: "title"; step: string; prefix?: string; suffix?: string } | { kind: "clear" };
 export type GuardCondition = { field: "projectId" | "priority" | "tag"; value: string; negated?: boolean }
+  | { field: "openMatch"; value: string; projectId?: string }
   | { field: "tagCount"; value: number }
   | { field: "hasNotes" | "hasDueDate"; value: boolean };
 export type RuleDescription = { coverage: "complete" | "partial" | "unavailable"; hook?: string; conditions?: RuleCondition[];
   when?: ConditionTree;
-  guard?: { conditions: GuardCondition[]; message: string };
+  guard?: { conditions: GuardCondition[]; when?: ConditionTree; message: string };
   action?: { capability: "tasks.create" | "tasks.update"; step: string; target: "newTask" | "triggeringTask"; fields: Record<string, RuleValue> }; reason?: string };
 
 const priority = (value: string) => value[0]?.toUpperCase() + value.slice(1).toLowerCase();
@@ -23,6 +24,13 @@ export function elapsedTime(seconds: number) {
   if (amount && amount % 3600 === 0) return `${amount / 3600} elapsed ${amount === 3600 ? "hour" : "hours"}`;
   if (amount && amount % 60 === 0) return `${amount / 60} elapsed ${amount === 60 ? "minute" : "minutes"}`;
   return `${amount} elapsed ${amount === 1 ? "second" : "seconds"}`;
+}
+
+function groupedText(node: ConditionTree, conditions: string[] | undefined): string | undefined {
+  if (typeof node === "number") return conditions?.[node];
+  if (!node || !["all", "any"].includes(node.op) || !Array.isArray(node.children) || node.children.length < 2) return;
+  const children = node.children.map(child => groupedText(child, conditions));
+  if (children.every(part => part !== undefined)) return `(${children.join(node.op === "all" ? " and " : " or ")})`;
 }
 
 // Format host-derived facts; this layer never parses or evaluates a rule.
@@ -40,10 +48,19 @@ export function describeRule(description: RuleDescription | null | undefined, pr
       if (condition.field === "priority") return `its priority is ${priority(condition.value)}`;
       if (condition.field === "tag") return `it ${condition.negated ? "does not have" : "has"} the tag “${condition.value}”`;
       if (condition.field === "tagCount") return `it has more than ${condition.value} distinct normalized tags`;
+      if (condition.field === "openMatch") {
+        const project = condition.projectId && projectName(condition.projectId);
+        if (condition.projectId && !project) complete = false;
+        const location = project ? `“${project}”` : condition.projectId ? "the chosen project (name unavailable)" : "this task’s project";
+        return `an open task in ${location} has the exact title “${exactTitleText(condition.value)}”`;
+      }
       if (condition.field === "hasNotes") return `it has ${condition.value ? "notes" : "no notes"}`;
       return `it has ${condition.value ? "a due date" : "no due date"}`;
     });
-    const conditionText = new Intl.ListFormat("en").format(conditions);
+    const grouped = guard.when === undefined ? undefined : groupedText(guard.when, conditions);
+    if (guard.when !== undefined && !grouped) complete = false;
+    const conditionText = guard.when === undefined ? new Intl.ListFormat("en").format(conditions) : grouped;
+    if (conditionText === undefined) return null;
     const statement = `Before saving a new task, stop saving when ${conditionText}. Show “${guard.message}”. Otherwise, this rule lets the app continue its normal permission, validation and save checks.`;
     const unchanged = "This check does not change task details. Existing tasks stay unchanged."
       + (guard.conditions.some(condition => condition.field === "tagCount")
@@ -75,20 +92,14 @@ export function describeRule(description: RuleDescription | null | undefined, pr
       return `this task is in “${project}”`;
     }
     if (condition.field === "title") return `this task is titled exactly “${exactTitleText(condition.value ?? "")}”`;
-    if (condition.field === "tag") return `this task has the tag “${condition.value}”`;
+    if (condition.field === "tag") return `this task ${condition.negated ? "does not have the exact" : "has the"} tag “${condition.value}”`;
     if (condition.field === "priority") return `this task has ${priority(condition.value ?? "")} priority`;
     if (condition.value === "COMPLETED" || condition.value === "OPEN") return `this task is ${condition.value === "COMPLETED" ? "completed" : "unfinished"}`;
     complete = false;
     return "the task’s status condition could not be described";
   };
   const knownConditions = conditions?.map(conditionText);
-  function groupedText(node: ConditionTree): string | undefined {
-    if (typeof node === "number") return knownConditions?.[node];
-    if (!node || !["all", "any"].includes(node.op) || !Array.isArray(node.children) || node.children.length < 2) return;
-    const children = node.children.map(groupedText);
-    if (children.every(part => part !== undefined)) return `(${children.join(node.op === "all" ? " and " : " or ")})`;
-  }
-  const grouped = when === undefined ? undefined : groupedText(when);
+  const grouped = when === undefined ? undefined : groupedText(when, knownConditions);
   if (when !== undefined && !grouped) complete = false;
   const onlyWhen = when !== undefined ? grouped ? `Only when ${grouped}.` : "The full conditions could not be described."
     : knownConditions === undefined ? "The full conditions could not be described."

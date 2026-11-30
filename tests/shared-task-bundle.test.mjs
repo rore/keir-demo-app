@@ -217,7 +217,7 @@ test('OR qualifies a confirmed unchanged apply if another witness changes, and c
   source.steps.splice(2, 0, { ...lookup, id: 'second' });
   const twoReads = await compiler.compile(Buffer.from(JSON.stringify(source)), { definition });
   assert.deepEqual(twoReads.diagnostics, []);
-  assert.equal(taskRuleDescription(JSON.parse(twoReads.artifact), definition, bundleDescriptionOptions(COMPOSED_MANIFEST)).coverage, 'partial');
+   assert.equal(taskRuleDescription(JSON.parse(twoReads.artifact), definition, bundleDescriptionOptions({ format: COMPOSED_MANIFEST })).coverage, 'partial');
 });
 
 for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: exact admitted three-hook revision runs both attempts without recursion`, async t => {
