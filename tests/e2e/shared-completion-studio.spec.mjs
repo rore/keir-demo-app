@@ -11,7 +11,7 @@ import { readAuthoringConfig } from '../../src/authoring-config.mjs';
 import { AuthoringError } from '../../src/authoring-provider.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { completionProofMatches } from '../../src/shared-completion-contract.mjs';
-import { bundleDescriptionOptions, bundleProofMatches, CATALOG_CHECK, COMPOSED_MANIFEST, GROUPED_GUARD_LOOKUP_CHECK, readTaskBundle } from '../../src/shared-task-bundle.mjs';
+import { bundleDescriptionOptions, bundleProofMatches, CATALOG_CHECK, COMPOSED_MANIFEST, GROUPED_GUARD_LOOKUP_CHECK, PRIORITY_INEQUALITY_CHECK, readTaskBundle } from '../../src/shared-task-bundle.mjs';
 import { openData, taskService } from '../../src/data.mjs';
 import { teamProjectService } from '../../src/team-native.mjs';
 import { installTeamRevision } from '../../src/team-runtime.mjs';
@@ -62,6 +62,8 @@ const pairedFieldsCorrection = 'Add both notes and a due date, or leave both emp
 const pausedTitle = 'Receiving paused';
 const pausedCorrection = 'Use normal priority and wait until receiving reopens.';
 const pausedRequest = `Before saving, deny high priority or an open task called ${pausedTitle} in this project.`;
+const priorityParityRequest = 'Follow up on completed inspection tasks tagged packed when priority is not normal.';
+const priorityParityTitle = 'Review the packing slip';
 const contextRequest = 'Check context from my exact reference.';
 async function fixture({ lost = false, loseWrite = false, dueMismatch = false, intake = false, providerOff = false, db = openData(':memory:') } = {}) {
   const team = taskService(db).createProject('maya', { name: 'Fulfillment Team', mode: 'TEAM' });
@@ -136,6 +138,63 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
       const offer = addTag || changeDue || update || lookup || handoff || edited || user.currentUserMessage === 'Propose a follow-up.';
         const text = { text: `Reply to ${user.currentUserMessage}`, usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2 };
         const propose = offer => ({ ...text, calls: [{ id: 'offer', name: 'offer_proposal', arguments: studioOffer(offer) }] });
+        if (user.currentUserMessage.startsWith(priorityParityRequest)) {
+          const mode = user.currentUserMessage.slice(priorityParityRequest.length).trim();
+          const twoArms = mode.startsWith('arms ');
+          const repeated = mode.startsWith('arms repeated ');
+          const packed = ['arms explicit', 'arms mixed', 'arms no packed high', 'arms no loose high',
+            'arms repeated explicit', 'arms repeated explicit complete'].includes(mode)
+            ? '(source.priority == "low" || source.priority == "high")' : 'source.priority != "normal"';
+          const loose = repeated ? packed : mode === 'arms mixed' || mode === 'arms direct' ? 'source.priority != "low"'
+            : mode === 'arms wrong loose' ? 'source.priority == "normal"' : '(source.priority == "normal" || source.priority == "high")';
+          const comparison = {
+            'negated equality': '! ("normal" == source.priority)',
+            'explicit OR': '(source.priority == "low" || source.priority == "high")',
+            'wrong low only': 'source.priority == "low"',
+          }[mode] ?? 'source.priority != "normal"';
+          const hook = 'TaskCompleted', { domain, fingerprint } = model;
+          const source = {
+            language: 'keir/3', name: 'packing-slip', entrypoint: hook, domain: { ...domain, fingerprint },
+            steps: [
+              { id: 'source', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
+              { id: 'match', let: cel(twoArms
+                ? `("packed" in source.tags && ${packed}) || ("loose" in source.tags && ${loose})`
+                : `"packed" in source.tags && ${comparison}`) },
+              { id: 'followup', when: 'match', call: 'tasks.create',
+                args: { projectId: cel('source.projectId'), title: { literal: priorityParityTitle } } },
+            ], return: { record: { status: cel('match ? "CREATED" : "NO_OP"') } },
+          };
+          const followup = { project: 'SAME_PROJECT', title: priorityParityTitle, priority: 'normal', notes: '',
+            tags: [], dueAt: null, linked: false, assigneeId: null };
+          const rows = [
+            ['low', [], null], ['normal', [], null], ['high', [], null],
+            ['low', ['packed'], followup], ['normal', ['packed'], null], ['high', ['packed'], followup],
+          ];
+          if (twoArms) {
+            rows.splice(2, 1, ['low', ['loose'], repeated ? followup : null], ['normal', ['loose'], repeated ? null : followup]);
+            if (!repeated || mode.endsWith(' complete')) rows.splice(4, 0, ['high', ['loose'], followup]);
+          }
+          const cases = rows.map(([priority, tags, expect], i) => ({ id: `packing-${i}`, priority, tags, expect, title: 'Inspect packing',
+            openTitles: [], occurredAt }));
+          if (mode === 'missing high witness') cases.pop();
+          if (mode === 'arms no packed high' || mode === 'arms no loose high') {
+            const tag = mode.split(' ')[2];
+            cases.splice(cases.findIndex(c => c.priority === 'high' && c.tags.includes(tag)), 1);
+          }
+          const completion = { bindings: { TaskBeforeCreate: null, TaskCreated: null, TaskBeforeComplete: null,
+            [hook]: JSON.stringify(source) }, cases: { [hook]: cases } };
+          if (mode === 'mixed') {
+            const { bindings, cases } = beforeCreateOffer(beforeCreateModel, projectId);
+            const guard = JSON.parse(bindings.TaskBeforeCreate);
+            guard.steps[0].let.cel = 'input.priority == "high" || pause.matches';
+            guard.steps.unshift({ id: 'pause', call: 'tasks.openMatch', args: { projectId: cel('input.projectId'), title: { literal: pausedTitle } } });
+            const [deny, allow] = cases;
+            completion.bindings.TaskBeforeCreate = JSON.stringify(guard);
+            completion.cases.TaskBeforeCreate = [allow, { ...allow, priority: 'high', expect: deny.expect },
+              { ...allow, openTitles: [pausedTitle], expect: deny.expect }];
+          }
+          return propose(composedOffer(completion, projectId));
+        }
         if (user.currentUserMessage.startsWith(pausedRequest)) {
           const offer = beforeCreateOffer(beforeCreateModel, projectId);
           const guard = JSON.parse(offer.bindings.TaskBeforeCreate);
@@ -1174,7 +1233,9 @@ for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390]) test(
     app = host.app;
     await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
     await enter(page, host, scope);
-    await expect(page.getByText('Describe what should happen when you save or complete a task.')).toBeVisible();
+    const entry = scope === 'TEAM' ? page.getByRole('region', { name: 'New discussion' })
+      : page.getByText('Describe what should happen when you save or complete a task.');
+    await expect(entry).toBeVisible();
     await expect(page.getByRole('textbox', { name: 'Message to Daymark assistant' })).toHaveCount(1);
     const first = 'What kinds of rules can this project use?';
     await send(page, first);
@@ -1359,6 +1420,197 @@ test('Personal before-create keeps fixed project identity across equivalent name
     expect(count()).toEqual(before);
     expect((await create(second, randomUUID(), 'Allowed in the other project')).statusCode).toBe(201);
   } finally { await plain.close(); await host.app.close(); host.db.close(); }
+});
+
+for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: two priority arms qualify equally under all spellings`, async ({ page }) => {
+  test.setTimeout(45_000);
+  const host = await fixture(), team = scope === 'TEAM';
+  const proposal = page.getByRole('region', { name: 'Current proposal' }), saved = page.getByRole('region', { name: 'Saved draft' });
+  try {
+    await enter(page, host, scope);
+    for (const mode of ['no packed high', 'no loose high', 'wrong loose']) {
+      const count = host.repairs.length;
+      await send(page, `${priorityParityRequest} arms ${mode}`);
+      await expect.poll(() => host.repairs.length, { timeout: 12_000 }).toBe(count + 1);
+      expect(host.repairs.at(-1).diagnostics).toEqual([{ code: 'OR_WITNESSES_REQUIRED', path: '/cases/TaskCompleted' }]);
+      await expect(page.getByRole('group', { name: 'Current request' }).getByRole('status')).toBeEmpty();
+      await expect(proposal).toHaveCount(0);
+    }
+    let description;
+    for (const mode of ['direct', 'explicit', 'mixed']) {
+      await send(page, `${priorityParityRequest} arms ${mode}`);
+      const group = proposal.getByLabel('Grouped conditions');
+      await expect(group).toContainText(/Exact tag: “packed”.*Priority: low or Priority: high.*Exact tag: “loose”.*Priority: normal or Priority: high/,
+        { timeout: 12_000 });
+      description ??= await group.innerText();
+      await expect(group).toHaveText(description);
+      await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+      await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeVisible();
+      await expect(saved.getByLabel('Grouped conditions')).toHaveText(description);
+      const { report } = host.db.prepare(team ? 'SELECT report FROM team_evidence ORDER BY rowid DESC LIMIT 1'
+        : 'SELECT payload AS report FROM extension_evidence ORDER BY rowid DESC LIMIT 1').get();
+      const checked = JSON.parse(report);
+      expect(checked.harness).toBe(PRIORITY_INEQUALITY_CHECK);
+      expect(checked.reports.TaskCompleted.checks.map(c => c.branch))
+        .toEqual(['SKIPPED', 'SKIPPED', 'SKIPPED', 'CREATED', 'CREATED', 'CREATED', 'SKIPPED', 'CREATED']);
+    }
+    expect(host.writes()).toBe(0);
+  } finally { await page.close(); await host.app.close(); host.db.close(); }
+});
+
+for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: repeated priority membership cannot bypass an omitted arm witness`, async ({ page }) => {
+  const host = await fixture(), team = scope === 'TEAM';
+  const proposal = page.getByRole('region', { name: 'Current proposal' });
+  const saved = page.getByRole('region', { name: 'Saved draft' });
+  try {
+    test.setTimeout(45_000);
+    await enter(page, host, scope);
+    for (const mode of ['direct', 'explicit']) {
+      await send(page, `${priorityParityRequest} arms repeated ${mode}`);
+      await expect.poll(() => host.repairs.length, { timeout: 12_000 }).toBe(mode === 'direct' ? 1 : 2);
+      expect(host.repairs.at(-1).diagnostics).toEqual([{ code: 'OR_WITNESSES_REQUIRED', path: '/cases/TaskCompleted' }]);
+      await expect(page.getByRole('group', { name: 'Current request' }).getByRole('status')).toBeEmpty();
+      await expect(proposal).toHaveCount(0);
+    }
+    await expect(saved).toHaveCount(0);
+    for (const mode of ['direct', 'explicit']) {
+      await send(page, `${priorityParityRequest} arms repeated ${mode} complete`);
+      await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+      await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeVisible();
+      const { report } = host.db.prepare(team ? 'SELECT report FROM team_evidence ORDER BY rowid DESC LIMIT 1'
+        : 'SELECT payload AS report FROM extension_evidence ORDER BY rowid DESC LIMIT 1').get();
+      expect(JSON.parse(report).harness).toBe(mode === 'direct' ? PRIORITY_INEQUALITY_CHECK : 'daymark.shared-task-bundle-check/2');
+    }
+  } finally { await page.close(); await host.app.close(); host.db.close(); }
+});
+
+for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: completion priority inequality matches explicit alternatives`, async ({ page }, info) => {
+  const fallback = process.env.DAYMARK_TEST_PRIORITY_FALLBACK;
+  test.setTimeout(fallback ? 65_000 : 45_000);
+  const dir = fallback && mkdtempSync(info.outputPath('priority-rollback-'));
+  const database = dir && join(dir, 'app.sqlite');
+  const host = await fixture({ db: openData(database || ':memory:') }), team = scope === 'TEAM';
+  let app = host.app;
+  const proposal = page.getByRole('region', { name: 'Current proposal' }), saved = page.getByRole('region', { name: 'Saved draft' });
+  const grouping = /Exact tag: “packed” and \( Priority: low or Priority: high \)/;
+  try {
+    await page.setViewportSize(team ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
+    await enter(page, host, scope);
+    await send(page, `${priorityParityRequest} missing high witness`);
+    await expect(page.getByText(/Daymark couldn’t prepare a proposal/)).toBeVisible({ timeout: 12_000 });
+    expect(host.repairs.at(-1).diagnostics).toEqual([{ code: 'OR_WITNESSES_REQUIRED', path: '/cases/TaskCompleted' }]);
+    await send(page, `${priorityParityRequest} wrong low only`);
+    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+    await expect(saved.getByText('These examples do not qualify the draft for approval.', { exact: true })).toBeVisible();
+    await expect(saved.getByRole('button', { name: 'Approve this draft' })).toHaveCount(0);
+    const projectId = host.requests.at(-1).currentContext.beforeCreateProjects[0].id;
+    const proofs = () => host.db.prepare(team ? 'SELECT revision_id,report FROM team_evidence ORDER BY rowid'
+      : 'SELECT revision_id,payload AS report FROM extension_evidence ORDER BY rowid').all();
+    await send(page, `${priorityParityRequest} mixed`);
+    await expect(proposal.getByRole('region', { name: 'Before save' }).getByLabel('Grouped conditions')).toContainText(pausedTitle);
+    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+    await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeVisible();
+    const mixed = proofs().at(-1);
+    const mixedBundle = savedBundle(host.db, scope, projectId, mixed.revision_id);
+    expect(mixedBundle.manifest.harness).toBe(PRIORITY_INEQUALITY_CHECK);
+    expect(bundleProofMatches(mixedBundle, mixed.revision_id, JSON.parse(mixed.report))).toBe(true);
+    for (const mode of ['explicit OR', 'negated equality', fallback ? 'arms explicit' : 'direct']) {
+      await send(page, `${priorityParityRequest} ${mode}`);
+      await expect(proposal.getByLabel('Grouped conditions')).toContainText(grouping);
+      if (fallback && mode === 'arms explicit') {
+        // Use the exact original lease at the service seam. An HTTP server restart signs this browser out.
+        const { id: discussion, run_id: runId, version: expectedVersion, state } = host.db.prepare(
+          "SELECT id,run_id,version,state FROM authoring_conversations WHERE status='AWAITING_USER'").get();
+        const { targetKey, sessionId } = JSON.parse(state);
+        const fromFallback = name => import(pathToFileURL(join(fallback, `src/${name}.mjs`)).href);
+        const [{ createAuthoringService }, { createLifecycle }, { createTeamCapability }] = await Promise.all(
+          ['authoring-service', 'extension-lifecycle', 'team-capability'].map(fromFallback));
+        const compiler = createCompiler(), lifecycle = createLifecycle(host.db, { compiler });
+        const capability = createTeamCapability(host.db, { compiler });
+        const service = createAuthoringService({ db: host.db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler,
+          config: readAuthoringConfig({}), providerFactory() { throw new Error('Confirm must not call a provider'); } });
+        try {
+          const lease = { sessionId, current: () => true };
+          const api = service.sharedCompletion;
+          const { conversation } = api.read('maya', targetKey, lease, team ? discussion : undefined);
+          const result = await api.confirm('maya', targetKey, { runId, expectedVersion, offerDigest: conversation.offer.digest }, lease, undefined,
+            team ? discussion : undefined);
+          expect(result.conversation.confirmation).toMatchObject({ status: 'CHECKED', eligible: true });
+        } finally {
+          await service.close();
+          await capability.close();
+        }
+        await page.getByRole('button', { name: 'Read saved state', exact: true }).click();
+      } else await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+      await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeVisible();
+      await expect(saved.getByLabel('Grouped conditions')).toContainText(grouping);
+      const { revision_id: id, report: bytes } = proofs().at(-1);
+      const bundle = savedBundle(host.db, scope, projectId, id), report = JSON.parse(bytes);
+      expect(bundle.manifest.harness).toBe(mode === 'explicit OR' ? 'daymark.shared-task-bundle-check/2' : PRIORITY_INEQUALITY_CHECK);
+      expect(report.reports.TaskCompleted.checks.map(row => row.branch)).toEqual(mode === 'arms explicit'
+        ? ['SKIPPED', 'SKIPPED', 'SKIPPED', 'CREATED', 'CREATED', 'CREATED', 'SKIPPED', 'CREATED']
+        : ['SKIPPED', 'SKIPPED', 'SKIPPED', 'CREATED', 'SKIPPED', 'CREATED']);
+      expect(bundleProofMatches(bundle, id, report)).toBe(true);
+      await saved.getByRole('button', { name: 'Approve this draft' }).click();
+      await expect(saved.getByText('Approved · Off', { exact: true })).toBeVisible();
+    }
+    await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
+    await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+    if (fallback) {
+      const pins = () => [proofs(), ...(team ? ['team_revisions', 'team_approvals', 'team_selections']
+        : ['extension_revisions', 'extension_approvals', 'extension_selections']).map(table => host.db.prepare(`SELECT * FROM ${table}`).all())];
+      const exact = pins();
+      await app.close();
+      host.db.close();
+      host.db = openData(database);
+      const { createApp: createFallbackApp } = await import(pathToFileURL(join(fallback, 'src/app.mjs')).href);
+      app = await host.start(host.db, createFallbackApp);
+      await page.reload();
+      await page.getByRole('button', { name: /Continue as Maya/ }).click();
+      if (!await saved.isVisible()) {
+        await page.getByRole('button', { name: 'Customizations', exact: true }).click();
+        await page.getByLabel('Personal or Team project').selectOption(projectId);
+        await page.getByRole('button', { name: team ? 'Open Studio' : 'Return to Personal Studio', exact: true }).click();
+      }
+      await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+      await expect(saved.getByLabel('Grouped conditions')).toContainText(grouping);
+      for (const [mode, code] of [['direct', 'UNSUPPORTED_DESCRIPTION'], ['arms explicit', 'OR_WITNESSES_REQUIRED']]) {
+        const count = host.repairs.length;
+        await send(page, `${priorityParityRequest} ${mode}`);
+        await expect.poll(() => host.repairs.length).toBe(count + 1);
+        expect(host.repairs.at(-1).diagnostics[0].code).toBe(code);
+        await expect(page.getByRole('group', { name: 'Current request' }).getByRole('status')).toBeEmpty();
+        await expect(proposal).toHaveCount(0);
+      }
+      await send(page, `${priorityParityRequest} arms repeated explicit`);
+      await expect(proposal.getByRole('button', { name: 'Confirm and check' })).toBeEnabled();
+      expect(pins()).toEqual(exact);
+    }
+    const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+    const api = (route, data) => page.request.fetch(`${host.origin}/api/${route}`, { method: data ? 'POST' : 'GET', data,
+      headers: { origin: host.origin, 'x-session-context': contextToken, 'x-task-create-id': randomUUID() } });
+    const nativeCases = [['low', ['packed'], true], ['high', ['packed'], true], ['normal', ['packed'], false], ['low', ['packed-copy'], false]];
+    if (fallback) nativeCases.push(['low', ['loose'], false], ['normal', ['loose'], true], ['high', ['loose'], true]);
+    for (const [priority, tags, creates] of nativeCases) {
+      const created = await api('tasks', { projectId, title: 'Native packing task', priority, tags });
+      expect(created.status()).toBe(201);
+      const { id } = await created.json();
+      expect((await api(`tasks/${id}/complete`, {})).ok()).toBe(true);
+      const reaction = `tasks/${id}/reaction`;
+      await expect.poll(async () => (await (await api(reaction)).json()).state).toBe('FINISHED');
+      const result = await (await api(reaction)).json();
+      if (creates) {
+        expect(result.receipt).toMatchObject({ effect: 'CONFIRMED' });
+        expect(await (await api(`tasks/${result.receipt.value.id}`)).json()).toMatchObject({ title: priorityParityTitle, projectId });
+      } else expect(result).toMatchObject({ receipt: null, outcome: { result: { status: 'NO_OP' } } });
+    }
+    expect(host.writes()).toBe(fallback ? 4 : 2);
+  } finally {
+    await page.close();
+    await app.close();
+    host.db.close();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390])
