@@ -30,7 +30,7 @@ function groupedConditions(expr, leaf, raw = expr, alternatives) {
 
 // Saved source/artifact digests are checked by the caller; this verifies the selected host definition.
 export function taskRuleDescription(artifact, definition, { positiveSameProjectLookup = false, sourceComposition = false,
-  groupedGuardLookup = false, priorityInequality = false } = {}) {
+  groupedGuardLookup = false, priorityInequality = false, afterSavePriorityInequality = false } = {}) {
   const hook = definition?.pins?.hook;
   const unavailable = reason => ({ coverage: 'unavailable', hook, reason });
   try {
@@ -356,6 +356,8 @@ export function taskRuleDescription(artifact, definition, { positiveSameProjectL
     const priorityDomain = typeof priorityType === 'string' && model.types[priorityType];
     const priorityValues = priorityDomain?.kind === 'enum' && Array.isArray(priorityDomain.values) && priorityDomain.values.length === 3
       && ['low', 'normal', 'high'].every(value => priorityDomain.values.includes(value)) ? priorityDomain.values : null;
+    const describePriority = hook === 'TaskCompleted' ? priorityInequality
+      : hook === 'TaskCreated' && afterSavePriorityInequality;
     let normalizedInequality = false, priorityMemberships = 0;
     function priorityAlternatives(expr) {
       const comparison = call(expr, '_!=_', 2) ? expr
@@ -395,7 +397,7 @@ export function taskRuleDescription(artifact, definition, { positiveSameProjectL
          // Keep the historical description for rules already represented as a flat conjunction.
          if (!knownConditions && positiveSameProjectLookup && scopedLookup && !owned) {
             const group = groupedConditions(guard, conditions, raw,
-              priorityInequality && hook === 'TaskCompleted' ? priorityAlternatives : undefined);
+               describePriority ? priorityAlternatives : undefined);
            if (group) ({ conditions: knownConditions, when } = group);
         }
       }
@@ -507,7 +509,7 @@ export function taskRuleDescription(artifact, definition, { positiveSameProjectL
       ...(knownConditions ? { conditions: knownConditions } : {}),
       ...(when && { when }),
       action: { capability: write.capability, step: write.id, target: create ? 'newTask' : 'triggeringTask', fields } };
-    if (when && priorityValues && priorityInequality && hook === 'TaskCompleted') {
+    if (when && priorityValues && describePriority) {
       priorityMembership(when);
       Object.defineProperties(description, {
         normalizedInequality: { value: normalizedInequality },

@@ -11,7 +11,7 @@ import { readAuthoringConfig } from '../../src/authoring-config.mjs';
 import { AuthoringError } from '../../src/authoring-provider.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { completionProofMatches } from '../../src/shared-completion-contract.mjs';
-import { bundleDescriptionOptions, bundleProofMatches, CATALOG_CHECK, COMPOSED_MANIFEST, GROUPED_GUARD_LOOKUP_CHECK, PRIORITY_INEQUALITY_CHECK, readTaskBundle } from '../../src/shared-task-bundle.mjs';
+import { bundleDescriptionOptions, bundleProofMatches, CATALOG_CHECK, COMPOSED_MANIFEST, GROUPED_GUARD_LOOKUP_CHECK, PRIORITY_INEQUALITY_CHECK, AFTER_SAVE_PRIORITY_CHECK, readTaskBundle } from '../../src/shared-task-bundle.mjs';
 import { openData, taskService } from '../../src/data.mjs';
 import { teamProjectService } from '../../src/team-native.mjs';
 import { installTeamRevision } from '../../src/team-runtime.mjs';
@@ -63,6 +63,7 @@ const pausedTitle = 'Receiving paused';
 const pausedCorrection = 'Use normal priority and wait until receiving reopens.';
 const pausedRequest = `Before saving, deny high priority or an open task called ${pausedTitle} in this project.`;
 const priorityParityRequest = 'Follow up on completed inspection tasks tagged packed when priority is not normal.';
+const afterSavePriorityRequest = 'Follow up after saving an inspection task with the specified tag and priority.';
 const priorityParityTitle = 'Review the packing slip';
 const contextRequest = 'Check context from my exact reference.';
 async function fixture({ lost = false, loseWrite = false, dueMismatch = false, intake = false, providerOff = false, db = openData(':memory:') } = {}) {
@@ -138,12 +139,14 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
       const offer = addTag || changeDue || update || lookup || handoff || edited || user.currentUserMessage === 'Propose a follow-up.';
         const text = { text: `Reply to ${user.currentUserMessage}`, usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2 };
         const propose = offer => ({ ...text, calls: [{ id: 'offer', name: 'offer_proposal', arguments: studioOffer(offer) }] });
-        if (user.currentUserMessage.startsWith(priorityParityRequest)) {
-          const mode = user.currentUserMessage.slice(priorityParityRequest.length).trim();
+        const priorityRequestPrefix = [priorityParityRequest, afterSavePriorityRequest].find(prefix => user.currentUserMessage.startsWith(prefix));
+        if (priorityRequestPrefix) {
+          const mode = user.currentUserMessage.slice(priorityRequestPrefix.length).trim();
           const twoArms = mode.startsWith('arms ');
-          const repeated = mode.startsWith('arms repeated ');
+          const retainedMixed = mode === 'arms retained mixed';
+          const repeated = mode.startsWith('arms repeated ') || retainedMixed;
           const packed = ['arms explicit', 'arms mixed', 'arms no packed high', 'arms no loose high',
-            'arms repeated explicit', 'arms repeated explicit complete'].includes(mode)
+            'arms repeated explicit', 'arms repeated explicit complete', 'arms retained mixed'].includes(mode)
             ? '(source.priority == "low" || source.priority == "high")' : 'source.priority != "normal"';
           const loose = repeated ? packed : mode === 'arms mixed' || mode === 'arms direct' ? 'source.priority != "low"'
             : mode === 'arms wrong loose' ? 'source.priority == "normal"' : '(source.priority == "normal" || source.priority == "high")';
@@ -152,7 +155,8 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
             'explicit OR': '(source.priority == "low" || source.priority == "high")',
             'wrong low only': 'source.priority == "low"',
           }[mode] ?? 'source.priority != "normal"';
-          const hook = 'TaskCompleted', { domain, fingerprint } = model;
+          const afterSave = priorityRequestPrefix === afterSavePriorityRequest;
+          const hook = afterSave ? 'TaskCreated' : 'TaskCompleted', { domain, fingerprint } = afterSave ? createdModel : model;
           const source = {
             language: 'keir/3', name: 'packing-slip', entrypoint: hook, domain: { ...domain, fingerprint },
             steps: [
@@ -181,8 +185,16 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
             const tag = mode.split(' ')[2];
             cases.splice(cases.findIndex(c => c.priority === 'high' && c.tags.includes(tag)), 1);
           }
-          const completion = { bindings: { TaskBeforeCreate: null, TaskCreated: null, TaskBeforeComplete: null,
+          const completion = { bindings: { TaskBeforeCreate: null, TaskCreated: null, TaskBeforeComplete: null, TaskCompleted: null,
             [hook]: JSON.stringify(source) }, cases: { [hook]: cases } };
+          if (afterSave && (retainedMixed || mode === 'arms direct')) {
+            const done = structuredClone(source);
+            done.entrypoint = 'TaskCompleted';
+            done.domain = { ...model.domain, fingerprint: model.fingerprint };
+            done.steps[1].let.cel = '"packed" in source.tags && source.priority != "normal"';
+            completion.bindings.TaskCompleted = JSON.stringify(done);
+            completion.cases.TaskCompleted = cases.filter(row => !row.tags.includes('loose'));
+          }
           if (mode === 'mixed') {
             const { bindings, cases } = beforeCreateOffer(beforeCreateModel, projectId);
             const guard = JSON.parse(bindings.TaskBeforeCreate);
@@ -1456,6 +1468,106 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: two priority arms qual
     }
     expect(host.writes()).toBe(0);
   } finally { await page.close(); await host.app.close(); host.db.close(); }
+});
+
+for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: after-save priority reader keeps old proofs and reopens /7`, async ({ page }) => {
+  test.setTimeout(120_000);
+  const issuer = process.env.DAYMARK_TEST_AFTER_SAVE_PRIORITY_ISSUER;
+  const host = await fixture(), team = scope === 'TEAM', hook = 'TaskCreated';
+  let app = host.app;
+  const proposal = page.getByRole('region', { name: 'Current proposal' });
+  const saved = page.getByRole('region', { name: 'Saved draft' });
+  const sendRule = mode => send(page, `${afterSavePriorityRequest} ${mode}`);
+  const proofs = () => host.db.prepare(team ? 'SELECT revision_id,report FROM team_evidence ORDER BY rowid'
+    : 'SELECT revision_id,payload AS report FROM extension_evidence ORDER BY rowid').all();
+  const pins = () => [proofs(), ...(team ? ['team_revisions', 'team_approvals', 'team_selections']
+    : ['extension_revisions', 'extension_approvals', 'extension_selections'])
+    .map(table => host.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all())];
+  async function reject(mode, code) {
+    const count = host.repairs.length, before = pins();
+    await sendRule(mode);
+    await expect.poll(() => host.repairs.length, { timeout: 15_000 }).toBe(count + 1);
+    expect(host.repairs.at(-1).diagnostics).toEqual([{ code, path: `/${code === 'UNSUPPORTED_DESCRIPTION' ? 'bindings' : 'cases'}/${hook}` }]);
+    await expect(page.getByRole('group', { name: 'Current request' }).getByRole('status')).toBeEmpty();
+    await expect(proposal).toHaveCount(0);
+    expect(pins()).toEqual(before);
+  }
+  async function confirm(harness, projectId) {
+    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+    await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeVisible({ timeout: 15_000 });
+    const { revision_id: revision, report: bytes } = proofs().at(-1);
+    const bundle = savedBundle(host.db, scope, projectId, revision), report = JSON.parse(bytes);
+    expect(bundle.manifest.harness).toBe(harness);
+    expect(bundleProofMatches(bundle, revision, report)).toBe(true);
+    return revision;
+  }
+  async function activate() {
+    await saved.getByRole('button', { name: 'Approve this draft' }).click();
+    await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
+    await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+  }
+  async function reopen(factory) {
+    await app.close();
+    app = await host.start(host.db, factory);
+    await page.reload();
+    const signIn = page.getByRole('button', { name: /Continue as Maya/ });
+    await expect(signIn.or(saved)).toBeVisible();
+    if (await signIn.isVisible()) await signIn.click();
+    await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+  }
+  async function native(projectId, revision, rows) {
+    const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+    const headers = { origin: host.origin, 'x-session-context': contextToken };
+    for (const [priority, tags, status] of rows) {
+      const response = await page.request.post(`${host.origin}/api/tasks`, { headers: { ...headers, 'x-task-create-id': randomUUID() },
+        data: { projectId, title: 'Native packing task', priority, tags } });
+      expect(response.status()).toBe(201);
+      const { id } = await response.json(), reaction = `${host.origin}/api/tasks/${id}/reaction?trigger=${hook}`;
+      const result = async () => (await page.request.get(reaction, { headers })).json();
+      await expect.poll(async () => (await result()).state).toBe('FINISHED');
+      const outcome = await result();
+      expect(outcome).toMatchObject({ revisionId: revision, outcome: { result: { status } } });
+      if (status === 'CREATED') {
+        expect(outcome.receipt.effect).toBe('CONFIRMED');
+        const child = `${host.origin}/api/tasks/${outcome.receipt.value.id}`;
+        expect(await (await page.request.get(child, { headers })).json()).toMatchObject({ title: priorityParityTitle, projectId });
+        expect(await (await page.request.get(`${child}/reaction?trigger=${hook}`, { headers })).json())
+          .not.toHaveProperty('eventId');
+      } else expect(outcome.receipt).toBeNull();
+    }
+  }
+  try {
+    await enter(page, host, scope);
+    await reject('direct', 'UNSUPPORTED_DESCRIPTION');
+    const projectId = host.requests.at(-1).currentContext.beforeCreateProjects[0].id;
+    await sendRule('arms retained mixed');
+    const retained = await confirm(PRIORITY_INEQUALITY_CHECK, projectId);
+    await activate();
+    const retainedPins = pins();
+    if (!issuer) return;
+    const { createApp: createIssuerApp } = await import(pathToFileURL(join(issuer, 'src/app.mjs')).href);
+    await reopen(createIssuerApp);
+    expect(pins()).toEqual(retainedPins);
+    await native(projectId, retained, [['high', ['packed'], 'CREATED'], ['normal', ['packed'], 'NO_OP']]);
+    await saved.getByRole('button', { name: team ? 'Turn off for new tasks' : 'Turn off', exact: true }).click();
+    await saved.getByRole('button', { name: team ? 'Confirm stop for new tasks' : 'Confirm turn off', exact: true }).click();
+    await expect(saved.getByText('Approved · Off', { exact: true })).toBeVisible();
+    for (const mode of ['arms repeated direct', 'arms repeated explicit', 'arms wrong loose']) await reject(mode, 'OR_WITNESSES_REQUIRED');
+    for (const [mode, harness] of [['explicit OR', 'daymark.shared-task-bundle-check/2'],
+      ['arms explicit', AFTER_SAVE_PRIORITY_CHECK], ['arms direct', AFTER_SAVE_PRIORITY_CHECK]]) {
+      await sendRule(mode);
+      await expect(proposal.getByRole('region', { name: 'After save' }).getByLabel('Grouped conditions')).toContainText(/Priority: low or Priority: high/);
+      await confirm(harness, projectId);
+    }
+    const current = proofs().at(-1).revision_id;
+    await activate();
+    const issued = pins();
+    await reopen(createApp);
+    await expect(saved.getByRole('region', { name: 'After save' }).getByLabel('Grouped conditions')).toContainText(/Priority: low or Priority: high/);
+    await reject('direct', 'UNSUPPORTED_DESCRIPTION');
+    expect(pins()).toEqual(issued);
+    await native(projectId, current, [['high', ['packed'], 'CREATED'], ['normal', ['packed'], 'NO_OP'], ['low', ['loose'], 'NO_OP']]);
+  } finally { await app.close(); host.db.close(); }
 });
 
 for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: repeated priority membership cannot bypass an omitted arm witness`, async ({ page }) => {

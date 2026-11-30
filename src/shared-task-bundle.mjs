@@ -20,11 +20,16 @@ const teamGateCheck = 'daymark.shared-task-bundle-check/3';
 export const CATALOG_CHECK = 'daymark.shared-task-bundle-check/4';
 export const GROUPED_GUARD_LOOKUP_CHECK = 'daymark.shared-task-bundle-check/5';
 export const PRIORITY_INEQUALITY_CHECK = 'daymark.shared-task-bundle-check/6';
+export const AFTER_SAVE_PRIORITY_CHECK = 'daymark.shared-task-bundle-check/7';
+const priorityChecks = [PRIORITY_INEQUALITY_CHECK, AFTER_SAVE_PRIORITY_CHECK];
+const groupedLookupChecks = [GROUPED_GUARD_LOOKUP_CHECK, ...priorityChecks];
+const catalogChecks = [CATALOG_CHECK, ...groupedLookupChecks];
 export const bundleDescriptionOptions = ({ format, harness }) => ({
   positiveSameProjectLookup: format === COMPOSED_MANIFEST || format === TEAM_GATE_MANIFEST,
-  sourceComposition: [CATALOG_CHECK, GROUPED_GUARD_LOOKUP_CHECK, PRIORITY_INEQUALITY_CHECK].includes(harness),
-  groupedGuardLookup: [GROUPED_GUARD_LOOKUP_CHECK, PRIORITY_INEQUALITY_CHECK].includes(harness),
-  priorityInequality: harness === PRIORITY_INEQUALITY_CHECK,
+  sourceComposition: catalogChecks.includes(harness),
+  groupedGuardLookup: groupedLookupChecks.includes(harness),
+  priorityInequality: priorityChecks.includes(harness),
+  afterSavePriorityInequality: harness === AFTER_SAVE_PRIORITY_CHECK,
 });
 export const bundleHooks = Object.freeze([BEFORE_CREATE, TASK_CREATED, TASK_HOOK]);
 export const allHooks = Object.freeze([BEFORE_CREATE, TASK_CREATED, BEFORE_COMPLETE, TASK_HOOK]);
@@ -127,7 +132,7 @@ export function readTaskBundle(scope, subject, sources, artifacts, cases, expect
   const gate = format === TEAM_GATE_MANIFEST;
   const originalCheck = gate ? teamGateCheck : composed ? composedCheck : bundleCheck;
   if (harness !== originalCheck && (!(composed || gate)
-      || ![CATALOG_CHECK, GROUPED_GUARD_LOOKUP_CHECK, PRIORITY_INEQUALITY_CHECK].includes(harness))) throw unavailable();
+      || !catalogChecks.includes(harness))) throw unavailable();
   const present = composed || gate ? allHooks.filter(hook => sources && Object.hasOwn(sources, hook)) : bundleHooks;
   if (gate ? scope !== 'TEAM' || !present.includes(BEFORE_COMPLETE) : present.includes(BEFORE_COMPLETE)) throw unavailable();
   if (!present.length || !exactKeys(sources, present) || !exactKeys(artifacts, present) || !exactKeys(cases, present)
