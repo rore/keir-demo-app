@@ -248,7 +248,7 @@ function checkLinkedSourceExamples(gate, cases) {
 
 // The reader-first build switches off new offers without disabling saved /4 revisions or existing offers.
 const issueCatalogRules = true;
-const issueGroupedGuardLookup = false;
+const issueGroupedGuardLookup = true;
 const instructions = `Discuss a task customization for the opened target using currentContext and the ordered transcript.
  In Personal, when asked about existing work, page discover_customizations, inspect the exact owned item with inspect_customization,
  and use search_tasks for relevant bounded task context. Keep draft, approval and selected revision distinct. Examples are synthetic.

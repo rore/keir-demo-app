@@ -11,7 +11,7 @@ import { readAuthoringConfig } from '../../src/authoring-config.mjs';
 import { AuthoringError } from '../../src/authoring-provider.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { completionProofMatches } from '../../src/shared-completion-contract.mjs';
-import { bundleDescriptionOptions, bundleProofMatches, CATALOG_CHECK, COMPOSED_MANIFEST, readTaskBundle } from '../../src/shared-task-bundle.mjs';
+import { bundleDescriptionOptions, bundleProofMatches, CATALOG_CHECK, COMPOSED_MANIFEST, GROUPED_GUARD_LOOKUP_CHECK, readTaskBundle } from '../../src/shared-task-bundle.mjs';
 import { openData, taskService } from '../../src/data.mjs';
 import { teamProjectService } from '../../src/team-native.mjs';
 import { installTeamRevision } from '../../src/team-runtime.mjs';
@@ -59,6 +59,9 @@ const catalogCorrection = 'Add notes or remove the blocked tag before saving.';
 const catalogTaskTitle = 'Check the completed task';
 const pairedFieldsRequest = 'Before saving, require both notes and a due date, or neither.';
 const pairedFieldsCorrection = 'Add both notes and a due date, or leave both empty.';
+const pausedTitle = 'Receiving paused';
+const pausedCorrection = 'Use normal priority and wait until receiving reopens.';
+const pausedRequest = `Before saving, deny high priority or an open task called ${pausedTitle} in this project.`;
 const contextRequest = 'Check context from my exact reference.';
 async function fixture({ lost = false, loseWrite = false, dueMismatch = false, intake = false, providerOff = false, db = openData(':memory:') } = {}) {
   const team = taskService(db).createProject('maya', { name: 'Fulfillment Team', mode: 'TEAM' });
@@ -133,6 +136,26 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
       const offer = addTag || changeDue || update || lookup || handoff || edited || user.currentUserMessage === 'Propose a follow-up.';
         const text = { text: `Reply to ${user.currentUserMessage}`, usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2 };
         const propose = offer => ({ ...text, calls: [{ id: 'offer', name: 'offer_proposal', arguments: studioOffer(offer) }] });
+        if (user.currentUserMessage.startsWith(pausedRequest)) {
+          const offer = beforeCreateOffer(beforeCreateModel, projectId);
+          const guard = JSON.parse(offer.bindings.TaskBeforeCreate);
+          const wrong = user.currentUserMessage.endsWith('wrong AND');
+          // Reuse the one observation in two branches. Each row still records one native read.
+          guard.steps[0].let.cel = wrong ? '(input.priority == "high" && pause.matches) || (pause.matches && input.priority == "high")'
+            : '(input.priority == "high" || pause.matches) && (pause.matches || input.priority == "high")';
+          guard.steps.unshift({ id: 'pause', call: 'tasks.openMatch', args: { projectId: cel('input.projectId'), title: { literal: pausedTitle } } });
+          guard.return.record.message = cel(`blocked ? ${JSON.stringify(pausedCorrection)} : ""`);
+          offer.bindings.TaskBeforeCreate = JSON.stringify(guard);
+          const allow = { decision: 'ALLOW', message: '' }, deny = { decision: 'DENY', message: pausedCorrection };
+          const baseline = { ...offer.cases[0], openTitles: [pausedTitle.toLowerCase()], expect: allow };
+          offer.cases = [
+            baseline,
+            { ...baseline, priority: 'high', expect: deny },
+            { ...baseline, openTitles: [...baseline.openTitles, pausedTitle], expect: deny },
+            { ...baseline, priority: 'high', openTitles: [...baseline.openTitles, pausedTitle], expect: deny },
+          ];
+          return propose(composedOffer(offer, projectId));
+        }
          if (user.currentUserMessage.startsWith(pairedFieldsRequest)) {
            const offer = beforeCreateOffer(beforeCreateModel, projectId);
            const guard = JSON.parse(offer.bindings.TaskBeforeCreate);
@@ -455,6 +478,17 @@ async function send(page, text) {
   await box.fill(text);
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(box).toHaveValue('');
+}
+
+function savedBundle(db, scope, projectId, revision) {
+  if (scope === 'TEAM') {
+    const row = db.prepare('SELECT manifest,source_bundle,artifacts FROM team_revisions WHERE revision_id=?').get(revision);
+    const manifest = JSON.parse(row.manifest), source = JSON.parse(row.source_bundle), artifacts = JSON.parse(row.artifacts);
+    return readTaskBundle(scope, projectId, source.sources, Object.fromEntries(Object.entries(manifest.hooks)
+      .filter(([, pins]) => pins).map(([hook, pins]) => [hook, Buffer.from(artifacts[pins.artifactDigest])])), source.cases, manifest);
+  }
+  const { extension_id: extension } = db.prepare('SELECT extension_id FROM extension_revision_links WHERE revision_id=?').get(revision);
+  return createLifecycle(db).taskBundleSource('maya', revision, extension);
 }
 
 for (const { scope, width, code, failureText } of [
@@ -1327,6 +1361,136 @@ test('Personal before-create keeps fixed project identity across equivalent name
   } finally { await plain.close(); await host.app.close(); host.db.close(); }
 });
 
+for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390])
+test(`${scope} ${width}: grouped before-save lookup checks exact observed facts`, async ({ page }, info) => {
+  const fallback = process.env.DAYMARK_TEST_GROUPED_LOOKUP_FALLBACK;
+  const directory = fallback && mkdtempSync(info.outputPath('lookup-rollback-'));
+  const database = directory && join(directory, 'app.sqlite');
+  const host = await fixture({ db: openData(database || ':memory:') }), team = scope === 'TEAM';
+  let app = host.app;
+  const saved = page.getByRole('region', { name: 'Saved draft' }), proposal = page.getByRole('region', { name: 'Current proposal' });
+  try {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+    await enter(page, host, scope);
+    await send(page, pairedFieldsRequest);
+    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+    await saved.getByRole('button', { name: 'Approve this draft' }).click();
+    await expect(saved.getByText('Approved · Off')).toBeVisible();
+    const approvals = () => host.db.prepare(team ? 'SELECT * FROM team_approvals' : 'SELECT * FROM extension_approvals').all();
+    const previous = approvals()[0];
+    const projectId = host.requests.at(-1).currentContext.beforeCreateProjects[0].id;
+    expect(savedBundle(host.db, scope, projectId, previous.revision_id).manifest.harness).toBe(CATALOG_CHECK);
+
+    await send(page, `${pausedRequest} wrong AND`);
+    await expect(page.getByText(/Daymark couldn’t prepare a proposal/)).toBeVisible();
+    expect(host.repairs.at(-1).diagnostics).toEqual([{ code: 'BEFORE_SAVE_WITNESSES_REQUIRED', path: '/cases/TaskBeforeCreate' }]);
+    await expect(proposal).toHaveCount(0);
+    await send(page, pausedRequest);
+    const grouping = /Priority: high or An open task has the exact title “Receiving paused” in this project/;
+    await expect(proposal.getByLabel('Grouped conditions')).toContainText(grouping);
+    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+    await expect(saved.getByLabel('Grouped conditions')).toContainText(grouping);
+    await saved.getByText('Checked examples').click();
+    const rows = saved.getByRole('listitem');
+    for (const [i, allowed] of [true, false, false, false].entries()) {
+      const result = allowed ? 'Allow normal save checks to continue.' : `Do not save. “${pausedCorrection}”`;
+      await expect(rows.nth(i)).toContainText(`In the isolated example: ${result}`);
+    }
+    const { revision_id: id, report: bytes } = host.db.prepare(team
+      ? 'SELECT revision_id,report FROM team_evidence ORDER BY rowid DESC LIMIT 1'
+      : 'SELECT revision_id,payload AS report FROM extension_evidence ORDER BY rowid DESC LIMIT 1').get();
+    const bundle = savedBundle(host.db, scope, projectId, id), report = JSON.parse(bytes);
+    expect(bundle.manifest.harness).toBe(GROUPED_GUARD_LOOKUP_CHECK);
+    expect(bundleProofMatches(bundle, id, report)).toBe(true);
+    const observed = report.reports.TaskBeforeCreate.checks;
+    expect(observed.map(row => row.openMatches)).toEqual([false, false, true, true].map(matches => [{ title: pausedTitle, matches }]));
+    for (const openMatches of [[], [{ title: pausedTitle, matches: true }], [{ title: pausedTitle.toLowerCase(), matches: true }],
+      [{ title: pausedTitle, matches: false }, { title: pausedTitle, matches: false }]]) {
+      const invalid = structuredClone(report);
+      invalid.reports.TaskBeforeCreate.checks[1].openMatches = openMatches;
+      expect(bundleProofMatches(bundle, id, invalid)).toBe(false);
+    }
+    expect(completionProofMatches(bundle.bindings.TaskBeforeCreate, id, report.reports.TaskBeforeCreate,
+      bundleDescriptionOptions({ format: COMPOSED_MANIFEST, harness: CATALOG_CHECK }))).toBe(false);
+    await saved.getByRole('button', { name: 'Approve this draft' }).click();
+    await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
+    await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+    expect(approvals()).toContainEqual(previous);
+    if (fallback) {
+      const pins = () => (team ? ['team_revisions', 'team_evidence', 'team_approvals', 'team_selections']
+        : ['extension_revisions', 'extension_evidence', 'extension_approvals', 'extension_selections'])
+        .map(table => host.db.prepare(`SELECT * FROM ${table}`).all());
+      const exact = pins();
+      await app.close();
+      host.db.close();
+      host.db = openData(database);
+      const { createApp: createFallbackApp } = await import(pathToFileURL(join(fallback, 'src/app.mjs')).href);
+      app = await host.start(host.db, createFallbackApp);
+      await page.reload();
+      await page.getByRole('button', { name: /Continue as Maya/ }).click();
+      if (!await saved.isVisible()) {
+        await page.getByRole('button', { name: 'Customizations', exact: true }).click();
+        await page.getByLabel('Personal or Team project').selectOption(projectId);
+        await page.getByRole('button', { name: team ? 'Open Studio' : 'Return to Personal Studio', exact: true }).click();
+      }
+      await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+      await expect(saved.getByLabel('Grouped conditions')).toContainText(grouping);
+      expect(pins()).toEqual(exact);
+      await send(page, pausedRequest);
+      await expect.poll(() => host.repairs.at(-1).diagnostics[0].code).toBe('UNSUPPORTED_DESCRIPTION');
+      await expect(page.getByRole('group', { name: 'Current request' }).getByRole('status')).toBeEmpty();
+      await expect(proposal).toHaveCount(0);
+      expect(pins()).toEqual(exact);
+      await send(page, pairedFieldsRequest);
+      await expect(proposal.getByRole('button', { name: 'Confirm and check' })).toBeEnabled();
+      expect(pins()).toEqual(exact);
+    }
+    if (!team) {
+      await page.getByRole('button', { name: 'Back to Customizations' }).click();
+      await expect(page.getByRole('article', { name: 'Untitled customization' }).getByText(
+        /^Saving is stopped only when .*an open task in this task’s project has the exact title “Receiving paused”/)).toBeVisible();
+    }
+
+    const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+    const post = (path, data) => page.request.post(`${host.origin}/api/${path}`, {
+      headers: { origin: host.origin, 'x-session-context': contextToken, 'x-task-create-id': randomUUID() }, data,
+    });
+    const create = (title, priority = 'normal') => post('tasks', { projectId, title, priority });
+    const other = taskService(host.db).createProject('maya', { name: 'Other receiving area', mode: scope });
+    expect((await post('tasks', { projectId: other.id, title: pausedTitle })).status()).toBe(201);
+    expect((await create(pausedTitle.toLowerCase())).status()).toBe(201);
+    expect((await create('Allowed with other-project and case-only matches')).status()).toBe(201);
+    const marker = await (await create(pausedTitle)).json();
+    expect(marker.title).toBe(pausedTitle);
+    const checkDenied = async priority => {
+      const refused = await create('Do not create this candidate', priority);
+      expect(refused.status()).toBe(422);
+      expect(await refused.json()).toMatchObject({ state: 'NOT_CREATED', code: 'RULE_DENIED', message: pausedCorrection });
+    };
+    await checkDenied('normal');
+    expect((await post(`tasks/${marker.id}/complete`, {})).ok()).toBe(true);
+    expect((await create('Allowed with only a closed exact title')).status()).toBe(201);
+    await checkDenied('high');
+    const prepare = host.db.prepare;
+    try {
+      host.db.prepare = function (sql) {
+        if (sql.includes('title COLLATE BINARY=?')) throw new Error('Synthetic open-task read failure');
+        return prepare.call(this, sql);
+      };
+      const blocked = await create('Do not create this candidate', 'high');
+      expect(blocked.status()).toBe(503);
+      expect(await blocked.json()).toMatchObject({ state: 'NOT_CREATED', code: 'CHECK_UNAVAILABLE' });
+    } finally { host.db.prepare = prepare; }
+    expect(host.db.prepare("SELECT count(*) n FROM tasks WHERE title='Do not create this candidate'").get().n).toBe(0);
+    expect(host.writes()).toBe(0);
+  } finally {
+    await page.close();
+    await app.close();
+    host.db.close();
+    if (directory) rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: catalog opposite Boolean predicates share a witness fact`, async ({ page }, info) => {
   const fallback = process.env.DAYMARK_TEST_CATALOG_FALLBACK;
   const directory = fallback && mkdtempSync(info.outputPath('boolean-rollback-'));
@@ -1452,17 +1616,7 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: catalog grouped save a
     const { revision_id: revision, report: reportBytes } = host.db.prepare(team
       ? 'SELECT revision_id,report FROM team_evidence' : 'SELECT revision_id,payload AS report FROM extension_evidence').get();
     const report = JSON.parse(reportBytes);
-    let bundle;
-    if (team) {
-      const row = host.db.prepare('SELECT manifest,source_bundle,artifacts FROM team_revisions WHERE revision_id=?').get(revision);
-      const manifest = JSON.parse(row.manifest), source = JSON.parse(row.source_bundle), artifacts = JSON.parse(row.artifacts);
-      bundle = readTaskBundle(scope, projectId, source.sources,
-        Object.fromEntries(Object.entries(manifest.hooks).filter(([, pins]) => pins).map(([hook, pins]) => [hook, Buffer.from(artifacts[pins.artifactDigest])])),
-        source.cases, manifest);
-    } else {
-      const { extension_id: extension } = host.db.prepare('SELECT extension_id FROM extension_revision_links WHERE revision_id=?').get(revision);
-      bundle = createLifecycle(host.db).taskBundleSource('maya', revision, extension);
-    }
+    const bundle = savedBundle(host.db, scope, projectId, revision);
     expect(bundle.manifest).toMatchObject({ format: COMPOSED_MANIFEST, harness: CATALOG_CHECK });
     expect(bundleProofMatches(bundle, revision, report)).toBe(true);
     expect(bundleProofMatches(bundle, 'a-different-revision', report)).toBe(false);

@@ -62,7 +62,7 @@ Review the **After save** or **After completion** examples and choose **Confirm 
 
 In a Personal **Before save** rule, you can check one exact task ID in a Personal project you own, one case-sensitive open title in a chosen owned Personal project, or both. The rule makes no task changes. If Daymark cannot verify a required read, it does not save the new task.
 
-Use **and** and **or** in Personal and Team **Before save** rules that only use the new task’s fields. For example: “Block saving if the task is high priority and has no notes, or if it has the exact tag `blocked`.” Check each condition with an allowed and a denied example that differ only in the relevant input. Read the exact message Daymark will show when it blocks saving.
+In Personal and Team **Before save** rules, use **and** and **or** to combine the new task’s fields and one exact open-title lookup in the same project. For example: “Block saving if the task is high priority or an open task in this project is titled exactly ‘Receiving paused’.” Check each condition with an allowed and a denied example that differ only in the relevant input. The title is case-sensitive. If Daymark cannot verify the lookup, it does not save the task. Read the exact message Daymark will show when it blocks saving.
 
 The isolated Team review fixture uses scripted replies for linked review and high-priority triage. It exercises the real compiler, isolated native checks and task lifecycle. It does not qualify live interpretation, provider quality or arbitrary requests.
 
