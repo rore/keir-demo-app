@@ -7,8 +7,9 @@ import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { CompilerError, createCompiler } from '../src/compiler.mjs';
+import { CompilerError, createCompiler, sourceRepairDiagnostic } from '../src/compiler.mjs';
 import { loadHost, authoringDefinition, TASK_HOOK } from '../src/extension-catalog.mjs';
+import { TAG_CHECK, sharedHost } from '../src/shared-completion-contract.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const model = readFileSync(join(root, 'extensions/task-effect/current/dcm.json'));
@@ -199,6 +200,34 @@ test('native rejection is safe data with only validated structural locations', a
   assert.equal(JSON.stringify(result).includes('SECRET'), false);
   assert.equal(Object.isFrozen(result.diagnostics[0]), true);
   await cleaned(f.calls[0]);
+});
+
+test('Studio falls back to the argument collection for missing or ambiguous compiler leaves', async t => {
+  const definition = sharedHost('PERSONAL', TAG_CHECK);
+  const binding = { steps: [{ call: 'tasks.create', args: [{ name: 'projectId', value: { cel: 'item.id' } }] },
+    { let: { cel: 'true' } }] };
+  const locations = [
+    ['/steps/0/args', '/steps/0/args'],
+    ['/steps/0/args/projectId', '/steps/0/args'],
+    ['/steps/0/args/projectId/cel/privateSentinel', '/steps/0/args'],
+    ['/steps/0/args/projectId/literal', '/steps/0/args'],
+    ['/steps/1/args', '/steps/1'],
+    ['/steps/99/args', '/steps'],
+  ];
+  const scripts = locations.map(([path]) => {
+    const native = [{ code: 'NOMINAL_MISMATCH', path: `/source${path}`, message: 'privateSentinel' }];
+    return `process.stderr.end(${JSON.stringify(JSON.stringify(native))}); process.exitCode=1;`;
+  });
+  const { launch } = fixture(t, scripts);
+  const compiler = createCompiler({}, { launch });
+  for (const [, expected] of locations) {
+    const { diagnostics: [diagnostic] } = await compiler.compile(source, { definition });
+    const { code, path, hint } = sourceRepairDiagnostic(diagnostic, binding, definition);
+    assert.deepEqual({ code, path }, { code: 'NOMINAL_MISMATCH', path: expected });
+    if (expected.endsWith('/args')) assert.match(hint, /declared.*projectId: ProjectId/);
+    else assert.equal(hint, undefined);
+    assert.doesNotMatch(JSON.stringify({ diagnostic, hint }), /privateSentinel|item\.id/);
+  }
 });
 
 test('empty, malformed, unknown and nonzero process responses fail safely', async t => {

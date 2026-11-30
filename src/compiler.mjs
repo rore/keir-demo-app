@@ -38,6 +38,9 @@ const messages = {
 };
 const structural = new Set(('domain id version fingerprint entrypoint name language steps return record args call let cel literal type when onError '
   + 'capabilities parameters types fields consumer kind grants capabilityPolicy format effect input output errors values binding').split(' '));
+const sourceCollection = /^\/source(\/steps\/(0|[1-9][0-9]?)\/args|\/return\/record)(?:\/([A-Za-z][A-Za-z0-9_]{0,99})(?:\/(cel|literal|type))?)?$/;
+// Keep candidate compiler pointers out of the public diagnostic and persisted state.
+const collectionPointers = new WeakMap();
 
 export class CompilerError extends Error {
   constructor(code) {
@@ -82,16 +85,55 @@ function diagnostics(bytes) {
       if (!(structural.has(part) || /^(?:0|[1-9][0-9]?)$/.test(part)) || path.length + part.length + 1 > 256) break;
       path += '/' + part;
     }
-    return Object.freeze([Object.freeze({ code: item.code, path, message: messages[item.code] })]);
+    const safe = Object.freeze({ code: item.code, path, message: messages[item.code] });
+    const collection = sourceCollection.exec(item.path);
+    if (collection?.[4]) collectionPointers.set(safe, collection.slice(3));
+    return Object.freeze([safe]);
   } catch { throw failure('COMPILER_FAILED'); }
 }
 
-export function sourceRepairDiagnostic(item) {
+export function sourceRepairDiagnostic(item, binding, definition) {
   if (typeof item?.code !== 'string' || !Object.hasOwn(messages, item.code) || typeof item.path !== 'string') return null;
-  // Lowering turns argument and return arrays into records. Only map shared structural positions.
+  const collection = /^\/source(\/steps\/(0|[1-9][0-9]?)\/args|\/return\/record)(?:\/|$)/.exec(item.path);
+  const code = item.code;
+  if (binding && collection) {
+    const [, base, stepIndex] = collection;
+    const model = JSON.parse(definition.dcmBytes), hook = model.entrypoints[definition.pins.hook];
+    const step = binding.steps[stepIndex];
+    if (stepIndex !== undefined && !Array.isArray(step?.args)) {
+      return { code, path: step ? `/steps/${stepIndex}` : '/steps',
+        ...(code === 'DATAFLOW_UNAVAILABLE' && { hint: bindingAvailability }) };
+    }
+    // A declaration gives types, not permission to call. The compiler checks grants.
+    const call = Object.hasOwn(model.capabilities, step?.call) ? model.capabilities[step.call] : null;
+    const output = model.types[hook.output]?.fields;
+    const fields = stepIndex === undefined ? output : call?.parameters;
+    const entries = stepIndex === undefined ? binding.return : step?.args;
+    const [name, leaf] = collectionPointers.get(item) ?? [];
+    let path = stepIndex === undefined ? '/return' : base;
+    if (name && fields && Object.hasOwn(fields, name) && (stepIndex === undefined || fields[name].binding === 'agent')) {
+      const matches = entries.map((entry, index) => entry.name === name ? index : -1).filter(index => index !== -1);
+      if (matches.length === 1) {
+        const [index] = matches, value = entries[index].value;
+        if (Object.hasOwn(value, leaf) && (leaf !== 'type' || value.type !== null)) {
+          path += `/${index}/value/${leaf}`;
+        }
+      }
+    }
+    const signature = call && Object.entries(call.parameters).filter(([, parameter]) => parameter.binding === 'agent')
+      .map(([key, { type }]) => `${key}: ${type}`).join(', ');
+    const hint = call
+      ? `Use the declared source arguments for this call (${signature}). Daymark supplies host-bound parameters. The hook uses ${hook.input} input and ${hook.output} output; the call returns ${call.result} on success. Use the selected model's exact types, including nominal IDs and enum values.`
+      : stepIndex === undefined
+        ? `Use the declared fields and exact types of the selected hook's ${hook.output} result.`
+        : 'Check the selected hook model for the call and its declared source argument types.';
+    return { code, path, hint: code === 'DATAFLOW_UNAVAILABLE' ? `${bindingAvailability} ${hint}` : hint };
+  }
   const location = /^\/source(\/(?:name|domain(?:\/(?:id|version|fingerprint))?|steps(?:\/(?:0|[1-9][0-9]?)(?:\/(?:id|call|when|let)(?:\/(?:cel|literal|type))?)?)?))$/.exec(item.path);
-  return { code: item.code, path: location?.[1] ?? '' };
+  return { code, path: location?.[1] ?? '', ...(binding && code === 'DATAFLOW_UNAVAILABLE' && { hint: bindingAvailability }) };
 }
+
+const bindingAvailability = 'Use the selected hook model’s input type and the completed earlier steps. A conditional step result is available only in its valid guard context; current, later and unrelated bindings are unavailable.';
 
 function childEnvironment(directory) {
   // Node otherwise copies its coverage directory even into an explicit environment.
