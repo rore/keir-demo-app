@@ -11,7 +11,7 @@ const field = (node, record, name) => node?.kind === 'field' && !node.testOnly &
 const keys = (value, allowed) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).every(key => allowed.includes(key));
 
-function groupedConditions(expr, leaf, raw = expr) {
+function groupedConditions(expr, leaf, raw = expr, alternatives) {
   const conditions = [];
   function group(node, source) {
     if (call(node, '_&&_', 2) || call(node, '_||_', 2)) {
@@ -19,6 +19,8 @@ function groupedConditions(expr, leaf, raw = expr) {
       if (children.every(child => child !== undefined)) return { op: node.name === '_||_' ? 'any' : 'all', children };
       return;
     }
+    const choices = alternatives?.(node);
+    if (choices) return { op: 'any', children: choices.map(choice => conditions.push(choice) - 1) };
     const match = leaf(node, source);
     if (match?.length === 1) return conditions.push(match[0]) - 1;
   }
@@ -27,7 +29,8 @@ function groupedConditions(expr, leaf, raw = expr) {
 }
 
 // Saved source/artifact digests are checked by the caller; this verifies the selected host definition.
-export function taskRuleDescription(artifact, definition, { positiveSameProjectLookup = false, sourceComposition = false, groupedGuardLookup = false } = {}) {
+export function taskRuleDescription(artifact, definition, { positiveSameProjectLookup = false, sourceComposition = false,
+  groupedGuardLookup = false, priorityInequality = false } = {}) {
   const hook = definition?.pins?.hook;
   const unavailable = reason => ({ coverage: 'unavailable', hook, reason });
   try {
@@ -349,6 +352,37 @@ export function taskRuleDescription(artifact, definition, { positiveSameProjectL
         }
       }
     }
+    const priorityType = model.types[model.capabilities['tasks.get']?.result]?.fields?.priority;
+    const priorityDomain = typeof priorityType === 'string' && model.types[priorityType];
+    const priorityValues = priorityDomain?.kind === 'enum' && Array.isArray(priorityDomain.values) && priorityDomain.values.length === 3
+      && ['low', 'normal', 'high'].every(value => priorityDomain.values.includes(value)) ? priorityDomain.values : null;
+    let normalizedInequality = false, priorityMemberships = 0;
+    function priorityAlternatives(expr) {
+      const comparison = call(expr, '_!=_', 2) ? expr
+        : call(expr, '!_', 1) && call(expr.args[0], '_==_', 2) ? expr.args[0] : null;
+      if (!comparison || !priorityValues) return;
+      for (const [selected, literal] of [comparison.args, [...comparison.args].reverse()]) {
+        const step = selected?.record?.name;
+        if (reads.get(step)?.kind !== 'task' || !field(selected, step, 'priority')
+            || literal?.kind !== 'literal' || !priorityValues.includes(literal.value)) continue;
+        used.add(step);
+        normalizedInequality = true;
+        return priorityValues.filter(value => value !== literal.value).map(value => ({ field: 'priority', value, step }));
+      }
+    }
+    function priorityMembership(node) {
+      if (typeof node === 'number') return;
+      const members = node.children.map(child => knownConditions[child]);
+      const [first, second] = members;
+      if (node.op === 'any' && members.length === 2 && first?.field === 'priority' && second?.field === 'priority'
+          && first.step === second.step && reads.get(first.step)?.kind === 'task'
+          && first.value !== second.value && members.every(member => priorityValues.includes(member.value))) {
+        const excluded = priorityValues.find(value => !members.some(member => member.value === value));
+        Object.defineProperty(node, 'excludedPriority', { value: excluded });
+        priorityMemberships++;
+      }
+      node.children.forEach(priorityMembership);
+    }
     let guard, knownConditions, when;
     if (!Object.hasOwn(write, 'when')) knownConditions = [];
     else {
@@ -360,7 +394,8 @@ export function taskRuleDescription(artifact, definition, { positiveSameProjectL
         knownConditions = conditions(guard, raw);
          // Keep the historical description for rules already represented as a flat conjunction.
          if (!knownConditions && positiveSameProjectLookup && scopedLookup && !owned) {
-           const group = groupedConditions(guard, conditions, raw);
+            const group = groupedConditions(guard, conditions, raw,
+              priorityInequality && hook === 'TaskCompleted' ? priorityAlternatives : undefined);
            if (group) ({ conditions: knownConditions, when } = group);
         }
       }
@@ -472,6 +507,13 @@ export function taskRuleDescription(artifact, definition, { positiveSameProjectL
       ...(knownConditions ? { conditions: knownConditions } : {}),
       ...(when && { when }),
       action: { capability: write.capability, step: write.id, target: create ? 'newTask' : 'triggeringTask', fields } };
+    if (when && priorityValues && priorityInequality && hook === 'TaskCompleted') {
+      priorityMembership(when);
+      Object.defineProperties(description, {
+        normalizedInequality: { value: normalizedInequality },
+        hasPriorityMembership: { value: priorityMemberships > 0 },
+      });
+    }
     if (!complete) description.reason = 'Some checked conditions, values or behavior are not described.';
     return description;
   } catch { return unavailable('The checked rule could not be read safely.'); }

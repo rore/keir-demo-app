@@ -13,7 +13,7 @@ import { completionReportBound, decisiveExamples, readCompletionManifest,
   EXACT_CREATED_CREATE_CHECK, EXACT_COMPLETED_CREATE_CHECK,
   EXACT_CREATED_LOOKUP_UPDATE_CHECK, EXACT_COMPLETED_LOOKUP_UPDATE_CHECK,
   guardCheck, ownedProjectCheck, hasLookupCases, sourceExpectation, SHARED_MANIFEST, sharedHost, sharedHook } from './shared-completion-contract.mjs';
-import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, CATALOG_CHECK, GROUPED_GUARD_LOOKUP_CHECK, TASK_BUNDLE_EXAMPLE_BYTES, isTaskBundle, bundleDescriptionOptions, allHooks, presentHooks, harnessFor, compileTaskBundle, readTaskBundle } from './shared-task-bundle.mjs';
+import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, CATALOG_CHECK, GROUPED_GUARD_LOOKUP_CHECK, PRIORITY_INEQUALITY_CHECK, TASK_BUNDLE_EXAMPLE_BYTES, isTaskBundle, bundleDescriptionOptions, allHooks, presentHooks, harnessFor, compileTaskBundle, readTaskBundle } from './shared-task-bundle.mjs';
 import { projectAccess, taskAccess, teamProjectService } from './team-native.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
 
@@ -249,6 +249,7 @@ function checkLinkedSourceExamples(gate, cases) {
 // The reader-first build switches off new offers without disabling saved /4 revisions or existing offers.
 const issueCatalogRules = true;
 const issueGroupedGuardLookup = true;
+const issuePriorityInequality = false;
 const instructions = `Discuss a task customization for the opened target using currentContext and the ordered transcript.
  In Personal, when asked about existing work, page discover_customizations, inspect the exact owned item with inspect_customization,
  and use search_tasks for relevant bounded task context. Keep draft, approval and selected revision distinct. Examples are synthetic.
@@ -731,8 +732,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
          try {
             const subject = team ? id : actor;
             const bundle = await compileTaskBundle(compiler, scope, subject, args, check, signal, format);
-            const supportedCheck = issueGroupedGuardLookup ? GROUPED_GUARD_LOOKUP_CHECK : issueCatalogRules ? CATALOG_CHECK : bundle.manifest.harness;
-            const options = bundleDescriptionOptions({ format, harness: supportedCheck });
+             const supportedCheck = issueGroupedGuardLookup ? GROUPED_GUARD_LOOKUP_CHECK : issueCatalogRules ? CATALOG_CHECK : bundle.manifest.harness;
+             const options = { ...bundleDescriptionOptions({ format, harness: supportedCheck }), priorityInequality: true };
            const description = Object.fromEntries(hooks.map(hook => {
              const { artifact, host } = bundle.bindings[hook];
               return [hook, taskRuleDescription(JSON.parse(artifact), host, options)];
@@ -745,14 +746,24 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                 for (const hook of hooks) {
                   const rule = description[hook], groupedGuard = rule.guard?.when;
                   const negatedTag = rule.conditions?.some(c => c.field === 'tag' && c.negated && !c.taskId);
-                  if (groupedGuard && rule.guard.conditions.some(c => c.field === 'openMatch')) qualification = GROUPED_GUARD_LOOKUP_CHECK;
+                    if (groupedGuard && rule.guard.conditions.some(c => c.field === 'openMatch')) {
+                     if (qualification !== PRIORITY_INEQUALITY_CHECK) qualification = GROUPED_GUARD_LOOKUP_CHECK;
+                   }
                   else if (groupedGuard || negatedTag) qualification ??= CATALOG_CHECK;
-                  if (!rule.when && !groupedGuard && !negatedTag) continue;
-                  const feedback = [];
-                  if (!decisiveExamples(bundle.bindings[hook], groupedGuard ? rule.guard : rule,
-                    (example, _index, title) => example.openTitles.includes(title) || hook === TASK_CREATED && example.title === title, feedback))
-                    rejectOffer(groupedGuard ? 'BEFORE_SAVE_WITNESSES_REQUIRED' : rule.when ? 'OR_WITNESSES_REQUIRED' : 'NEGATED_TAG_WITNESSES_REQUIRED', `/cases/${hook}`,
-                     [...feedback, 'Numbers are one-based. Fix the examples, keep the agreed behavior and independent expectations, and call this tool once more.'].join(' '));
+                   if (!rule.when && !groupedGuard && !negatedTag) continue;
+                   const binding = bundle.bindings[hook], condition = groupedGuard ? rule.guard : rule;
+                   const lookup = (example, _index, title) => example.openTitles.includes(title) || hook === TASK_CREATED && example.title === title;
+                   if (rule.normalizedInequality && !issuePriorityInequality)
+                     rejectOffer('UNSUPPORTED_DESCRIPTION', `/bindings/${hook}`);
+                   const historical = !rule.normalizedInequality && decisiveExamples(binding, condition, lookup, undefined, false);
+                   const strictMembership = issuePriorityInequality && rule.hasPriorityMembership;
+                   if (historical && !strictMembership) continue;
+                   const feedback = [];
+                   if (!decisiveExamples(binding, condition, lookup, feedback, strictMembership)) {
+                     rejectOffer(groupedGuard ? 'BEFORE_SAVE_WITNESSES_REQUIRED' : rule.when ? 'OR_WITNESSES_REQUIRED' : 'NEGATED_TAG_WITNESSES_REQUIRED', `/cases/${hook}`,
+                      [...feedback, 'Numbers are one-based. Fix the examples, keep the agreed behavior and independent expectations, and call this tool once more.'].join(' '));
+                   }
+                   if (!historical) qualification = PRIORITY_INEQUALITY_CHECK;
                }
              checkLinkedSourceExamples(description[BEFORE_COMPLETE]?.gate, bundle.cases[BEFORE_COMPLETE]);
              const behavior = presentation(actor, key, description, bundle.cases, format);

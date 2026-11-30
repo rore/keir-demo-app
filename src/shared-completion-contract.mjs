@@ -277,14 +277,16 @@ export function completionReportMatches(binding, revisionId, report) {
   return completionReportBound(binding, revisionId, report) && report.passed === true && completionChecksPass(binding, report.checks);
 }
 
-export function decisiveExamples(binding, { conditions, when }, lookupMatches, feedback) {
+export function decisiveExamples(binding, { conditions, when }, lookupMatches, feedback, usePriorityMembership = true) {
   const { cases, hook, manifest, write } = binding;
   const created = hook === TASK_CREATED, guard = hook === BEFORE_CREATE;
   if (created && conditions.some(c => c.field === 'status')) return false;
   const tree = when ?? { op: 'all', children: conditions.map((_, index) => index) };
-  function passes(node, values) {
+  function passes(node, values, disabledGroup) {
     if (typeof node === 'number') return values[node];
-    return node.op === 'all' ? node.children.every(child => passes(child, values)) : node.children.some(child => passes(child, values));
+    if (node === disabledGroup) return false;
+    const matches = child => passes(child, values, disabledGroup);
+    return node.op === 'all' ? node.children.every(matches) : node.children.some(matches);
   }
   const rows = cases.map(({ id, expect, ...facts }, i) => {
     const { sourceDueAt, ...input } = facts;
@@ -312,17 +314,28 @@ export function decisiveExamples(binding, { conditions, when }, lookupMatches, f
   // A Boolean guard input flips both of its predicates in the same example pair.
   const identities = conditions.map(({ field, value, title }) =>
     json([field, guard && typeof value === 'boolean' ? null : value ?? title]));
+  const memberships = new Map();
+  function collect(node) {
+    if (typeof node === 'number') return;
+    if (node.excludedPriority !== undefined) {
+      for (const index of node.children) memberships.set(index, node);
+    } else node.children.forEach(collect);
+  }
+  if (usePriorityMembership) collect(tree);
   const variable = new Map();
   conditions.forEach(({ field }, index) => {
-    if (field !== 'status' && (field !== 'projectId' || manifest.scope !== 'TEAM')) variable.set(identities[index], index);
+    if (!memberships.has(index) && field !== 'status' && (field !== 'projectId' || manifest.scope !== 'TEAM'))
+      variable.set(identities[index], index);
   });
-  if (!variable.size) {
+  if (!variable.size && !memberships.size) {
     feedback?.push('No condition in this tree can vary in these examples.');
     return false;
   }
   let decisive = true;
-  for (const [identity, index] of variable) {
-    const { field, value, title = value } = conditions[index];
+  for (const index of [...variable.values(), ...memberships.keys()]) {
+    const identity = identities[index];
+    const { field, value, title = value, step } = conditions[index];
+    const group = memberships.get(index);
     function otherFacts({ source }) {
       const facts = { ...source };
       if (field === 'tag') facts.tags = facts.tags.filter(tag => tag !== value);
@@ -334,7 +347,9 @@ export function decisiveExamples(binding, { conditions, when }, lookupMatches, f
     let near;
     const witnessed = rows.some(a => a.applies && rows.some(b => {
       if (b.applies || a.values[index] === b.values[index]
-          || !a.values.every((truth, i) => truth === b.values[i] || identities[i] === identity)) return false;
+          || group && (!a.values[index] || b.source.priority !== group.excludedPriority || passes(tree, a.values, group))
+          || !a.values.every((truth, i) => truth === b.values[i] || identities[i] === identity
+            || group && conditions[i].field === 'priority' && conditions[i].step === step)) return false;
       const left = otherFacts(a), right = otherFacts(b);
       if (left === right) return true;
       if (feedback && !near) near = { apply: a.number, skip: b.number, left, right };
