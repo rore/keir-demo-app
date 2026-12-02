@@ -280,6 +280,7 @@ export function completionReportMatches(binding, revisionId, report) {
 export function decisiveExamples(binding, { conditions, when }, lookupMatches, feedback, usePriorityMembership = true) {
   const { cases, hook, manifest, write } = binding;
   const created = hook === TASK_CREATED, guard = hook === BEFORE_CREATE;
+  const groupedOwnedGuard = guard && binding.harness === OWNED_GUARD_CHECK && when;
   if (created && conditions.some(c => c.field === 'status')) return false;
   const tree = when ?? { op: 'all', children: conditions.map((_, index) => index) };
   const strictDue = conditions.some(condition => condition.field === 'duePresence');
@@ -294,6 +295,9 @@ export function decisiveExamples(binding, { conditions, when }, lookupMatches, f
     const { sourceDueAt, ...input } = facts;
     const dueAt = Object.hasOwn(facts, 'sourceDueAt') ? sourceDueAt : write?.capability === 'tasks.update' ? facts.occurredAt : null;
     const source = { ...input, ...(!guard && { sourceDueAt: dueAt }), openTitles: [...(facts.openTitles ?? [])].sort() };
+    // Only witness comparisons use canonical order; saved cases keep their exact order and digests.
+    if (groupedOwnedGuard) source.openProjects = facts.openProjects.map(project => ({ ...project, titles: [...project.titles].sort() }))
+      .sort((a, b) => a.projectId.localeCompare(b.projectId));
     const values = conditions.map(condition => {
       const { field, value, title = value, negated, taskId } = condition;
       const reference = strictDue && taskId;
@@ -363,6 +367,7 @@ export function decisiveExamples(binding, { conditions, when }, lookupMatches, f
   for (const index of [...variable.values(), ...memberships.keys(), ...dueLeaves.keys()]) {
     const identity = identities[index];
     const { field, value, title = value, step, taskId, projectId } = conditions[index];
+    const ownedGuardLookup = groupedOwnedGuard && field === 'openMatch';
     const group = memberships.get(index);
     function otherFacts({ source }) {
       const facts = { ...source };
@@ -376,7 +381,7 @@ export function decisiveExamples(binding, { conditions, when }, lookupMatches, f
       else if (field === 'tag') facts.tags = facts.tags.filter(tag => tag !== value);
       else if (field === 'tagCount') delete facts.tags;
       else if (field === 'openMatch' || field === 'noOpenMatch') {
-        if (strictDue && facts.openProjects) facts.openProjects = facts.openProjects.map(project =>
+        if ((strictDue || ownedGuardLookup) && facts.openProjects) facts.openProjects = facts.openProjects.map(project =>
           project.projectId === (projectId ?? facts.projectId) ? { ...project, titles: project.titles.filter(open => open !== title) } : project);
         else facts.openTitles = facts.openTitles.filter(open => open !== title);
       } else delete facts[['dueAbsent', 'duePresence'].includes(field) ? 'sourceDueAt' : field];
@@ -385,6 +390,7 @@ export function decisiveExamples(binding, { conditions, when }, lookupMatches, f
     let near;
     const witnessed = rows.some(a => a.applies && rows.some(b => {
       if (b.applies || a.values[index] === b.values[index]
+          || ownedGuardLookup && a.source.projectId === projectId
           || field === 'duePresence' && (!a.values[index] || passes(tree, a.values, dueLeaves.get(index)))
           || group && (!a.values[index] || b.source.priority !== group.excludedPriority || passes(tree, a.values, group))
           || !a.values.every((truth, i) => truth === b.values[i] || identities[i] === identity
@@ -403,7 +409,7 @@ export function decisiveExamples(binding, { conditions, when }, lookupMatches, f
     const prefix = `Condition ${index + 1} (${field}) has no independent ${branches} pair.`;
     if (near) {
       const left = JSON.parse(near.left), right = JSON.parse(near.right);
-      const different = ['projectId', 'title', 'priority', 'tags', 'occurredAt', 'sourceDueAt', 'openTitles', 'hasNotes', 'hasDueDate']
+      const different = ['projectId', 'title', 'priority', 'tags', 'occurredAt', 'sourceDueAt', 'openTitles', 'openProjects', 'hasNotes', 'hasDueDate']
         .filter(key => json(left[key]) !== json(right[key]));
       feedback.push(`${prefix} Apply example ${near.apply} and skip example ${near.skip} differ in unrelated facts: ${different.join(', ')}.`);
     } else feedback.push(`${prefix} Start from a shared baseline and change only this condition's facts.`);
@@ -426,7 +432,8 @@ export function completionProofMatches(binding, revisionId, report, options) {
   if (binding.harness === OWNED_GUARD_CHECK || exactTaskCheck(binding.harness)) {
     const guard = binding.harness === OWNED_GUARD_CHECK, create = exactCreates.includes(binding.harness);
     const lookupUpdate = exactLookupUpdates.includes(binding.harness);
-    const description = taskRuleDescription(JSON.parse(binding.artifact), binding.host, options?.triggerDuePresence ? options : undefined);
+    const description = taskRuleDescription(JSON.parse(binding.artifact), binding.host,
+      options?.triggerDuePresence || guard && options?.groupedOwnedGuardLookup ? options : undefined);
     const destination = description.action?.fields.projectId;
     if (description.coverage !== 'complete' || !completionReportMatches(binding, revisionId, report)
       || (!guard && (create ? write?.capability !== 'tasks.create' || !destination
@@ -435,6 +442,11 @@ export function completionProofMatches(binding, revisionId, report, options) {
     const conditions = guard ? description.guard.conditions : description.conditions;
     const taskId = conditions.find(c => c.taskId)?.taskId;
     const lookup = (guard || create || lookupUpdate) && conditions.find(c => ['openMatch', 'noOpenMatch'].includes(c.field));
+    if (guard && description.guard.when) {
+      if (!lookup?.projectId || !report.checks.every(({ taskReads, openMatches }) => !taskReads.length && openMatches.length === 1
+          && openMatches[0].projectId === lookup.projectId && openMatches[0].title === lookup.value)) return false;
+      return decisiveExamples(binding, description.guard, (_facts, i) => report.checks[i].openMatches[0].matches);
+    }
     if (lookupUpdate && (!taskId || !lookup?.projectId)) return false;
     const fixedSameProject = lookupUpdate && conditions.some(c => c.field === 'projectId' && c.value === lookup.projectId);
     const witnesses = cases.map(({ id, expect, referenceTasks, openProjects, ...input }, i) => {

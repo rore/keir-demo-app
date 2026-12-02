@@ -16,11 +16,13 @@ import { createTeamCapability } from '../src/team-capability.mjs';
 import { teamProjectService } from '../src/team-native.mjs';
 import { createTeamRuntime } from '../src/team-runtime.mjs';
 import { CREATED_CHECK, CREATED_UPDATE_CHECK, sharedHost } from '../src/shared-completion-contract.mjs';
-import { checkTaskBundle, compileTaskBundle, COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, TRIGGER_DUE_CHECK } from '../src/shared-task-bundle.mjs';
+import { bundleProofMatches, checkTaskBundle, compileTaskBundle, COMPOSED_MANIFEST, GROUPED_OWNED_GUARD_CHECK, TEAM_GATE_MANIFEST,
+  TRIGGER_DUE_CHECK } from '../src/shared-task-bundle.mjs';
+import { createTaskCreateGuard } from '../src/task-create-guard.mjs';
 import { beforeCreateOffer } from './fixtures/shared-before-create.mjs';
 import { admitTaskDraft } from './fixtures/task-authoring.mjs';
 import { compileTaskCustomization } from './fixtures/task-customization.mjs';
-import { legacyLinkedAuthoringService } from './fixtures/legacy-linked-authoring.mjs';
+import { groupedOwnedAuthoringService, legacyLinkedAuthoringService } from './fixtures/legacy-linked-authoring.mjs';
 import { authoredTaskBundle, completedUpdateRequest, composedOffer, createdUpdateOffer, createdUpdateRequest, exactCreateOffer, exactCreateRequest, exactLookupUpdateOffer,
   exactLookupUpdateRequest, exactReadOffer, exactReadRequest, ownedLookupUpdateOffer, ownedLookupUpdateRequest,
    ownedProjectOffer, personalCompletionScenarios, sourceUpdateOffer, studioOffer, teamGateOffer } from './fixtures/shared-task-bundle.mjs';
@@ -196,7 +198,7 @@ test('Personal Studio context is bounded, read-only and needs message consent th
   assert.deepEqual(preflightErrors, []);
 });
 
-function setup(t, scope, complete) {
+function setup(t, scope, complete, createService = createAuthoringService) {
   const db = openData(':memory:'), actual = createCompiler(), team = scope === 'TEAM';
   let compiled = 0, called = 0, mode = 'normal', loseReply = false, service, providerFailure, beforeCompilerReply, compilerResult;
   const missingRepair = () => mode === 'repair-text' || mode === 'repair-wrong-tool';
@@ -214,7 +216,7 @@ function setup(t, scope, complete) {
    transaction(db, () => lifecycle.admit('maya', { extensionId, operationId, hash: sharedStudioCreationHash(operationId), name: 'Audit' }, permit));
   const target = `${scope}:${team ? projectId : extensionId}`;
   if (team) teamProjectService(db).addMember('maya', projectId, { userId: 'leo' });
-   const make = () => service = createAuthoringService({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler,
+   const make = () => service = createService({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler,
     config: authoringConfig, checkpointFault({ phase }) { if (phase === 'SHARED_CONFIRM' && loseReply) throw new Error('Synthetic lost Confirm reply'); },
     providerFactory: () => ({ reserveMicros: 10, maxMicros: 100, async complete(input) {
       try {
@@ -1599,6 +1601,165 @@ test('after-save OR offer and proof both count the open source as an exact looku
     offerDigest: conversation.offer.digest }, lease);
   assert.equal(checked.conversation.confirmation.eligible, true);
   assert.equal(f.counters().called, 1);
+});
+
+for (const issuance of [false, true])
+test(`Personal grouped owned-project before-save ${issuance ? 'keeps isolated proof and native authority' : 'declines fresh issuance on the reader'}`, async t => {
+  const hook = 'TaskBeforeCreate', actor = 'maya', title = 'Receiving paused', tag = 'intake';
+  const correction = 'Add a receiving note before saving.';
+  const allow = { decision: 'ALLOW', message: '' }, deny = { decision: 'DENY', message: correction };
+  const createService = await groupedOwnedAuthoringService(issuance);
+  t.diagnostic(createService === createAuthoringService ? 'Using this build’s unmodified authoring service.' : 'Using test-only opposite issuance mode.');
+  let model, variant, diagnostic;
+  const f = setup(t, 'PERSONAL', ({ input, toolResult }) => {
+    if (toolResult) diagnostic = JSON.parse(toolResult.output).diagnostics[0];
+    else model = JSON.parse(input).currentContext.ownedBeforeCreateModel;
+    const offer = candidate(variant);
+    return { text: '', usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2,
+      calls: [{ id: toolResult ? 'repair' : 'offer', name: 'offer_proposal', arguments: studioOffer(offer) }] };
+  }, createService);
+  const index = f.tasks.createProject(actor, { name: 'Receiving index' }).id;
+  const other = f.tasks.createProject(actor, { name: 'Other owned index' }).id;
+  const foreign = f.tasks.createProject('leo', { name: 'Foreign index' }).id;
+  function candidate(kind) {
+    const lookup = kind === 'foreign' ? foreign : index;
+    const any = `"${tag}" in input.tags ${kind === 'and' ? '&&' : '||'} lookup.matches`;
+    const blocked = kind === 'flat' ? 'lookup.matches && !input.hasNotes' : `(${any}) && !input.hasNotes`;
+    const source = { language: 'keir/3', entrypoint: hook, name: 'receiving-note', domain: { ...model.domain, fingerprint: model.fingerprint },
+      steps: [
+        { id: 'lookup', call: 'tasks.openMatch', args: { projectId: { literal: lookup, type: 'ProjectId' }, title: { literal: title } } },
+        { id: 'blocked', let: cel(blocked) },
+      ],
+      return: { record: { decision: cel('blocked ? "DENY" : "ALLOW"'), message: cel(`blocked ? ${JSON.stringify(correction)} : ""`) } } };
+    const rows = [
+      ['neither', [], false, false, allow],
+      ['tag-only', [tag], false, false, deny],
+      ['lookup-only', [], true, false, deny],
+      ['both', [tag], true, false, deny],
+      ['with-notes', [tag], true, true, allow],
+    ].filter(([id]) => kind === 'flat' ? ['neither', 'lookup-only'].includes(id) : id !== kind);
+    const cases = rows.map(([id, tags, hit, hasNotes, expect]) => ({
+      id, projectId: f.projectId, priority: 'normal', tags, hasNotes, hasDueDate: false, expect,
+      referenceTasks: [],
+      openProjects: [
+        { projectId: lookup, titles: [...(hit ? [title] : []), 'Keep this title', 'Another title'] },
+        { projectId: other, titles: ['Other title', kind === 'confounded' && id === 'lookup-only' ? title : 'Other checklist'] },
+      ],
+    }));
+    // The tag-only and lookup-only rows must each compare against neither; notes compare against both.
+    for (const c of cases) if (['grouped', 'confounded'].includes(kind) && ['tag-only', 'lookup-only', 'with-notes'].includes(c.id)) {
+      c.openProjects.reverse();
+      for (const project of c.openProjects) project.titles.reverse();
+    }
+    return { bindings: { TaskBeforeCreate: JSON.stringify(source), TaskCreated: null, TaskBeforeComplete: null, TaskCompleted: null },
+      cases: { TaskBeforeCreate: cases, TaskCreated: null, TaskBeforeComplete: null, TaskCompleted: null } };
+  }
+  const api = f.service().sharedCompletion;
+  let version = 0;
+  async function offer(kind) {
+    variant = kind;
+    diagnostic = undefined;
+    await api.turn(actor, f.target, { operationId: randomUUID(), expectedVersion: version, expectedDraftVersion: 0,
+      text: 'Require a receiving note when this has the intake tag or Receiving paused is open in Receiving index.' }, lease);
+    const { conversation } = await api.wait(actor, f.target, lease);
+    f.assertProvider();
+    version = conversation.version;
+    return conversation;
+  }
+  if (!issuance) {
+    const refused = await offer('grouped');
+    assert.equal(refused.offer, null);
+    assert.equal(refused.canConfirm, false);
+    assert.match(refused.messages.at(-1).text, /cannot offer a new before-save rule/);
+    assert.equal(f.counters().called, 1);
+    assert.equal(diagnostic, undefined);
+    assert.equal(api.review(actor, f.target, lease).draftVersion, 0);
+    for (const table of ['extension_revisions', 'extension_evidence', 'extension_approvals'])
+      assert.equal(f.db.prepare(`SELECT count(*) n FROM ${table}`).get().n, 0);
+    assert.equal(f.lifecycle.bundleSelection(actor)[hook].revisionId, null);
+    return;
+  }
+  for (const kind of ['tag-only', 'lookup-only', 'confounded', 'foreign']) {
+    assert.equal((await offer(kind)).canConfirm, false, kind);
+    if (kind !== 'foreign') assert.deepEqual(diagnostic, { code: 'BEFORE_SAVE_WITNESSES_REQUIRED', path: `/cases/${hook}` });
+  }
+  assert.equal(f.db.prepare('SELECT count(*) n FROM extension_revisions').get().n, 0);
+
+  const { extensionId } = admitTaskDraft(f.db, f.lifecycle, { owner: actor, name: 'Earlier flat receiving check' });
+  const flat = await f.lifecycle.confirmTaskBundle(actor, { extensionId, revisionId: null, draftVersion: 0,
+    selections: { [hook]: f.lifecycle.bundleSelection(actor)[hook] }, offer: candidate('flat'), format: COMPOSED_MANIFEST }, permit);
+  assert.equal(flat.eligible, true);
+  f.lifecycle.approve(actor, { extensionId, ...flat }, permit);
+  const storedFlat = () => ['extension_revisions', 'extension_evidence', 'extension_approvals'].map((table, i) =>
+    f.db.prepare(`SELECT * FROM ${table} WHERE ${i ? 'revision_id' : 'id'}=?`).all(flat.revisionId));
+  const flatBytes = storedFlat();
+
+  const proposal = await offer('grouped');
+  assert.equal(proposal.canConfirm, true, JSON.stringify(proposal.messages.at(-1)));
+  const beforeSave = proposal.offer.stages[0].guard;
+  assert.deepEqual(beforeSave.when.children.map(part => part.op), ['any', undefined]);
+  assert.deepEqual(beforeSave.conditions.find(c => c.field === 'openMatch').lookupProject, { ref: index, name: 'Receiving index' });
+  const checked = await api.confirm(actor, f.target, { runId: proposal.runId, expectedVersion: version, offerDigest: proposal.offer.digest }, lease);
+  const { revisionId, evidenceId, eligible } = checked.conversation.confirmation;
+  assert.equal(eligible, true);
+  assert.deepEqual(api.review(actor, f.target, lease).behavior.stages[0].guard.when, beforeSave.when);
+  const decide = action => api.decide(actor, f.target, lease, action, api.review(actor, f.target, lease).token);
+  assert.equal(f.lifecycle.bundleSelection(actor)[hook].revisionId, null);
+  await decide('approve');
+  assert.equal(f.lifecycle.bundleSelection(actor)[hook].revisionId, null);
+  await decide('activate');
+  assert.equal(f.lifecycle.bundleSelection(actor)[hook].revisionId, revisionId);
+  assert.deepEqual(storedFlat(), flatBytes);
+  assert.equal(f.lifecycle.evidence(actor, flat.evidenceId, extensionId).eligible, true);
+  assert.equal(f.lifecycle.source(actor, flat.revisionId, extensionId).ruleDescription.guard.when, undefined);
+
+  const bundle = f.lifecycle.taskBundleSource(actor, revisionId, f.extensionId);
+  assert.equal(bundle.manifest.harness, GROUPED_OWNED_GUARD_CHECK);
+  const submitted = candidate('grouped').cases[hook].map((c, i) => ({ ...c, id: `example-${i + 1}` }));
+  assert.deepEqual(bundle.bindings[hook].cases, submitted);
+  const report = JSON.parse(f.db.prepare('SELECT payload FROM extension_evidence WHERE id=?').get(evidenceId).payload);
+  assert.equal(bundleProofMatches(bundle, revisionId, report), true);
+  assert.deepEqual(report.reports[hook].checks.map(c => [c.branch, c.openMatches]), submitted.map((c, i) =>
+    [c.expect.decision, [{ projectId: index, title, matches: i >= 2 }]]));
+  for (const changed of [{ projectId: other }, { title: title.toLowerCase() }, { matches: false }]) {
+    const tampered = structuredClone(report);
+    Object.assign(tampered.reports[hook].checks[2].openMatches[0], changed);
+    assert.equal(bundleProofMatches(bundle, revisionId, tampered), false);
+  }
+  for (const kind of ['and', 'tag-only', 'lookup-only', 'confounded']) {
+    const mutant = await compileTaskBundle(createCompiler(), 'PERSONAL', actor, candidate(kind), () => {}, undefined,
+      COMPOSED_MANIFEST, kind === 'and' ? undefined : GROUPED_OWNED_GUARD_CHECK);
+    const result = await checkTaskBundle(mutant, revisionId, actor, [], () => {});
+    assert.equal(result.passed, kind !== 'and', kind);
+    assert.equal(result.eligible, false, kind);
+    if (kind === 'and') assert.deepEqual(result.reports[hook].checks.map(c => c.branch), ['ALLOW', 'ALLOW', 'ALLOW', 'DENY', 'ALLOW']);
+  }
+
+  const guard = createTaskCreateGuard({ db: f.db, lifecycle: f.lifecycle, sharedPersonalBinding: f.lifecycle.sharedBeforeCreateBinding,
+    commitReserveMs: 100 });
+  t.after(() => guard.close());
+  const tasks = taskService(f.db, { guard });
+  const insert = (projectId, taskTitle, tags = [], notes = '') =>
+    tasks.createTask(actor, { projectId, title: taskTitle, tags, notes }, { operationId: randomUUID() });
+  const count = () => f.db.prepare('SELECT count(*) n FROM tasks WHERE project_id=?').get(f.projectId).n;
+  const owner = f.db.prepare('UPDATE projects SET owner_id=? WHERE id=?');
+  const empty = count();
+  owner.run('leo', index);
+  await assert.rejects(insert(f.projectId, 'Lookup authority withdrawn'), { code: 'CHECK_UNAVAILABLE' });
+  assert.equal(count(), empty);
+  owner.run(actor, index);
+  await insert(other, title);
+  await insert(index, title.toLowerCase());
+  await insert(f.projectId, 'Neither condition allows save');
+  const before = count();
+  await assert.rejects(insert(f.projectId, 'Tag only denies save', [tag]), { code: 'RULE_DENIED', message: correction });
+  await insert(index, title);
+  await assert.rejects(insert(f.projectId, 'Lookup only denies save'), { code: 'RULE_DENIED', message: correction });
+  await assert.rejects(insert(f.projectId, 'Both deny save', [tag]), { code: 'RULE_DENIED', message: correction });
+  assert.equal(count(), before);
+  await insert(f.projectId, 'Notes allow save', [tag], 'Receiving confirmed.');
+  assert.equal(count(), before + 1);
+  t.diagnostic('Reordered projects and titles qualify for lookup, tag and notes witnesses; saved order is exact. Native ALLOW/DENY/DENY/DENY/ALLOW. Changed decoy, wrong AND, missing witnesses and altered observations rejected.');
 });
 
 test('preflight withholds invalid source and does not expose unauthorized teammate identities', async t => {
