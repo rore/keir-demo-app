@@ -30,6 +30,34 @@ export function studioOffer({ bindings, cases }) {
 }
 
 export const fieldGateRequest = 'Keep high-priority tasks open until they have notes.';
+export const scenarioFollowUp = 'Prepare the relay handover';
+export function personalCompletionScenarios(model, mode) {
+  const hook = 'TaskCompleted', tag = '"shift-change" in task.tags', dated = 'has(task.dueAt)';
+  const both = mode === 'both' || mode === 'due-only';
+  const expression = both ? `${tag} && ${dated}` : { equivalent: `${dated} || (${tag})`, dropped: tag }[mode] ?? `${tag} || ${dated}`;
+  const source = { language: 'keir/3', name: 'relay-handover', entrypoint: hook, domain: { ...model.domain, fingerprint: model.fingerprint },
+    steps: [
+      { id: 'task', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
+      { id: 'applies', let: cel(expression) },
+      { id: 'followup', call: 'tasks.create', when: 'applies', args: { projectId: cel('task.projectId'), title: { literal: scenarioFollowUp } } },
+    ], return: { record: { status: cel('applies ? "CREATED" : "NO_OP"') } } };
+  const expect = { title: scenarioFollowUp, dueAt: null, linked: false, assigneeId: null, project: 'SAME_PROJECT', notes: '', tags: [], priority: 'normal' };
+  if (mode === 'due-only') {
+    source.steps[2].args.dueAt = cel('input.occurredAt + duration("86400s")');
+    expect.dueAt = '2026-06-02T12:00:00.000Z';
+  }
+  const situations = [false, true].flatMap(tagged => [false, true].map(due => ({
+    facts: [{ field: 'tag', value: 'shift-change', matches: tagged }, { field: 'sourceDueAt', value: null, matches: !due }],
+    irrelevant: [], expect: (both ? tagged && due : tagged || due) ? expect : null,
+  })));
+  const wire = studioOffer({
+    bindings: { TaskBeforeCreate: null, TaskBeforeComplete: null, TaskCreated: null, [hook]: JSON.stringify(source) },
+    cases: { TaskBeforeCreate: null, TaskBeforeComplete: null, TaskCreated: null, [hook]: [] },
+  });
+  wire.cases[hook] = { situations };
+  return { wire, source };
+}
+
 export const linkedGateRequest = 'For receipts, add a linked check for Leo due in two minutes. Keep the original open until its own check is done.';
 export const ownedProjectRequest = 'When I finish a task tagged invoices, create a Ledger packet in the second project unless that project already has an open task with that title.';
 export const ownedProjectTitle = 'Ledger packet';

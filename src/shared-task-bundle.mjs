@@ -75,18 +75,22 @@ function bundleCases(hook, cases, harness = harnessFor(hook), aggregate = false)
   return normalized.map((c, i) => ({ ...c, projectId: cases[i].projectId }));
 }
 
+function composedInput(input, format) {
+  if (!exactKeys(input, ['bindings', 'cases']) || !exactKeys(input.bindings, allHooks) || !exactKeys(input.cases, allHooks)
+      || (format === TEAM_GATE_MANIFEST) !== (input.bindings.TaskBeforeComplete !== null))
+    throw new AppError(400, 'Use the supported task hooks and mark unused bindings and examples null.');
+  const hooks = allHooks.filter(hook => input.bindings[hook] !== null);
+  if (!hooks.length || allHooks.some(hook => input.bindings[hook] === null ? input.cases[hook] !== null
+    : typeof input.bindings[hook] !== 'string' || !input.bindings[hook].trim() || !input.bindings[hook].isWellFormed()
+      || Buffer.byteLength(input.bindings[hook]) > 65536))
+    throw new AppError(400, 'Supply source and independent examples for at least one supported hook.');
+  return Object.fromEntries(hooks.map(hook => [hook, input.bindings[hook]]));
+}
+
 export function taskBundleOffer(input, format = BUNDLE_MANIFEST) {
   if (!isTaskBundle(format)) throw unavailable();
   if (format !== BUNDLE_MANIFEST) {
-    if (!exactKeys(input, ['bindings', 'cases']) || !exactKeys(input.bindings, allHooks) || !exactKeys(input.cases, allHooks)
-        || (format === TEAM_GATE_MANIFEST) !== (input.bindings.TaskBeforeComplete !== null))
-      throw new AppError(400, 'Use the supported task hooks and mark unused bindings and examples null.');
-    const hooks = allHooks.filter(hook => input.bindings[hook] !== null);
-    if (!hooks.length || allHooks.some(hook => input.bindings[hook] === null ? input.cases[hook] !== null
-      : typeof input.bindings[hook] !== 'string' || !input.bindings[hook].trim() || !input.bindings[hook].isWellFormed()
-        || Buffer.byteLength(input.bindings[hook]) > 65536))
-      throw new AppError(400, 'Supply source and independent examples for at least one supported hook.');
-    const sources = Object.fromEntries(hooks.map(hook => [hook, input.bindings[hook]]));
+    const sources = composedInput(input, format), hooks = Object.keys(sources);
     const rawCases = Object.fromEntries(hooks.map(hook => [hook, input.cases[hook]]));
     if (examplesTooLarge(rawCases)) throw Object.assign(new AppError(400, 'The combined examples are too large.'), { examplePath: '/cases' });
     const cases = Object.fromEntries(hooks.map(hook => {
@@ -110,9 +114,10 @@ export function taskBundleOffer(input, format = BUNDLE_MANIFEST) {
   return { sources, cases };
 }
 
-export async function compileTaskBundle(compiler, scope, subject, input, check, signal, format = BUNDLE_MANIFEST, harness, wireBindings) {
+export async function compileTaskBundle(compiler, scope, subject, input, check, signal, format = BUNDLE_MANIFEST, harness, wireBindings, materializeCases) {
   if (format === TEAM_GATE_MANIFEST && scope !== 'TEAM') throw unavailable();
-  const { sources, cases } = taskBundleOffer(input, format), artifacts = {};
+  const prepared = materializeCases ? { sources: composedInput(input, format) } : taskBundleOffer(input, format);
+  const { sources } = prepared, artifacts = {};
   for (const hook of Object.keys(sources)) {
     check();
     const harness = bindingHarness(hook, sources[hook], format);
@@ -123,6 +128,7 @@ export async function compileTaskBundle(compiler, scope, subject, input, check, 
     artifacts[hook] = result.artifact;
   }
   check();
+  const cases = materializeCases ? taskBundleOffer({ bindings: input.bindings, cases: materializeCases(artifacts) }, format).cases : prepared.cases;
   return { ...readTaskBundle(scope, subject, sources, artifacts, cases, undefined, format, harness), sources, artifacts, cases };
 }
 

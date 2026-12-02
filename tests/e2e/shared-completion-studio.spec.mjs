@@ -24,7 +24,7 @@ import { beforeCreateOffer, correction, guardRequest } from '../fixtures/shared-
 import { authoredTaskBundle, bundleRequest, completedUpdateRequest, composedOffer, createdUpdateOffer, createdUpdateRequest, exactCreateOffer, exactCreateRequest,
   exactLookupUpdateOffer, exactLookupUpdateRequest, exactReadOffer, exactReadRequest, fieldGateRequest, linkedGateRequest,
   ownedLookupUpdateOffer, ownedLookupUpdateRequest, ownedProjectOffer, ownedProjectRequest, ownedProjectTitle, ownedUpdateTitle,
-  sourceUpdateOffer, studioOffer, teamGateOffer } from '../fixtures/shared-task-bundle.mjs';
+  personalCompletionScenarios, scenarioFollowUp, sourceUpdateOffer, studioOffer, teamGateOffer } from '../fixtures/shared-task-bundle.mjs';
 
 const occurredAt = '2026-03-07T16:00:00.417Z';
 const cel = value => ({ cel: value });
@@ -65,6 +65,9 @@ const pausedRequest = `Before saving, deny high priority or an open task called 
 const priorityParityRequest = 'Follow up on completed inspection tasks tagged packed when priority is not normal.';
 const afterSavePriorityRequest = 'Follow up after saving an inspection task with the specified tag and priority.';
 const duePresenceRequest = 'After saving a normal service task with a due date, create an undated equipment label.';
+const scenarioRequest = 'After completing a shift-change task or a task with a due date, prepare the relay handover.';
+const scenarioRevision = 'Keep the follow-up, but now require both the shift-change tag and a due date.';
+const scenarioDueRevision = 'Keep everything else and make the follow-up due exactly 24 hours after completion.';
 const priorityParityTitle = 'Review the packing slip';
 const contextRequest = 'Check context from my exact reference.';
 async function fixture({ lost = false, loseWrite = false, dueMismatch = false, intake = false, providerOff = false, db = openData(':memory:'), appFactory = createApp } = {}) {
@@ -140,6 +143,12 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
       const offer = addTag || changeDue || update || lookup || handoff || edited || user.currentUserMessage === 'Propose a follow-up.';
         const text = { text: `Reply to ${user.currentUserMessage}`, usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2 };
         const propose = offer => ({ ...text, calls: [{ id: 'offer', name: 'offer_proposal', arguments: studioOffer(offer) }] });
+        const scenarioMode = new Map([[scenarioRequest, 'either'], [scenarioRevision, 'both'], [scenarioDueRevision, 'due-only']])
+          .get(user.currentUserMessage);
+        if (scenarioMode) {
+          const { wire } = personalCompletionScenarios(model, scenarioMode);
+          return { ...text, calls: [{ id: 'offer', name: 'offer_proposal', arguments: wire }] };
+        }
         if (user.currentUserMessage.startsWith(duePresenceRequest)) {
           const hook = 'TaskCreated', { bindings } = authoredTaskBundle(projectId, {
             TaskBeforeCreate: beforeCreateModel, TaskCreated: createdModel, TaskCompleted: model,
@@ -1405,6 +1414,99 @@ for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390]) test(
     }
     expect(replayed).toBe(0);
   } finally { await app?.close(); db?.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Personal business situations keep the right native outcomes through a revision and reopen', async ({ page }) => {
+  test.setTimeout(90_000);
+  const host = await fixture();
+  let app = host.app;
+  const proposal = page.getByRole('region', { name: 'Current proposal' });
+  const saved = page.getByRole('region', { name: 'Saved draft' });
+  const detail = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Task details', exact: true }) });
+  const tasks = taskService(host.db);
+  const projectId = tasks.listProjects('maya').find(project => project.mode === 'PERSONAL').id;
+  const matrices = [[false, true, true, true], [false, false, false, true]];
+  async function reviewAndActivate({ changedDue = false } = {}) {
+    await proposal.getByText('Expected examples · Not checked').click();
+    await expect(proposal.getByText(/No due date|Due 2026-06-02/).first()).toBeVisible();
+    if (changedDue) {
+      const examples = proposal.getByRole('list').filter({ hasText: /Expected:/ });
+      const changed = examples.getByRole('listitem').nth(3);
+      await expect(changed.getByText(/Expected:.*Prepare the relay handover.*due Jun 2, 2026, 12:00 PM UTC/)).toBeVisible();
+      await expect(examples.getByRole('listitem').first().getByText('Expected: Create nothing.', { exact: true })).toBeVisible();
+    }
+    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+    const approve = saved.getByRole('button', { name: 'Approve this draft' });
+    await expect(approve).toBeVisible({ timeout: 20_000 });
+    await approve.click();
+    await saved.getByRole('button', { name: /^(Turn on|Use this version)$/ }).click();
+    await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+    const { revision_id: revision, payload } = host.db.prepare('SELECT revision_id,payload FROM extension_evidence ORDER BY rowid DESC LIMIT 1').get();
+    const proof = JSON.parse(payload), bundle = savedBundle(host.db, 'PERSONAL', projectId, revision);
+    expect(proof.harness).toBe(TRIGGER_DUE_CHECK);
+    expect(bundleProofMatches(bundle, revision, proof)).toBe(true);
+    return { revision, proof, cases: bundle.bindings.TaskCompleted.cases };
+  }
+  async function completeMatrix(version, evidence) {
+    for (const [i, creates] of matrices[version].entries()) {
+      const title = `Relay shift ${version + 1}.${i + 1}`;
+      const source = await tasks.createTask('maya', { projectId, title, tags: i >= 2 ? ['shift-change'] : [],
+        ...(i % 2 && { dueAt: '2026-06-02T12:00:00.000Z' }) }, { operationId: randomUUID() });
+      await navigate(page, 'Tasks');
+      await page.reload();
+      await page.getByRole('button', { name: title, exact: true }).click();
+      await detail.getByRole('button', { name: 'Complete task', exact: true }).click();
+      const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+      const read = async () => (await page.request.get(`${host.origin}/api/tasks/${source.id}/reaction?trigger=TaskCompleted`, {
+        headers: { 'x-session-context': contextToken },
+      })).json();
+      await expect.poll(async () => (await read()).state).toBe('FINISHED');
+      const outcome = await read();
+      expect(outcome).toMatchObject({ revisionId: evidence.revision, outcome: { result: { status: creates ? 'CREATED' : 'NO_OP' } } });
+      if (creates) expect(tasks.getTask('maya', outcome.receipt.value.id)).toMatchObject({ title: scenarioFollowUp, projectId, dueAt: null });
+      else expect(outcome.receipt).toBeNull();
+      await detail.getByRole('button', { name: 'Close task details' }).click();
+    }
+  }
+  try {
+    await enter(page, host, 'PERSONAL');
+    const studioURL = page.url();
+    await send(page, scenarioRequest);
+    const first = await reviewAndActivate();
+    expect(first.cases.map(row => !!row.expect)).toEqual(matrices[0]);
+    await completeMatrix(0, first);
+    await page.goto(studioURL);
+    await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+    await send(page, scenarioRevision);
+    await expect(page.getByText(/Example \d+ changes from create.*to create nothing.*Example \d+ still expects/)).toBeVisible();
+    const second = await reviewAndActivate();
+    expect(second.cases.map(row => !!row.expect)).toEqual(matrices[1]);
+    expect(second.cases.map(({ expect, ...row }) => row)).toEqual(first.cases.map(({ expect, ...row }) => row));
+    await completeMatrix(1, second);
+    await page.goto(studioURL);
+    await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+    await send(page, scenarioDueRevision);
+    await expect(page.getByText(/The follow-up changes in example 4\. Open Expected examples.*Example 1 still expects/)).toBeVisible();
+    const third = await reviewAndActivate({ changedDue: true });
+    expect(third.cases).toEqual(second.cases.map(row => row.expect
+      ? { ...row, expect: { ...row.expect, dueAt: '2026-06-02T12:00:00.000Z' } } : row));
+    await saved.getByText('Checked examples', { exact: true }).click();
+    await expect(saved.getByText(/In the isolated example:.*Prepare the relay handover.*due Jun 2, 2026, 12:00 PM UTC/)).toBeVisible();
+    const replies = host.requests.length, writes = host.writes();
+    expect(writes).toBe(4);
+    await app.close();
+    app = await host.start(host.db);
+    await page.goto(studioURL);
+    const signIn = page.getByRole('button', { name: /Continue as Maya/ });
+    await expect(signIn.or(saved)).toBeVisible();
+    if (await signIn.isVisible()) await signIn.click();
+    await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+    await expect(saved.getByText('Version 3', { exact: true })).toBeVisible();
+    const rows = host.db.prepare('SELECT revision_id,payload FROM extension_evidence ORDER BY rowid').all();
+    expect(rows.map(row => [row.revision_id, JSON.parse(row.payload)])).toEqual([first, second, third].map(({ revision, proof }) => [revision, proof]));
+    expect(host.requests).toHaveLength(replies);
+    expect(host.writes()).toBe(writes);
+  } finally { await app.close(); host.db.close(); }
 });
 
 test('Personal before-create keeps fixed project identity across equivalent names and rename', async ({ page }, info) => {

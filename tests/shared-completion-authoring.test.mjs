@@ -10,18 +10,19 @@ import { createCompiler } from '../src/compiler.mjs';
 import { openData, taskService, transaction } from '../src/data.mjs';
 import { createLifecycle, sharedStudioCreationHash } from '../src/extension-lifecycle.mjs';
 import { sharedCompletionDefinition } from '../src/extension-catalog.mjs';
+import { materializePersonalCompletion } from '../src/personal-completion-scenarios.mjs';
 import { createSharedCompletion } from '../src/shared-completion.mjs';
 import { createTeamCapability } from '../src/team-capability.mjs';
 import { teamProjectService } from '../src/team-native.mjs';
 import { createTeamRuntime } from '../src/team-runtime.mjs';
 import { CREATED_CHECK, CREATED_UPDATE_CHECK, sharedHost } from '../src/shared-completion-contract.mjs';
-import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST } from '../src/shared-task-bundle.mjs';
+import { checkTaskBundle, compileTaskBundle, COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, TRIGGER_DUE_CHECK } from '../src/shared-task-bundle.mjs';
 import { beforeCreateOffer } from './fixtures/shared-before-create.mjs';
 import { admitTaskDraft } from './fixtures/task-authoring.mjs';
 import { compileTaskCustomization } from './fixtures/task-customization.mjs';
 import { authoredTaskBundle, completedUpdateRequest, composedOffer, createdUpdateOffer, createdUpdateRequest, exactCreateOffer, exactCreateRequest, exactLookupUpdateOffer,
   exactLookupUpdateRequest, exactReadOffer, exactReadRequest, ownedLookupUpdateOffer, ownedLookupUpdateRequest,
-  ownedProjectOffer, sourceUpdateOffer, studioOffer, teamGateOffer } from './fixtures/shared-task-bundle.mjs';
+   ownedProjectOffer, personalCompletionScenarios, sourceUpdateOffer, studioOffer, teamGateOffer } from './fixtures/shared-task-bundle.mjs';
 
 const permit = () => {};
 const lease = { sessionId: 'review-session', current: () => true };
@@ -1419,6 +1420,139 @@ test('Personal compact grouped OR matches full offers and still requires each in
     assert.equal(outcome.outcome.result.status, branch);
     if (branch === 'CREATED') assert.equal(f.tasks.getTask('maya', outcome.receipt.value.id).title, followUp);
   }
+});
+
+test('Personal business situations generate fixed native cases and preserve outcomes through program repair', async t => {
+  const hook = 'TaskCompleted', path = `/bindings/${hook}`;
+  let mode, dropped;
+  const f = setup(t, 'PERSONAL', async ({ input, continuation, toolResult, tools, instructions }) => {
+    const { model } = JSON.parse(toolResult ? continuation : input).currentContext;
+    const variant = mode === 'repair' || mode === 'relabel' ? toolResult ? 'either' : 'dropped' : mode;
+    const { wire, source } = personalCompletionScenarios(model, variant);
+    if (variant === 'dropped') dropped = JSON.stringify(source);
+    const situations = wire.cases[hook].situations;
+    if (mode === 'ambiguous') situations.splice(1, 1);
+    if (mode === 'conflict') situations.push({ ...situations[1], expect: null });
+    if (mode === 'omitted-priority' || mode === 'irrelevant-priority') {
+      wire.bindings[hook].steps[1].let = cel('"shift-change" in task.tags || task.priority == "high"');
+      for (const situation of situations) {
+        const due = situation.facts[1];
+        situation.facts[1] = { field: 'priority', value: 'high', matches: !due.matches };
+      }
+      situations.push({ facts: [situations[2].facts[0]], expect: null,
+        irrelevant: mode === 'irrelevant-priority' ? ['priority'] : [] });
+    }
+    if (mode === 'invalid') situations[1].facts[0].value = ' Not a normalized tag ';
+    if (mode === 'unsupported') {
+      // The completion status is a fixed hook fact, not a variable this slice sets up.
+      wire.bindings[hook].steps[1].let = cel('task.status == "COMPLETED"');
+    }
+    if (mode === 'relabel' && toolResult) situations[1].expect = null;
+    if (toolResult) {
+      const result = JSON.parse(toolResult.output);
+      assert.deepEqual(result.diagnostics, [{ code: 'BUSINESS_OUTCOME_MISMATCH', path }]);
+      assert.equal(result.remainingAttempts, 1);
+      assert.match(result.next, /Correct the program without changing/);
+    } else {
+      const tool = tools.find(tool => tool.name === 'offer_proposal');
+      const validate = new Ajv().compile(tool.parameters);
+      assert.ok(validate(wire), JSON.stringify(validate.errors));
+      const extra = structuredClone(wire);
+      extra.cases[hook].situations[0].facts[0].projectId = f.projectId;
+      assert.equal(validate(extra), false);
+      const misplaced = structuredClone(wire);
+      misplaced.cases.TaskCreated = misplaced.cases[hook];
+      assert.equal(validate(misplaced), false);
+      for (const name of mode === 'either' ? ['openai', 'anthropic'] : []) {
+        const config = readAuthoringConfig({ KEIR_AI_PROVIDER: name, KEIR_AI_MAX_USD: '20',
+          KEIR_AI_MODEL: name === 'openai' ? 'gpt-5.6-terra' : 'claude-haiku-5-5', OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
+        const provider = createAuthoringProvider(config, { fetchImpl(_url, { body }) {
+          const tool = JSON.parse(body).tools.find(item => item.name === 'offer_proposal');
+          const validateWire = new Ajv().compile(tool.parameters ?? tool.input_schema);
+          assert.equal(tool.strict, true);
+          assert.equal(validateWire(wire), true);
+          assert.equal(validateWire(extra), false);
+          const usage = { input_tokens: 30, output_tokens: 4 };
+          return Response.json(name === 'openai'
+            ? { status: 'completed', output: [{ type: 'function_call', call_id: 'offer', name: tool.name, arguments: JSON.stringify(wire) }], usage }
+            : { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'offer', name: tool.name, input: wire }], usage });
+        } });
+        const reply = await provider.complete({ input, tools, instructions });
+        assert.deepEqual(reply.calls, [{ id: 'offer', name: 'offer_proposal', arguments: wire }]);
+      }
+    }
+    return { text: '', usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2, continuation: input ?? continuation,
+      calls: [{ id: toolResult ? 'repair' : 'offer', name: 'offer_proposal', arguments: wire }] };
+  });
+  const api = f.service().sharedCompletion;
+  let expectedVersion = 0;
+  const turn = async next => {
+    mode = next;
+    const before = f.counters();
+    await api.turn('maya', f.target, { operationId: randomUUID(), expectedVersion, expectedDraftVersion: 0, text: 'Prepare the shift handover rule.' }, lease);
+    const { conversation } = await api.wait('maya', f.target, lease);
+    f.assertProvider();
+    expectedVersion = conversation.version;
+    return { conversation, compiles: f.counters().compiled - before.compiled, calls: f.counters().called - before.called };
+  };
+  const offer = () => JSON.parse(f.db.prepare("SELECT view FROM authoring_conversations WHERE status='AWAITING_USER'").get().view).proposal.offer;
+  let cases;
+  for (const variant of ['either', 'equivalent', 'repair']) {
+    const { conversation, compiles, calls } = await turn(variant);
+    assert.equal(conversation.canConfirm, true);
+    assert.equal(compiles, variant === 'repair' ? 2 : 1);
+    assert.equal(calls, variant === 'repair' ? 2 : 1);
+    const candidate = offer().cases[hook];
+    cases ??= candidate;
+    assert.deepEqual(candidate, cases);
+  }
+  assert.deepEqual(cases.map(row => [row.tags.length > 0, row.sourceDueAt !== null, row.expect !== null]),
+    [[false, false, false], [false, true, true], [true, false, true], [true, true, true]]);
+  assert.ok(cases.every(row => row.projectId === f.projectId && Object.hasOwn(row, 'sourceDueAt')));
+  const wrong = await compileTaskBundle(createCompiler(), 'PERSONAL', 'maya', {
+    bindings: { TaskBeforeCreate: null, TaskBeforeComplete: null, TaskCreated: null, [hook]: dropped },
+    cases: { TaskBeforeCreate: null, TaskBeforeComplete: null, TaskCreated: null, [hook]: cases },
+  }, permit, undefined, COMPOSED_MANIFEST, TRIGGER_DUE_CHECK);
+  const report = await checkTaskBundle(wrong, 'wrong-arm', 'maya', [], permit);
+  assert.equal(report.passed, false);
+  assert.equal(report.eligible, false);
+  assert.deepEqual(report.reports[hook].checks.map(row => row.branch), ['SKIPPED', 'SKIPPED', 'CREATED', 'CREATED']);
+
+  for (const [variant, message] of [
+    ['ambiguous', /has a due date.*should Daymark create/], ['conflict', /should Daymark create/],
+    ['omitted-priority', /leaves priority open and expects no follow-up where another calls for one.*shift-change.*priority.*should Daymark create/],
+    ['irrelevant-priority', /shift-change.*priority.*should Daymark create/],
+    ['invalid', /valid task value/], ['unsupported', /cannot set up one of the rule’s checked facts/],
+    ['relabel', /could not keep the agreed situations and outcomes/],
+  ]) {
+    const { conversation, calls } = await turn(variant);
+    assert.equal(conversation.offer, null);
+    assert.equal(calls, variant === 'relabel' ? 2 : 1);
+    assert.match(conversation.messages.at(-1).text, message);
+  }
+  assert.equal(api.review('maya', f.target, lease).draftVersion, 0);
+});
+
+test('Personal business situations expand only bounded native variations for more than three facts', () => {
+  const title = 'Open dispatch marker', tags = ['dispatch', 'freight', 'relay'];
+  const fields = [...tags.map(value => ({ field: 'tag', value })), { field: 'openTitle', value: title }];
+  const effect = { title: 'Check dispatch', dueAt: null, linked: false, assigneeId: null, project: 'SAME_PROJECT',
+    notes: '', tags: [], priority: 'normal' };
+  const situations = [
+    { facts: fields.map(fact => ({ ...fact, matches: false })), irrelevant: [], expect: null },
+    ...fields.map(fact => ({ facts: [{ ...fact, matches: true }], irrelevant: ['tag', 'openTitle'], expect: effect })),
+  ];
+  const rule = { coverage: 'complete', conditions: [...fields.slice(0, 3), { field: 'openMatch', title }],
+    action: { capability: 'tasks.create', fields: { projectId: { kind: 'taskField' } } } };
+  const { rows } = materializePersonalCompletion({ situations }, rule, 'personal');
+  assert.ok(rows.length < 16);
+  assert.deepEqual(rows.filter(row => !row.expect).map(row => [row.tags, row.openTitles]), [[[], []]]);
+  for (const tag of tags) assert.ok(rows.some(row => row.tags.join() === tag && !row.openTitles.length && row.expect));
+  assert.ok(rows.some(row => !row.tags.length && row.openTitles.join() === title && row.expect));
+  assert.ok(rows.every(row => row.sourceDueAt === null));
+  const contradictory = [...situations, { facts: [{ field: 'priority', value: 'high', matches: true },
+    { field: 'priority', value: 'low', matches: true }], irrelevant: ['tag', 'openTitle'], expect: effect }];
+  assert.match(materializePersonalCompletion({ situations: contradictory }, rule, 'personal').message, /cannot occur/);
 });
 
 test('after-save OR offer and proof both count the open source as an exact lookup match', async t => {

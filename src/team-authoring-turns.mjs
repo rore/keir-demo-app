@@ -113,7 +113,7 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
     if (continueOnly && !savedWork(actor, projectId, lease, prior).canContinue)
       throw new AppError(409, 'Start a new customization in Shared Studio.');
     // Keep the pinned source guidance, not the generic guide's instructions for writing native checks.
-    const instructions = loadAuthoringInstructions(shared?.instructions ?? teamConversationInstructions)?.split('\n## Simulate and submit\n', 1)[0];
+    const instructions = loadAuthoringInstructions(shared?.instructions(projectId) ?? teamConversationInstructions)?.split('\n## Simulate and submit\n', 1)[0];
     const available = availability(Boolean(instructions));
     if (!available.available) throw new AppError(503, safeMessage(available.code));
     if (live.size >= 2 || [...live.values()].some(job => job.owner === actor || job.projectId === projectId))
@@ -206,7 +206,9 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
              ? 'Daymark can’t verify this due-date condition for the requested rule. No proposal was made and no draft was saved.'
              : offerDiagnostic?.code === 'TRIGGER_DUE_WITNESSES_REQUIRED'
                ? 'The examples don’t show when a due date changes what the rule does. No proposal was made and no draft was saved.'
-               : null;
+                 : offerDiagnostic?.code === 'BUSINESS_OUTCOME_MISMATCH'
+                   ? 'The rule does not match the agreed situations. No proposal was made and no draft was saved.'
+                   : null;
            const text = dueMessage ?? (code ? safeMessage(code) : accepted ? result.message?.slice(0, 8192) : null);
           append(row, `${runId}-assistant`, 'assistant', text, undefined, shared && proposal);
           db.prepare(`UPDATE authoring_dispatches SET outcome='UNKNOWN' WHERE conversation_id=? AND owner_id=? AND run_id=? AND outcome IS NULL`).run(id, actor, runId);
