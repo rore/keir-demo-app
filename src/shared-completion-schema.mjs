@@ -63,23 +63,21 @@ export const addSharedTaskBundles = `
     BEGIN SELECT RAISE(ABORT,'Shared created receipt is immutable'); END;
 `;
 
-export const addSharedPriorityFence = `
-  CREATE TABLE shared_priority_fences(
-    source_id TEXT PRIMARY KEY REFERENCES shared_completion_events(source_id) ON DELETE CASCADE) STRICT;
-  CREATE TRIGGER shared_priority_fence_edit AFTER UPDATE ON tasks
-    BEGIN DELETE FROM shared_priority_fences WHERE source_id=OLD.id; END;
+const priorityFence = (table, events, trigger) => `
+  CREATE TABLE ${table}(
+    source_id TEXT PRIMARY KEY REFERENCES ${events}(source_id) ON DELETE CASCADE) STRICT;
+  CREATE TRIGGER ${trigger} AFTER UPDATE ON tasks
+    BEGIN DELETE FROM ${table} WHERE source_id=OLD.id; END;
 `;
+export const addSharedPriorityFence = priorityFence('shared_priority_fences', 'shared_completion_events', 'shared_priority_fence_edit');
 
-export const addSharedCompletion = `
-  CREATE TABLE shared_completion_roots(
-    root_id TEXT PRIMARY KEY REFERENCES team_admissions(event_id),
-    activation_id TEXT NOT NULL REFERENCES team_activations(id)) STRICT;
-  CREATE TABLE shared_completion_events(
+const completionLedger = (events, immutable, root) => `
+  CREATE TABLE ${events}(
     id TEXT PRIMARY KEY, original_key TEXT NOT NULL UNIQUE,
     source_id TEXT NOT NULL UNIQUE REFERENCES tasks(id), actor_id TEXT NOT NULL REFERENCES users(id),
     project_id TEXT NOT NULL REFERENCES projects(id), occurred_at TEXT NOT NULL,
     personal_event_id TEXT UNIQUE REFERENCES task_events(event_id),
-    root_id TEXT UNIQUE REFERENCES shared_completion_roots(root_id),
+    root_id TEXT UNIQUE REFERENCES ${root},
     state TEXT NOT NULL CHECK(state IN ('PENDING','STARTED','FINISHED')),
     outcome TEXT CHECK(outcome IS NULL OR (json_valid(outcome) AND length(CAST(outcome AS BLOB))<=131072)),
     receipt TEXT CHECK(receipt IS NULL OR (json_valid(receipt) AND length(CAST(receipt AS BLOB))<=16384)),
@@ -87,9 +85,7 @@ export const addSharedCompletion = `
     CHECK((state='FINISHED')=(outcome IS NOT NULL)), CHECK(receipt IS NULL OR state!='PENDING'),
     CHECK(created_task_id IS NULL OR receipt IS NOT NULL),
     CHECK((personal_event_id IS NULL)!=(root_id IS NULL))) STRICT;
-  CREATE TRIGGER shared_completion_root_immutable BEFORE UPDATE ON shared_completion_roots
-    BEGIN SELECT RAISE(ABORT,'Shared completion root is immutable'); END;
-  CREATE TRIGGER shared_completion_event_immutable BEFORE UPDATE ON shared_completion_events
+  CREATE TRIGGER ${immutable} BEFORE UPDATE ON ${events}
     WHEN NEW.id IS NOT OLD.id OR NEW.original_key IS NOT OLD.original_key OR NEW.source_id IS NOT OLD.source_id
       OR NEW.actor_id IS NOT OLD.actor_id OR NEW.project_id IS NOT OLD.project_id OR NEW.occurred_at IS NOT OLD.occurred_at
       OR NEW.personal_event_id IS NOT OLD.personal_event_id OR NEW.root_id IS NOT OLD.root_id
@@ -99,3 +95,15 @@ export const addSharedCompletion = `
         ((OLD.state='PENDING' AND NEW.state='STARTED') OR (OLD.state='STARTED' AND NEW.state='FINISHED')))
     BEGIN SELECT RAISE(ABORT,'Shared completion attempt is immutable'); END;
 `;
+export const addSharedCompletion = `
+  CREATE TABLE shared_completion_roots(
+    root_id TEXT PRIMARY KEY REFERENCES team_admissions(event_id),
+    activation_id TEXT NOT NULL REFERENCES team_activations(id)) STRICT;
+  CREATE TRIGGER shared_completion_root_immutable BEFORE UPDATE ON shared_completion_roots
+    BEGIN SELECT RAISE(ABORT,'Shared completion root is immutable'); END;
+  ${completionLedger('shared_completion_events', 'shared_completion_event_immutable', 'shared_completion_roots(root_id)')}
+`;
+
+// Only created in a checker-owned memory store: completion belongs to the staged admission.
+export const addSequenceCompletion = completionLedger('sequence_completion_events', 'sequence_completion_event_immutable', 'team_admissions(event_id)')
+  + priorityFence('sequence_priority_fences', 'sequence_completion_events', 'sequence_priority_fence_edit');

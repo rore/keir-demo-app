@@ -13,7 +13,8 @@ import { completionReportBound, decisiveExamples, readCompletionManifest,
   EXACT_CREATED_CREATE_CHECK, EXACT_COMPLETED_CREATE_CHECK,
   EXACT_CREATED_LOOKUP_UPDATE_CHECK, EXACT_COMPLETED_LOOKUP_UPDATE_CHECK,
   guardCheck, ownedProjectCheck, hasLookupCases, sourceExpectation, SHARED_MANIFEST, sharedHost, sharedHook } from './shared-completion-contract.mjs';
-import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, CATALOG_CHECK, GROUPED_GUARD_LOOKUP_CHECK, PRIORITY_INEQUALITY_CHECK, AFTER_SAVE_PRIORITY_CHECK, TRIGGER_DUE_CHECK, TASK_BUNDLE_EXAMPLE_BYTES, isTaskBundle, bundleDescriptionOptions, allHooks, presentHooks, harnessFor, compileTaskBundle, readTaskBundle } from './shared-task-bundle.mjs';
+import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, CATALOG_CHECK, GROUPED_GUARD_LOOKUP_CHECK, PRIORITY_INEQUALITY_CHECK, AFTER_SAVE_PRIORITY_CHECK, TRIGGER_DUE_CHECK, TASK_BUNDLE_EXAMPLE_BYTES, isTaskBundle, bundleDescriptionOptions, allHooks, presentHooks, harnessFor, compileTaskBundle, readTaskBundle, readTeamSequencePlan } from './shared-task-bundle.mjs';
+import { TEAM_SEQUENCE_CHECK, createsOwnChild } from './team-sequence-proof.mjs';
 import { projectAccess, taskAccess, teamProjectService } from './team-native.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
 import { materializePersonalCompletion, scenarioFields } from './personal-completion-scenarios.mjs';
@@ -422,6 +423,7 @@ const handlers = {
   } },
 };
 const hash = proposal => digest(json(proposal));
+const sequenceOff = 'This build can read saved ordered Team checks, but cannot offer a new one. No proposal was made and no draft was saved.';
 const empty = status => ({ status, revisionId: null, draftVersion: null, evidenceId: null, passed: null, eligible: null });
 const settled = result => result.status === 'PREPARING' ? empty('UNSAVED') : result;
 const labels = {
@@ -619,9 +621,24 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     return Buffer.byteLength(json(value)) <= 16384 ? value : null;
   }
   function currentOffer(actor, key, proposal) {
+    if (!proposal) return null;
+    const ordered = proposal.qualification === TEAM_SEQUENCE_CHECK;
+    if (Object.hasOwn(proposal, 'orderedSequence') !== ordered
+        || ordered && (target(key).scope !== 'TEAM' || proposal.harness !== TEAM_GATE_MANIFEST
+          || !proposal.offer?.bindings || !readTeamSequencePlan(proposal.orderedSequence, proposal.offer.bindings))) return null;
     const behavior = ([TAG_CHECK, GUARD_CHECK].includes(proposal?.harness) || isTaskBundle(proposal?.harness)) &&
       presentation(actor, key, proposal.description, proposal.offer?.cases, proposal.harness);
     return behavior && hash(behavior) === proposal.presentationDigest ? behavior : null;
+  }
+  function orderedExamples(actor, key, plan) {
+    const names = memberNames(actor, target(key));
+    return plan.cases.map(({ name, actors, actions }) => {
+      const people = new Map(actors.map(({ id, userId, role }) => [id, { name: names.get(userId) ?? 'Unavailable teammate', role }]));
+      return { name, actions: actions.map(({ op, actor, ref, title, priority, tags, notes, dueAt, occurredAt, hook, expect }) => ({
+        op, person: people.get(actor), ref, title, priority, tags, notes, dueAt, occurredAt, hook,
+        expect: { ...expect, ...(expect.childAssigneeId && { childAssigneeId: names.get(expect.childAssigneeId) ?? 'Unavailable teammate' }) },
+      })) };
+    });
   }
   function confirmableOffer(actor, key, lease, row, proposal) {
     if (row.status !== 'AWAITING_USER' || row.cancel_requested || proposal?.target !== key) return null;
@@ -648,12 +665,14 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         const bundle = team ? (() => {
           const saved = teamCapability.source(actor, id, revisionId, authorize);
           const artifacts = Object.fromEntries(presentHooks(identity).map(hook => [hook, Buffer.from(saved.artifacts[identity.hooks[hook].artifactDigest])]));
-          return readTaskBundle(scope, id, saved.sourceBundle.sources, artifacts, saved.sourceBundle.cases, identity);
+           return readTaskBundle(scope, id, saved.sourceBundle.sources, artifacts, saved.sourceBundle.cases, identity,
+             undefined, undefined, saved.sourceBundle.orderedSequence);
         })() : lifecycle.taskBundleSource(actor, revisionId, id);
         const hooks = presentHooks(bundle.manifest);
         const description = Object.fromEntries(hooks.map(hook => {
           const { artifact, host } = bundle.bindings[hook];
-           return [hook, taskRuleDescription(JSON.parse(artifact), host, bundleDescriptionOptions(bundle.manifest))];
+            const policy = bundle.sequence ? { ...bundle.manifest, harness: bundle.sequence.hookCheck } : bundle.manifest;
+            return [hook, taskRuleDescription(JSON.parse(artifact), host, bundleDescriptionOptions(policy))];
         }));
         return { bundle, cases: Object.fromEntries(hooks.map(hook => [hook, bundle.bindings[hook].cases])),
            description, harness: bundle.manifest.format };
@@ -801,7 +820,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
              currentRule, ...(state.draft && (references === null || references.length > 0) && { savedActionReferences: references }),
           currentDraft: readDraft(), ...(team && { members: teamProjectService(db).members(actor, id).members.map(({ id, name }) => ({ id, name })) }) };
       },
-        async offer(input, signal) {
+         async offer(input, signal) {
+            // The new reader can settle already admitted ordered offers. The authoring tool does not issue them.
+            if (team && Object.hasOwn(input ?? {}, 'orderedSequence')) return { message: sequenceOff };
            const scenarios = input?.cases?.[TASK_HOOK];
            if (agreedScenarios && json(scenarios) !== agreedScenarios)
              return { message: 'Daymark could not keep the agreed situations and outcomes through the program repair. No proposal was made and no draft was saved.' };
@@ -964,18 +985,23 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                       else if (qualification !== AFTER_SAVE_PRIORITY_CHECK) qualification = PRIORITY_INEQUALITY_CHECK;
                     }
                 }
-              if (qualification !== TRIGGER_DUE_CHECK) for (const [hook, rule] of historicalDue) description[hook] = rule;
-              checkLinkedSourceExamples(description[BEFORE_COMPLETE]?.gate, bundle.cases[BEFORE_COMPLETE]);
+               if (qualification !== TRIGGER_DUE_CHECK) for (const [hook, rule] of historicalDue) description[hook] = rule;
+               if (team && description[BEFORE_COMPLETE]?.gate?.linked) {
+                 if (!createsOwnChild(description[TASK_CREATED]))
+                   return { message: 'The completion rule checks this task’s own linked child, but the after-save rule does not create that link. No proposal was made and no draft was saved.' };
+                 return { message: sequenceOff };
+               }
+               checkLinkedSourceExamples(description[BEFORE_COMPLETE]?.gate, bundle.cases[BEFORE_COMPLETE]);
              const behavior = presentation(actor, key, description, bundle.cases, format);
            if (!behavior) return unavailable;
            const cases = Object.fromEntries(Object.keys(args.bindings).map(hook => [hook, bundle.cases[hook] ?? null]));
             const identity = qualification
-              ? readTaskBundle(scope, subject, bundle.sources, bundle.artifacts, bundle.cases, undefined, format, qualification) : bundle;
+               ? readTaskBundle(scope, subject, bundle.sources, bundle.artifacts, bundle.cases, undefined, format, qualification) : bundle;
               return { ...unavailable, description, harness: format, artifactDigest: identity.executableIdentity,
                 ...(materialized?.comparison && { comparison: materialized.comparison }),
                // An older reader may reopen saved rules, but must not confirm a pending retained offer.
                ...(retained && { base: { ...captured, retainsDraft: true } }),
-              ...(qualification && { qualification }),
+               ...(qualification && { qualification }),
              ...(selections && { selections }), presentationDigest: hash(behavior), offer: { bindings: args.bindings, cases } };
            } catch (error) {
               if (error instanceof ScenarioQuestion) return { message: error.message };
@@ -1050,7 +1076,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         const { revisionId, draftVersion, generation } = proposal.base, { offer } = proposal;
          if (isTaskBundle(proposal.harness)) {
             const bundle = { offer, format: proposal.harness, ...(proposal.qualification && { harness: proposal.qualification }) };
-            if (scope === 'TEAM') await teamCapability.confirmTaskBundle(actor, id, { expectedDraftVersion: draftVersion, expectedSelectionGeneration: generation, ...bundle }, authorize, controls);
+             if (scope === 'TEAM') await teamCapability.confirmTaskBundle(actor, id, { expectedDraftVersion: draftVersion,
+               expectedSelectionGeneration: generation, ...bundle,
+               ...(proposal.qualification === TEAM_SEQUENCE_CHECK && { orderedSequence: proposal.orderedSequence }) }, authorize, controls);
             else await lifecycle.confirmTaskBundle(actor, { extensionId: id, revisionId, draftVersion, selections: proposal.selections, ...bundle }, authorize, controls);
         } else if (scope === 'TEAM') await teamCapability.confirmSharedCompletion(actor, id, {
           expectedDraftVersion: draftVersion, expectedSelectionGeneration: generation, offer,
@@ -1138,7 +1166,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       WHERE m.owner_id=? AND json_extract(c.state,'$.definitionId')=? AND json_extract(c.state,'$.targetKey')=?
         AND json_extract(m.payload,'$.receipt.revisionId')=? ORDER BY m.sequence DESC LIMIT 1`)
       .get(actor, definitionId, key, selected)?.version;
-    return { action, disable, authorize, id, team, view: { scope, name: team ? state.project.name : state.extension.name, draftVersion: state.draftVersion,
+     return { action, disable, authorize, id, team, view: { scope, name: team ? state.project.name : state.extension.name, draftVersion: state.draftVersion,
+         ...(saved?.bundle?.sequence && { orderedExamples: orderedExamples(actor, key, saved.bundle.sequence) }),
         behavior, checked, eligible, approved, on, occupied, occupants, token, disableToken, activeTeam,
         ...(earlierPersonalBehavior && { earlierPersonal: { behavior: earlierPersonalBehavior,
           version: Number.isSafeInteger(earlierPersonalVersion) && earlierPersonalVersion > 0 ? earlierPersonalVersion : null } }),
@@ -1179,7 +1208,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       const confirmation = view.confirmation?.status === 'PREPARING' && !live.has(row.run_id) || view.confirmationDigest && !view.confirmation
         ? empty('UNKNOWN') : view.confirmation ?? null;
       const behavior = confirmableOffer(actor, key, lease, row, proposal);
-      return { offer: behavior ? { ...behavior, target: key, digest: hash(proposal) } : null, confirmation,
+       return { offer: behavior ? { ...behavior, target: key, digest: hash(proposal),
+         ...(proposal.qualification === TEAM_SEQUENCE_CHECK && { orderedExamples: orderedExamples(actor, key, proposal.orderedSequence) }) } : null, confirmation,
         baseDraftVersion: JSON.parse(row.state).baseDraft?.draftVersion ?? null,
         canConfirm: !!behavior, offerStale: !!proposal?.description && !behavior };
     },

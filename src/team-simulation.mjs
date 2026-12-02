@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { openData, taskService, AppError } from './data.mjs';
+import { openData, taskService, taskDueAt, AppError } from './data.mjs';
 import { createTeamRuntime, validateTeamBundle } from './team-runtime.mjs';
 import { verifiedChild } from './team-native.mjs';
 import { digest, json } from './extension-catalog.mjs';
+import { normalizeTaskTags } from './task-workflow-values.mjs';
 
 export const TEAM_HARNESS = 'daymark-team-native-simulation/1';
 const invalid = (path = '/agreement/examples') => Object.assign(new AppError(400, 'Use the bounded Team example format.'), { fieldPath: path });
@@ -16,8 +17,8 @@ const required = { create: ['status'], dispatch: ['children', 'outcome', 'receip
 const values = { status: ['open', 'completed'], children: [0, 1], outcome: ['COMPLETED', 'FAILED', 'UNCERTAIN', 'UNKNOWN', 'NONE'],
   receipt: ['CONFIRMED', 'NONE'], decision: ['ALLOW', 'DENY', 'BLOCKED'], effect: ['CONFIRMED', 'NONE', 'UNRESOLVED'] };
 
-export function normalizeTeamCases(input, { authored = false } = {}) {
-  if (!Array.isArray(input) || input.length < 1 || input.length > (authored ? 16 : 8)) throw invalid();
+export function normalizeTeamCases(input, { authored = false, sequence = false } = {}) {
+  if (!Array.isArray(input) || input.length < 1 || input.length > (sequence ? 4 : authored ? 16 : 8)) throw invalid();
   const ids = new Set();
   for (const [i, c] of input.entries()) {
     const path = `/agreement/examples/${i}`;
@@ -25,7 +26,8 @@ export function normalizeTeamCases(input, { authored = false } = {}) {
     if (!word(c.id) || ids.has(c.id) || !title(c.name) || !['NONE', 'BEFORE_WRITE', 'LOST_REPLY'].includes(c.fault)
         || !Array.isArray(c.actors) || c.actors.length < 2 || c.actors.length > 4
         || !Array.isArray(c.initialTasks) || c.initialTasks.length > 16
-        || !Array.isArray(c.actions) || !c.actions.length || c.actions.length > (authored ? 12 : 8)) throw invalid(path);
+        || !Array.isArray(c.actions) || !c.actions.length || c.actions.length > (sequence ? 24 : authored ? 12 : 8)
+        || sequence && (c.fault !== 'NONE' || c.initialTasks.length)) throw invalid(path);
     ids.add(c.id);
     const actors = new Set(), users = new Set(), refs = new Set();
     for (const [j, a] of c.actors.entries()) {
@@ -48,24 +50,55 @@ export function normalizeTeamCases(input, { authored = false } = {}) {
       const field = `${path}/actions/${j}`;
       const keys = action?.op === 'create' ? ['op', 'actor', 'ref', 'title', 'expect']
         : action?.op === 'dispatch' ? ['op', 'ref', 'expect'] : ['op', 'actor', 'ref', 'expect'];
-      object(action, authored ? [...keys, ...(action?.op === 'create' ? ['priority'] : []), 'covers'] : keys, keys, field);
-      if (!Object.hasOwn(required, action.op)) throw invalid(`${field}/op`);
+      const createFields = action?.op === 'create' ? ['priority', ...(sequence ? ['tags', 'notes', 'dueAt', 'occurredAt'] : [])] : [];
+      object(action, authored ? [...keys, ...createFields, ...(!sequence ? ['covers'] : action.op === 'dispatch' ? ['hook'] : [])] : keys, keys, field);
+      if (!Object.hasOwn(required, action.op) || sequence && action.op === 'reconcile') throw invalid(`${field}/op`);
       if (action.op !== 'dispatch' && !actors.has(action.actor)) throw invalid(`${field}/actor`);
+      if (sequence && action.op === 'dispatch' && Object.hasOwn(action, 'hook')
+          && !['TaskCreated', 'TaskCompleted'].includes(action.hook)) throw invalid(`${field}/hook`);
       if (action.op === 'create') {
         if (!word(action.ref) || refs.has(action.ref) || !title(action.title)) throw invalid(field);
         refs.add(action.ref);
         if (Object.hasOwn(action, 'priority') && !['low', 'normal', 'high'].includes(action.priority)) throw invalid(`${field}/priority`);
-      } else if (typeof action.ref !== 'string' || !refs.has(action.ref.replace(authored ? /\.(?:child|review)$/ : /\.review$/, ''))) throw invalid(`${field}/ref`);
+        if (sequence) {
+          try {
+            if (action.tags !== undefined && json(normalizeTaskTags(action.tags)) !== json(action.tags)) throw invalid();
+            if (action.dueAt !== undefined) taskDueAt(action.dueAt);
+            if (action.occurredAt !== undefined && taskDueAt(action.occurredAt) === null) throw invalid();
+            if (action.notes !== undefined && (typeof action.notes !== 'string' || !action.notes.isWellFormed() || action.notes.length > 4000))
+              throw invalid();
+          } catch { throw invalid(field); }
+        }
+      } else if (typeof action.ref !== 'string' || !refs.has(action.ref.replace(authored ? /\.(?:child|review)$/ : /\.review$/, ''))
+          || sequence && (action.ref.endsWith('.review') || action.op === 'dispatch' && action.ref.endsWith('.child'))) throw invalid(`${field}/ref`);
       if (authored && Object.hasOwn(action, 'covers')) {
         object(action.covers, ['claimId', 'outcomeId'], undefined, `${field}/covers`);
         if (!word(action.covers.claimId) || !word(action.covers.outcomeId)
             || !['dispatch', 'complete'].includes(action.op) || /\.(?:child|review)$/.test(action.ref)) throw invalid(`${field}/covers`);
       }
       const extra = ['childTitle', 'childAssigneeId', 'reportStatus', 'message'];
-      object(action.expect, [...Object.keys(values), ...(authored ? extra : [])], required[action.op], `${field}/expect`);
-      for (const [key, value] of Object.entries(action.expect))
+      const expectedFields = sequence ? [...required[action.op],
+        ...(action.op === 'create' ? ['statusCode', 'message'] : []),
+        ...(action.op === 'dispatch' ? ['reportStatus', 'childTitle', 'childAssigneeId', 'changed'] : []),
+        ...(action.op === 'complete' ? ['statusCode', 'message'] : [])] : [...Object.keys(values), ...(authored ? extra : [])];
+      object(action.expect, expectedFields,
+        [...required[action.op], ...(sequence && action.op === 'complete' ? ['statusCode'] : [])], `${field}/expect`);
+      for (const [key, value] of Object.entries(action.expect)) {
+        if (sequence && key === 'changed') {
+          if (typeof value !== 'boolean') throw invalid(`${field}/expect/changed`);
+          continue;
+        }
+        if (key === 'statusCode') {
+          const valid = action.op === 'create' ? action.expect.status === 'open' ? value === 201 : [422, 503].includes(value)
+            : [200, 403, 422, 503].includes(value) && action.expect.decision === (value === 200 ? 'ALLOW' : value === 422 ? 'DENY' : 'BLOCKED');
+          if (!valid)
+            throw invalid(`${field}/expect/statusCode`);
+          continue;
+        }
+        if (sequence && action.op === 'create' && key === 'status' && value === 'not-created') continue;
         if (Object.hasOwn(values, key) ? !values[key].includes(value)
           : typeof value !== 'string' || !value.isWellFormed() || value.length > (key === 'childTitle' ? 120 : 256) || /\p{Cc}/u.test(value)) throw invalid(`${field}/expect/${key}`);
+      }
     }
   }
   const normalized = json(input);

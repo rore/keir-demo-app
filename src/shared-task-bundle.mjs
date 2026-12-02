@@ -8,7 +8,9 @@ import { COMPLETION_GATE_CHECK, CREATED_CHECK, CREATED_UPDATE_CHECK, COMPLETED_U
   EXACT_CREATED_LOOKUP_UPDATE_CHECK, EXACT_COMPLETED_LOOKUP_UPDATE_CHECK,
   ownedProjectCheck, completionCases, completionProofMatches, sharedHost,
   readCompletionManifest, scopedCompletionManifest } from './shared-completion-contract.mjs';
-import { checkSharedCompletion } from './shared-completion.mjs';
+import { checkNativeTeamSequence, checkSharedCompletion } from './shared-completion.mjs';
+import { createsOwnChild, TEAM_SEQUENCE_CHECK, teamSequenceMatches, teamSequencePlan } from './team-sequence-proof.mjs';
+import { taskRuleDescription } from './task-rule-description.mjs';
 
 export const BUNDLE_MANIFEST = 'daymark.shared-task-bundle/1';
 export const COMPOSED_MANIFEST = 'daymark.shared-task-bundle/2';
@@ -25,6 +27,7 @@ export const TRIGGER_DUE_CHECK = 'daymark.shared-task-bundle-check/8';
 const priorityChecks = [PRIORITY_INEQUALITY_CHECK, AFTER_SAVE_PRIORITY_CHECK, TRIGGER_DUE_CHECK];
 const groupedLookupChecks = [GROUPED_GUARD_LOOKUP_CHECK, ...priorityChecks];
 const catalogChecks = [CATALOG_CHECK, ...groupedLookupChecks];
+export const readTeamSequencePlan = (input, hooks) => teamSequencePlan(input, [teamGateCheck, ...catalogChecks], hooks);
 export const bundleDescriptionOptions = ({ format, harness }) => ({
   positiveSameProjectLookup: format === COMPOSED_MANIFEST || format === TEAM_GATE_MANIFEST,
   sourceComposition: catalogChecks.includes(harness),
@@ -114,7 +117,7 @@ export function taskBundleOffer(input, format = BUNDLE_MANIFEST) {
   return { sources, cases };
 }
 
-export async function compileTaskBundle(compiler, scope, subject, input, check, signal, format = BUNDLE_MANIFEST, harness, wireBindings, materializeCases) {
+export async function compileTaskBundle(compiler, scope, subject, input, check, signal, format = BUNDLE_MANIFEST, harness, wireBindings, materializeCases, orderedSequence) {
   if (format === TEAM_GATE_MANIFEST && scope !== 'TEAM') throw unavailable();
   const prepared = materializeCases ? { sources: composedInput(input, format) } : taskBundleOffer(input, format);
   const { sources } = prepared, artifacts = {};
@@ -129,17 +132,19 @@ export async function compileTaskBundle(compiler, scope, subject, input, check, 
   }
   check();
   const cases = materializeCases ? taskBundleOffer({ bindings: input.bindings, cases: materializeCases(artifacts) }, format).cases : prepared.cases;
-  return { ...readTaskBundle(scope, subject, sources, artifacts, cases, undefined, format, harness), sources, artifacts, cases };
+  return { ...readTaskBundle(scope, subject, sources, artifacts, cases, undefined, format, harness, orderedSequence), sources, artifacts, cases };
 }
 
 // The outer identity covers the whole revision. Per-hook reports retain their own exact identities.
 export function readTaskBundle(scope, subject, sources, artifacts, cases, expected, format = expected?.format ?? BUNDLE_MANIFEST,
-    harness = expected?.harness ?? (format === TEAM_GATE_MANIFEST ? teamGateCheck : format === COMPOSED_MANIFEST ? composedCheck : bundleCheck)) {
+    harness = expected?.harness ?? (format === TEAM_GATE_MANIFEST ? teamGateCheck : format === COMPOSED_MANIFEST ? composedCheck : bundleCheck), orderedSequence) {
   if (!isTaskBundle(format)) throw unavailable();
   const composed = format === COMPOSED_MANIFEST;
   const gate = format === TEAM_GATE_MANIFEST;
   const originalCheck = gate ? teamGateCheck : composed ? composedCheck : bundleCheck;
-  if (harness !== originalCheck && (!(composed || gate)
+  const ordered = harness === TEAM_SEQUENCE_CHECK;
+  if (ordered ? !gate || scope !== 'TEAM' : orderedSequence !== undefined) throw unavailable();
+  if (!ordered && harness !== originalCheck && (!(composed || gate)
       || !catalogChecks.includes(harness))) throw unavailable();
   const present = composed || gate ? allHooks.filter(hook => sources && Object.hasOwn(sources, hook)) : bundleHooks;
   if (gate ? scope !== 'TEAM' || !present.includes(BEFORE_COMPLETE) : present.includes(BEFORE_COMPLETE)) throw unavailable();
@@ -159,40 +164,54 @@ export function readTaskBundle(scope, subject, sources, artifacts, cases, expect
       cases: inputs, exampleIdentity: digest(json(inputs)) };
     hooks[hook] = { ...fragment.hooks[hook], harness, caseDigest: fragment.caseDigest };
   }
-  const manifest = { format, scope, subject, harness, caseDigest: digest(json(cases)), hooks };
+  const sequence = ordered ? readTeamSequencePlan(orderedSequence, hooks) : null;
+  if (ordered) {
+    const producer = bindings[TASK_CREATED];
+    const options = bundleDescriptionOptions({ format, harness: sequence?.hookCheck });
+    if (!sequence || !bindings[BEFORE_COMPLETE]?.usesLinkedTask || !producer
+        || !createsOwnChild(taskRuleDescription(JSON.parse(producer.artifact), producer.host, options))) throw unavailable();
+  }
+  const manifest = { format, scope, subject, harness, caseDigest: digest(json(cases)), hooks,
+    ...(ordered && { sequenceDigest: digest(json(sequence)) }) };
   if (expected !== undefined && json(expected) !== json(manifest)) throw unavailable();
-  return { manifest, bindings, executableIdentity: digest(json(manifest)) };
+  return { manifest, bindings, executableIdentity: digest(json(manifest)), ...(ordered && { sequence }) };
 }
 
 export function bundleProofMatches(bundle, revisionId, report) {
   const present = presentHooks(bundle.manifest), legacy = bundle.manifest.format === BUNDLE_MANIFEST;
+  const policy = bundle.sequence ? { ...bundle.manifest, harness: bundle.sequence.hookCheck } : bundle.manifest;
   return report?.harness === bundle.manifest.harness && report.revisionId === revisionId
     && report.caseDigest === bundle.manifest.caseDigest && report.executableIdentity === bundle.executableIdentity
     && exactKeys(report.reports, present) && report.passed === true
+    && (bundle.manifest.harness !== TEAM_SEQUENCE_CHECK || teamSequenceMatches(bundle, revisionId, report.sequence))
     && (!legacy || bundle.bindings[TASK_CREATED].write?.capability === 'tasks.create' && !!bundle.bindings[TASK_HOOK].write)
     && (!bundle.bindings[BEFORE_COMPLETE]?.usesLinkedTask || bundle.bindings[TASK_CREATED]?.cases.some(c => c.expect?.linked))
     && present.every(hook => report.reports[hook]?.exampleIdentity === bundle.bindings[hook].exampleIdentity
-      && completionProofMatches(bundle.bindings[hook], revisionId, report.reports[hook], bundleDescriptionOptions(bundle.manifest)));
+       && completionProofMatches(bundle.bindings[hook], revisionId, report.reports[hook], bundleDescriptionOptions(policy)));
 }
 
-export async function checkTaskBundle(bundle, revisionId, actor, members, check) {
+export async function checkTaskBundle(bundle, revisionId, actor, members, check, lease) {
   const reports = {}, present = presentHooks(bundle.manifest);
+  const policy = bundle.sequence ? { ...bundle, manifest: { ...bundle.manifest, harness: bundle.sequence.hookCheck } } : bundle;
   for (const hook of present) reports[hook] = {
-    ...await checkSharedCompletion(bundle.bindings[hook], revisionId, actor, members, check, bundle),
+    ...await checkSharedCompletion(bundle.bindings[hook], revisionId, actor, members, check, policy),
     exampleIdentity: bundle.bindings[hook].exampleIdentity,
   };
+  const sequence = bundle.manifest.harness === TEAM_SEQUENCE_CHECK ? await checkNativeTeamSequence(bundle, revisionId, check, lease) : null;
   const report = { harness: bundle.manifest.harness, revisionId, executableIdentity: bundle.executableIdentity,
-    caseDigest: bundle.manifest.caseDigest, reports, passed: present.every(hook => reports[hook].passed) };
+    caseDigest: bundle.manifest.caseDigest, reports, passed: present.every(hook => reports[hook].passed) && (sequence?.passed ?? true),
+    ...(sequence && { sequence }) };
   return { ...report, eligible: bundleProofMatches(bundle, revisionId, report) };
 }
 
 // Bundle rows are immutable. Recheck exact bytes, including presence, rather than admitting each artifact again on every native authority check.
 export function cachedTaskBundle() {
   let last;
-  return (scope, subject, sources, artifacts, cases, manifest) => {
-    const identity = digest(json({ scope, subject, manifest, sources, cases,
+  return (scope, subject, sources, artifacts, cases, manifest, orderedSequence) => {
+    const identity = digest(json({ scope, subject, manifest, sources, cases, orderedSequence,
       artifacts: Object.fromEntries(Object.entries(artifacts).map(([hook, bytes]) => [hook, digest(bytes)])) }));
-    if (last?.identity !== identity) last = { identity, bundle: readTaskBundle(scope, subject, sources, artifacts, cases, manifest) };
+    if (last?.identity !== identity) last = { identity, bundle: readTaskBundle(scope, subject, sources, artifacts, cases, manifest,
+      undefined, undefined, orderedSequence) };
     return last.bundle;
   };
 }

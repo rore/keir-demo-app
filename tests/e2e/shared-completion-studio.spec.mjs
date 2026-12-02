@@ -6,6 +6,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createApp } from '../../src/app.mjs';
+import { legacyLinkedModule } from '../fixtures/legacy-linked-authoring.mjs';
 import { createCompiler } from '../../src/compiler.mjs';
 import { readAuthoringConfig } from '../../src/authoring-config.mjs';
 import { AuthoringError } from '../../src/authoring-provider.mjs';
@@ -1118,7 +1119,8 @@ test(`${scope}: after-${created ? 'save' : 'completion'} source update in Studio
 for (const [linked, width] of [[false, 1440], [true, 1440], [true, 390]])
 test(`Team shared completion gate: ${linked ? `linked task replacement at ${width}` : 'task fields only'}`, async ({ browser }, info) => {
   test.setTimeout(90_000);
-  const host = await fixture({ loseWrite: linked });
+  const appFactory = linked ? (await legacyLinkedModule('app')).createApp : createApp;
+  const host = await fixture({ loseWrite: linked, appFactory });
   const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 1000 }, hasTouch: width === 390 });
   const page = await context.newPage();
   try {
