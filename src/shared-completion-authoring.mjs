@@ -16,6 +16,7 @@ import { completionReportBound, decisiveExamples, readCompletionManifest,
 import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, CATALOG_CHECK, GROUPED_GUARD_LOOKUP_CHECK, PRIORITY_INEQUALITY_CHECK, AFTER_SAVE_PRIORITY_CHECK, TRIGGER_DUE_CHECK, TASK_BUNDLE_EXAMPLE_BYTES, isTaskBundle, bundleDescriptionOptions, allHooks, presentHooks, harnessFor, compileTaskBundle, readTaskBundle } from './shared-task-bundle.mjs';
 import { projectAccess, taskAccess, teamProjectService } from './team-native.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
+import { materializePersonalCompletion, scenarioFields } from './personal-completion-scenarios.mjs';
 
 const definitionId = 'daymark.shared-completion-authoring/1';
 const conflict = () => new AppError(409, 'The saved offer, draft or access changed. Read it before continuing.');
@@ -67,6 +68,13 @@ const hookExamples = names => {
   return { anyOf: [examples(full.length === 1 ? full[0] : { anyOf: full }),
     ...names.map(name => schemaRef(`${name}-comparison`)), { type: 'null' }] };
 };
+const scenarioFact = (fields, value) => object({ field: { type: 'string', enum: fields }, value, matches: { type: 'boolean' } });
+const personalScenarios = object({ situations: examples(object({
+  facts: examples({ anyOf: [scenarioFact(['tag', 'title', 'openTitle'], string),
+    scenarioFact(['priority'], priority), scenarioFact(['sourceDueAt'], nullable(string))] }),
+  irrelevant: examples({ type: 'string', enum: scenarioFields }),
+  expect: nullable(createdTask),
+})) });
 const taskSelectionTool = tool('find_personal_tasks', 'Find exact task IDs within one owned Personal project; no notes. Use the exact nextAfter cursor.',
    { projectId: string, query: string, after: string });
 const value = { anyOf: [
@@ -96,7 +104,8 @@ const offerTool = team => {
         bindings: object({ TaskBeforeComplete: team ? nullable(schemaRef('program')) : { type: 'null' }, TaskBeforeCreate: nullable(schemaRef('program')),
           TaskCompleted: nullable(schemaRef('program')), TaskCreated: nullable(schemaRef('program')) }),
       cases: object({ TaskBeforeComplete: team ? hookExamples(gate) : { type: 'null' },
-         TaskBeforeCreate: hookExamples(decisions), TaskCreated: hookExamples(created), TaskCompleted: hookExamples(completed) }),
+          TaskBeforeCreate: hookExamples(decisions), TaskCreated: hookExamples(created), TaskCompleted: team ? hookExamples(completed)
+            : { anyOf: [...hookExamples(completed).anyOf, schemaRef('personal-completion-scenarios')] } }),
     });
   // Reuse repeated schema fragments to fit the existing provider request budget.
   const definitions = Object.fromEntries(Object.entries(inputFacts).filter(([field]) => field !== 'expect' && (team
@@ -104,7 +113,7 @@ const offerTool = team => {
     [`fact-${field}`, value],
     [`change-${field}`, object({ field: { type: 'string', enum: [field] }, value: schemaRef(`fact-${field}`) })],
   ]));
-  const $defs = { program, ...definitions };
+  const $defs = { program, ...definitions, ...(!team && { 'personal-completion-scenarios': personalScenarios }) };
   for (const name of new Set([...gate, ...decisions, ...created, ...completed])) {
     const [{ properties: { expect, ...facts } }, expectation] = casesByName[name];
     const expectKey = `${expectation}-expect`;
@@ -139,6 +148,8 @@ const validateOffer = {
   PERSONAL: validateTool(false),
   TEAM: validateTool(true),
 };
+const validateSituations = ajv.compile(personalScenarios);
+class ScenarioQuestion extends Error {}
 function rejectOffer(code, path, repairHint) {
   throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), { diagnostics: [{ code, path }], repairHint });
 }
@@ -198,14 +209,13 @@ function expandExamples(input, path) {
     return example;
   });
 }
-function lowerOffer(scope, args, retainModel, retainArgument) {
-  const validate = validateOffer[scope];
-  if (!validate(args)) offerShapeError(validate.errors);
+function lowerOffer(args, retainModel, retainArgument) {
   const bindings = {}, cases = {};
+  const scenarios = args.cases[TASK_HOOK]?.situations ? args.cases[TASK_HOOK] : null;
   for (const hook of allHooks) {
     const input = args.bindings[hook], examples = args.cases[hook];
     if ((input === null) !== (examples === null)) rejectOffer('BINDING_CASES_MISMATCH', `/cases/${hook}`);
-    cases[hook] = examples === null ? null : expandExamples(examples, `/cases/${hook}`);
+    cases[hook] = examples === null || examples === scenarios ? null : expandExamples(examples, `/cases/${hook}`);
     bindings[hook] = input === null ? null : JSON.stringify({
       language: 'keir/3', entrypoint: hook, name: input.name,
       domain: Object.hasOwn(input.domain, 'retain') ? retainModel(hook) : input.domain,
@@ -384,6 +394,12 @@ For each example also specify the triggering task’s priority. To check copied 
    Hold other facts fixed in a dated/undated pair where the rule acts in only one row. Keep the combined examples concise.
   The after-save examples cannot check a task completed before the rule runs. Ask before changing an OR request that depends on after-save task status.
 The host owns all preparation and checks. Do not ask for syntax, save, approve or turn on in chat. Do not replay historic tool calls.`;
+const scenarioInstructions = `
+For a single same-project Personal completion follow-up, prefer cases.TaskCompleted.situations instead of supplying the concrete rows or witness pairs above.
+Describe business situations and exact effects (null means do nothing), independent of the program. Facts use matches true or false.
+For tag and openTitle this means present or absent. For sourceDueAt, null matches absence. List a field as irrelevant for a situation only if outcomes do not depend on it there.
+Keep the situations and labels fixed through program repair. On revision include a comparable outcome that should change and one that should stay.
+If a decision is unclear, ask about the business situation. Do not ask the person for technical input facts or examples with specific IDs.`;
 const handlers = {
   discover_projects: discoverProjectsHandler,
   ...personalContextHandlers,
@@ -394,11 +410,14 @@ const handlers = {
       if (error.status === 400) throw new AuthoringError('INVALID_TOOL_ARGUMENTS');
       throw error;
     }
+    const { message, comparison, ...offered } = proposal;
+    if (message) return { event: { result: { status: 'AWAITING_USER' }, terminal: { status: 'AWAITING_USER', message } } };
     return { event: { result: { status: 'AWAITING_USER' }, terminal: {
-      status: 'AWAITING_USER', message: proposal.description
+      status: 'AWAITING_USER', message: offered.description
         ? 'Review the proposed behavior and expected examples. Confirm saves and checks it without turning it on.'
+          + (comparison ? ` ${comparison}` : '')
         : 'Daymark cannot verify a complete description of this rule. Nothing was saved. Ask for a change before confirming.',
-      proposal,
+      proposal: offered,
     } } };
   } },
 };
@@ -694,7 +713,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
   const guardGeneration = actor => db.prepare('SELECT generation FROM extension_selections WHERE owner_id=? AND hook_id=?').get(actor, BEFORE_CREATE)?.generation;
   function host(actor, key, authorize, prior, includeTaskNotes = false) {
     const { scope, id } = target(key), team = scope === 'TEAM';
-    let modelCatalog;
+    let modelCatalog, agreedScenarios;
     function authoringModels() {
       const describe = definition => ({ ...JSON.parse(definition.dcmBytes), fingerprint: definition.pins.modelDigest });
       const model = harness => describe(sharedHost(scope, harness));
@@ -783,7 +802,13 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
           currentDraft: readDraft(), ...(team && { members: teamProjectService(db).members(actor, id).members.map(({ id, name }) => ({ id, name })) }) };
       },
         async offer(input, signal) {
-          let retained, references;
+           const scenarios = input?.cases?.[TASK_HOOK];
+           if (agreedScenarios && json(scenarios) !== agreedScenarios)
+             return { message: 'Daymark could not keep the agreed situations and outcomes through the program repair. No proposal was made and no draft was saved.' };
+           if (!team && scenarios?.situations && validateSituations(scenarios)) agreedScenarios = json(scenarios);
+           const validate = validateOffer[scope];
+           if (!validate(input)) offerShapeError(validate.errors);
+           let retained, references;
           const triggered = [];
           const retainBinding = (hook, path) => {
             retained ??= retentionBase(actor, key, authorize);
@@ -798,7 +823,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
             if (!supported) rejectOffer('SAVED_REFERENCE_MODEL_UNAVAILABLE', path);
             return { id, version, fingerprint };
           };
-          const args = lowerOffer(scope, input, hook => retainBinding(hook, `/bindings/${hook}/domain`),
+           const args = lowerOffer(input, hook => retainBinding(hook, `/bindings/${hook}/domain`),
             (hook, domain, step, entry, preceding, path) => {
               const model = retainBinding(hook, path);
               if (!Object.hasOwn(domain, 'retain') && json(domain) !== json(model)) {
@@ -820,10 +845,15 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
               }
               triggered.push({ ...ref, step: step.id, read, path });
               return { cel: `${read}.${ref.field}` };
-            });
-          const format = args.bindings[BEFORE_COMPLETE] !== null ? TEAM_GATE_MANIFEST : COMPOSED_MANIFEST;
+             });
+           const buildCases = Boolean(scenarios?.situations);
+           if (buildCases && Buffer.byteLength(agreedScenarios) > TASK_BUNDLE_EXAMPLE_BYTES)
+             return { message: 'Daymark cannot check that much example detail in one offer. No proposal was made and no draft was saved.' };
+           const format = args.bindings[BEFORE_COMPLETE] !== null ? TEAM_GATE_MANIFEST : COMPOSED_MANIFEST;
           const captured = base(), live = team ? null : lifecycle.bundleSelection(actor);
-          const hooks = allHooks.filter(hook => args.bindings[hook] !== null);
+           const hooks = allHooks.filter(hook => args.bindings[hook] !== null);
+           if (buildCases && (hooks.length !== 1 || hooks[0] !== TASK_HOOK))
+             return { message: 'Daymark can build these situations only for one Personal completion follow-up. No proposal was made and no draft was saved.' };
          const selections = live && Object.fromEntries(hooks.map(hook => [hook, live[hook]]));
          const unavailable = { target: key, base: captured, description: null };
          const check = () => {
@@ -833,14 +863,29 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                 || retained && !retentionBase(actor, key, authorize)) throw conflict();
          };
          try {
-            const subject = team ? id : actor;
-             const bundle = await compileTaskBundle(compiler, scope, subject, args, check, signal, format, undefined, input.bindings);
-             const supportedCheck = issueGroupedGuardLookup ? GROUPED_GUARD_LOOKUP_CHECK : issueCatalogRules ? CATALOG_CHECK : bundle.manifest.harness;
-              const options = { ...bundleDescriptionOptions({ format, harness: supportedCheck }), priorityInequality: true,
-                afterSavePriorityInequality: issueAfterSavePriorityInequality, triggerDuePresence: true };
-            const description = Object.fromEntries(hooks.map(hook => {
-             const { artifact, host } = bundle.bindings[hook];
-              return [hook, taskRuleDescription(JSON.parse(artifact), host, options)];
+             const subject = team ? id : actor;
+              const supportedCheck = issueGroupedGuardLookup ? GROUPED_GUARD_LOOKUP_CHECK : issueCatalogRules ? CATALOG_CHECK : undefined;
+               const options = { ...bundleDescriptionOptions({ format, harness: supportedCheck }), priorityInequality: true,
+                 afterSavePriorityInequality: issueAfterSavePriorityInequality, triggerDuePresence: true };
+              let materialized, scenarioRule;
+              const materialize = buildCases && (artifacts => {
+                scenarioRule = taskRuleDescription(JSON.parse(artifacts[TASK_HOOK]), sharedHost(scope, TAG_CHECK), options);
+                const saved = captured.revisionId && retentionBase(actor, key, authorize);
+                const previousRule = saved?.description[TASK_HOOK], previousCases = saved?.bundle?.bindings[TASK_HOOK]?.cases;
+                if (captured.revisionId && (!previousCases || previousRule?.coverage !== 'complete'
+                    || previousRule.ownedProjects || previousRule.action?.capability !== 'tasks.create'))
+                  throw new ScenarioQuestion('Daymark could not compare this rule with the earlier checked examples. No proposal was made and no draft was saved.');
+                const project = previousCases?.[0]?.projectId ?? projects(actor).projects[0]?.id;
+                if (project) personalProject(actor, project);
+                materialized = materializePersonalCompletion(scenarios, scenarioRule, project, previousCases &&
+                  { rule: previousRule, cases: previousCases });
+                if (materialized.message) throw new ScenarioQuestion(materialized.message);
+                return { ...args.cases, [TASK_HOOK]: materialized.rows };
+              });
+              const bundle = await compileTaskBundle(compiler, scope, subject, args, check, signal, format, undefined, input.bindings, materialize);
+             const description = Object.fromEntries(hooks.map(hook => {
+              const { artifact, host } = bundle.bindings[hook];
+               return [hook, scenarioRule ?? taskRuleDescription(JSON.parse(artifact), host, options)];
             }));
             for (const { hook, step, parameter, field, read, path } of triggered) {
               const { action } = description[hook];
@@ -866,12 +911,22 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                     }
                    else if (groupedGuard || negatedTag) qualification ??= CATALOG_CHECK;
                     const binding = bundle.bindings[hook];
-                    const lookup = (example, _index, title, fact) => {
+                     const lookup = (example, _index, title, fact) => {
                       const project = fact?.projectId ?? example.projectId;
                       const titles = example.openProjects?.find(row => row.projectId === project)?.titles ?? example.openTitles ?? [];
                       return titles.includes(title) || hook === TASK_CREATED && project === example.projectId && example.title === title
                         || example.referenceTasks?.some(task => task.projectId === project && task.title === title && task.status === 'OPEN');
-                    };
+                     };
+                     if (buildCases && rule.conditions?.length) {
+                       const feedback = [];
+                       if (!decisiveExamples(binding, rule, lookup, feedback)) {
+                         const mismatch = feedback.find(reason => reason.startsWith('Example '));
+                         if (mismatch) rejectOffer('BUSINESS_OUTCOME_MISMATCH', `/bindings/${hook}`,
+                           `${mismatch} Correct the program without changing any of the agreed situations or outcomes.`);
+                         return { message: 'Daymark could not distinguish each checked condition with the available situations. No proposal was made and no draft was saved.' };
+                       }
+                     } else if (buildCases && binding.cases.some(example => example.expect === null))
+                       rejectOffer('BUSINESS_OUTCOME_MISMATCH', `/bindings/${hook}`, 'The program always acts, but an agreed situation expects no follow-up. Correct the program, keeping the situations and outcomes.');
                     if (rule.conditions?.some(c => c.field === 'duePresence')) {
                       if (binding.cases.some(example => !Object.hasOwn(example, 'sourceDueAt')))
                         rejectOffer('TRIGGER_DUE_WITNESSES_REQUIRED', `/cases/${hook}`, 'Give every example an explicit sourceDueAt timestamp or null.');
@@ -916,14 +971,19 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
            const cases = Object.fromEntries(Object.keys(args.bindings).map(hook => [hook, bundle.cases[hook] ?? null]));
             const identity = qualification
               ? readTaskBundle(scope, subject, bundle.sources, bundle.artifacts, bundle.cases, undefined, format, qualification) : bundle;
-             return { ...unavailable, description, harness: format, artifactDigest: identity.executableIdentity,
+              return { ...unavailable, description, harness: format, artifactDigest: identity.executableIdentity,
+                ...(materialized?.comparison && { comparison: materialized.comparison }),
                // An older reader may reopen saved rules, but must not confirm a pending retained offer.
                ...(retained && { base: { ...captured, retainsDraft: true } }),
               ...(qualification && { qualification }),
              ...(selections && { selections }), presentationDigest: hash(behavior), offer: { bindings: args.bindings, cases } };
-          } catch (error) {
+           } catch (error) {
+              if (error instanceof ScenarioQuestion) return { message: error.message };
              if (error instanceof AuthoringError) throw error;
-             if (error.status === 400 && error.examplePath) rejectOffer('INVALID_HOOK_EXAMPLES', error.examplePath);
+              if (error.status === 400 && error.examplePath) {
+                if (buildCases) return { message: 'Daymark could not build valid task examples within the supported limits. No proposal was made and no draft was saved.' };
+                rejectOffer('INVALID_HOOK_EXAMPLES', error.examplePath);
+              }
              if (error.status === 400) throw error;
              if (error.status === 422 && hooks.includes(error.rejectedHook)) {
                 const { code = 'BINDING_DID_NOT_COMPILE', path = '', hint } = error.repairDiagnostic ?? {};
@@ -1086,7 +1146,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
        inUse: !selected ? null : on ? 'This draft' : team ? 'A saved Team rule'
         : state.selection.revision?.extensionName ?? 'An earlier Personal rule' } };
   }
-  return { definitionId, access, host, instructions, tools: key => tools(target(key).scope === 'TEAM'), handlers, confirm,
+   return { definitionId, access, host, instructions: key => target(key).scope === 'PERSONAL' ? instructions + scenarioInstructions : instructions,
+     tools: key => tools(target(key).scope === 'TEAM'), handlers, confirm,
     review(actor, key, lease) { return lifecycleView(actor, key, lease).view; },
     async decide(actor, key, lease, command, token, signal) {
       const { action, disable, view, authorize, team, id } = lifecycleView(actor, key, lease);
