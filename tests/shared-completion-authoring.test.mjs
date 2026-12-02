@@ -285,7 +285,8 @@ function setup(t, scope, complete) {
           if (repair) example.expect['private-sample-key'] = 'private-sample-value';
           else example.occurredAt = 'private-sample-value';
         }
-        return { ...reply, calls: [{ id: repair ? 'repair' : 'offer', name: 'offer_proposal', arguments: argumentsForOffer }] };
+         if (team) argumentsForOffer.orderedSequence = null;
+         return { ...reply, calls: [{ id: repair ? 'repair' : 'offer', name: 'offer_proposal', arguments: argumentsForOffer }] };
       } catch (error) { providerFailure = error; throw error; }
     } }),
   });
@@ -354,8 +355,9 @@ for (const [scope, provider, hook] of [['PERSONAL', 'openai', 'TaskCompleted'], 
             const cases = [['staged', { title: 'Review shelf label', project: 'SAME_PROJECT', notes: '', priority: 'normal',
               tags: [], dueAt: null, linked: false, assigneeId: null }], ['staged-extra', null]].map(([tag, expect]) =>
               ({ title: 'Count shelf labels', tags: [tag], priority: 'normal', occurredAt, openTitles: [], expect }));
-            valid = studioOffer(composedOffer({ bindings: { TaskBeforeComplete: null, TaskBeforeCreate: null,
-              TaskCompleted: null, TaskCreated: null, [hook]: JSON.stringify(source) }, cases }, projectId));
+             valid = studioOffer(composedOffer({ bindings: { TaskBeforeComplete: null, TaskBeforeCreate: null,
+               TaskCompleted: null, TaskCreated: null, [hook]: JSON.stringify(source) }, cases }, projectId));
+             if (team) valid.orderedSequence = null;
             const args = valid.bindings[hook].steps[2].args;
             if (mode === 'reordered') args.reverse();
             bad = structuredClone(valid);
@@ -997,8 +999,9 @@ test('Team decisions, source updates and Personal owned-project offers fit both 
              write.args.find(arg => arg.name === 'title').value.literal = 'Review the revised labels';
              for (const row of args.cases[createHook]) if (row.expect) row.expect.title = 'Review the revised labels';
            }
-          assert.equal(tool.strict, true);
-          const validate = ajv.compile(tool.parameters ?? tool.input_schema);
+           assert.equal(tool.strict, true);
+           if (!personalScope) args.orderedSequence = null;
+           const validate = ajv.compile(tool.parameters ?? tool.input_schema);
           assert.equal(validate(args), true, `${provider}: ${ajv.errorsText(validate.errors)}`);
           const hook = lookupUpdateHook ?? createHook ?? exactHook ?? ownedHook ?? (owned || completedUpdate ? 'TaskCompleted' : currentUserMessage === 'Before save' ? 'TaskBeforeCreate'
             : currentUserMessage === createdUpdateRequest ? 'TaskCreated' : 'TaskBeforeComplete');
@@ -1042,7 +1045,7 @@ test('Team decisions, source updates and Personal owned-project offers fit both 
          if (text === 'Linked gate') {
            assert.equal(conversation.offer, null);
            assert.equal(conversation.canConfirm, false);
-           assert.match(conversation.messages.at(-1).text, /cannot offer a new one/);
+           assert.match(conversation.messages.at(-1).text, /could not verify these ordered examples/);
            continue;
          }
          assert.equal(conversation.canConfirm, true, JSON.stringify(conversation.messages.at(-1)));
@@ -1256,7 +1259,8 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: repairs OR witnesses o
   let correct, wrong = false;
   const f = setup(t, scope, ({ input, instructions, toolResult, tools }) => {
     const reply = argumentsForOffer => ({ text: '', usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2,
-      calls: [{ id: toolResult ? 'repair' : 'offer', name: 'offer_proposal', arguments: argumentsForOffer }] });
+        calls: [{ id: toolResult ? 'repair' : 'offer', name: 'offer_proposal',
+          arguments: { ...argumentsForOffer, ...(scope === 'TEAM' && { orderedSequence: null }) } }] });
     if (toolResult) {
       const { diagnostics, remainingAttempts, saved, next } = JSON.parse(toolResult.output);
       assert.deepEqual({ diagnostics, remainingAttempts, saved }, { diagnostics: [issue], remainingAttempts: 1, saved: false });

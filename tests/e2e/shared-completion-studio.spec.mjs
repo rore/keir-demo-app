@@ -145,7 +145,9 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
       const addTag = user.currentUserMessage === addTagRequest;
       const offer = addTag || changeDue || update || lookup || handoff || edited || user.currentUserMessage === 'Propose a follow-up.';
         const text = { text: `Reply to ${user.currentUserMessage}`, usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2 };
-        const propose = offer => ({ ...text, calls: [{ id: 'offer', name: 'offer_proposal', arguments: studioOffer(offer) }] });
+         const ordered = Object.hasOwn(input.tools.find(item => item.name === 'offer_proposal').parameters.properties, 'orderedSequence');
+         const propose = offer => ({ ...text, calls: [{ id: 'offer', name: 'offer_proposal',
+           arguments: { ...studioOffer(offer), ...(ordered && { orderedSequence: null }) } }] });
         const scenarioMode = new Map([[scenarioRequest, 'either'], [scenarioRevision, 'both'], [scenarioDueRevision, 'due-only']])
           .get(user.currentUserMessage);
         if (scenarioMode) {
