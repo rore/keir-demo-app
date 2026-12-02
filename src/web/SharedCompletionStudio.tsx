@@ -246,7 +246,7 @@ function Proposal({ value, checked, personal, summary }: { value: Behavior; chec
       {linked && <p>Only the linked task from this original’s verified after-save receipt counts. If Daymark cannot verify it, the original stays open.</p>}
       {!summary && <details><summary>{checked ? "Checked examples" : "Expected examples · Not checked"}</summary>
         <ol>{examples.map((c, i) => <li key={i}><ExactTitle value={c.title} /> · {c.priority} priority · {c.hasNotes ? "Has notes" : "No notes"} · {c.hasDueDate ? "Has a due date" : "No due date"}
-          {c.tags.length > 0 && <p>Tags: {c.tags.map(tag => <ExactTitle key={tag} value={tag} />)}</p>}
+          {c.tags.length > 0 && <p>Tags: {c.tags.map((tag, j) => <span key={tag}>{j > 0 && ", "}<ExactTitle value={tag} /></span>)}.</p>}
           {c.linkedStatus && <p>Verified linked task: {linkedLabel[c.linkedStatus]}.</p>}
           <p>Expected: {result(c.expect)}</p>
           {observed && <p>In the isolated example: {observed[i]?.known ? result(observed[i].task as Decision) : "The decision could not be verified."}</p>}
@@ -539,6 +539,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const [showControls, setShowControls] = useState(false);
   const [openedEarlierRule, setOpenedEarlierRule] = useState<string | null>(null);
   const [teamStopSlot, setTeamStopSlot] = useState<HTMLDivElement | null>(null);
+  const [teamStopPending, setTeamStopPending] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null), setupInvoker = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null), follow = useRef(true), action = useRef(false);
   const proposalCard = useRef<HTMLElement>(null), savedCard = useRef<HTMLElement>(null);
@@ -874,6 +875,8 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const earlierTeamStop = !review?.on && activeTeam?.status === "on"
     ? { name: activeTeam.label ?? (activeTeam.behavior ? behaviorLabel(activeTeam.behavior) : "Team customization"),
       version: activeTeam.version, generation: activeTeam.generation } : undefined;
+  const replacement = !!teamControls && !!review?.approved && !review.on && !!review.behavior;
+  const visibleTeamStop = replacement && earlierTeamStop;
   const personalStop = review?.disableToken && <div>
     {stopToken === review.disableToken ? <>
       <p>This turns off the Personal rule without undoing saved work. Unfinished actions on this version will not run.</p>
@@ -884,7 +887,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
     </> : <button ref={turnOffButton} disabled={!!busy || live || uncertain} onClick={() => setStopToken(review.disableToken)}>
       Turn off</button>}
   </div>;
-  return <section className="read-studio shared-completion-studio" aria-label="Customization Studio">
+  return <section className={`read-studio shared-completion-studio${teamControls ? " shared-team-studio" : ""}`} aria-label="Customization Studio">
     <header className="rs-chat-head">
       <button type="button" className="quiet-button shared-studio-back" onClick={back}>{backLabel}</button>
       <h1 ref={heading} tabIndex={-1}>Customization Studio</h1>
@@ -946,7 +949,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
         {confirmation && confirmationNeedsAttention && (confirmation.status !== "PREPARING" || !working) &&
           <p role="status">{confirmationText[confirmation.status]}</p>}
        {!archived && review?.behavior && <section ref={savedCard} className="shared-proposal" aria-label="Saved draft">
-         <div className="shared-decision">
+          <div className={`shared-decision${visibleTeamStop || teamStopPending ? " shared-replacement-decision" : ""}`}>
             {failedTeamOffer && <p>This request created no draft.{review.draftVersion === baseDraftVersion && " The earlier saved rule is unchanged."}</p>}
            <h3 ref={savedHeading} tabIndex={-1}>{review.scope === "PERSONAL" ? personalLabel(review, review.behavior) : behaviorLabel(review.behavior)}</h3>
            <p className="shared-decision-state"><span>Version {review.draftVersion}</span>
@@ -955,14 +958,15 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
              setOpenedEarlierRule(earlierRule);
              requestAnimationFrame(() => savedHeading.current?.focus({ preventScroll: true }));
             }}>{predatesTurn ? "Open earlier saved rule" : "Open saved rule"}</button>}
-             {!archived && !earlierRuleClosed && review.token && !uncertain && !confirmationPending && <button type="button" className="rs-primary" disabled={!!busy || live || !!conversation?.offer} onClick={() => void send(
+              {!archived && !earlierRuleClosed && review.token && !uncertain && !confirmationPending && !teamStopPending && <button type="button" className="rs-primary" disabled={!!busy || live || !!conversation?.offer} onClick={() => void send(
              review.approved ? "activate" : "approve", { token: review.token },
            )}>{review.approved ? "Turn on" : "Approve this draft"}</button>}
            {teamControls ? <div ref={setTeamStopSlot} /> : review.on && personalStop}
          </div>
          {!earlierRuleClosed && <>
            {review.scope === "TEAM" && <p>{teamScope}</p>}
-           {!review.on && <p className="shared-action-note">{review.approved ? "The checked rule can be turned on separately."
+            {!review.on && <p className="shared-action-note">{visibleTeamStop ? "Stop the rule in use before turning on this version."
+              : review.approved ? "The checked rule can be turned on separately."
              : review.eligible ? "Examples checked and ready for review."
              : review.checked ? "These examples do not qualify the draft for approval." : "Checked examples are unavailable."}</p>}
            {review.occupied && <p>A rule already uses one or more of these hooks. {review.scope === "PERSONAL"
@@ -971,7 +975,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
            <Proposal value={review.behavior} checked={review.checked} personal={review.scope === "PERSONAL"} />
          </>}
       </section>}
-       {review && !review.on && <p className="shared-current-use">{review.scope === "TEAM"
+        {review && !review.on && !visibleTeamStop && <p className="shared-current-use">{review.scope === "TEAM"
         ? review.activeTeam?.status === "on" ? "Another rule is on for new tasks." : review.activeTeam?.status === "off"
           ? "No rule is on for new tasks." : "The current Team rule could not be verified."
          : review.inUse ? `In use now: ${review.inUse}` : "No rule is on for this slot."}</p>}
@@ -987,10 +991,10 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
        }}>
          <summary>More</summary>
          {snapshot?.canContinue && <button type="button" className="quiet-button" onClick={teamControls.openEarlier}>Open earlier Team work</button>}
-           {(showControls || teamRuleOn) && snapshot?.savedControls && <TeamCapability project={teamControls.project} request={request} scopeControl={null}
-             back={back} backToTasks={back} openShared={back} operationScope={teamControls.operationScope} controlsOnly
-             stopIn={teamStopSlot && review ? { element: teamStopSlot, version: review.draftVersion,
-               generation: review.on && activeTeam?.status === "on" ? activeTeam.generation : undefined } : undefined}
+            {(showControls || teamRuleOn || replacement) && snapshot?.savedControls && <TeamCapability project={teamControls.project} request={request} scopeControl={null}
+              back={back} backToTasks={back} openShared={back} operationScope={teamControls.operationScope} controlsOnly onStopPending={setTeamStopPending}
+              stopIn={teamStopSlot && review ? { element: teamStopSlot, version: review.draftVersion, replacement,
+                generation: (review.on || visibleTeamStop) && activeTeam?.status === "on" ? activeTeam.generation : undefined } : undefined}
              earlierStop={earlierTeamStop}
             onControl={() => {
               void refresh().then(() => requestAnimationFrame(() => {

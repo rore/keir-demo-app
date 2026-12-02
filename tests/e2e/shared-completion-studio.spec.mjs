@@ -67,6 +67,8 @@ const afterSavePriorityRequest = 'Follow up after saving an inspection task with
 const duePresenceRequest = 'After saving a normal service task with a due date, create an undated equipment label.';
 const scenarioRequest = 'After completing a shift-change task or a task with a due date, prepare the relay handover.';
 const scenarioRevision = 'Keep the follow-up, but now require both the shift-change tag and a due date.';
+const replacementRequest = 'Rename the linked check to describe the warehouse handover.';
+const replacementSuffix = ' against the warehouse handover ledger before the final dispatch is approved and released';
 const scenarioDueRevision = 'Keep everything else and make the follow-up due exactly 24 hours after completion.';
 const priorityParityTitle = 'Review the packing slip';
 const contextRequest = 'Check context from my exact reference.';
@@ -450,10 +452,10 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
         }
         if (user.currentUserMessage === completedUpdateRequest(completionDue))
           return propose(sourceUpdateOffer(projectId, user.currentContext.completionUpdateModel, 'TaskCompleted', completionDue));
-       if ([fieldGateRequest, linkedGateRequest].includes(user.currentUserMessage))
+        if ([fieldGateRequest, linkedGateRequest, replacementRequest].includes(user.currentUserMessage))
           return propose(teamGateOffer(projectId,
             { TaskBeforeCreate: beforeCreateModel, TaskCreated: createdModel, TaskCompleted: model, TaskBeforeComplete: beforeCompleteModel },
-            user.currentUserMessage === linkedGateRequest));
+             user.currentUserMessage !== fieldGateRequest, user.currentUserMessage === replacementRequest ? replacementSuffix : ''));
        if ([afterSaveOnly, guardAndCompletion].includes(user.currentUserMessage)) {
          const offer = authoredTaskBundle(projectId, { TaskBeforeCreate: beforeCreateModel, TaskCreated: createdModel, TaskCompleted: model });
          if (user.currentUserMessage === afterSaveOnly) {
@@ -1113,10 +1115,13 @@ test(`${scope}: after-${created ? 'save' : 'completion'} source update in Studio
   } finally { await app?.close(); db?.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-for (const linked of [false, true]) test(`Team shared completion gate: ${linked ? 'linked task' : 'task fields only'}`, async ({ page }, info) => {
+for (const [linked, width] of [[false, 1440], [true, 1440], [true, 390]])
+test(`Team shared completion gate: ${linked ? `linked task replacement at ${width}` : 'task fields only'}`, async ({ browser }, info) => {
+  test.setTimeout(90_000);
   const host = await fixture({ loseWrite: linked });
+  const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 1000 }, hasTouch: width === 390 });
+  const page = await context.newPage();
   try {
-    await page.setViewportSize({ width: linked ? 390 : 1440, height: 900 });
     await enter(page, host, 'TEAM');
     await send(page, linked ? linkedGateRequest : fieldGateRequest);
     const proposal = page.getByRole('region', { name: 'Current proposal' });
@@ -1148,26 +1153,105 @@ for (const linked of [false, true]) test(`Team shared completion gate: ${linked 
     const controls = `${host.origin}/api/projects/${host.team.id}/capability`;
     const { selection } = await (await page.request.get(controls, { headers })).json();
     if (linked) {
-      await send(page, fieldGateRequest);
+      await send(page, replacementRequest);
       await proposal.getByRole('button', { name: 'Confirm and check' }).click();
-      await expect(saved).toContainText('Add notes before completing this task.');
       await expect(saved.getByText('Version 2', { exact: true })).toBeVisible();
       await expect(saved.getByRole('status')).toHaveText('Draft · Off');
+      await saved.getByRole('button', { name: 'Approve this draft' }).click();
+      await expect(saved.getByText('Approved · Off', { exact: true })).toBeVisible();
     }
     await page.getByRole('button', { name: 'Back to Customizations', exact: true }).click();
     const active = page.getByRole('region', { name: 'What’s in use' });
     await expect(active.getByRole('heading', { name: linked ? 'Check receipt' : 'Task completion rule' })).toBeVisible();
-    if (linked) await expect(active).not.toContainText('Add notes before completing this task.');
-     await page.getByRole('button', { name: 'Open Studio' }).click();
-     await page.getByText('More', { exact: true }).click();
-     if (linked) {
-       const earlier = page.getByRole('region', { name: 'Stop current use' });
-       await expect(earlier.getByRole('heading', { name: /Create “Check receipt”/ })).toBeVisible();
-       await expect(earlier.getByText('Version 1 · On for new tasks')).toBeVisible();
-     }
-     await page.getByRole('button', { name: 'Turn off for new tasks', exact: true }).click();
-     if (linked) await expect(page.getByRole('group', { name: 'Confirm Team control' })).toContainText('Version 1 · On for new tasks');
-    await page.getByRole('button', { name: 'Confirm stop for new tasks' }).click();
+    if (linked) await expect(active).not.toContainText(replacementSuffix.trim());
+    await page.getByRole('button', { name: 'Open Studio' }).click();
+    const stop = saved.getByRole('button', { name: 'Turn off for new tasks', exact: true });
+    const confirmStop = saved.getByRole('button', { name: 'Confirm stop for new tasks', exact: true });
+    const turnOn = saved.getByRole('button', { name: 'Turn on', exact: true });
+    if (linked) {
+      const earlier = saved.getByRole('region', { name: 'Stop current use' });
+      const more = page.getByText('More', { exact: true }).locator('..');
+      const title = saved.getByRole('heading', { name: `Create “Check receipt${replacementSuffix}” · Check linked task before completion`, exact: true });
+      const examples = gate(saved).getByText('Checked examples', { exact: true });
+      await expect(earlier.getByRole('heading', { name: /Create “Check receipt”/ })).toBeVisible();
+      await expect(earlier.getByText('Version 1 · On for new tasks')).toBeVisible();
+      await expect(turnOn).toHaveCount(0);
+      await expect(more).toHaveJSProperty('open', false);
+      expect(await title.evaluate(node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const text = range.getBoundingClientRect(), box = node.getBoundingClientRect();
+        return text.bottom <= box.bottom + 1 && text.right <= box.right + 1 && node.scrollHeight <= node.clientHeight + 1;
+      })).toBe(true);
+      await page.screenshot({ path: info.outputPath('replacement-decision.png') });
+      await examples.click();
+      await expect(gate(saved).getByText('Tags: “receipt”, “urgent”.', { exact: true })).toHaveCount(3);
+      await expect(gate(saved).getByText('Tags: “urgent”.', { exact: true })).toBeVisible();
+      await expect(gate(saved).getByText(/In the isolated example:/)).toHaveCount(4);
+      const exampleRow = gate(saved).getByText('Tags: “receipt”, “urgent”.', { exact: true }).first();
+      for (const readWidth of width === 390 ? [390, 1440, 390] : [1440]) {
+        await page.setViewportSize({ width: readWidth, height: readWidth === 390 ? 844 : 1000 });
+        // Read the same expanded example after resizing, without relying on its old scroll position.
+        const conversation = page.getByLabel('Studio conversation');
+        const { x, y, width: paneWidth, height } = await conversation.boundingBox();
+        const decision = await title.locator('..').boundingBox();
+        const row = await exampleRow.boundingBox();
+        const readingTop = Math.max(y, decision.y + decision.height);
+        const readingBottom = y + height;
+        if (row.y < readingTop || row.y + row.height > readingBottom) {
+          const readingMiddle = (readingTop + readingBottom) / 2;
+          await page.mouse.move(x + paneWidth / 2, readingMiddle);
+          await page.mouse.wheel(0, row.y + row.height / 2 - readingMiddle);
+        }
+        for (const item of [title, saved.getByText('Version 2', { exact: true }), saved.getByText('Approved · Off', { exact: true }), stop])
+          await expect(item).toBeInViewport({ ratio: 0.95 });
+        await expect(exampleRow).toBeInViewport();
+        await expect.poll(() => stop.evaluate(node => {
+          const { left, top, width, height } = node.getBoundingClientRect();
+          return node.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+        })).toBe(true);
+        expect(await saved.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        await page.screenshot({ path: info.outputPath(`replacement-examples-${readWidth}.png`) });
+      }
+      const posts = [];
+      await page.route('**/capability/deactivations', async route => {
+        posts.push(route.request().postDataJSON());
+        const response = await route.fetch();
+        expect(response.ok()).toBe(true);
+        await route.abort();
+      });
+      await stop.click();
+      const confirmation = saved.getByRole('group', { name: 'Confirm Team control' });
+      await expect(confirmation.getByRole('heading')).toBeFocused();
+      await expect(confirmation).toContainText('Version 1 · On for new tasks');
+      await expect(confirmStop).toBeInViewport();
+      await page.screenshot({ path: info.outputPath('replacement-stop-confirmation.png') });
+      await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(stop).toBeFocused();
+      expect(posts).toHaveLength(0);
+      await stop.click();
+      await confirmStop.click();
+      const check = saved.getByRole('button', { name: 'Check saved action', exact: true });
+      await expect(check).toBeInViewport();
+      await expect(check).toBeFocused();
+      await expect(earlier.getByText('Version 1 · Stop unconfirmed', { exact: true })).toBeVisible();
+      await expect(earlier.getByText(/On for new tasks/)).toHaveCount(0);
+      await expect(turnOn).toHaveCount(0);
+      await expect(more).toHaveJSProperty('open', false);
+      await expect(page.getByText('Advanced: emergency revocation', { exact: true })).not.toBeVisible();
+      await page.screenshot({ path: info.outputPath('replacement-stop-readback.png') });
+      await check.click();
+      await expect(check).toHaveCount(0);
+      expect(posts).toEqual([expect.objectContaining({ targetRevisionId: selection.revisionId,
+        expectedSelectionRevisionId: selection.revisionId, expectedSelectionGeneration: selection.generation })]);
+      await page.unroute('**/capability/deactivations');
+      await expect(turnOn).toBeEnabled();
+      await page.screenshot({ path: info.outputPath('replacement-ready.png') });
+    } else {
+      await stop.click();
+      await confirmStop.click();
+    }
     await expect(page.getByText('No rule is on for new tasks.')).toBeVisible();
     expect((await page.request.post(`${controls}/deactivations`, { headers, data: {
       operationId: randomUUID(), targetRevisionId: selection.revisionId, expectedSelectionRevisionId: selection.revisionId,
@@ -1175,6 +1259,7 @@ for (const linked of [false, true]) test(`Team shared completion gate: ${linked 
     } })).status()).toBe(409);
     const later = await (await page.request.post(`${host.origin}/api/tasks`, { headers: { ...headers, 'x-task-create-id': randomUUID() },
       data: { projectId: host.team.id, title: 'After stop', priority: 'high', tags: ['receipt'] } })).json();
+    expect(host.db.prepare('SELECT policy_state FROM team_admissions WHERE source_task_id=?').get(later.id).policy_state).toBe('NO_POLICY');
     expect((await page.request.post(`${host.origin}/api/tasks/${later.id}/complete`, { headers, data: {} })).ok()).toBe(true);
     let child;
     const read = async () => (await page.request.get(`${url}/reaction?trigger=TaskCreated`, { headers })).json();
@@ -1183,6 +1268,22 @@ for (const linked of [false, true]) test(`Team shared completion gate: ${linked 
       const saved = await (await page.request.post(`${url}/reaction/reconcile?trigger=TaskCreated`, { headers, data: {} })).json();
       child = saved.receipt.value.id;
       expect(saved.reconciliation.receipt).toEqual(saved.receipt);
+      expect(saved.revisionId).toBe(selection.revisionId);
+      const writes = host.writes();
+      await turnOn.click();
+      const next = (await (await page.request.get(controls, { headers })).json()).selection;
+      expect(next.revisionId).not.toBe(selection.revisionId);
+      expect(await read()).toMatchObject({ revisionId: selection.revisionId, receipt: saved.receipt });
+      expect(host.writes()).toBe(writes);
+      const fresh = await (await page.request.post(`${host.origin}/api/tasks`, { headers: { ...headers, 'x-task-create-id': randomUUID() },
+        data: { projectId: host.team.id, title: 'After replacement', priority: 'high', tags: ['receipt'] } })).json();
+      const freshRead = async () => (await (await page.request.get(`${host.origin}/api/tasks/${fresh.id}/reaction?trigger=TaskCreated`, { headers })).json());
+      await expect.poll(async () => (await freshRead()).receipt?.value?.id).toBeTruthy();
+      const replacement = await freshRead();
+      expect(replacement.revisionId).toBe(next.revisionId);
+      expect(taskService(host.db).getTask('maya', replacement.receipt.value.id)).toMatchObject({
+        title: `Check receipt${replacementSuffix}`, parentTaskId: fresh.id,
+      });
     } else expect((await read()).state).toBe('NO_BINDING');
     await page.goto(`${host.origin}/#teamProject=${host.team.id}`);
     await page.reload();
@@ -1200,7 +1301,7 @@ for (const linked of [false, true]) test(`Team shared completion gate: ${linked 
     } else expect((await page.request.patch(url, { headers, data: { title: 'File receipt', notes: 'Filed.' } })).ok()).toBe(true);
     expect((await page.request.post(`${url}/complete`, { headers, data: {} })).ok()).toBe(true);
     expect((await (await page.request.get(url, { headers })).json()).status).toBe('completed');
-  } finally { await host.app.close(); host.db.close(); }
+  } finally { await context.close(); await host.app.close(); host.db.close(); }
 });
 
 for (const scope of ['PERSONAL', 'TEAM']) for (const [request, stages, trigger, title] of [

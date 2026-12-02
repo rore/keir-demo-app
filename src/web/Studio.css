@@ -443,7 +443,8 @@
 .shared-proposal { padding: clamp(12px, 2vw, 20px); border: 1px solid var(--line); border-radius: 10px; margin: 12px 0; overflow-wrap: anywhere; }
 .shared-proposal :is(p, h3) { margin: 0 0 8px; }
 .shared-decision { position: sticky; top: 0; z-index: 1; background: white; border-bottom: 1px solid var(--line); padding: 8px 0 12px; margin-bottom: 12px; }
-.shared-decision > h3 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.shared-completion-studio:not(.shared-team-studio) .shared-decision > h3 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.shared-decision .team-control { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .shared-decision-state { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: .875rem; font-weight: 600; }
 .shared-decision .team-feedback { margin: 8px 0 0; padding: 8px; }
 .shared-proposal details { margin: 8px 0; }
@@ -460,6 +461,7 @@
   border-color: transparent; background: transparent; color: var(--green); text-decoration: underline; text-underline-offset: 3px;
 }
 @media (max-width: 480px) {
+  .shared-replacement-decision { max-height: 44dvh; overflow: auto; }
   .shared-completion-studio .rs-chat-head { padding: 10px 12px; }
   .shared-completion-studio .rs-messages { padding-top: 0; }
   .shared-completion-studio .rs-composer { padding-block: 4px; }
