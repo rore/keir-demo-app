@@ -170,6 +170,8 @@ function readExamples({ referenceTasks, openProjects }: { referenceTasks?: Refer
 const condition = ({ field, value, lookupProject, sourceProject, taskId, referenceProject, negated }: CompletionBehavior["conditions"][number], source: string, labels: RuleLabels) => {
   const { projectLabel } = labels;
   if (taskId) return referenceCondition({ field, value, taskId, referenceProject, negated }, labels);
+  if (field === "duePresence" || field === "dueAbsent")
+    return `The triggering task has ${value === "present" ? "a" : "no"} due date when its details are read`;
   if (sourceProject) return <>Source project: {projectLabel(sourceProject.name, sourceProject.ref)}.</>;
   if (field === "openMatch" || field === "noOpenMatch") return <>{field === "openMatch" ? "An" : "No"} open task titled <ExactTitle value={value!} /> in {lookupProject
     ? projectLabel(lookupProject.name, lookupProject.ref) : `the ${source}’s project`} (exact, case-sensitive title).</>;
@@ -294,7 +296,7 @@ function Proposal({ value, checked, personal, summary }: { value: Behavior; chec
   const source = value.afterCreate ? "newly saved task" : "completed task";
   const moment = value.afterCreate ? "creation" : "completion";
   const combinedUpdate = value.createdUpdate || value.completedUpdate;
-  const showStartingDue = combinedUpdate || sourceDue || value.conditions.some(c => c.field === "dueAbsent");
+  const showStartingDue = combinedUpdate || sourceDue || value.conditions.some(c => c.field === "dueAbsent" || c.field === "duePresence");
   const titleText = title?.kind === "literal" ? <ExactTitle value={title.value!} /> : <>
     {title?.prefix && <><ExactTitle value={title.prefix} />{" + "}</>}the {source}’s title
     {title?.suffix && <>{" + "}<ExactTitle value={title.suffix} /></>}
@@ -332,7 +334,9 @@ function Proposal({ value, checked, personal, summary }: { value: Behavior; chec
       : due.kind === "literal" ? `Due ${offerTime(due.value!)}.` : `Copy the ${source}’s due date.`}
       {" "}{value.linked ? `Link it to the ${source}.` : "Do not link it."}{" "}
       {value.assignee ? `Assign it to ${value.assignee}.` : "Leave it unassigned."}</p>
-    {value.conditions.length > 0 && <p>If the conditions do not match, create nothing.</p>}
+    {value.conditions.length > 0 && <p>{value.conditions.some(c => c.field === "duePresence")
+      ? "If the conditions do not match or the triggering task cannot be read, create nothing."
+      : "If the conditions do not match, create nothing."}</p>}
     {value.conditions.some(c => c.field === "noOpenMatch" || value.when && c.field === "openMatch")
       && <p>If Daymark cannot verify the lookup, it does not create the task. This is not a uniqueness guarantee.</p>}
     <p>Daymark still checks task permissions and save rules. {value.afterCreate ? "An earlier save" : "An earlier completion"} will not run again.</p>

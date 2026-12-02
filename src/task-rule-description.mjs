@@ -30,7 +30,7 @@ function groupedConditions(expr, leaf, raw = expr, alternatives) {
 
 // Saved source/artifact digests are checked by the caller; this verifies the selected host definition.
 export function taskRuleDescription(artifact, definition, { positiveSameProjectLookup = false, sourceComposition = false,
-  groupedGuardLookup = false, priorityInequality = false, afterSavePriorityInequality = false } = {}) {
+  groupedGuardLookup = false, priorityInequality = false, afterSavePriorityInequality = false, triggerDuePresence = false } = {}) {
   const hook = definition?.pins?.hook;
   const unavailable = reason => ({ coverage: 'unavailable', hook, reason });
   try {
@@ -292,6 +292,8 @@ export function taskRuleDescription(artifact, definition, { positiveSameProjectL
         } else complete = false;
       } else complete = false;
     }
+    const dueField = model.types[model.capabilities['tasks.get']?.result]?.fields?.dueAt;
+    let unsupportedDueRead = false;
     function conditions(expr, raw = expr) {
       if (exact) for (const [id, read] of reads) {
         const condition = exactTaskCondition(expr, id, read.taskId);
@@ -335,13 +337,28 @@ export function taskRuleDescription(artifact, definition, { positiveSameProjectL
           used.add(selected.record.name); return [{ field: 'tag', value: expr.args[0].value, step: selected.record.name }];
         }
       }
+      if (triggerDuePresence && dueField?.optional === true && dueField.type === 'Timestamp') {
+        let selected = expr, present = true;
+        while (call(selected, '!_', 1)) {
+          present = !present;
+          selected = selected.args[0];
+        }
+        const step = selected?.record?.name;
+        if (selected?.kind === 'field' && selected.testOnly && selected.name === 'dueAt') {
+          if (selected.record?.kind === 'ident' && reads.get(step)?.kind === 'task') {
+            used.add(step);
+            return [{ field: 'duePresence', value: present ? 'present' : 'absent', step }];
+          }
+          unsupportedDueRead = true;
+        }
+      }
        if (call(expr, '!_', 1)) {
          const selected = expr.args[0], read = reads.get(selected?.record?.name);
          if (sourceComposition && scopedLookup && !owned && call(selected, '@in', 2)) {
            const tag = conditions(selected)?.[0];
            if (tag) return [{ ...tag, negated: true }];
          }
-        if (read?.kind === 'task' && selected?.kind === 'field' && selected.testOnly && selected.name === 'dueAt') {
+         if (!triggerDuePresence && read?.kind === 'task' && selected?.kind === 'field' && selected.testOnly && selected.name === 'dueAt') {
           used.add(selected.record.name); return [{ field: 'dueAbsent', step: selected.record.name }];
         }
         if (read?.kind === 'match' && !read.guard && field(selected, selected.record.name, 'matches')) {
@@ -516,6 +533,7 @@ export function taskRuleDescription(artifact, definition, { positiveSameProjectL
         hasPriorityMembership: { value: priorityMemberships > 0 },
       });
     }
+    if (unsupportedDueRead) Object.defineProperty(description, 'unsupportedDueRead', { value: true });
     if (!complete) description.reason = 'Some checked conditions, values or behavior are not described.';
     return description;
   } catch { return unavailable('The checked rule could not be read safely.'); }

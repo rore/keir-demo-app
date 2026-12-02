@@ -282,9 +282,11 @@ export function decisiveExamples(binding, { conditions, when }, lookupMatches, f
   const created = hook === TASK_CREATED, guard = hook === BEFORE_CREATE;
   if (created && conditions.some(c => c.field === 'status')) return false;
   const tree = when ?? { op: 'all', children: conditions.map((_, index) => index) };
+  const strictDue = conditions.some(condition => condition.field === 'duePresence');
+  if (strictDue && cases.some(c => !Object.hasOwn(c, 'sourceDueAt'))) return false;
   function passes(node, values, disabledGroup) {
+    if (node === disabledGroup || disabledGroup instanceof Set && disabledGroup.has(node)) return false;
     if (typeof node === 'number') return values[node];
-    if (node === disabledGroup) return false;
     const matches = child => passes(child, values, disabledGroup);
     return node.op === 'all' ? node.children.every(matches) : node.children.some(matches);
   }
@@ -292,15 +294,20 @@ export function decisiveExamples(binding, { conditions, when }, lookupMatches, f
     const { sourceDueAt, ...input } = facts;
     const dueAt = Object.hasOwn(facts, 'sourceDueAt') ? sourceDueAt : write?.capability === 'tasks.update' ? facts.occurredAt : null;
     const source = { ...input, ...(!guard && { sourceDueAt: dueAt }), openTitles: [...(facts.openTitles ?? [])].sort() };
-    const values = conditions.map(({ field, value, title = value, negated }) => {
+    const values = conditions.map(condition => {
+      const { field, value, title = value, negated, taskId } = condition;
+      const reference = strictDue && taskId;
+      const task = reference ? facts.referenceTasks?.find(task => task.id === taskId) : source;
+      if (!task) return false;
       switch (field) {
-        case 'openMatch': return lookupMatches(facts, i, title);
-        case 'noOpenMatch': return !lookupMatches(facts, i, title);
-        case 'tag': return source.tags.includes(value) !== Boolean(negated);
+        case 'openMatch': return lookupMatches(facts, i, title, condition);
+        case 'noOpenMatch': return !lookupMatches(facts, i, title, condition);
+        case 'tag': return task.tags.includes(value) !== Boolean(negated);
         case 'tagCount': return source.tags.length > value;
-        case 'status': return value === (created ? 'OPEN' : 'COMPLETED');
-        case 'dueAbsent': return dueAt === null;
-        default: return source[field] === value;
+        case 'status': return value === (reference ? task.status : created ? 'OPEN' : 'COMPLETED');
+        case 'dueAbsent': return (reference ? task.dueAt : dueAt) === null;
+        case 'duePresence': return (dueAt !== null) === (value === 'present');
+        default: return task[field] === value;
       }
     });
     return { source, values, applies: guard ? expect.decision === 'DENY' : !!expect, number: i + 1 };
@@ -312,8 +319,9 @@ export function decisiveExamples(binding, { conditions, when }, lookupMatches, f
     return false;
   }
   // A Boolean guard input flips both of its predicates in the same example pair.
-  const identities = conditions.map(({ field, value, title }) =>
-    json([field, guard && typeof value === 'boolean' ? null : value ?? title]));
+  const identities = conditions.map(({ field, value, title, taskId }) =>
+    json([field, field === 'duePresence' || guard && typeof value === 'boolean' ? null : value ?? title,
+      ...(strictDue && taskId ? [taskId] : [])]));
   const memberships = new Map();
   function collect(node) {
     if (typeof node === 'number') return;
@@ -324,33 +332,67 @@ export function decisiveExamples(binding, { conditions, when }, lookupMatches, f
   if (usePriorityMembership) collect(tree);
   const variable = new Map();
   conditions.forEach(({ field }, index) => {
-    if (!memberships.has(index) && field !== 'status' && (field !== 'projectId' || manifest.scope !== 'TEAM'))
+    if (!memberships.has(index) && field !== 'duePresence' && (field !== 'status' || strictDue && conditions[index].taskId)
+        && (field !== 'projectId' || manifest.scope !== 'TEAM'))
       variable.set(identities[index], index);
   });
-  if (!variable.size && !memberships.size) {
+  if (!variable.size && !memberships.size && !strictDue) {
     feedback?.push('No condition in this tree can vary in these examples.');
     return false;
   }
   let decisive = true;
-  for (const index of [...variable.values(), ...memberships.keys()]) {
+  const dueLeaves = new Map();
+  // A chain of the same operator shares witnesses; a different operator starts a separate arm.
+  function collectDueSiblings(node, siblings, parentOp) {
+    if (typeof node !== 'number') {
+      const chain = node.op === parentOp ? siblings : new Map();
+      for (const child of node.children) collectDueSiblings(child, chain, node.op);
+      return;
+    }
+    const { field, step, value } = conditions[node];
+    if (field !== 'duePresence') return;
+    const key = json([step, value]);
+    if (!siblings.has(key)) {
+      const indices = new Set();
+      siblings.set(key, indices);
+      dueLeaves.set(node, indices);
+    }
+    siblings.get(key).add(node);
+  }
+  if (strictDue) collectDueSiblings(tree, new Map());
+  for (const index of [...variable.values(), ...memberships.keys(), ...dueLeaves.keys()]) {
     const identity = identities[index];
-    const { field, value, title = value, step } = conditions[index];
+    const { field, value, title = value, step, taskId, projectId } = conditions[index];
     const group = memberships.get(index);
     function otherFacts({ source }) {
       const facts = { ...source };
-      if (field === 'tag') facts.tags = facts.tags.filter(tag => tag !== value);
+      if (strictDue && taskId) facts.referenceTasks = facts.referenceTasks.map(task => {
+        if (task.id !== taskId) return task;
+        const reference = { ...task };
+        if (field === 'tag') reference.tags = reference.tags.filter(tag => tag !== value);
+        else delete reference[field === 'dueAbsent' ? 'dueAt' : field];
+        return reference;
+      });
+      else if (field === 'tag') facts.tags = facts.tags.filter(tag => tag !== value);
       else if (field === 'tagCount') delete facts.tags;
-      else if (field === 'openMatch' || field === 'noOpenMatch') facts.openTitles = facts.openTitles.filter(open => open !== title);
-      else delete facts[field === 'dueAbsent' ? 'sourceDueAt' : field];
+      else if (field === 'openMatch' || field === 'noOpenMatch') {
+        if (strictDue && facts.openProjects) facts.openProjects = facts.openProjects.map(project =>
+          project.projectId === (projectId ?? facts.projectId) ? { ...project, titles: project.titles.filter(open => open !== title) } : project);
+        else facts.openTitles = facts.openTitles.filter(open => open !== title);
+      } else delete facts[['dueAbsent', 'duePresence'].includes(field) ? 'sourceDueAt' : field];
       return json(facts);
     }
     let near;
     const witnessed = rows.some(a => a.applies && rows.some(b => {
       if (b.applies || a.values[index] === b.values[index]
+          || field === 'duePresence' && (!a.values[index] || passes(tree, a.values, dueLeaves.get(index)))
           || group && (!a.values[index] || b.source.priority !== group.excludedPriority || passes(tree, a.values, group))
           || !a.values.every((truth, i) => truth === b.values[i] || identities[i] === identity
             || group && conditions[i].field === 'priority' && conditions[i].step === step)) return false;
-      const left = otherFacts(a), right = otherFacts(b);
+     // A single exact-tag near miss can substitute a different singleton tag.
+     const substituteTag = strictDue && field === 'tag' && !taskId && a.source.tags.length === 1 && b.source.tags.length === 1;
+     const left = otherFacts(substituteTag ? { source: { ...a.source, tags: [] } } : a);
+     const right = otherFacts(substituteTag ? { source: { ...b.source, tags: [] } } : b);
       if (left === right) return true;
       if (feedback && !near) near = { apply: a.number, skip: b.number, left, right };
       return false;
@@ -372,10 +414,19 @@ export function decisiveExamples(binding, { conditions, when }, lookupMatches, f
 
 export function completionProofMatches(binding, revisionId, report, options) {
   const { write, cases } = binding;
+  if (options?.triggerDuePresence && [TASK_CREATED, TASK_HOOK].includes(binding.hook)) {
+    const description = taskRuleDescription(JSON.parse(binding.artifact), binding.host, options);
+    const steps = [...new Set(description.conditions?.filter(c => c.field === 'duePresence').map(c => c.step))];
+    if (steps.length && (!completionReportMatches(binding, revisionId, report)
+        || !cases.every((c, i) => Object.hasOwn(c, 'sourceDueAt') && json(report.checks[i].triggerDueReads)
+          === json(steps.map(step => ({ step, dueAt: c.sourceDueAt }))))
+        || !decisiveExamples(binding, description, (_facts, i) => report.checks[i].openMatches[0]?.matches === true)))
+      return false;
+  }
   if (binding.harness === OWNED_GUARD_CHECK || exactTaskCheck(binding.harness)) {
     const guard = binding.harness === OWNED_GUARD_CHECK, create = exactCreates.includes(binding.harness);
     const lookupUpdate = exactLookupUpdates.includes(binding.harness);
-    const description = taskRuleDescription(JSON.parse(binding.artifact), binding.host);
+    const description = taskRuleDescription(JSON.parse(binding.artifact), binding.host, options?.triggerDuePresence ? options : undefined);
     const destination = description.action?.fields.projectId;
     if (description.coverage !== 'complete' || !completionReportMatches(binding, revisionId, report)
       || (!guard && (create ? write?.capability !== 'tasks.create' || !destination
@@ -411,7 +462,7 @@ export function completionProofMatches(binding, revisionId, report, options) {
       && (!lookup || pair('lookupFacts', 'match', row => create || (fixedSameProject ? !row.external : row.external)));
   }
   if (ownedProjectCheck(binding.harness)) {
-    const description = taskRuleDescription(JSON.parse(binding.artifact), binding.host);
+    const description = taskRuleDescription(JSON.parse(binding.artifact), binding.host, options?.triggerDuePresence ? options : undefined);
     const update = ownedUpdates.includes(binding.harness);
     const destination = description.action?.fields.projectId;
     const lookup = description.conditions?.find(c => ['noOpenMatch', 'openMatch'].includes(c.field));
