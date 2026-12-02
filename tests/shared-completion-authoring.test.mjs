@@ -22,7 +22,7 @@ import { createTaskCreateGuard } from '../src/task-create-guard.mjs';
 import { beforeCreateOffer } from './fixtures/shared-before-create.mjs';
 import { admitTaskDraft } from './fixtures/task-authoring.mjs';
 import { compileTaskCustomization } from './fixtures/task-customization.mjs';
-import { legacyLinkedAuthoringService } from './fixtures/legacy-linked-authoring.mjs';
+import { groupedOwnedAuthoringService, legacyLinkedAuthoringService } from './fixtures/legacy-linked-authoring.mjs';
 import { authoredTaskBundle, completedUpdateRequest, composedOffer, createdUpdateOffer, createdUpdateRequest, exactCreateOffer, exactCreateRequest, exactLookupUpdateOffer,
   exactLookupUpdateRequest, exactReadOffer, exactReadRequest, ownedLookupUpdateOffer, ownedLookupUpdateRequest,
    ownedProjectOffer, personalCompletionScenarios, sourceUpdateOffer, studioOffer, teamGateOffer } from './fixtures/shared-task-bundle.mjs';
@@ -198,7 +198,7 @@ test('Personal Studio context is bounded, read-only and needs message consent th
   assert.deepEqual(preflightErrors, []);
 });
 
-function setup(t, scope, complete) {
+function setup(t, scope, complete, createService = createAuthoringService) {
   const db = openData(':memory:'), actual = createCompiler(), team = scope === 'TEAM';
   let compiled = 0, called = 0, mode = 'normal', loseReply = false, service, providerFailure, beforeCompilerReply, compilerResult;
   const missingRepair = () => mode === 'repair-text' || mode === 'repair-wrong-tool';
@@ -216,7 +216,7 @@ function setup(t, scope, complete) {
    transaction(db, () => lifecycle.admit('maya', { extensionId, operationId, hash: sharedStudioCreationHash(operationId), name: 'Audit' }, permit));
   const target = `${scope}:${team ? projectId : extensionId}`;
   if (team) teamProjectService(db).addMember('maya', projectId, { userId: 'leo' });
-   const make = () => service = createAuthoringService({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler,
+   const make = () => service = createService({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler,
     config: authoringConfig, checkpointFault({ phase }) { if (phase === 'SHARED_CONFIRM' && loseReply) throw new Error('Synthetic lost Confirm reply'); },
     providerFactory: () => ({ reserveMicros: 10, maxMicros: 100, async complete(input) {
       try {
@@ -1603,10 +1603,13 @@ test('after-save OR offer and proof both count the open source as an exact looku
   assert.equal(f.counters().called, 1);
 });
 
-test('Personal grouped owned-project before-save keeps isolated proof and native authority', async t => {
+for (const issuance of [false, true])
+test(`Personal grouped owned-project before-save ${issuance ? 'keeps isolated proof and native authority' : 'declines fresh issuance on the reader'}`, async t => {
   const hook = 'TaskBeforeCreate', actor = 'maya', title = 'Receiving paused', tag = 'intake';
   const correction = 'Add a receiving note before saving.';
   const allow = { decision: 'ALLOW', message: '' }, deny = { decision: 'DENY', message: correction };
+  const createService = await groupedOwnedAuthoringService(issuance);
+  t.diagnostic(createService === createAuthoringService ? 'Using this build’s unmodified authoring service.' : 'Using test-only opposite issuance mode.');
   let model, variant, diagnostic;
   const f = setup(t, 'PERSONAL', ({ input, toolResult }) => {
     if (toolResult) diagnostic = JSON.parse(toolResult.output).diagnostics[0];
@@ -1614,14 +1617,10 @@ test('Personal grouped owned-project before-save keeps isolated proof and native
     const offer = candidate(variant);
     return { text: '', usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2,
       calls: [{ id: toolResult ? 'repair' : 'offer', name: 'offer_proposal', arguments: studioOffer(offer) }] };
-  });
+  }, createService);
   const index = f.tasks.createProject(actor, { name: 'Receiving index' }).id;
   const other = f.tasks.createProject(actor, { name: 'Other owned index' }).id;
   const foreign = f.tasks.createProject('leo', { name: 'Foreign index' }).id;
-  const guard = createTaskCreateGuard({ db: f.db, lifecycle: f.lifecycle, sharedPersonalBinding: f.lifecycle.sharedBeforeCreateBinding,
-    commitReserveMs: 100 });
-  t.after(() => guard.close());
-  const tasks = taskService(f.db, { guard });
   function candidate(kind) {
     const lookup = kind === 'foreign' ? foreign : index;
     const any = `"${tag}" in input.tags ${kind === 'and' ? '&&' : '||'} lookup.matches`;
@@ -1666,6 +1665,19 @@ test('Personal grouped owned-project before-save keeps isolated proof and native
     f.assertProvider();
     version = conversation.version;
     return conversation;
+  }
+  if (!issuance) {
+    const refused = await offer('grouped');
+    assert.equal(refused.offer, null);
+    assert.equal(refused.canConfirm, false);
+    assert.match(refused.messages.at(-1).text, /cannot offer a new before-save rule/);
+    assert.equal(f.counters().called, 1);
+    assert.equal(diagnostic, undefined);
+    assert.equal(api.review(actor, f.target, lease).draftVersion, 0);
+    for (const table of ['extension_revisions', 'extension_evidence', 'extension_approvals'])
+      assert.equal(f.db.prepare(`SELECT count(*) n FROM ${table}`).get().n, 0);
+    assert.equal(f.lifecycle.bundleSelection(actor)[hook].revisionId, null);
+    return;
   }
   for (const kind of ['tag-only', 'lookup-only', 'confounded', 'foreign']) {
     assert.equal((await offer(kind)).canConfirm, false, kind);
@@ -1723,6 +1735,10 @@ test('Personal grouped owned-project before-save keeps isolated proof and native
     if (kind === 'and') assert.deepEqual(result.reports[hook].checks.map(c => c.branch), ['ALLOW', 'ALLOW', 'ALLOW', 'DENY', 'ALLOW']);
   }
 
+  const guard = createTaskCreateGuard({ db: f.db, lifecycle: f.lifecycle, sharedPersonalBinding: f.lifecycle.sharedBeforeCreateBinding,
+    commitReserveMs: 100 });
+  t.after(() => guard.close());
+  const tasks = taskService(f.db, { guard });
   const insert = (projectId, taskTitle, tags = [], notes = '') =>
     tasks.createTask(actor, { projectId, title: taskTitle, tags, notes }, { operationId: randomUUID() });
   const count = () => f.db.prepare('SELECT count(*) n FROM tasks WHERE project_id=?').get(f.projectId).n;
