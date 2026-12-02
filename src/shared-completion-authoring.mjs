@@ -15,11 +15,13 @@ import { completionReportBound, decisiveExamples, readCompletionManifest,
   guardCheck, ownedProjectCheck, hasLookupCases, sourceExpectation, SHARED_MANIFEST, sharedHost, sharedHook } from './shared-completion-contract.mjs';
 import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, CATALOG_CHECK, GROUPED_GUARD_LOOKUP_CHECK, PRIORITY_INEQUALITY_CHECK, AFTER_SAVE_PRIORITY_CHECK, TRIGGER_DUE_CHECK, TASK_BUNDLE_EXAMPLE_BYTES, isTaskBundle, bundleDescriptionOptions, allHooks, presentHooks, harnessFor, compileTaskBundle, readTaskBundle, readTeamSequencePlan } from './shared-task-bundle.mjs';
 import { TEAM_SEQUENCE_CHECK, createsOwnChild } from './team-sequence-proof.mjs';
+import { normalizeTeamCases } from './team-simulation.mjs';
 import { projectAccess, taskAccess, teamProjectService } from './team-native.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
 import { materializePersonalCompletion, scenarioFields } from './personal-completion-scenarios.mjs';
 
 const definitionId = 'daymark.shared-completion-authoring/1';
+const issueTeamSequence = true;
 const conflict = () => new AppError(409, 'The saved offer, draft or access changed. Read it before continuing.');
 const nullable = schema => ({ anyOf: [schema, { type: 'null' }] });
 const object = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
@@ -53,6 +55,23 @@ const ownedDecisionCase = object({ ...decisionFields, referenceTasks, openProjec
 const gateCase = object({ ...decisionFields, expect: decision, title: string,
   linkedStatus: nullable({ type: 'string', enum: ['MISSING', 'OPEN', 'COMPLETED'] }) });
 const schemaRef = name => ({ $ref: `#/$defs/${name}` });
+const enumOf = (...values) => ({ type: typeof values[0] === 'number' ? 'integer' : 'string', enum: values });
+const orderedSequenceSchema = examples(object({
+  id: string, name: string,
+  actors: examples(object({ id: string, userId: string })),
+  actions: examples({ anyOf: [
+    object({ op: enumOf('create'), actor: string, ref: string, title: string, priority, tags: examples(string),
+      notes: string, dueAt: nullable(string), occurredAt: nullable(string),
+      expect: object({ status: enumOf('open', 'not-created'), statusCode: nullable(enumOf(201, 422, 503)), message: nullable(string) }) }),
+    object({ op: enumOf('dispatch'), ref: string, hook: enumOf(TASK_CREATED, TASK_HOOK),
+      expect: object({ children: enumOf(0, 1), outcome: enumOf('COMPLETED'), receipt: enumOf('CONFIRMED', 'NONE'),
+        reportStatus: enumOf('CREATED', 'NO_OP', 'UPDATED', 'UNCHANGED'), childTitle: nullable(string),
+        childAssigneeId: nullable(string), changed: nullable({ type: 'boolean' }) }) }),
+    object({ op: enumOf('complete'), actor: string, ref: string,
+      expect: object({ decision: enumOf('ALLOW', 'DENY', 'BLOCKED'), status: enumOf('open', 'completed'),
+        statusCode: enumOf(200, 403, 422, 503), message: nullable(string) }) }),
+  ] }),
+}));
 const inputFacts = {
   ...decisionFields, ...ownedFields, openTitles: decisionCase.properties.openTitles,
   openProjects: ownedCase.properties.openProjects, referenceTasks, linkedStatus: gateCase.properties.linkedStatus,
@@ -107,6 +126,7 @@ const offerTool = team => {
       cases: object({ TaskBeforeComplete: team ? hookExamples(gate) : { type: 'null' },
           TaskBeforeCreate: hookExamples(decisions), TaskCreated: hookExamples(created), TaskCompleted: team ? hookExamples(completed)
             : { anyOf: [...hookExamples(completed).anyOf, schemaRef('personal-completion-scenarios')] } }),
+      ...(team && issueTeamSequence && { orderedSequence: nullable(schemaRef('ordered-sequence')) }),
     });
   // Reuse repeated schema fragments to fit the existing provider request budget.
   const definitions = Object.fromEntries(Object.entries(inputFacts).filter(([field]) => field !== 'expect' && (team
@@ -114,7 +134,8 @@ const offerTool = team => {
     [`fact-${field}`, value],
     [`change-${field}`, object({ field: { type: 'string', enum: [field] }, value: schemaRef(`fact-${field}`) })],
   ]));
-  const $defs = { program, ...definitions, ...(!team && { 'personal-completion-scenarios': personalScenarios }) };
+  const $defs = { program, ...definitions, ...(!team && { 'personal-completion-scenarios': personalScenarios }),
+    ...(team && issueTeamSequence && { 'ordered-sequence': orderedSequenceSchema }) };
   for (const name of new Set([...gate, ...decisions, ...created, ...completed])) {
     const [{ properties: { expect, ...facts } }, expectation] = casesByName[name];
     const expectKey = `${expectation}-expect`;
@@ -150,6 +171,7 @@ const validateOffer = {
   TEAM: validateTool(true),
 };
 const validateSituations = ajv.compile(personalScenarios);
+const validateOrderedSequence = ajv.compile(orderedSequenceSchema);
 class ScenarioQuestion extends Error {}
 function rejectOffer(code, path, repairHint) {
   throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), { diagnostics: [{ code, path }], repairHint });
@@ -401,6 +423,19 @@ Describe business situations and exact effects (null means do nothing), independ
 For tag and openTitle this means present or absent. For sourceDueAt, null matches absence. List a field as irrelevant for a situation only if outcomes do not depend on it there.
 Keep the situations and labels fixed through program repair. On revision include a comparable outcome that should change and one that should stay.
 If a decision is unclear, ask about the business situation. Do not ask the person for technical input facts or examples with specific IDs.`;
+const teamSequenceInstructions = `
+ Set orderedSequence to null unless a before-completion rule reads the original's own after-save child. For that pair,
+ give 1–4 named ordered examples, each with 2–4 current teammates (use their supplied user IDs and case-local aliases)
+ and at most 24 actions. Give the intended outcomes independently of the program. Use create, then dispatch TaskCreated;
+ to attempt completion of an exact receipt-linked child, use the parent's ref followed by .child. Across the examples
+ show one parent held while its own child is open, then completion of that child and release of that parent.
+ Use separate named near misses where useful. If TaskCompleted is present, dispatch it after each successful parent completion.
+ Use 403 for permission refusal, 422 for a rule denial, and 503 for an unavailable check. For a confirmed update,
+ label changed true or false from the requested task change, independently of reportStatus. Use null for unused nullable fields.
+ For a task with no special starting facts, use normal priority, empty tags and notes, and null dueAt and occurredAt.
+ On program repair, keep the same ordered plan and all independent outcomes. On revision, retain a comparable unchanged case
+ alongside any changed outcome. Reuse orderedSequence from the current saved rule or prior offer when relevant. If the expected
+ sequence cannot be checked, explain why and do not substitute a narrower rule.`;
 const handlers = {
   discover_projects: discoverProjectsHandler,
   ...personalContextHandlers,
@@ -424,6 +459,40 @@ const handlers = {
 };
 const hash = proposal => digest(json(proposal));
 const sequenceOff = 'This build can read saved ordered Team checks, but cannot offer a new one. No proposal was made and no draft was saved.';
+const invalidSequence = 'Daymark could not verify these ordered examples. Use current teammates and include a task that stays open until its own linked child is completed. No proposal was made and no draft was saved.';
+function normalizeOfferedSequence(cases, members) {
+  const roles = new Map(members.map(({ id, role }) => [id, role]));
+  return normalizeTeamCases(cases.map(({ actors, actions, ...scenario }) => {
+    const ids = new Set(actors.map(actor => actor.userId));
+    if (actions.some(({ expect }) => expect.childAssigneeId && !ids.has(expect.childAssigneeId)))
+      throw new AppError(400, 'The expected assignee must be a teammate in this example.');
+    return {
+      ...scenario, initialTasks: [], fault: 'NONE',
+      actors: actors.map(actor => ({ ...actor, role: roles.get(actor.userId) })),
+      actions: actions.map(({ expect, occurredAt, ...action }) => ({
+        ...action, ...(occurredAt != null && { occurredAt }),
+        expect: Object.fromEntries(Object.entries(expect).filter(([, value]) => value !== null)),
+      })),
+    };
+  }), { authored: true, sequence: true });
+}
+function offerSequenceContext(plan, members) {
+  if (!plan) return null;
+  const roles = new Map(members.map(({ id, role }) => [id, role]));
+  if (plan.cases.some(c => c.actors.some(a => roles.get(a.userId) !== a.role)
+      || c.actions.some(a => a.expect.childAssigneeId && !roles.has(a.expect.childAssigneeId)))) return null;
+  return plan.cases.map(({ id, name, actors, actions }) => ({
+    id, name, actors: actors.map(({ id, userId }) => ({ id, userId })),
+    actions: actions.map(action => {
+      const { expect } = action;
+      if (action.op === 'create') return { priority: 'normal', tags: [], notes: '', dueAt: null, occurredAt: null, ...action,
+        expect: { statusCode: null, message: null, ...expect } };
+      if (action.op === 'dispatch') return { hook: TASK_CREATED, ...action,
+        expect: { childTitle: null, childAssigneeId: null, changed: null, ...expect } };
+      return { ...action, expect: { message: null, ...expect } };
+    }),
+  }));
+}
 const empty = status => ({ status, revisionId: null, draftVersion: null, evidenceId: null, passed: null, eligible: null });
 const settled = result => result.status === 'PREPARING' ? empty('UNSAVED') : result;
 const labels = {
@@ -732,7 +801,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
   const guardGeneration = actor => db.prepare('SELECT generation FROM extension_selections WHERE owner_id=? AND hook_id=?').get(actor, BEFORE_CREATE)?.generation;
   function host(actor, key, authorize, prior, includeTaskNotes = false) {
     const { scope, id } = target(key), team = scope === 'TEAM';
-    let modelCatalog, agreedScenarios;
+    let modelCatalog, agreedScenarios, agreedSequence;
     function authoringModels() {
       const describe = definition => ({ ...JSON.parse(definition.dcmBytes), fingerprint: definition.pins.modelDigest });
       const model = harness => describe(sharedHost(scope, harness));
@@ -809,26 +878,46 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         const newest = prior && db.prepare(`SELECT json_extract(payload,'$.offer') AS offer FROM authoring_messages
           WHERE conversation_id=? AND owner_id=? AND json_type(payload,'$.offer')='object' ORDER BY sequence DESC LIMIT 1`).get(prior.id, actor);
           const previous = newest && JSON.parse(newest.offer), state = current(), saved = revision(actor, key, state, authorize);
-          const currentRule = saved && presentation(actor, key, saved.description, saved.cases, saved.harness);
+           const members = team ? teamProjectService(db).members(actor, id).members : [];
+           const scopedRule = (behavior, plan) => {
+             if (!behavior || !team || !issueTeamSequence || !plan) return behavior;
+             const sequence = offerSequenceContext(plan, members);
+             return sequence ? { ...behavior, orderedSequence: sequence } : { ...behavior, orderedSequenceUnavailable: true };
+           };
+           const currentRule = saved && scopedRule(presentation(actor, key, saved.description, saved.cases, saved.harness), saved.bundle?.sequence);
           const references = currentRule && checkedDraft(state, team) ? savedActionReferences(actor, key, saved) : null;
           const projectPage = !team && projects(actor);
         return { ...authoringModels(),
            ...(includeTaskNotes && !team && { taskNoteExcerptsEnabledForThisMessage: true }),
            beforeCreateProjects: team ? [state.project] : projectPage.projects,
            ...(!team && { beforeCreateProjectsNext: projectPage.next }),
-           ...(previous?.target === key && { priorOffer: presentation(actor, key, previous.description, previous.offer?.cases, previous.harness) }),
+           ...(previous?.target === key && { priorOffer: scopedRule(presentation(actor, key, previous.description, previous.offer?.cases, previous.harness),
+             previous.qualification === TEAM_SEQUENCE_CHECK && previous.offer?.bindings
+               && readTeamSequencePlan(previous.orderedSequence, previous.offer.bindings)) }),
              currentRule, ...(state.draft && (references === null || references.length > 0) && { savedActionReferences: references }),
-          currentDraft: readDraft(), ...(team && { members: teamProjectService(db).members(actor, id).members.map(({ id, name }) => ({ id, name })) }) };
+           currentDraft: readDraft(), ...(team && { members: members.map(({ id, name, role }) => ({ id, name, ...(issueTeamSequence && { role }) })) }) };
       },
          async offer(input, signal) {
-            // The new reader can settle already admitted ordered offers. The authoring tool does not issue them.
-            if (team && Object.hasOwn(input ?? {}, 'orderedSequence')) return { message: sequenceOff };
+            if (team && !issueTeamSequence && Object.hasOwn(input ?? {}, 'orderedSequence')) return { message: sequenceOff };
            const scenarios = input?.cases?.[TASK_HOOK];
            if (agreedScenarios && json(scenarios) !== agreedScenarios)
              return { message: 'Daymark could not keep the agreed situations and outcomes through the program repair. No proposal was made and no draft was saved.' };
            if (!team && scenarios?.situations && validateSituations(scenarios)) agreedScenarios = json(scenarios);
-           const validate = validateOffer[scope];
-           if (!validate(input)) offerShapeError(validate.errors);
+            let sequenceCases;
+            // Capture valid expectations even when the program itself needs a schema repair.
+            if (team && issueTeamSequence && validateOrderedSequence(input?.orderedSequence)) {
+              try {
+                sequenceCases = normalizeOfferedSequence(input.orderedSequence, teamProjectService(db).members(actor, id).members);
+              } catch (error) {
+                if (error.status !== 400) throw error;
+                return { message: invalidSequence };
+              }
+            }
+            if (agreedSequence && json([sequenceCases, input?.cases]) !== agreedSequence)
+              return { message: 'Daymark could not keep the agreed ordered examples and outcomes through the program repair. No proposal was made and no draft was saved.' };
+            if (sequenceCases) agreedSequence = json([sequenceCases, input.cases]);
+            const validate = validateOffer[scope];
+            if (!validate(input)) offerShapeError(validate.errors);
            let retained, references;
           const triggered = [];
           const retainBinding = (hook, path) => {
@@ -986,22 +1075,27 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                     }
                 }
                if (qualification !== TRIGGER_DUE_CHECK) for (const [hook, rule] of historicalDue) description[hook] = rule;
-               if (team && description[BEFORE_COMPLETE]?.gate?.linked) {
-                 if (!createsOwnChild(description[TASK_CREATED]))
-                   return { message: 'The completion rule checks this task’s own linked child, but the after-save rule does not create that link. No proposal was made and no draft was saved.' };
-                 return { message: sequenceOff };
-               }
+                let orderedSequence;
+                if (team && description[BEFORE_COMPLETE]?.gate?.linked) {
+                  if (!createsOwnChild(description[TASK_CREATED]))
+                    return { message: 'The completion rule checks this task’s own linked child, but the after-save rule does not create that link. No proposal was made and no draft was saved.' };
+                  if (!issueTeamSequence) return { message: sequenceOff };
+                  orderedSequence = readTeamSequencePlan({ hookCheck: qualification ?? bundle.manifest.harness, cases: sequenceCases }, bundle.manifest.hooks);
+                  if (!orderedSequence) return { message: invalidSequence };
+                  qualification = TEAM_SEQUENCE_CHECK;
+                } else if (sequenceCases) return { message: 'These ordered examples need a rule that checks a child created and linked by the after-save rule. No proposal was made and no draft was saved.' };
                checkLinkedSourceExamples(description[BEFORE_COMPLETE]?.gate, bundle.cases[BEFORE_COMPLETE]);
              const behavior = presentation(actor, key, description, bundle.cases, format);
            if (!behavior) return unavailable;
            const cases = Object.fromEntries(Object.keys(args.bindings).map(hook => [hook, bundle.cases[hook] ?? null]));
             const identity = qualification
-               ? readTaskBundle(scope, subject, bundle.sources, bundle.artifacts, bundle.cases, undefined, format, qualification) : bundle;
+                ? readTaskBundle(scope, subject, bundle.sources, bundle.artifacts, bundle.cases, undefined, format, qualification, orderedSequence) : bundle;
               return { ...unavailable, description, harness: format, artifactDigest: identity.executableIdentity,
                 ...(materialized?.comparison && { comparison: materialized.comparison }),
                // An older reader may reopen saved rules, but must not confirm a pending retained offer.
                ...(retained && { base: { ...captured, retainsDraft: true } }),
-               ...(qualification && { qualification }),
+                ...(qualification && { qualification }),
+                ...(orderedSequence && { orderedSequence }),
              ...(selections && { selections }), presentationDigest: hash(behavior), offer: { bindings: args.bindings, cases } };
            } catch (error) {
               if (error instanceof ScenarioQuestion) return { message: error.message };
@@ -1175,7 +1269,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
        inUse: !selected ? null : on ? 'This draft' : team ? 'A saved Team rule'
         : state.selection.revision?.extensionName ?? 'An earlier Personal rule' } };
   }
-   return { definitionId, access, host, instructions: key => target(key).scope === 'PERSONAL' ? instructions + scenarioInstructions : instructions,
+   return { definitionId, access, host, instructions: key => instructions + (target(key).scope === 'PERSONAL' ? scenarioInstructions
+      : issueTeamSequence ? teamSequenceInstructions : ''),
      tools: key => tools(target(key).scope === 'TEAM'), handlers, confirm,
     review(actor, key, lease) { return lifecycleView(actor, key, lease).view; },
     async decide(actor, key, lease, command, token, signal) {
