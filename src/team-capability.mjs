@@ -11,6 +11,7 @@ import { normalizeTeamAgreement, qualifyAuthoredTeam, teamAgreementUsers, TEAM_B
 import { scopedCompletionManifest, readCompletionManifest, completionOffer, completionCases, completionHarness, completionProofMatches, SHARED_MANIFEST, sharedHook, sharedHost } from './shared-completion-contract.mjs';
 import { BUNDLE_MANIFEST, isTaskBundle, presentHooks, cachedBundleProof, cachedTaskBundle, checkTaskBundle, compileTaskBundle } from './shared-task-bundle.mjs';
 import { checkSharedCompletion } from './shared-completion.mjs';
+import { TEAM_SEQUENCE_CHECK } from './team-sequence-proof.mjs';
 
 const hooks = ['TaskCreated', 'TaskBeforeComplete'];
 const template = readFileSync(new URL('../keir/team-review-v1.json', import.meta.url), 'utf8');
@@ -115,7 +116,7 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
       const present = presentHooks(manifest);
       if (source.parameters?.kind !== manifest.format || Object.keys(artifacts).length !== present.length) throw conflict();
       const bytes = Object.fromEntries(present.map(hook => [hook, Buffer.from(artifacts[manifest.hooks[hook].artifactDigest])]));
-      return { source, manifest, bundle: readTaskBundle('TEAM', projectId, source.sources, bytes, source.cases, manifest) };
+      return { source, manifest, bundle: readTaskBundle('TEAM', projectId, source.sources, bytes, source.cases, manifest, source.orderedSequence) };
     }
     if (Object.hasOwn(manifest, 'format')) {
       if (manifest.format !== SHARED_MANIFEST || source.parameters?.kind !== SHARED_MANIFEST
@@ -497,19 +498,33 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
     async confirmTaskBundle(actor, projectId, input, authorize, { signal, saved, checked, prepared } = {}) {
       access(actor, projectId, authorize);
        fields(input, ['expectedDraftVersion', 'expectedSelectionGeneration', 'offer', ...(Object.hasOwn(input, 'format') ? ['format'] : []),
-         ...(Object.hasOwn(input, 'harness') ? ['harness'] : [])]);
+         ...(Object.hasOwn(input, 'harness') ? ['harness'] : []), ...(Object.hasOwn(input, 'orderedSequence') ? ['orderedSequence'] : [])]);
       version(input.expectedDraftVersion); version(input.expectedSelectionGeneration);
       return operation(15000, signal, async lease => {
         const expected = input.expectedDraftVersion, id = randomUUID(), outgoing = draft(projectId).revision_id;
+        const sequence = input.orderedSequence;
+        const ordered = input.harness === TEAM_SEQUENCE_CHECK;
+        if (ordered && (!sequence || !prepared)) throw conflict();
+        let verifiedActors = [];
         const check = (version, revisionId, allowRevoked = false) => {
           lease.check(); access(actor, projectId, authorize); current(projectId, version, revisionId, allowRevoked);
           if (selectionView(projectId).generation !== input.expectedSelectionGeneration) throw conflict();
+          if (ordered) {
+            const role = db.prepare('SELECT role FROM project_members WHERE project_id=? AND user_id=?');
+            if (verifiedActors.some(({ userId, role: expected }) => role.get(projectId, userId)?.role !== expected)) throw conflict();
+          }
         };
         const before = () => check(expected, outgoing, true), after = () => check(expected + 1, id);
-          const bundle = await compileTaskBundle(sharedCompiler, 'TEAM', projectId, input.offer, before, lease.signal, input.format ?? BUNDLE_MANIFEST, input.harness);
+           const bundle = await compileTaskBundle(sharedCompiler, 'TEAM', projectId, input.offer, before, lease.signal,
+             input.format ?? BUNDLE_MANIFEST, input.harness, undefined, undefined, sequence);
+         if (ordered) {
+           verifiedActors = bundle.sequence.cases.flatMap(c => c.actors);
+           before();
+         }
         prepared?.(bundle.executableIdentity);
         const { manifest, sources, cases, artifacts } = bundle;
-         const source = bounded({ parameters: { kind: manifest.format }, sources, cases }, 262144, 'Source bundle');
+          const source = bounded({ parameters: { kind: manifest.format }, sources, cases,
+            ...(ordered && { orderedSequence: bundle.sequence }) }, 262144, 'Source bundle');
          const bytes = bounded(Object.fromEntries(presentHooks(manifest).map(hook => [manifest.hooks[hook].artifactDigest,
           Buffer.from(artifacts[hook]).toString('utf8')])), 2097152, 'Artifacts');
         transaction(db, () => {
@@ -522,7 +537,7 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
         });
         const members = db.prepare('SELECT user_id FROM project_members WHERE project_id=? LIMIT 33').all(projectId);
         if (members.length > 32) throw conflict();
-        const report = await checkTaskBundle(bundle, id, actor, members.map(m => m.user_id), after), evidenceId = randomUUID();
+         const report = await checkTaskBundle(bundle, id, actor, members.map(m => m.user_id), after, lease), evidenceId = randomUUID();
         const proof = { revisionId: id, draftVersion: expected + 1, evidenceId, passed: report.passed, eligible: report.eligible };
         transaction(db, () => {
           after();

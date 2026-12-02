@@ -20,6 +20,7 @@ import { checkTaskBundle, compileTaskBundle, COMPOSED_MANIFEST, TEAM_GATE_MANIFE
 import { beforeCreateOffer } from './fixtures/shared-before-create.mjs';
 import { admitTaskDraft } from './fixtures/task-authoring.mjs';
 import { compileTaskCustomization } from './fixtures/task-customization.mjs';
+import { legacyLinkedAuthoringService } from './fixtures/legacy-linked-authoring.mjs';
 import { authoredTaskBundle, completedUpdateRequest, composedOffer, createdUpdateOffer, createdUpdateRequest, exactCreateOffer, exactCreateRequest, exactLookupUpdateOffer,
   exactLookupUpdateRequest, exactReadOffer, exactReadRequest, ownedLookupUpdateOffer, ownedLookupUpdateRequest,
    ownedProjectOffer, personalCompletionScenarios, sourceUpdateOffer, studioOffer, teamGateOffer } from './fixtures/shared-task-bundle.mjs';
@@ -213,7 +214,7 @@ function setup(t, scope, complete) {
    transaction(db, () => lifecycle.admit('maya', { extensionId, operationId, hash: sharedStudioCreationHash(operationId), name: 'Audit' }, permit));
   const target = `${scope}:${team ? projectId : extensionId}`;
   if (team) teamProjectService(db).addMember('maya', projectId, { userId: 'leo' });
-  const make = () => service = createAuthoringService({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler,
+   const make = () => service = createAuthoringService({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler,
     config: authoringConfig, checkpointFault({ phase }) { if (phase === 'SHARED_CONFIRM' && loseReply) throw new Error('Synthetic lost Confirm reply'); },
     providerFactory: () => ({ reserveMicros: 10, maxMicros: 100, async complete(input) {
       try {
@@ -505,7 +506,7 @@ test('Team tag-only revision uses the checked typed assignee, even when names ma
       { parameter: 'assigneeId', type: 'UserId', source: 'literal', value: assigneeId },
     ].map(ref => ({ hook: 'TaskCreated', capability: 'tasks.create', ...ref }));
     let conversation, phase = 'original', dispatches = 0, providerFailure, input;
-    const service = createAuthoringService({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler,
+    const service = (await legacyLinkedAuthoringService())({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler,
       config: authoringConfig, providerFactory: () => ({ reserveMicros: 10, maxMicros: 100, async complete(request) {
         try {
           dispatches++;
@@ -654,7 +655,7 @@ test('Shared Studio repairs malformed programs once through both strict provider
       KEIR_AI_MODEL: openai ? 'gpt-5.6-terra' : 'claude-haiku-5-5', OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
     let valid, exact, invalid, calls = 0, failure, repeat, cleanOffer, omitSourceWitness;
     const witnessDiagnostic = { code: 'LINKED_SOURCE_WITNESS_REQUIRED', path: '/cases/TaskBeforeComplete' };
-    const service = createAuthoringService({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler, config,
+     const service = (await legacyLinkedAuthoringService())({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler, config,
       async fetchImpl(_url, { body }) {
         try {
           const wire = JSON.parse(body), user = (wire.input ?? wire.messages).at(-1);
@@ -1036,9 +1037,15 @@ test('Team decisions, source updates and Personal owned-project offers fit both 
          [completedUpdateRequest(), ['TaskCompleted']],
       ].entries()) {
         await api.turn('maya', target, { operationId: randomUUID(), expectedVersion, expectedDraftVersion: 0, text }, lease);
-        const { conversation } = await api.wait('maya', target, lease);
-        if (wireFailure) throw wireFailure;
-        assert.equal(conversation.canConfirm, true, JSON.stringify(conversation.messages.at(-1)));
+         const { conversation } = await api.wait('maya', target, lease);
+         if (wireFailure) throw wireFailure;
+         if (text === 'Linked gate') {
+           assert.equal(conversation.offer, null);
+           assert.equal(conversation.canConfirm, false);
+           assert.match(conversation.messages.at(-1).text, /cannot offer a new one/);
+           continue;
+         }
+         assert.equal(conversation.canConfirm, true, JSON.stringify(conversation.messages.at(-1)));
          assert.deepEqual(conversation.offer.stageHooks, hooks);
          if (text === completedUpdateRequest()) assert.equal(conversation.offer.stages[0].completedUpdate, true);
       }
@@ -1264,8 +1271,10 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: repairs OR witnesses o
     }
     const { currentContext: ctx } = JSON.parse(input);
     if (scope === 'TEAM') {
-      correct = studioOffer(teamGateOffer(f.projectId, { TaskBeforeCreate: ctx.beforeCreateModel, TaskBeforeComplete: ctx.beforeCompleteModel,
-        TaskCreated: ctx.createdModel, TaskCompleted: ctx.model }, true));
+      const created = teamGateOffer(f.projectId, { TaskBeforeCreate: ctx.beforeCreateModel, TaskBeforeComplete: ctx.beforeCompleteModel,
+        TaskCreated: ctx.createdModel, TaskCompleted: ctx.model }, true);
+      created.bindings.TaskBeforeComplete = created.cases.TaskBeforeComplete = null;
+      correct = studioOffer(created);
       const invalid = structuredClone(correct);
       invalid.bindings[hook].steps[0].call = 'tasks.privateUnknown';
       return reply(invalid);

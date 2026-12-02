@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { bindModel, prepareProgram, invokeProgram } from '@keir/runtime-node';
-import { AppError, appendTaskTag, openData, prepareSharedTaskCreate, readCustomizationTask, readOpenTaskMatch, taskDueAt, taskPriority, taskService, transaction, writeTaskSourceUpdate } from './data.mjs';
-import { hostBindings, json, ownedProjectDefinitionId, SHARED_CREATED_UPDATE, SHARED_COMPLETED_UPDATE, SHARED_DUE_DEFINITION, SHARED_TAG_DEFINITION,
+import { AppError, appendTaskTag, openData, prepareSequenceTaskCreate, prepareSharedTaskCreate, readCustomizationTask, readOpenTaskMatch, taskDueAt, taskPriority, taskService, transaction, writeTaskSourceUpdate } from './data.mjs';
+import { digest, hostBindings, json, ownedProjectDefinitionId, SHARED_CREATED_UPDATE, SHARED_COMPLETED_UPDATE, SHARED_DUE_DEFINITION, SHARED_TAG_DEFINITION,
   combinedSourceUpdate, createdSourceUpdate, exactLookupUpdate, exactOwnedCreate, exactSourceUpdate, ownedSourceUpdate, sharedSourceUpdate, TASK_CREATED, TASK_HOOK } from './extension-catalog.mjs';
 import { SHARED_MANIFEST, SHARED_CHECK, COMPLETION_GATE_CHECK, OWNED_GUARD_CHECK, exactTaskCheck, hasLookupCases, ownedProjectCheck, SAME_PROJECT,
   completionChecksPass } from './shared-completion-contract.mjs';
@@ -11,6 +11,9 @@ import { projectAccess, taskAccess } from './team-native.mjs';
 import { validOpenMatchInput } from './task-workflow-values.mjs';
 import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, bundleDescriptionOptions, isTaskBundle } from './shared-task-bundle.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
+import { createSequenceTeamRuntime } from './team-runtime.mjs';
+import { rootRef, sequenceCompletion, sequenceEffect, sequenceRow, sequenceRoot, sequenceUpdateChanged, teamSequenceMatches } from './team-sequence-proof.mjs';
+import { addSequenceCompletion } from './shared-completion-schema.mjs';
 
 const sharedFormat = format => format === SHARED_MANIFEST || isTaskBundle(format);
 import { createTaskCreateGuard } from './task-create-guard.mjs';
@@ -59,7 +62,7 @@ function updateFields(args, definitionId, current) {
 }
 const updateReceiptVersion = definitionId => exactLookupUpdate(definitionId) ? '10' : exactSourceUpdate(definitionId) ? '8' : ownedSourceUpdate(definitionId) ? '7'
   : definitionId === SHARED_CREATED_UPDATE ? '5' : definitionId === SHARED_COMPLETED_UPDATE ? '6' : undefined;
-function verifiedUpdate(row, saved, definitionId) {
+export function verifiedUpdate(row, saved, definitionId) {
   const change = saved?.observation?.updated;
   const version = updateReceiptVersion(definitionId);
   if (!change || saved.capability !== 'tasks.update' || row.created_task_id !== null
@@ -119,11 +122,36 @@ export function createSharedCompletion({ lifecycle, teamCapability, ...options }
     if (!pin || root.policy_state !== 'PINNED') throw unavailable();
     return selectedTeamBinding(root.project_id, root.revision_id, pin.activation_id, root.manifest);
   };
+  const receiptOrigin = (admission, row) => db.prepare(`SELECT 1 FROM shared_completion_roots p JOIN team_activations a ON a.id=p.activation_id
+    WHERE p.root_id=? AND a.project_id=? AND a.revision_id=?`).get(row.root_id, row.project_id, admission.revision_id);
   return Object.freeze({
     ...completionExecutor({ ...options, personalBinding: row => isTaskBundle(JSON.parse(row.pins)?.format)
-      ? lifecycle.pinnedTaskBundle(row) : lifecycle.sharedCompletionBinding(row), pinnedTeamBinding: teamBinding }),
+      ? lifecycle.pinnedTaskBundle(row) : lifecycle.sharedCompletionBinding(row), pinnedTeamBinding: teamBinding, receiptOrigin }),
     teamBinding,
-    async beforeTeamComplete(actor, root, binding, { authority, deadline }) {
+    beforeTeamComplete: (actor, root, binding, context) => beforeTeamComplete(db, actor, root, binding, context),
+    personalCompletionPins: event => lifecycle.completionBundlePins(event),
+    personalCompletionAdmission: (owner, before) => {
+      const active = JSON.parse(before?.binding_pins ?? 'null');
+      return active?.format === COMPOSED_MANIFEST && active.lifetimeCompletion ? lifecycle.completionAdmission(owner, before) : null;
+    },
+    verifyPersonalAdmission(selected) {
+      const active = JSON.parse(selected.binding_pins);
+      if (active.format === COMPOSED_MANIFEST && active.lifetimeCompletion)
+        return lifecycle.completionAdmission(selected.owner_id, selected);
+      lifecycle.selectedTaskBundle(selected.owner_id, selected);
+      return null;
+    },
+    teamAdmission(projectId, revision, generation) {
+      const active = db.prepare('SELECT id FROM team_activations WHERE project_id=? AND revision_id=? AND generation=?')
+        .get(projectId, revision.revision_id, generation);
+      if (!active) throw unavailable();
+      selectedTeamBinding(projectId, revision.revision_id, active.id, revision.manifest);
+      return active.id;
+    },
+  });
+}
+
+async function beforeTeamComplete(db, actor, root, binding, { authority, deadline }) {
       const tasks = taskService(db), hasCreated = JSON.parse(root.manifest).hooks.TaskCreated !== null;
       const candidate = (status = 'open') => {
         authority(status);
@@ -161,31 +189,12 @@ export function createSharedCompletion({ lifecycle, teamCapability, ...options }
         check(status);
         if (observed && json(linked(status)) !== json(observed)) throw new AppError(409, 'The linked task changed. Please try completing the original again.');
       } };
-    },
-    personalCompletionPins: event => lifecycle.completionBundlePins(event),
-    personalCompletionAdmission: (owner, before) => {
-      const active = JSON.parse(before?.binding_pins ?? 'null');
-      return active?.format === COMPOSED_MANIFEST && active.lifetimeCompletion ? lifecycle.completionAdmission(owner, before) : null;
-    },
-    verifyPersonalAdmission(selected) {
-      const active = JSON.parse(selected.binding_pins);
-      if (active.format === COMPOSED_MANIFEST && active.lifetimeCompletion)
-        return lifecycle.completionAdmission(selected.owner_id, selected);
-      lifecycle.selectedTaskBundle(selected.owner_id, selected);
-      return null;
-    },
-    teamAdmission(projectId, revision, generation) {
-      const active = db.prepare('SELECT id FROM team_activations WHERE project_id=? AND revision_id=? AND generation=?')
-        .get(projectId, revision.revision_id, generation);
-      if (!active) throw unavailable();
-      selectedTeamBinding(projectId, revision.revision_id, active.id, revision.manifest);
-      return active.id;
-    },
-  });
 }
 
-function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, clock = () => Math.floor(performance.now()), beforeWrite, writeReply,
-  observedMatch, observedTask, observedGet }, simulation, exampleBundle) {
+function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, receiptOrigin, clock = () => Math.floor(performance.now()), beforeWrite, writeReply,
+   observedMatch, observedTask, observedGet }, simulation, exampleBundle, sequence) {
+  const ledger = sequence ? 'sequence_completion_events' : 'shared_completion_events';
+  const fences = sequence ? 'sequence_priority_fences' : 'shared_priority_fences';
   const root = taskId => db.prepare('SELECT * FROM team_admissions WHERE source_task_id=?').get(taskId);
   const personalEvent = id => db.prepare('SELECT * FROM task_events WHERE event_id=?').get(id);
   const receiptOf = row => row?.receipt ? JSON.parse(row.receipt) : null;
@@ -218,7 +227,7 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, clo
       receipt: createdReceipt(manifest.hooks.TaskCreated.definitionId, id, team.source_task_id, team.child_id, team.receipt),
       created_task_id: team.child_id, definition_id: manifest.hooks.TaskCreated.definitionId };
   }
-  const event = id => db.prepare('SELECT * FROM shared_completion_events WHERE id=?').get(id) ?? createdEvent(id);
+  const event = id => db.prepare(`SELECT * FROM ${ledger} WHERE id=?`).get(id) ?? createdEvent(id);
   function binding(row) {
     if (simulation) return simulation;
     if (row.personal_event_id) {
@@ -242,11 +251,12 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, clo
     const personal = !team && db.prepare("SELECT * FROM task_events WHERE owner_id=? AND source_task_id=? AND hook_id='TaskCompleted'").get(actor, taskId);
     const manifest = JSON.parse((team ? attached?.manifest : personal?.pins) ?? 'null');
     if ((manifest?.format !== SHARED_MANIFEST && !isTaskBundle(manifest?.format)) || team && manifest.hooks?.TaskCompleted === null) return;
-    db.prepare(`INSERT INTO shared_completion_events(id,original_key,source_id,actor_id,project_id,occurred_at,personal_event_id,root_id,state)
-      VALUES (?,?,?,?,?,?,?,?,'PENDING')`).run(personal?.event_id ?? randomUUID(), personal?.original_key ?? randomUUID(),
+    const identity = sequence?.complete(attached);
+    db.prepare(`INSERT INTO ${ledger}(id,original_key,source_id,actor_id,project_id,occurred_at,personal_event_id,root_id,state)
+      VALUES (?,?,?,?,?,?,?,?,'PENDING')`).run(personal?.event_id ?? identity?.eventId ?? randomUUID(), personal?.original_key ?? identity?.originalKey ?? randomUUID(),
       taskId, actor, project.id, now, personal?.event_id ?? null, attached?.event_id ?? null);
     if (sharedSourceUpdate(team ? manifest.hooks?.TaskCompleted?.definitionId : manifest.definitionId))
-      db.prepare('INSERT INTO shared_priority_fences(source_id) VALUES (?)').run(taskId);
+      db.prepare(`INSERT INTO ${fences}(source_id) VALUES (?)`).run(taskId);
   }
 
   function verifiesReceipt(row, task) {
@@ -273,7 +283,7 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, clo
       && row.project_id === task.project_id && (task.parent_task_id === null || task.parent_task_id === row.source_id));
   }
   function verifiedCreatedTask(task) {
-    const completed = db.prepare('SELECT * FROM shared_completion_events WHERE created_task_id=?').get(task.id);
+    const completed = db.prepare(`SELECT * FROM ${ledger} WHERE created_task_id=?`).get(task.id);
     if (completed) return verifiesReceipt(completed, task);
     const saved = db.prepare('SELECT event_id FROM shared_personal_created_receipts WHERE task_id=?').get(task.id)
       ?? db.prepare('SELECT event_id,manifest FROM team_admissions WHERE child_id=?').get(task.id);
@@ -287,7 +297,7 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, clo
       .get(actor, taskId, hook);
     const admission = team ? root(taskId) : personal;
     const row = hook === TASK_CREATED ? admission && createdEvent(admission.event_id)
-      : db.prepare('SELECT * FROM shared_completion_events WHERE source_id=?').get(taskId);
+      : db.prepare(`SELECT * FROM ${ledger} WHERE source_id=?`).get(taskId);
     if (!row) {
       if (JSON.parse(personal?.pins ?? 'null')?.format === SHARED_MANIFEST) throw unavailable();
       return null;
@@ -299,8 +309,7 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, clo
     if (!admission || (team ? !row.root_id || row.personal_event_id !== null || row.root_id !== admission.event_id
       || admission.project_id !== project.id || admission.policy_state !== 'PINNED' || !admission.revision_id
        || !sharedFormat(JSON.parse(admission.manifest)?.format)
-      || !db.prepare(`SELECT 1 FROM shared_completion_roots p JOIN team_activations a ON a.id=p.activation_id
-        WHERE p.root_id=? AND a.project_id=? AND a.revision_id=?`).get(row.root_id, project.id, admission.revision_id)
+       || !receiptOrigin?.(admission, row)
       : row.root_id !== null || row.actor_id !== actor || row.personal_event_id !== admission.event_id
       || row.id !== admission.event_id || row.original_key !== admission.original_key || row.state !== admission.state
       || row.occurred_at !== admission.created_at || !admission.revision_id
@@ -431,7 +440,7 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, clo
             if (prior) return prior.capability === capability && prior.payload === payload ? prior.result : reject('KEY_PAYLOAD_MISMATCH', true);
             if (updatesOnCreate ? protection?.valid !== 1 || task.status !== 'open'
               || (team ? task.creator_id !== actor : task.owner_id !== actor) || task.parent_task_id !== null
-              : !db.prepare('SELECT 1 FROM shared_priority_fences WHERE source_id=?').get(task.id)) throw denied();
+               : !db.prepare(`SELECT 1 FROM ${fences} WHERE source_id=?`).get(task.id)) throw denied();
             recheckReads();
             const before = { priority: task.priority, tags: JSON.parse(task.tags), dueAt: task.due_at };
             const fields = updateFields(args, host.pins.definitionId, before);
@@ -445,7 +454,7 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, clo
             const written = updatesOnCreate
               ? db.prepare('UPDATE shared_created_updates SET valid=0,receipt=? WHERE event_id=? AND source_id=? AND receipt IS NULL')
                 .run(json(receipt), id, task.id)
-              : db.prepare("UPDATE shared_completion_events SET receipt=? WHERE id=? AND state='STARTED' AND receipt IS NULL").run(json(receipt), id);
+               : db.prepare(`UPDATE ${ledger} SET receipt=? WHERE id=? AND state='STARTED' AND receipt IS NULL`).run(json(receipt), id);
             if (written.changes !== 1) throw denied();
             authority();
             return result;
@@ -469,7 +478,7 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, clo
           if (prior) return prior.capability === capability && prior.payload === payload ? prior.result : reject('KEY_PAYLOAD_MISMATCH', true);
           recheckReads();
           if (currentTarget.owner_id !== target.owner_id) throw denied();
-          const taskId = mutation.insert();
+          const taskId = mutation.insert(sequence?.effect(id));
           const result = { kind: 'SUCCESS', effect: 'CONFIRMED', value: { id: taskId } };
           const receipt = { eventId: id, originalKey: row.original_key, capability, payload, result,
             projectId: target.id, parentTaskId: args.parentTaskId ?? null, ...(owned && { version: exactCreate ? '9' : '4' }) };
@@ -477,7 +486,7 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, clo
             ? db.prepare("UPDATE team_admissions SET receipt=?,child_id=? WHERE event_id=? AND state='STARTED' AND claim=? AND receipt IS NULL")
               .run(json({ ...receipt, effect: 'CONFIRMED' }), taskId, id, claim)
             : db.prepare('INSERT INTO shared_personal_created_receipts VALUES (?,?,?)').run(id, taskId, json(receipt))
-            : db.prepare("UPDATE shared_completion_events SET receipt=?,created_task_id=? WHERE id=? AND state='STARTED' AND receipt IS NULL")
+             : db.prepare(`UPDATE ${ledger} SET receipt=?,created_task_id=? WHERE id=? AND state='STARTED' AND receipt IS NULL`)
               .run(json(receipt), taskId, id);
           if (written.changes !== 1) throw denied();
           mutation.checkCommit();
@@ -506,7 +515,7 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, clo
       binding(event(id));
       if (nativeCreated && team) {
         if (db.prepare("UPDATE team_admissions SET state='STARTED',claim=? WHERE event_id=? AND state='PENDING'").run(claim, id).changes !== 1) throw unavailable();
-      } else if (!nativeCreated && db.prepare("UPDATE shared_completion_events SET state='STARTED' WHERE id=? AND state='PENDING'").run(id).changes !== 1)
+       } else if (!nativeCreated && db.prepare(`UPDATE ${ledger} SET state='STARTED' WHERE id=? AND state='PENDING'`).run(id).changes !== 1)
         throw unavailable();
       if (row.personal_event_id && db.prepare("UPDATE task_events SET state='STARTED' WHERE event_id=? AND state='PENDING' AND revoked_at IS NULL")
         .run(row.personal_event_id).changes !== 1) throw unavailable();
@@ -519,17 +528,177 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, clo
         if (nativeCreated && team)
           db.prepare("UPDATE team_admissions SET state='CLOSED',outcome=? WHERE event_id=? AND state='STARTED' AND claim=?").run(json(outcome), id, claim);
         else if (!nativeCreated)
-          db.prepare("UPDATE shared_completion_events SET state='FINISHED',outcome=? WHERE id=? AND state='STARTED'").run(json(outcome), id);
+           db.prepare(`UPDATE ${ledger} SET state='FINISHED',outcome=? WHERE id=? AND state='STARTED'`).run(json(outcome), id);
         if (row.personal_event_id) db.prepare("UPDATE task_events SET state='FINISHED',outcome=? WHERE event_id=? AND state='STARTED'")
           .run(json(outcome), row.personal_event_id);
         if (sharedSourceUpdate(host.pins.definitionId))
-          db.prepare('DELETE FROM shared_priority_fences WHERE source_id=?').run(row.source_id);
+           db.prepare(`DELETE FROM ${fences} WHERE source_id=?`).run(row.source_id);
         if (updatesOnCreate) db.prepare('UPDATE shared_created_updates SET valid=0 WHERE event_id=? AND valid=1').run(id);
       });
       return true;
     } finally { active = false; }
   }
   return Object.freeze({ capture, verifiedCreatedTask, run, status, reaction });
+}
+
+const stagedTeamRuntimes = new WeakMap();
+export function stagedTeamRuntimeState(service) {
+  const state = stagedTeamRuntimes.get(service);
+  if (!state) throw unavailable();
+  return state;
+}
+
+// Candidate authority is closed over this empty store and the exact staged roots.
+// Nothing here issues or emulates an approval, selection or activation.
+export async function checkNativeTeamSequence(bundle, revisionId, check, lease) {
+  const { manifest, executableIdentity, sequence } = bundle;
+  const rows = [];
+  for (const scenario of sequence.cases) {
+    const observed = await checkNativeSequenceCase(bundle, revisionId, scenario, check, lease);
+    rows.push(...observed);
+    if (observed.length !== scenario.actions.length) break;
+  }
+  check();
+  const evidence = { revisionId, executableIdentity, sequenceDigest: manifest.sequenceDigest, rows };
+  return { ...evidence, passed: teamSequenceMatches(bundle, revisionId, evidence) };
+}
+
+async function checkNativeSequenceCase(bundle, revisionId, scenario, check, lease) {
+  const { manifest } = bundle;
+  const projectId = manifest.subject, manifestBytes = json(manifest);
+  const clock = () => { check(); return lease.now(); };
+  const db = openData(':memory:', { seed: false });
+  db.exec(addSequenceCompletion);
+  const guard = createTaskCreateGuard({ db, commitReserveMs: 100 });
+  const staged = new Map(), receipts = new Map(), creators = new Map(), aliases = new Map(), completers = new Map(), rows = [];
+  const actors = new Map(scenario.actors.map(actor => [actor.id, actor.userId]));
+  const admin = scenario.actors.find(actor => actor.role === 'ADMIN').userId;
+  const read = id => db.prepare('SELECT * FROM team_admissions WHERE source_task_id=?').get(id);
+  const immutable = root => root && {
+    event_id: root.event_id, project_id: root.project_id, source_task_id: root.source_task_id,
+    initiator_id: root.initiator_id, operation_id: root.operation_id, original_key: root.original_key,
+    revision_id: root.revision_id, policy_state: root.policy_state, manifest: root.manifest, created_at: root.created_at,
+  };
+  function validate(root) {
+    check();
+    if (!root || staged.get(root.source_task_id) !== json(immutable(root))) throw unavailable();
+    return immutable(root);
+  }
+  const executor = Object.freeze({
+    ...completionExecutor({ db, clock, guard, pinnedTeamBinding: root => { validate(root); return bundle; },
+      receiptOrigin: root => !!validate(root) }, undefined, undefined, {
+      complete(root) {
+        validate(root);
+        return sequenceCompletion(bundle, revisionId, scenario.id, aliases.get(root.source_task_id));
+      },
+      effect: event => sequenceEffect(bundle, revisionId, scenario.id, event),
+    }),
+    teamBinding: root => { validate(root); return bundle; },
+    beforeTeamComplete: (actor, root, binding, context) => beforeTeamComplete(db, actor, root, binding, context),
+  });
+  stagedTeamRuntimes.set(executor, { db, clock, admissionIdentity: id => validate(read(id)) });
+  const team = createSequenceTeamRuntime(executor);
+  const tasks = taskService(db, { team, sharedCompletion: executor });
+  try {
+    transaction(db, () => {
+      check();
+      const timestamp = '2026-01-02T03:04:05.678Z';
+      for (const { userId } of scenario.actors) db.prepare('INSERT INTO users VALUES (?,?)').run(userId, userId);
+      db.prepare("INSERT INTO projects(id,owner_id,name,created_at,updated_at,mode) VALUES (?,?,'Check',?,?,'TEAM')")
+        .run(projectId, admin, timestamp, timestamp);
+      for (const { userId, role } of scenario.actors) db.prepare('INSERT INTO project_members VALUES (?,?,?)').run(projectId, userId, role);
+      db.prepare('INSERT INTO team_revisions(project_id,revision_id,manifest,artifacts) VALUES (?,?,?,?)')
+        .run(projectId, revisionId, manifestBytes, json(Object.fromEntries(Object.entries(bundle.bindings).map(([hook, binding]) =>
+          [manifest.hooks[hook].artifactDigest, Buffer.from(binding.artifact).toString('utf8')]))));
+    });
+    for (const [index, action] of scenario.actions.entries()) {
+      check();
+      const ref = rootRef(action.ref);
+      const origin = sequenceRoot(bundle, revisionId, scenario.id, ref);
+      const afterCompletion = action.op === 'dispatch' && action.hook === TASK_HOOK;
+      const actor = action.op === 'dispatch' ? (afterCompletion ? completers : creators).get(ref) : actors.get(action.actor);
+      let target = origin.parentId, result, completionReceipt;
+      if (action.op === 'create') {
+        const at = action.occurredAt ?? '2026-01-02T03:04:05.678Z';
+        const { title, notes, tags, priority, dueAt } = action;
+        const proposal = Object.fromEntries(Object.entries({ projectId, title, notes, tags, priority, dueAt }).filter(([, value]) => value !== undefined));
+        const beforeCreate = bundle.bindings.TaskBeforeCreate;
+        const creation = await prepareSequenceTaskCreate(db, actor, proposal, guard, { authorize: () => { check(); return actor; },
+          signal: lease.signal, deadline: { clock: { nowMs: clock }, expiresAtMs: clock() + Math.min(1000, lease.remaining()) },
+          requestKey: Object.freeze({ type: 'demo.TaskWorkflowKey/1', value: origin.rootOperationId }),
+          pinnedBeforeCreate: beforeCreate && (() => { check(); return beforeCreate; }) });
+        try {
+          transaction(db, () => {
+            creation.insert(target, at);
+            db.prepare(`INSERT INTO team_admissions(event_id,project_id,source_task_id,initiator_id,operation_id,original_key,
+              revision_id,policy_state,manifest,state,created_at) VALUES (?,?,?,?,?,?,?,'PINNED',?,'PENDING',?)`)
+              .run(origin.eventId, projectId, target, actor, origin.rootOperationId, origin.originalKey, revisionId, manifestBytes, at);
+            creation.checkCommit();
+          });
+          staged.set(target, json(immutable(read(target))));
+          creators.set(ref, actor);
+          aliases.set(target, ref);
+          result = { status: tasks.getTask(admin, target).status, statusCode: 201, message: '' };
+        } catch (error) {
+          check();
+          if (!beforeCreate || ![422, 503].includes(error.status) || read(target)
+              || db.prepare('SELECT 1 FROM tasks WHERE id=?').get(target)) throw error;
+          result = { status: 'not-created', statusCode: error.status, message: error.message };
+        }
+      } else if (action.op === 'dispatch') {
+        const hook = action.hook ?? TASK_CREATED;
+        const eventId = afterCompletion ? sequenceCompletion(bundle, revisionId, scenario.id, ref).eventId : origin.eventId;
+        if (!await executor.run(eventId) || await executor.run(eventId)) throw unavailable();
+        const root = afterCompletion ? db.prepare('SELECT state,outcome,receipt,created_task_id AS child_id FROM sequence_completion_events WHERE id=?').get(eventId)
+          : read(origin.parentId);
+        const outcome = JSON.parse(root.outcome), observed = executor.reaction(actor, origin.parentId, false, hook);
+        if (observed.state !== 'FINISHED' || observed.eventId !== eventId) throw unavailable();
+        result = { children: 0, outcome: outcome.classification, receipt: 'NONE', reportStatus: outcome.result?.status };
+        if (afterCompletion && observed.capability === 'tasks.update' && observed.receipt) {
+          if (observed.receipt.value?.id !== origin.parentId || root.child_id) throw unavailable();
+          completionReceipt = JSON.parse(root.receipt);
+          Object.assign(result, { receipt: 'CONFIRMED', changed: sequenceUpdateChanged(completionReceipt) });
+        } else if (result.reportStatus === 'CREATED') {
+          if ((!afterCompletion && !observed.linked) || observed.receipt?.value?.id !== root.child_id) throw unavailable();
+          const child = tasks.getTask(admin, root.child_id);
+          if ((!afterCompletion && (child.parentTaskId !== origin.parentId || child.originEventId !== eventId))
+              || child.projectId !== projectId || read(child.id)) throw unavailable();
+          if (afterCompletion) completionReceipt = JSON.parse(root.receipt);
+          else receipts.set(ref, JSON.parse(root.receipt));
+          Object.assign(result, { children: 1, receipt: 'CONFIRMED', childTitle: child.title, childAssigneeId: child.assigneeId ?? '' });
+        } else if (root.receipt || root.child_id || outcome.effects.length) throw unavailable();
+      } else {
+        if (action.ref !== ref) {
+          const current = executor.reaction(actor, origin.parentId, false, TASK_CREATED)?.receipt;
+          target = current?.value.id;
+          if (!target || target !== receipts.get(ref)?.result.value.id) break;
+        }
+        const before = tasks.getTask(admin, target);
+        try {
+          const completed = await tasks.completeTask(actor, target, { authorize: () => { check(); return actor; },
+            signal: lease.signal, deadline: { clock: { nowMs: clock }, expiresAtMs: clock() + Math.min(1000, lease.remaining()) } });
+          if (completed.status !== 'completed' || before.status !== 'open' || tasks.getTask(admin, target).status !== 'completed') throw unavailable();
+          result = { status: completed.status, statusCode: 200, decision: 'ALLOW', message: '' };
+          if (action.ref === ref) completers.set(ref, actor);
+        } catch (error) {
+          check();
+          if (![403, 422, 503].includes(error.status) || json(tasks.getTask(admin, target)) !== json(before)) throw error;
+          result = { status: before.status, statusCode: error.status,
+            decision: error.status === 422 ? 'DENY' : 'BLOCKED', message: error.message };
+        }
+      }
+      const observed = Object.fromEntries(Object.keys(action.expect).map(key => [key, result[key] ?? null]));
+      rows.push(sequenceRow(bundle, revisionId, scenario, index, actor, target,
+        (afterCompletion ? completionReceipt : receipts.get(ref)) ?? null, observed));
+      if (json(observed) !== json(action.expect)) break;
+    }
+    return rows;
+  } finally {
+    stagedTeamRuntimes.delete(executor);
+    await team.close();
+    await guard.close();
+    db.close();
+  }
 }
 
 function seedExampleReads(db, actor, now, sourceProject, referenceTasks, openProjects = []) {

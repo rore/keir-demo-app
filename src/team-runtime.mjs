@@ -7,6 +7,7 @@ import { projectAccess, taskAccess, verifiedChild } from './team-native.mjs';
 import { digest, json } from './extension-catalog.mjs';
 import { SHARED_MANIFEST } from './shared-completion-contract.mjs';
 import { isTaskBundle } from './shared-task-bundle.mjs';
+import { stagedTeamRuntimeState } from './shared-completion.mjs';
 
 export let teamModelBytes, teamModel;
 try {
@@ -50,15 +51,25 @@ export function installTeamRevision(db, actor, projectId, revisionId, hooks) {
   });
 }
 
-export function createTeamRuntime({ db, clock = () => Math.floor(performance.now()),
-  beforeCompleteCommit, beforeEffectCommit, effectReply, sharedCompletion } = {}) {
+export function createTeamRuntime(options) {
+  return teamRuntime(options);
+}
+
+// Only the private checker can supply a staged completion service.
+export function createSequenceTeamRuntime(sharedCompletion) {
+  const { db, clock, admissionIdentity } = stagedTeamRuntimeState(sharedCompletion);
+  return teamRuntime({ db, clock, sharedCompletion }, admissionIdentity);
+}
+
+function teamRuntime({ db, clock = () => Math.floor(performance.now()),
+  beforeCompleteCommit, beforeEffectCommit, effectReply, sharedCompletion } = {}, stagedIdentity) {
   const keys = new WeakMap(), running = new Set();
   let closing = false, draining, requested = false;
   const admission = id => db.prepare('SELECT * FROM team_admissions WHERE source_task_id=?').get(id);
   const savedEvent = id => db.prepare('SELECT * FROM team_admissions WHERE event_id=?').get(id);
-  const bundleAdmission = taskId => db.prepare(`SELECT a.event_id,a.project_id,a.source_task_id,a.initiator_id,
+  const bundleAdmission = stagedIdentity ?? (taskId => db.prepare(`SELECT a.event_id,a.project_id,a.source_task_id,a.initiator_id,
     a.operation_id,a.original_key,a.revision_id,a.policy_state,a.manifest,a.created_at,p.activation_id
-    FROM team_admissions a JOIN shared_completion_roots p ON p.root_id=a.event_id WHERE a.source_task_id=?`).get(taskId);
+     FROM team_admissions a JOIN shared_completion_roots p ON p.root_id=a.event_id WHERE a.source_task_id=?`).get(taskId));
   const taskIdentity = ({ id, owner_id, project_id, creator_id, parent_task_id, origin_event_id, created_at }) =>
     [id, owner_id, project_id, creator_id, parent_task_id, origin_event_id, created_at];
   function revision(row) {

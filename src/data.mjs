@@ -603,8 +603,7 @@ export function taskDueAt(value) {
 }
 
 function insertTask(db, owner, projectId, title, notes, savedTags = '[]', priority = 'normal', dueAt = null, now = new Date().toISOString(), creator = null,
-  assignee = null, parent = null, origin = null) {
-  const id = randomUUID();
+  assignee = null, parent = null, origin = null, id = randomUUID()) {
   db.prepare(`INSERT INTO tasks(id,owner_id,project_id,title,notes,status,created_at,updated_at,completed_at,tags,priority,due_at,creator_id,assignee_id,parent_task_id,origin_event_id)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, owner, projectId, title, notes, 'open', now, now, null, savedTags, priority, dueAt, creator, assignee, parent, origin);
   return id;
@@ -740,10 +739,25 @@ export async function prepareSharedTaskCreate(db, actor, project, input, guard, 
   const gate = context.pinnedBeforeCreate !== null && (project.mode === 'PERSONAL' || context.pinnedBeforeCreate)
     ? await prepareTaskCreate(db, actor, proposal, guard, context, project.mode === 'TEAM') : null;
   return {
-    insert() {
+    insert(id) {
       gate?.validate();
       return insertTask(db, project.owner_id, proposal.projectId, proposal.title, proposal.notes, JSON.stringify(proposal.tags),
-        proposal.priority, proposal.dueAt, undefined, project.mode === 'TEAM' ? actor : null, assigneeId, parentTaskId, context.originEventId ?? null);
+        proposal.priority, proposal.dueAt, undefined, project.mode === 'TEAM' ? actor : null, assigneeId, parentTaskId, context.originEventId ?? null, id);
+    },
+    checkCommit() { gate?.validateAfterWrite(); },
+  };
+}
+
+// The private Team sequence store stages an admission instead of resolving a selection.
+export async function prepareSequenceTaskCreate(db, actor, input, guard, context) {
+  const proposal = normalizeCreate(input);
+  const project = projectAccess(db, actor, proposal.projectId);
+  const gate = context.pinnedBeforeCreate && await prepareTaskCreate(db, actor, proposal, guard, context, true);
+  return {
+    insert(id, occurredAt) {
+      gate?.validate();
+      return insertTask(db, project.owner_id, proposal.projectId, proposal.title, proposal.notes, JSON.stringify(proposal.tags),
+        proposal.priority, proposal.dueAt, occurredAt, actor, null, null, null, id);
     },
     checkCommit() { gate?.validateAfterWrite(); },
   };

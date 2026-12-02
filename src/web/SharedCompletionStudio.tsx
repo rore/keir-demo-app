@@ -54,13 +54,20 @@ type ConfirmInput = { runId: string; expectedVersion: number; offerDigest: strin
 type PendingConfirm = ConfirmInput & { target: string; rejected?: true };
 type Message = { sequence: number; id: string; role: string; text: string; offer?: Behavior | null; receipt?: ConfirmResult & { offerDigest?: string } };
 type Page = { messages: Message[]; before: number | null };
-type Conversation = Page & { id: string; version: number; runId: string; status: string; code?: string | null; offer: (Behavior & { digest: string }) | null;
+type OrderedExample = { name: string; actions: {
+  op: "create" | "dispatch" | "complete"; person?: { name: string; role: string }; ref: string; title?: string; priority?: string;
+  tags?: string[]; notes?: string; dueAt?: string | null; occurredAt?: string; hook?: string;
+  expect: { status?: string; statusCode?: number; receipt?: string; childTitle?: string; childAssigneeId?: string; reportStatus?: string; message?: string; changed?: boolean };
+}[] };
+type Conversation = Page & { id: string; version: number; runId: string; status: string; code?: string | null;
+  offer: (Behavior & { digest: string; orderedExamples?: OrderedExample[] }) | null;
   canConfirm: boolean; offerStale?: boolean; confirmation: ConfirmResult | null; baseDraftVersion?: number | null };
 type Check = { known: boolean; task: TaskResult | Decision | null };
 export type ActiveTeam = { status: "off"; generation: number } | { status: "unavailable"; generation: number | null } | {
   status: "on"; behavior: Behavior | null; label: string | null; generation: number; version: number | null;
 };
 type Review = { scope: "PERSONAL" | "TEAM"; name: string; draftVersion: number; behavior: Behavior | null; checked: Check[] | Check[][] | null;
+  orderedExamples?: OrderedExample[];
   eligible: boolean; approved: boolean; on: boolean; occupied: boolean; occupants: string[]; token: string | null; inUse: string | null; disableToken: string | null;
   legacyDraft: boolean; activeTeam: ActiveTeam | null; earlierPersonal?: { behavior: Behavior; version: number | null } };
 type Snapshot = { availability: { available: boolean; code?: string | null }; conversation: Conversation | null; review: Review; savedControls?: boolean; canContinue?: boolean;
@@ -373,6 +380,30 @@ const confirmationText: Record<string, string> = {
 const running = (conversation?: Conversation | null) => conversation?.status === "RUNNING" || conversation?.status === "CANCELLING";
 const terminalConfirm = (result?: ConfirmResult) =>
   !!result && ["UNSAVED", "SAVED_UNCHECKED", "CHECK_FAILED", "CHECKED"].includes(result.status);
+function OrderedExamples({ examples }: { examples?: OrderedExample[] }) {
+  if (!examples?.length) return null;
+  return examples.map(({ name, actions }, index) => <details key={index} aria-label="Ordered example">
+    <summary>{name} · Ordered example</summary>
+    <ol>{actions.map((action, step) => <li key={step}>
+      {action.op === "create" ? <>{action.person?.name} ({action.person?.role === "ADMIN" ? "admin" : "member"}) adds “{action.title}” ({action.ref}).
+        {action.priority && ` Priority: ${action.priority}.`}
+        {!!action.tags?.length && ` Tags: ${action.tags.join(", ")}.`}
+        {action.notes && ` Notes: ${action.notes}.`}
+        {" "}Due: {action.dueAt ?? "none"}. Expected: {action.expect.status === "not-created" ? "task not saved" : "open"}.
+        {action.occurredAt && ` Example save time: ${action.occurredAt}.`}
+        {" "}{action.expect.message}</>
+        : action.op === "dispatch" ? <>Run the {action.hook === "TaskCompleted" ? "after-completion" : "after-save"} rule for {action.ref}.
+          {" "}Expected: {action.expect.childTitle ? `create “${action.expect.childTitle}”${action.expect.childAssigneeId ? ` for ${action.expect.childAssigneeId}` : ""}`
+            : action.expect.changed === true ? "task updated" : action.expect.changed === false ? "task already matches; no changes"
+            : action.expect.reportStatus === "NO_OP" ? "no action"
+            : action.expect.reportStatus?.toLowerCase()}.</>
+        : <>{action.person?.name} ({action.person?.role === "ADMIN" ? "admin" : "member"}) tries to complete {action.ref}. Expected: {
+          action.expect.statusCode === 403 ? "permission refused" : action.expect.statusCode === 503 ? "check unavailable"
+            : action.expect.statusCode === 422 ? "blocked by the rule" : "completed"}. {action.expect.message}</>}
+    </li>)}</ol>
+  </details>);
+}
+
 const sameOfferAvailable = (conversation: Conversation, { runId, expectedVersion, offerDigest }: ConfirmInput) =>
   conversation.runId === runId && conversation.version === expectedVersion && conversation.canConfirm &&
   conversation.confirmation === null && conversation.offer?.digest === offerDigest;
@@ -943,7 +974,8 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
         </div>
         {review?.scope === "TEAM" && <p>{teamScope}</p>}
         {review?.legacyDraft && <p>Confirm saves this as the current draft. The earlier Team revision stays in saved history. Any active rule stays on.</p>}
-        <Proposal value={conversation.offer} personal={review?.scope === "PERSONAL"} />
+         <Proposal value={conversation.offer} personal={review?.scope === "PERSONAL"} />
+         <OrderedExamples examples={conversation.offer.orderedExamples} />
       </section>}
       {conversation?.offerStale && <p role="status">This offer is no longer current. Review the saved state or ask for a new proposal.</p>}
         {confirmation && confirmationNeedsAttention && (confirmation.status !== "PREPARING" || !working) &&
@@ -973,6 +1005,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
              ? <>Turn off {review.occupants.length ? review.occupants.map(name => `“${name}”`).join(", ") : "the current rule"} before turning this one on.</>
              : "This Studio will not replace it automatically."}</p>}
            <Proposal value={review.behavior} checked={review.checked} personal={review.scope === "PERSONAL"} />
+           <OrderedExamples examples={review.orderedExamples} />
          </>}
       </section>}
         {review && !review.on && !visibleTeamStop && <p className="shared-current-use">{review.scope === "TEAM"
