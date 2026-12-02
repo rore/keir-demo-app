@@ -1,4 +1,4 @@
-export type RuleCondition = ({ field: "projectId" | "title" | "tag" | "priority" | "dueAbsent" | "status"; value?: string }
+export type RuleCondition = ({ field: "projectId" | "title" | "tag" | "priority" | "dueAbsent" | "duePresence" | "status"; value?: string }
   | { field: "openMatch" | "noOpenMatch"; projectId?: string; title: string }) & { step?: string; negated?: boolean };
 type ConditionTree = number | { op: "all" | "any"; children: ConditionTree[] };
 export type RuleValue = { kind: "literal"; value: unknown } | { kind: "taskField"; step: string; field: string }
@@ -77,6 +77,7 @@ export function describeRule(description: RuleDescription | null | undefined, pr
     && ["TaskCreated", "TaskCompleted"].includes(hook ?? "");
   const conditionText = (condition: RuleCondition): string => {
     if (condition.field === "dueAbsent") return "this task has no due date when its details are read";
+    if (condition.field === "duePresence") return `this task has ${condition.value === "present" ? "a" : "no"} due date when its details are read`;
     if ("title" in condition) {
       const project = condition.projectId && projectName(condition.projectId);
       if (condition.projectId && !project) {
@@ -137,7 +138,8 @@ export function describeRule(description: RuleDescription | null | undefined, pr
   const create = action?.capability === "tasks.create", task = create ? "the new task" : "it";
   const list = (values: string[]) => new Intl.ListFormat("en").format(values);
   // A grouped condition can match through a different branch even if a due date is present.
-  const requiresDueAbsent = when === undefined && conditions?.some(condition => condition.field === "dueAbsent") === true;
+  const requiresDueAbsent = when === undefined && conditions?.some(condition =>
+    condition.field === "dueAbsent" || condition.field === "duePresence" && condition.value === "absent") === true;
   const actions: string[] = [];
   if (create) actions.push(parts[0].replace(/^Create a task/, "create a new task").replaceAll("this task’s", "the triggering task’s").replace(/\.$/, ""));
   if (textValue("priority") !== undefined) actions.push(`set ${create ? "the new task’s" : "its"} priority to ${priority(textValue("priority")!)}`);

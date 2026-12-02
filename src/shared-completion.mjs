@@ -9,7 +9,8 @@ import { SHARED_MANIFEST, SHARED_CHECK, COMPLETION_GATE_CHECK, OWNED_GUARD_CHECK
 import { createTaskDecisionConsumer } from './task-effect-simulation.mjs';
 import { projectAccess, taskAccess } from './team-native.mjs';
 import { validOpenMatchInput } from './task-workflow-values.mjs';
-import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, isTaskBundle } from './shared-task-bundle.mjs';
+import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, bundleDescriptionOptions, isTaskBundle } from './shared-task-bundle.mjs';
+import { taskRuleDescription } from './task-rule-description.mjs';
 
 const sharedFormat = format => format === SHARED_MANIFEST || isTaskBundle(format);
 import { createTaskCreateGuard } from './task-create-guard.mjs';
@@ -184,7 +185,7 @@ export function createSharedCompletion({ lifecycle, teamCapability, ...options }
 }
 
 function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, clock = () => Math.floor(performance.now()), beforeWrite, writeReply,
-  observedMatch, observedTask }, simulation, exampleBundle) {
+  observedMatch, observedTask, observedGet }, simulation, exampleBundle) {
   const root = taskId => db.prepare('SELECT * FROM team_admissions WHERE source_task_id=?').get(taskId);
   const personalEvent = id => db.prepare('SELECT * FROM task_events WHERE event_id=?').get(id);
   const receiptOf = row => row?.receipt ? JSON.parse(row.receipt) : null;
@@ -408,6 +409,7 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, clo
           if (reads.has(args.taskId) && reads.get(args.taskId) !== snapshot) throw denied();
           reads.set(args.taskId, snapshot);
           if (exact && args.taskId !== row.source_id) observedTask?.({ dueAt: null, ...value });
+          observedGet?.(args.taskId === row.source_id ? value.dueAt ?? null : undefined);
           return { kind: 'SUCCESS', value };
         }
         if (capability === 'tasks.openMatch') {
@@ -621,6 +623,10 @@ export async function checkSharedCompletion(binding, revisionId, actor, members,
   const createdUpdate = combinedUpdate && createdExample;
   const updateDue = update && (Object.hasOwn(binding.write.args, 'dueAt') || Object.hasOwn(binding.write.args, 'clearDue'));
   const updateTags = update && Object.hasOwn(binding.write.args, 'addTag');
+  const descriptionOptions = exampleBundle && bundleDescriptionOptions(exampleBundle.manifest);
+  const dueSteps = descriptionOptions?.triggerDuePresence
+    ? [...new Set(taskRuleDescription(JSON.parse(binding.artifact), binding.host, descriptionOptions)
+      .conditions?.filter(c => c.field === 'duePresence').map(c => c.step))] : [];
   for (const c of binding.cases) {
     check();
     const project = c.projectId ?? (team ? binding.manifest.subject : 'example-personal-project');
@@ -641,7 +647,7 @@ export async function checkSharedCompletion(binding, revisionId, actor, members,
         VALUES (?,?,?,?,'',?,?,?,?,?,?,?)`).run(task, actor, project, c.title, createdExample ? 'open' : 'completed',
         c.occurredAt, c.occurredAt, createdExample ? null : c.occurredAt, json(c.tags), team ? actor : null, c.priority ?? 'normal');
       let startingCount = 1;
-      const openMatches = [], taskReads = [];
+      const openMatches = [], taskReads = [], readDues = [];
       if (exact) {
         seedExampleReads(db, actor, c.occurredAt, project, c.referenceTasks, c.openProjects);
         startingCount += c.referenceTasks.length + (c.openProjects?.reduce((count, p) => count + p.titles.length, 0) ?? 0);
@@ -670,11 +676,21 @@ export async function checkSharedCompletion(binding, revisionId, actor, members,
       const sourceState = () => db.prepare('SELECT *,hex(title) titleBytes,hex(notes) notesBytes FROM tasks WHERE id=?').get(task);
       const sourceBefore = update && sourceState();
       await completionExecutor({ db, guard, clock: () => Math.floor(performance.now()), beforeWrite: check,
-        observedMatch: value => openMatches.push(value), observedTask: value => taskReads.push(value) }, binding, exampleBundle).run(event);
+        observedMatch: value => openMatches.push(value), observedTask: value => taskReads.push(value),
+        ...(dueSteps.length && { observedGet: value => readDues.push(value) }) }, binding, exampleBundle).run(event);
       check();
       const result = db.prepare('SELECT * FROM shared_completion_events WHERE id=?').get(event);
       const receiptText = createdUpdate ? db.prepare('SELECT receipt FROM shared_created_updates WHERE event_id=?').get(event).receipt : result.receipt;
       const outcome = JSON.parse(result.outcome), receipt = receiptText && JSON.parse(receiptText);
+      const triggerDueReads = [];
+      if (dueSteps.length) {
+        const succeeded = outcome.trace.filter(entry => entry.event === 'CALL_SUCCEEDED' && entry.capability === 'tasks.get');
+        // The runner reports step IDs in its trace, not in the adapter call. Pair successful gets in call order.
+        if (succeeded.length === readDues.length) for (const step of dueSteps) {
+          const dueAt = readDues[succeeded.findIndex(entry => entry.step === step)];
+          if (dueAt !== undefined) triggerDueReads.push({ step, dueAt });
+        }
+      }
       const placedProject = owned ? receipt?.projectId ?? project : project;
       const placement = result.created_task_id && db.prepare(`SELECT parent_task_id, assignee_id, creator_id, CAST(notes AS BLOB) notes
         FROM tasks WHERE id=? AND owner_id=? AND project_id=?`).get(result.created_task_id, actor, placedProject);
@@ -716,7 +732,7 @@ export async function checkSharedCompletion(binding, revisionId, actor, members,
       checks.push({ id: c.id, classification: outcome.classification, status: outcome.result?.status ?? null,
         effect: confirmed ? 'CONFIRMED' : noEffect ? 'NONE' : 'UNVERIFIED',
         branch: confirmed ? updateBranch ?? 'CREATED' : noEffect && !write ? 'NO_WRITE' : noEffect && skipped ? 'SKIPPED' : 'UNVERIFIED', observed,
-        ...(lookup && { openMatches }), ...(exact && { taskReads }) });
+         ...(lookup && { openMatches }), ...(exact && { taskReads }), ...(dueSteps.length && { triggerDueReads }) });
     } finally { await guard?.close(); db.close(); }
   }
   return { harness: binding.harness, revisionId, executableIdentity: binding.executableIdentity,

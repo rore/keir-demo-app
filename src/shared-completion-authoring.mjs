@@ -13,7 +13,7 @@ import { completionReportBound, decisiveExamples, readCompletionManifest,
   EXACT_CREATED_CREATE_CHECK, EXACT_COMPLETED_CREATE_CHECK,
   EXACT_CREATED_LOOKUP_UPDATE_CHECK, EXACT_COMPLETED_LOOKUP_UPDATE_CHECK,
   guardCheck, ownedProjectCheck, hasLookupCases, sourceExpectation, SHARED_MANIFEST, sharedHost, sharedHook } from './shared-completion-contract.mjs';
-import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, CATALOG_CHECK, GROUPED_GUARD_LOOKUP_CHECK, PRIORITY_INEQUALITY_CHECK, AFTER_SAVE_PRIORITY_CHECK, TASK_BUNDLE_EXAMPLE_BYTES, isTaskBundle, bundleDescriptionOptions, allHooks, presentHooks, harnessFor, compileTaskBundle, readTaskBundle } from './shared-task-bundle.mjs';
+import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, CATALOG_CHECK, GROUPED_GUARD_LOOKUP_CHECK, PRIORITY_INEQUALITY_CHECK, AFTER_SAVE_PRIORITY_CHECK, TRIGGER_DUE_CHECK, TASK_BUNDLE_EXAMPLE_BYTES, isTaskBundle, bundleDescriptionOptions, allHooks, presentHooks, harnessFor, compileTaskBundle, readTaskBundle } from './shared-task-bundle.mjs';
 import { projectAccess, taskAccess, teamProjectService } from './team-native.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
 
@@ -256,6 +256,7 @@ const issueCatalogRules = true;
 const issueGroupedGuardLookup = true;
 const issuePriorityInequality = true;
 const issueAfterSavePriorityInequality = true;
+const issueTriggerDuePresence = false;
 const instructions = `Discuss a task customization for the opened target using currentContext and the ordered transcript.
  In Personal, when asked about existing work, page discover_customizations, inspect the exact owned item with inspect_customization,
  and use search_tasks for relevant bounded task context. Keep draft, approval and selected revision distinct. Examples are synthetic.
@@ -379,7 +380,8 @@ For each example also specify the triggering task’s priority. To check copied 
     If the rule uses OR${issueCatalogRules ? ' or negated tag membership' : ''}, for each condition that can vary, give two examples where only that condition changes and the write goes
    from applying to skipping. Reuse examples where they establish more than one pair. OR_WITNESSES_REQUIRED means the examples
    do not show these pairs. Fix the examples, not the rule. Vary only the condition under test; keep every unrelated fact fixed.
-   ${issueAfterSavePriorityInequality ? 'For after-save priority exclusion, compare each included value against the excluded one within each OR branch.\n   ' : ''}Keep the combined examples concise. Use as many independent examples as needed within the example byte budget.
+   ${issueAfterSavePriorityInequality ? 'For after-save priority exclusion, compare each included value against the excluded one within each OR branch.\n   ' : ''}For ${issueTriggerDuePresence ? 'either due-date polarity' : 'an after-event no-due-date condition'}, give every example an explicit sourceDueAt instant or null.
+   Hold other facts fixed in a dated/undated pair where the rule acts in only one row. Keep the combined examples concise.
   The after-save examples cannot check a task completed before the rule runs. Ask before changing an OR request that depends on after-save task status.
 The host owns all preparation and checks. Do not ask for syntax, save, approve or turn on in chat. Do not replay historic tool calls.`;
 const handlers = {
@@ -835,7 +837,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
              const bundle = await compileTaskBundle(compiler, scope, subject, args, check, signal, format, undefined, input.bindings);
              const supportedCheck = issueGroupedGuardLookup ? GROUPED_GUARD_LOOKUP_CHECK : issueCatalogRules ? CATALOG_CHECK : bundle.manifest.harness;
               const options = { ...bundleDescriptionOptions({ format, harness: supportedCheck }), priorityInequality: true,
-                afterSavePriorityInequality: issueAfterSavePriorityInequality };
+                afterSavePriorityInequality: issueAfterSavePriorityInequality, triggerDuePresence: true };
             const description = Object.fromEntries(hooks.map(hook => {
              const { artifact, host } = bundle.bindings[hook];
               return [hook, taskRuleDescription(JSON.parse(artifact), host, options)];
@@ -848,21 +850,49 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
               if (action?.step !== step || !matches)
                 rejectOffer('SAVED_REFERENCE_UNAVAILABLE', path);
             }
-             for (const hook of hooks) if (description[hook].coverage !== 'complete' || input.bindings[hook].steps.some(step => step.onError?.length))
-               rejectOffer('UNSUPPORTED_DESCRIPTION', `/bindings/${hook}`);
+              for (const hook of hooks) if (description[hook].coverage !== 'complete' || input.bindings[hook].steps.some(step => step.onError?.length))
+                rejectOffer(description[hook].unsupportedDueRead ? 'TRIGGER_DUE_CHECK_UNAVAILABLE' : 'UNSUPPORTED_DESCRIPTION', `/bindings/${hook}`,
+                  description[hook].unsupportedDueRead && 'This hook can verify due dates only on the unguarded read of the triggering task.');
               if (description[TASK_CREATED]?.when && description[TASK_CREATED].conditions.some(c => c.field === 'status'))
                 rejectOffer('AFTER_SAVE_STATUS_EXAMPLE_UNAVAILABLE', `/bindings/${TASK_CREATED}`);
-                let qualification;
-                for (const hook of hooks) {
-                  const rule = description[hook], groupedGuard = rule.guard?.when;
+                 let qualification;
+                 const historicalDue = new Map();
+                 for (const hook of hooks) {
+                   let rule = description[hook];
+                   const groupedGuard = rule.guard?.when;
                   const negatedTag = rule.conditions?.some(c => c.field === 'tag' && c.negated && !c.taskId);
                     if (groupedGuard && rule.guard.conditions.some(c => c.field === 'openMatch')) {
                       if (!qualification || qualification === CATALOG_CHECK) qualification = GROUPED_GUARD_LOOKUP_CHECK;
-                   }
-                  else if (groupedGuard || negatedTag) qualification ??= CATALOG_CHECK;
-                   if (!rule.when && !groupedGuard && !negatedTag) continue;
-                   const binding = bundle.bindings[hook], condition = groupedGuard ? rule.guard : rule;
-                   const lookup = (example, _index, title) => example.openTitles.includes(title) || hook === TASK_CREATED && example.title === title;
+                    }
+                   else if (groupedGuard || negatedTag) qualification ??= CATALOG_CHECK;
+                    const binding = bundle.bindings[hook];
+                    const lookup = (example, _index, title, fact) => {
+                      const project = fact?.projectId ?? example.projectId;
+                      const titles = example.openProjects?.find(row => row.projectId === project)?.titles ?? example.openTitles ?? [];
+                      return titles.includes(title) || hook === TASK_CREATED && project === example.projectId && example.title === title
+                        || example.referenceTasks?.some(task => task.projectId === project && task.title === title && task.status === 'OPEN');
+                    };
+                    if (rule.conditions?.some(c => c.field === 'duePresence')) {
+                      if (binding.cases.some(example => !Object.hasOwn(example, 'sourceDueAt')))
+                        rejectOffer('TRIGGER_DUE_WITNESSES_REQUIRED', `/cases/${hook}`, 'Give every example an explicit sourceDueAt timestamp or null.');
+                      const legacy = taskRuleDescription(JSON.parse(binding.artifact), binding.host, { ...options, triggerDuePresence: false });
+                      const historical = legacy.coverage === 'complete' && legacy.conditions?.some(c => c.field === 'dueAbsent')
+                        && (!legacy.when || decisiveExamples(binding, legacy, lookup));
+                      if (!historical && !issueTriggerDuePresence)
+                        rejectOffer('TRIGGER_DUE_CHECK_UNAVAILABLE', `/bindings/${hook}`, 'This build can read this saved due-date condition but cannot offer a rule that needs the new check.');
+                      const feedback = [];
+                      if (!decisiveExamples(binding, rule, lookup, feedback))
+                        rejectOffer('TRIGGER_DUE_WITNESSES_REQUIRED', `/cases/${hook}`,
+                          ['Give matched dated and undated rows that change whether the whole rule acts. Keep the same intent and expected outcomes.', ...feedback].join(' '));
+                      if (!historical) {
+                        qualification = TRIGGER_DUE_CHECK;
+                        continue;
+                      }
+                      historicalDue.set(hook, legacy);
+                      rule = legacy;
+                    }
+                    if (!rule.when && !groupedGuard && !negatedTag) continue;
+                    const condition = groupedGuard ? rule.guard : rule;
                    if (rule.normalizedInequality && !issuePriorityInequality)
                      rejectOffer('UNSUPPORTED_DESCRIPTION', `/bindings/${hook}`);
                    const historical = !rule.normalizedInequality && decisiveExamples(binding, condition, lookup, undefined, false);
@@ -874,10 +904,13 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                      rejectOffer(groupedGuard ? 'BEFORE_SAVE_WITNESSES_REQUIRED' : rule.when ? 'OR_WITNESSES_REQUIRED' : 'NEGATED_TAG_WITNESSES_REQUIRED', `/cases/${hook}`,
                       [...feedback, 'Numbers are one-based. Fix the examples, keep the agreed behavior and independent expectations, and call this tool once more.'].join(' '));
                    }
-                    if (!historical && hook === TASK_CREATED && strictMembership) qualification = AFTER_SAVE_PRIORITY_CHECK;
-                    else if (!historical && qualification !== AFTER_SAVE_PRIORITY_CHECK) qualification = PRIORITY_INEQUALITY_CHECK;
-               }
-             checkLinkedSourceExamples(description[BEFORE_COMPLETE]?.gate, bundle.cases[BEFORE_COMPLETE]);
+                    if (!historical && qualification !== TRIGGER_DUE_CHECK) {
+                      if (hook === TASK_CREATED && strictMembership) qualification = AFTER_SAVE_PRIORITY_CHECK;
+                      else if (qualification !== AFTER_SAVE_PRIORITY_CHECK) qualification = PRIORITY_INEQUALITY_CHECK;
+                    }
+                }
+              if (qualification !== TRIGGER_DUE_CHECK) for (const [hook, rule] of historicalDue) description[hook] = rule;
+              checkLinkedSourceExamples(description[BEFORE_COMPLETE]?.gate, bundle.cases[BEFORE_COMPLETE]);
              const behavior = presentation(actor, key, description, bundle.cases, format);
            if (!behavior) return unavailable;
            const cases = Object.fromEntries(Object.keys(args.bindings).map(hook => [hook, bundle.cases[hook] ?? null]));

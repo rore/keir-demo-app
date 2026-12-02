@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCompiler } from '../src/compiler.mjs';
 import { sharedHost, COMPLETED_UPDATE_CHECK, CREATED_CHECK, CREATED_UPDATE_CHECK, EXACT_COMPLETED_CHECK, EXACT_CREATED_CHECK, GUARD_CHECK,
-  OWNED_GUARD_CHECK, TAG_CHECK, completionCases } from '../src/shared-completion-contract.mjs';
-import { COMPOSED_MANIFEST, bundleDescriptionOptions, bundleProofMatches, checkTaskBundle, compileTaskBundle, readTaskBundle, taskBundleOffer } from '../src/shared-task-bundle.mjs';
+  OWNED_GUARD_CHECK, TAG_CHECK, completionCases, decisiveExamples } from '../src/shared-completion-contract.mjs';
+import { COMPOSED_MANIFEST, TRIGGER_DUE_CHECK, bundleDescriptionOptions, bundleProofMatches, checkTaskBundle, compileTaskBundle, readTaskBundle, taskBundleOffer } from '../src/shared-task-bundle.mjs';
 import { taskRuleDescription } from '../src/task-rule-description.mjs';
 import { ownedProjectDefinition, TASK_HOOK } from '../src/extension-catalog.mjs';
 import { authoredTaskBundle, composedOffer, createdUpdateOffer, exactCreateOffer, exactLookupUpdateOffer, exactReadOffer, ownedLookupUpdateOffer, ownedProjectOffer, ownedProjectTitle, ownedUpdateTitle,
@@ -35,6 +35,121 @@ function authored(scope, project, suffix = '') {
   }));
   return authoredTaskBundle(project, models, suffix);
 }
+
+test('Trigger due proof binds each read and requires a decisive dated/undated pair', async () => {
+  const project = 'intake-project', hook = 'TaskCreated';
+  const { bindings, cases } = authored('PERSONAL', project);
+  const program = JSON.parse(bindings[hook]);
+  program.steps[1].let.cel = 'has(source.dueAt) && "receipt" in source.tags';
+  const dated = '2026-05-12T10:30:00.000Z';
+  const baseline = cases[hook].find(row => row.expect);
+  const rows = [
+    { ...baseline, id: 'dated', tags: ['receipt'], sourceDueAt: dated },
+    { ...baseline, id: 'absent', tags: ['receipt'], sourceDueAt: null, expect: null },
+    { ...baseline, id: 'other-tag', tags: ['returns'], sourceDueAt: dated, expect: null },
+  ];
+  const offer = { bindings: { TaskBeforeCreate: null, TaskCreated: JSON.stringify(program), TaskBeforeComplete: null, TaskCompleted: null },
+    cases: { TaskBeforeCreate: null, TaskCreated: rows, TaskBeforeComplete: null, TaskCompleted: null } };
+  const bundle = await compileTaskBundle(compiler, 'PERSONAL', 'maya', offer, () => {}, undefined, COMPOSED_MANIFEST, TRIGGER_DUE_CHECK);
+  const binding = bundle.bindings[hook], options = bundleDescriptionOptions(bundle.manifest);
+  const description = taskRuleDescription(JSON.parse(binding.artifact), binding.host, options);
+  assert.equal(description.coverage, 'complete');
+  assert.deepEqual(description.conditions[0], { field: 'duePresence', value: 'present', step: 'source' });
+  const proof = await checkTaskBundle(bundle, 'due-proof', 'maya', [], () => {});
+  assert.equal(proof.eligible, true);
+  assert.deepEqual(proof.reports[hook].checks.map(row => row.triggerDueReads), [dated, null, dated].map(dueAt => [{ step: 'source', dueAt }]));
+  const forged = structuredClone(proof);
+  forged.reports[hook].checks[0].triggerDueReads[0].step = 'anotherRead';
+  assert.equal(bundleProofMatches(bundle, 'due-proof', forged), false);
+  const unknown = { ...bundle.manifest, harness: 'daymark.shared-task-bundle-check/9' };
+  assert.throws(() => readTaskBundle('PERSONAL', 'maya', bundle.sources, bundle.artifacts, bundle.cases, unknown), { status: 503 });
+  const matches = () => false;
+  assert.equal(decisiveExamples({ ...binding, cases: binding.cases.slice(1) }, description, matches), false);
+  assert.equal(decisiveExamples({ ...binding, cases: binding.cases.map(({ sourceDueAt, ...row }) => row) }, description, matches), false);
+  const masked = { ...description, when: { op: 'any', children: [
+    { op: 'all', children: [0, 1] }, 1,
+  ] } };
+  const maskedCases = binding.cases.map(row => row.id === 'absent' ? { ...row, expect: baseline.expect } : row);
+  assert.equal(decisiveExamples({ ...binding, cases: maskedCases }, masked, matches), false);
+  const repeated = { ...description, conditions: [...description.conditions, description.conditions[0]],
+    when: { op: 'all', children: [{ op: 'any', children: [0, 2] }, 1] } };
+  assert.equal(decisiveExamples(binding, repeated, matches), true);
+  const compile = () => compiler.compile(Buffer.from(JSON.stringify(program)), { definition: binding.host });
+  program.steps[1].let.cel = '(has(source.dueAt) && "receipt" in source.tags) || source.priority == "high"';
+  const grouped = await compile();
+  assert.ok(grouped.artifact, JSON.stringify(grouped.diagnostics));
+  const groupedRule = taskRuleDescription(JSON.parse(grouped.artifact), binding.host, options);
+  assert.equal(groupedRule.coverage, 'complete');
+  assert.ok(groupedRule.when);
+  const groupedCases = [...binding.cases, { ...binding.cases[1], id: 'priority-arm', priority: 'high', expect: baseline.expect }];
+  assert.equal(decisiveExamples({ ...binding, cases: groupedCases }, groupedRule, matches), true);
+
+  for (const condition of ['"receipt" in source.tags', '!has(source.dueAt) && "receipt" in source.tags']) {
+    program.steps[1].let.cel = condition;
+    const rejected = await compileTaskBundle(compiler, 'PERSONAL', 'maya', {
+      ...offer, bindings: { ...offer.bindings, [hook]: JSON.stringify(program) },
+    }, () => {}, undefined, COMPOSED_MANIFEST, TRIGGER_DUE_CHECK);
+    const checked = await checkTaskBundle(rejected, 'due-proof', 'maya', [], () => {});
+    assert.equal(checked.passed, false);
+    assert.equal(checked.eligible, false);
+  }
+
+  program.steps[1].let.cel = '!has(source.dueAt)';
+  const absent = await compile();
+  assert.ok(absent.artifact, JSON.stringify(absent.diagnostics));
+  assert.deepEqual(taskRuleDescription(JSON.parse(absent.artifact), binding.host, options).conditions,
+    [{ field: 'duePresence', value: 'absent', step: 'source' }]);
+  program.steps[0].args.taskId = { literal: 'other-task', type: 'TaskId' };
+  const wrong = await compile();
+  assert.ok(wrong.artifact, JSON.stringify(wrong.diagnostics));
+  assert.equal(taskRuleDescription(JSON.parse(wrong.artifact), binding.host, options).unsupportedDueRead, true);
+});
+
+test('Trigger due witnesses survive regrouping and stay decisive in each guarded arm', async () => {
+  const project = 'intake-project', hook = 'TaskCreated';
+  const { bindings, cases } = authored('PERSONAL', project);
+  const program = JSON.parse(bindings[hook]);
+  const dated = '2026-05-12T10:30:00.000Z';
+  const baseline = cases[hook].find(row => row.expect);
+  const rows = [
+    ['receipt', dated, true], ['receipt', null, false], ['returns', dated, true],
+    ['returns', null, false], ['other', dated, false],
+  ].map(([tag, sourceDueAt, applies], i) => ({
+    ...baseline, id: `arm-${i}`, tags: [tag], sourceDueAt, expect: applies ? baseline.expect : null,
+  }));
+  const a = '"receipt" in source.tags', b = '"returns" in source.tags', due = 'has(source.dueAt)';
+  const options = bundleDescriptionOptions({ format: COMPOSED_MANIFEST, harness: TRIGGER_DUE_CHECK });
+  async function verify(condition, examples, passed, eligible) {
+    program.steps[1].let.cel = condition;
+    const offer = { bindings: { TaskBeforeCreate: null, TaskCreated: JSON.stringify(program), TaskBeforeComplete: null, TaskCompleted: null },
+      cases: { TaskBeforeCreate: null, TaskCreated: examples, TaskBeforeComplete: null, TaskCompleted: null } };
+    const bundle = await compileTaskBundle(compiler, 'PERSONAL', 'maya', offer, () => {}, undefined, COMPOSED_MANIFEST, TRIGGER_DUE_CHECK);
+    const binding = bundle.bindings[hook];
+    const description = taskRuleDescription(JSON.parse(binding.artifact), binding.host, options);
+    assert.equal(description.coverage, 'complete');
+    assert.equal(decisiveExamples(binding, description, () => false), eligible);
+    const proof = await checkTaskBundle(bundle, 'due-arms', 'maya', [], () => {});
+    assert.equal(proof.passed, passed);
+    assert.equal(proof.eligible, eligible);
+  }
+  const intended = `(${a} && ${due}) || (${b} && ${due})`;
+  const wrong = `(${a} && ${due}) || ${b}`;
+  const incomplete = rows.filter(row => row.id !== 'arm-3');
+  await verify(intended, incomplete, true, false);
+  await verify(intended, rows, true, true);
+  await verify(wrong, rows, false, false);
+  const masked = rows.map(row => row.id === 'arm-1' ? { ...row, expect: baseline.expect } : row);
+  await verify(`(${a} && ${due}) || ${a} || (${b} && ${due})`, masked, true, false);
+
+  const rush = '"rush" in source.tags';
+  const regrouped = [
+    { ...rows[0], tags: [] },
+    { ...rows[1], tags: [] },
+    { ...rows[3], tags: ['rush'], expect: baseline.expect },
+  ];
+  await verify(`(${due} || ${due}) || ${rush}`, regrouped, true, true);
+  await verify(`${due} || (${due} || ${rush})`, regrouped, true, true);
+});
 
 for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: one exact manifest and proof require all three real hook artifacts`, async () => {
   const project = 'intake-project', subject = scope === 'TEAM' ? project : 'maya';

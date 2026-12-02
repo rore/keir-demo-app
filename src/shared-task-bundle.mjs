@@ -21,7 +21,8 @@ export const CATALOG_CHECK = 'daymark.shared-task-bundle-check/4';
 export const GROUPED_GUARD_LOOKUP_CHECK = 'daymark.shared-task-bundle-check/5';
 export const PRIORITY_INEQUALITY_CHECK = 'daymark.shared-task-bundle-check/6';
 export const AFTER_SAVE_PRIORITY_CHECK = 'daymark.shared-task-bundle-check/7';
-const priorityChecks = [PRIORITY_INEQUALITY_CHECK, AFTER_SAVE_PRIORITY_CHECK];
+export const TRIGGER_DUE_CHECK = 'daymark.shared-task-bundle-check/8';
+const priorityChecks = [PRIORITY_INEQUALITY_CHECK, AFTER_SAVE_PRIORITY_CHECK, TRIGGER_DUE_CHECK];
 const groupedLookupChecks = [GROUPED_GUARD_LOOKUP_CHECK, ...priorityChecks];
 const catalogChecks = [CATALOG_CHECK, ...groupedLookupChecks];
 export const bundleDescriptionOptions = ({ format, harness }) => ({
@@ -29,7 +30,8 @@ export const bundleDescriptionOptions = ({ format, harness }) => ({
   sourceComposition: catalogChecks.includes(harness),
   groupedGuardLookup: groupedLookupChecks.includes(harness),
   priorityInequality: priorityChecks.includes(harness),
-  afterSavePriorityInequality: harness === AFTER_SAVE_PRIORITY_CHECK,
+  afterSavePriorityInequality: [AFTER_SAVE_PRIORITY_CHECK, TRIGGER_DUE_CHECK].includes(harness),
+  triggerDuePresence: harness === TRIGGER_DUE_CHECK,
 });
 export const bundleHooks = Object.freeze([BEFORE_CREATE, TASK_CREATED, TASK_HOOK]);
 export const allHooks = Object.freeze([BEFORE_CREATE, TASK_CREATED, BEFORE_COMPLETE, TASK_HOOK]);

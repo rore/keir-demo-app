@@ -202,7 +202,12 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
            const proposal = accepted ? result.proposal : undefined;
             const offerDiagnostic = shared && ['SHARED_OFFER_INVALID', 'PROVIDER_REPLY_BODY_INTERRUPTED'].includes(code)
               ? result.diagnostics?.[0] : undefined;
-          const text = code ? safeMessage(code) : accepted ? result.message?.slice(0, 8192) : null;
+           const dueMessage = offerDiagnostic?.code === 'TRIGGER_DUE_CHECK_UNAVAILABLE'
+             ? 'Daymark can’t verify this due-date condition for the requested rule. No proposal was made and no draft was saved.'
+             : offerDiagnostic?.code === 'TRIGGER_DUE_WITNESSES_REQUIRED'
+               ? 'The examples don’t show when a due date changes what the rule does. No proposal was made and no draft was saved.'
+               : null;
+           const text = dueMessage ?? (code ? safeMessage(code) : accepted ? result.message?.slice(0, 8192) : null);
           append(row, `${runId}-assistant`, 'assistant', text, undefined, shared && proposal);
           db.prepare(`UPDATE authoring_dispatches SET outcome='UNKNOWN' WHERE conversation_id=? AND owner_id=? AND run_id=? AND outcome IS NULL`).run(id, actor, runId);
           db.prepare('UPDATE authoring_conversations SET status=?,updated_at=?,state=?,view=? WHERE id=? AND run_id=?')

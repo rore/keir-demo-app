@@ -64,6 +64,7 @@ const pausedCorrection = 'Use normal priority and wait until receiving reopens.'
 const pausedRequest = `Before saving, deny high priority or an open task called ${pausedTitle} in this project.`;
 const priorityParityRequest = 'Follow up on completed inspection tasks tagged packed when priority is not normal.';
 const afterSavePriorityRequest = 'Follow up after saving an inspection task with the specified tag and priority.';
+const duePresenceRequest = 'After saving a normal service task with a due date, create an undated equipment label.';
 const priorityParityTitle = 'Review the packing slip';
 const contextRequest = 'Check context from my exact reference.';
 async function fixture({ lost = false, loseWrite = false, dueMismatch = false, intake = false, providerOff = false, db = openData(':memory:'), appFactory = createApp } = {}) {
@@ -139,6 +140,48 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
       const offer = addTag || changeDue || update || lookup || handoff || edited || user.currentUserMessage === 'Propose a follow-up.';
         const text = { text: `Reply to ${user.currentUserMessage}`, usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2 };
         const propose = offer => ({ ...text, calls: [{ id: 'offer', name: 'offer_proposal', arguments: studioOffer(offer) }] });
+        if (user.currentUserMessage.startsWith(duePresenceRequest)) {
+          const hook = 'TaskCreated', { bindings } = authoredTaskBundle(projectId, {
+            TaskBeforeCreate: beforeCreateModel, TaskCreated: createdModel, TaskCompleted: model,
+          });
+          const mode = user.currentUserMessage.slice(duePresenceRequest.length).trim();
+          const program = JSON.parse(bindings[hook]);
+          program.steps[0].id = 'inspection';
+          program.steps[1].let.cel = '"service" in inspection.tags && inspection.priority == "normal" && (has(inspection.dueAt) || has(inspection.dueAt))';
+          program.steps[2].args = { projectId: cel('inspection.projectId'), title: { literal: 'Print equipment label' } };
+          const expected = { title: 'Print equipment label', notes: '', tags: [], priority: 'normal', dueAt: null,
+            linked: false, assigneeId: null, project: 'SAME_PROJECT' };
+          const cases = [
+            ['service', 'normal', sourceDueInstant, expected], ['service', 'normal', null, null],
+            ['serviceable', 'normal', sourceDueInstant, null], ['service', 'high', sourceDueInstant, null],
+          ].map(([tag, priority, sourceDueAt, expect], i) => ({ id: `due-${i}`, title: 'Inspect equipment', tags: [tag],
+            occurredAt, priority, sourceDueAt, openTitles: [], expect }));
+          const offer = {
+            bindings: { TaskBeforeCreate: null, TaskCreated: JSON.stringify(program), TaskBeforeComplete: null, TaskCompleted: null },
+            cases: { [hook]: cases },
+          };
+          if (mode === 'missing witness') cases.splice(1, 1);
+          if (mode === 'masked arm') {
+            const a = '"service" in inspection.tags', b = '"serviceable" in inspection.tags', due = 'has(inspection.dueAt)';
+            program.steps[1].let.cel = `(${a} && ${due}) || ${a} || (${b} && ${due})`;
+            offer.bindings[hook] = JSON.stringify(program);
+            cases[1].expect = expected;
+            cases[2].expect = expected;
+            cases[3].tags = ['other'];
+            cases.push({ ...cases[2], id: 'due-4', sourceDueAt: null, expect: null });
+          }
+          if (mode === 'mixed') {
+            const completed = JSON.parse(bindings.TaskCompleted);
+            completed.steps[1].let.cel = '"service" in source.tags && source.priority == "normal" && has(source.dueAt)';
+            completed.steps[2].args = { projectId: cel('source.projectId'), title: { literal: expected.title } };
+            offer.bindings.TaskCompleted = JSON.stringify(completed);
+            offer.cases.TaskCompleted = structuredClone(cases);
+            program.steps[1].let.cel = '"service" in inspection.tags && inspection.priority == "normal" && !has(inspection.dueAt)';
+            offer.bindings[hook] = JSON.stringify(program);
+            for (const row of cases) row.sourceDueAt = row.sourceDueAt === null ? sourceDueInstant : null;
+          }
+          return propose(composedOffer(offer, projectId));
+        }
         const priorityRequestPrefix = [priorityParityRequest, afterSavePriorityRequest].find(prefix => user.currentUserMessage.startsWith(prefix));
         if (priorityRequestPrefix) {
           const mode = user.currentUserMessage.slice(priorityRequestPrefix.length).trim();
@@ -492,7 +535,9 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
           { id: 'change', title: 'Archive sample', tags: tagInput, occurredAt, priority: 'low', openTitles: [], sourceDueAt: null,
             expect: { sourceTags: [...tagInput, 'café'] } },
           { id: 'dated', title: 'Archive sample', tags: tagInput, occurredAt, priority: 'low', openTitles: [], sourceDueAt: sourceDueInstant, expect: null },
-          { id: 'omitted', title: 'Archive sample', tags: tagInput, occurredAt, priority: 'low', openTitles: [], expect: null },
+           { id: 'other-priority', title: 'Archive sample', tags: tagInput, occurredAt, priority: 'normal', openTitles: [], sourceDueAt: null, expect: null },
+           ...tagGuard.map((tag, i) => ({ id: `missing-tag-${i}`, title: 'Archive sample', tags: tagInput.filter(value => value !== tag),
+             occurredAt, priority: 'low', openTitles: [], sourceDueAt: null, expect: null })),
           { id: 'equal', title: 'Archive sample', tags: ['café', ...tagGuard], occurredAt, priority: 'low', openTitles: [], sourceDueAt: null,
             expect: { sourceTags: ['café', ...tagGuard] } },
         ] : changeDue ? [
@@ -2154,6 +2199,78 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: before-create decision
   } finally { await host.app.close(); host.db.close(); }
 });
 
+for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: due presence shows source facts separately from the new task`, async ({ page }) => {
+  test.setTimeout(90_000);
+  const issuer = process.env.DAYMARK_TEST_DUE_PRESENCE_ISSUER;
+  const factory = issuer && (await import(pathToFileURL(join(issuer, 'src/app.mjs')).href)).createApp;
+  const host = await fixture({ appFactory: factory || createApp });
+  let app = host.app;
+  const saved = page.getByRole('region', { name: 'Saved draft' });
+  const proposal = page.getByRole('region', { name: 'Current proposal' });
+  const fact = 'The triggering task has a due date when its details are read';
+  try {
+    await enter(page, host, scope);
+    const savedCount = () => host.db.prepare(`SELECT count(*) AS n FROM ${scope === 'TEAM' ? 'team_revisions' : 'extension_revisions'}`).get().n;
+    const before = savedCount();
+    const request = issuer ? `${duePresenceRequest} missing witness` : duePresenceRequest;
+    await send(page, request);
+    const diagnostic = issuer ? { code: 'TRIGGER_DUE_WITNESSES_REQUIRED', path: '/cases/TaskCreated' }
+      : { code: 'TRIGGER_DUE_CHECK_UNAVAILABLE', path: '/bindings/TaskCreated' };
+    const message = issuer ? 'The examples don’t show when a due date changes what the rule does.'
+      : 'Daymark can’t verify this due-date condition for the requested rule.';
+    await expect(page.getByText(`${message} No proposal was made and no draft was saved.`, { exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole('group', { name: 'Current request' }).getByRole('status')).toBeEmpty();
+    assert.deepEqual(host.repairs.map(repair => repair.diagnostics), [[diagnostic]]);
+    expect(host.requests.filter(input => input.currentUserMessage === request)).toHaveLength(1);
+    await expect(proposal).toHaveCount(0);
+    await expect(saved).toHaveCount(0);
+    await expect(page.getByText(/try again before confirming|TRIGGER_DUE_/)).toHaveCount(0);
+    expect(savedCount()).toBe(before);
+    if (!issuer) return;
+
+    if (scope === 'PERSONAL') {
+      await send(page, `${duePresenceRequest} masked arm`);
+      await expect(page.getByText(`${message} No proposal was made and no draft was saved.`, { exact: true })).toHaveCount(2, { timeout: 15_000 });
+      assert.deepEqual(host.repairs.map(repair => repair.diagnostics), [[diagnostic], [diagnostic]]);
+      await expect(proposal).toHaveCount(0);
+      expect(savedCount()).toBe(before);
+    }
+    await send(page, duePresenceRequest);
+    await expect(proposal.getByLabel('Grouped conditions')).toContainText(`${fact} or ${fact}`, { timeout: 20_000 });
+    await expect(proposal.getByText('No due date. Do not link it. Leave it unassigned.')).toBeVisible();
+    await proposal.getByText('Expected examples · Not checked').click();
+    await expect(proposal.getByText(/Due 2026-03-08 10:30:09.417 UTC/).first()).toBeVisible();
+    await expect(proposal.getByText(/ · No due date · /)).toBeVisible();
+    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+    await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeVisible({ timeout: 25_000 });
+    await expect(saved.getByLabel('Grouped conditions')).toContainText(`${fact} or ${fact}`);
+    await expect(saved.getByLabel('Grouped conditions')).toContainText(`${fact} or ${fact}`);
+    const stages = ['After save', 'After completion'];
+    const absence = 'The triggering task has no due date when its details are read';
+    const dueCopy = (panel, stage) => panel.getByRole('region', { name: stage })
+      .getByLabel('All conditions must match').getByRole('listitem');
+    await send(page, `${duePresenceRequest} mixed`);
+    for (const [i, stage] of stages.entries())
+      await expect(dueCopy(proposal, stage).filter({ hasText: i === 0 ? absence : fact })).toHaveCount(1, { timeout: 20_000 });
+    const { view } = host.db.prepare("SELECT view FROM authoring_conversations WHERE status='AWAITING_USER'").get();
+    const mixed = JSON.parse(view).proposal;
+    expect(mixed.qualification).toBe('daymark.shared-task-bundle-check/8');
+    expect(mixed.description.TaskCreated.conditions).toContainEqual({ field: 'duePresence', value: 'absent', step: 'inspection' });
+    const proposed = await Promise.all(stages.map(stage => dueCopy(proposal, stage).allTextContents()));
+    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+    await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeVisible({ timeout: 25_000 });
+    for (const [i, stage] of stages.entries()) await expect(dueCopy(saved, stage)).toHaveText(proposed[i]);
+    await app.close();
+    app = await host.start(host.db);
+    await page.reload();
+    const signIn = page.getByRole('button', { name: /Continue as Maya/ });
+    await expect(signIn.or(saved)).toBeVisible();
+    if (await signIn.isVisible()) await signIn.click();
+    for (const [i, stage] of stages.entries()) await expect(dueCopy(saved, stage)).toHaveText(proposed[i]);
+    await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeVisible();
+  } finally { await app.close(); host.db.close(); }
+});
+
 for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: normalized source tag in Studio and HTTP readback`, async ({ page }, info) => {
   const host = await fixture({ loseWrite: true });
   try {
@@ -2166,7 +2283,7 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: normalized source tag 
     async function checkExamples(panel, checked = false) {
       const guards = panel.getByRole('list', { name: 'All conditions must match' });
       for (const tag of shownTags) await expect(guards.getByText(`Exact tag: ${tag}`, { exact: true })).toBeVisible();
-      await expect(guards.getByText('The task has no due date.')).toBeVisible();
+      await expect(guards.getByText('The triggering task has no due date when its details are read')).toBeVisible();
       const examples = panel.locator('details').filter({ hasText: checked ? 'Checked examples' : 'Expected examples · Not checked' });
       await examples.locator('summary').click();
       const rows = examples.getByRole('listitem');
@@ -2174,7 +2291,9 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: normalized source tag 
       for (const [i, [due, outcome]] of [
         ['No due date', `Saved tags in order: ${shownTags.join(', ')}, “intake”, “café”.`],
         ['Due 2026-03-08 10:30:09.417 UTC', skip],
-        ['Due 2026-03-07 16:00:00.417 UTC', skip],
+        ['No due date', skip],
+        ['No due date', skip],
+        ['No due date', skip],
         ['No due date', `Tags stay unchanged: “café”, ${shownTags.join(', ')}.`],
       ].entries()) {
         const row = rows.nth(i);
