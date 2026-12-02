@@ -2,16 +2,16 @@ import { test, expect } from '@playwright/test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createApp } from '../../src/app.mjs';
 import { createCompiler } from '../../src/compiler.mjs';
 import { readAuthoringConfig } from '../../src/authoring-config.mjs';
 import { AuthoringError } from '../../src/authoring-provider.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { completionProofMatches } from '../../src/shared-completion-contract.mjs';
-import { bundleDescriptionOptions, bundleProofMatches, CATALOG_CHECK, COMPOSED_MANIFEST, GROUPED_GUARD_LOOKUP_CHECK, PRIORITY_INEQUALITY_CHECK, AFTER_SAVE_PRIORITY_CHECK, readTaskBundle } from '../../src/shared-task-bundle.mjs';
+import { bundleDescriptionOptions, bundleProofMatches, CATALOG_CHECK, COMPOSED_MANIFEST, GROUPED_GUARD_LOOKUP_CHECK, PRIORITY_INEQUALITY_CHECK, AFTER_SAVE_PRIORITY_CHECK, TRIGGER_DUE_CHECK, readTaskBundle } from '../../src/shared-task-bundle.mjs';
 import { openData, taskService } from '../../src/data.mjs';
 import { teamProjectService } from '../../src/team-native.mjs';
 import { installTeamRevision } from '../../src/team-runtime.mjs';
@@ -2201,40 +2201,32 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: before-create decision
 
 for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: due presence shows source facts separately from the new task`, async ({ page }) => {
   test.setTimeout(90_000);
-  const issuer = process.env.DAYMARK_TEST_DUE_PRESENCE_ISSUER;
-  const factory = issuer && (await import(pathToFileURL(join(issuer, 'src/app.mjs')).href)).createApp;
-  const host = await fixture({ appFactory: factory || createApp });
-  let app = host.app;
+  const host = await fixture(), team = scope === 'TEAM';
+  let app = host.app, readerDir;
   const saved = page.getByRole('region', { name: 'Saved draft' });
   const proposal = page.getByRole('region', { name: 'Current proposal' });
   const fact = 'The triggering task has a due date when its details are read';
+  const revisions = () => host.db.prepare(`SELECT * FROM ${team ? 'team_revisions' : 'extension_revisions'} ORDER BY rowid`).all();
+  const proofs = () => host.db.prepare(team ? 'SELECT revision_id,report FROM team_evidence ORDER BY rowid'
+    : 'SELECT revision_id,payload AS report FROM extension_evidence ORDER BY rowid').all();
+  async function reject(request, diagnostic, message, matches = 1) {
+    const before = [revisions(), proofs()], count = host.repairs.length;
+    await send(page, request);
+    await expect(page.getByText(`${message} No proposal was made and no draft was saved.`, { exact: true }))
+      .toHaveCount(matches, { timeout: 15_000 });
+    await expect(page.getByRole('group', { name: 'Current request' }).getByRole('status')).toBeEmpty();
+    expect(host.repairs.slice(count).map(repair => repair.diagnostics)).toEqual([[diagnostic]]);
+    await expect(proposal).toHaveCount(0);
+    await expect(page.getByText(/try again before confirming|TRIGGER_DUE_/)).toHaveCount(0);
+    expect([revisions(), proofs()]).toEqual(before);
+  }
   try {
     await enter(page, host, scope);
-    const savedCount = () => host.db.prepare(`SELECT count(*) AS n FROM ${scope === 'TEAM' ? 'team_revisions' : 'extension_revisions'}`).get().n;
-    const before = savedCount();
-    const request = issuer ? `${duePresenceRequest} missing witness` : duePresenceRequest;
-    await send(page, request);
-    const diagnostic = issuer ? { code: 'TRIGGER_DUE_WITNESSES_REQUIRED', path: '/cases/TaskCreated' }
-      : { code: 'TRIGGER_DUE_CHECK_UNAVAILABLE', path: '/bindings/TaskCreated' };
-    const message = issuer ? 'The examples don’t show when a due date changes what the rule does.'
-      : 'Daymark can’t verify this due-date condition for the requested rule.';
-    await expect(page.getByText(`${message} No proposal was made and no draft was saved.`, { exact: true })).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByRole('group', { name: 'Current request' }).getByRole('status')).toBeEmpty();
-    assert.deepEqual(host.repairs.map(repair => repair.diagnostics), [[diagnostic]]);
-    expect(host.requests.filter(input => input.currentUserMessage === request)).toHaveLength(1);
-    await expect(proposal).toHaveCount(0);
+    const diagnostic = { code: 'TRIGGER_DUE_WITNESSES_REQUIRED', path: '/cases/TaskCreated' };
+    const message = 'The examples don’t show when a due date changes what the rule does.';
+    await reject(`${duePresenceRequest} missing witness`, diagnostic, message);
     await expect(saved).toHaveCount(0);
-    await expect(page.getByText(/try again before confirming|TRIGGER_DUE_/)).toHaveCount(0);
-    expect(savedCount()).toBe(before);
-    if (!issuer) return;
-
-    if (scope === 'PERSONAL') {
-      await send(page, `${duePresenceRequest} masked arm`);
-      await expect(page.getByText(`${message} No proposal was made and no draft was saved.`, { exact: true })).toHaveCount(2, { timeout: 15_000 });
-      assert.deepEqual(host.repairs.map(repair => repair.diagnostics), [[diagnostic], [diagnostic]]);
-      await expect(proposal).toHaveCount(0);
-      expect(savedCount()).toBe(before);
-    }
+    if (!team) await reject(`${duePresenceRequest} masked arm`, diagnostic, message, 2);
     await send(page, duePresenceRequest);
     await expect(proposal.getByLabel('Grouped conditions')).toContainText(`${fact} or ${fact}`, { timeout: 20_000 });
     await expect(proposal.getByText('No due date. Do not link it. Leave it unassigned.')).toBeVisible();
@@ -2244,7 +2236,8 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: due presence shows sou
     await proposal.getByRole('button', { name: 'Confirm and check' }).click();
     await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeVisible({ timeout: 25_000 });
     await expect(saved.getByLabel('Grouped conditions')).toContainText(`${fact} or ${fact}`);
-    await expect(saved.getByLabel('Grouped conditions')).toContainText(`${fact} or ${fact}`);
+    const issuerProof = proofs().at(-1);
+    expect(JSON.parse(issuerProof.report).harness).toBe(TRIGGER_DUE_CHECK);
     const stages = ['After save', 'After completion'];
     const absence = 'The triggering task has no due date when its details are read';
     const dueCopy = (panel, stage) => panel.getByRole('region', { name: stage })
@@ -2252,23 +2245,83 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: due presence shows sou
     await send(page, `${duePresenceRequest} mixed`);
     for (const [i, stage] of stages.entries())
       await expect(dueCopy(proposal, stage).filter({ hasText: i === 0 ? absence : fact })).toHaveCount(1, { timeout: 20_000 });
-    const { view } = host.db.prepare("SELECT view FROM authoring_conversations WHERE status='AWAITING_USER'").get();
+    const { id: discussion, run_id: runId, version: expectedVersion, state, view } = host.db.prepare(
+      "SELECT id,run_id,version,state,view FROM authoring_conversations WHERE status='AWAITING_USER'").get();
     const mixed = JSON.parse(view).proposal;
-    expect(mixed.qualification).toBe('daymark.shared-task-bundle-check/8');
+    expect(mixed.qualification).toBe(TRIGGER_DUE_CHECK);
     expect(mixed.description.TaskCreated.conditions).toContainEqual({ field: 'duePresence', value: 'absent', step: 'inspection' });
     const proposed = await Promise.all(stages.map(stage => dueCopy(proposal, stage).allTextContents()));
-    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
-    await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeVisible({ timeout: 25_000 });
-    for (const [i, stage] of stages.entries()) await expect(dueCopy(saved, stage)).toHaveText(proposed[i]);
+    const { targetKey, sessionId } = JSON.parse(state), discussionId = team ? discussion : undefined;
+    const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+    const path = `${host.origin}/api/shared-studio/${encodeURIComponent(targetKey)}${team ? `?discussion=${discussionId}` : ''}`;
+    const current = await page.request.get(path, { headers: { 'x-session-context': contextToken } });
+    expect(current.ok()).toBe(true);
+    const { conversation: original } = await current.json();
+    expect(original).toMatchObject({ runId, version: expectedVersion });
+    const offerDigest = original.offer.digest;
+
+    // Exercise the same app with the single issuance switch off, in an isolated module tree.
+    const root = fileURLToPath(new URL('../../', import.meta.url));
+    mkdirSync(join(root, 'build'), { recursive: true });
+    readerDir = mkdtempSync(join(root, 'build', 'due-reader-'));
+    for (const path of ['src', 'keir', 'vendor', 'extensions']) cpSync(join(root, path), join(readerDir, path), { recursive: true });
+    const authoringPath = join(readerDir, 'src/shared-completion-authoring.mjs');
+    const authoring = readFileSync(authoringPath, 'utf8'), enabled = 'const issueTriggerDuePresence = true;';
+    assert.equal(authoring.split(enabled).length, 2);
+    writeFileSync(authoringPath, authoring.replace(enabled, 'const issueTriggerDuePresence = false;'));
+    const fromReader = name => import(pathToFileURL(join(readerDir, `src/${name}.mjs`)).href);
+    const [{ createAuthoringService }, { createLifecycle: readerLifecycle }, { createTeamCapability }, { createApp: createReaderApp }] =
+      await Promise.all(['authoring-service', 'extension-lifecycle', 'team-capability', 'app'].map(fromReader));
     await app.close();
-    app = await host.start(host.db);
+    // Keep the original lease for pending Confirm. Restarting the HTTP app changes the browser session.
+    const lease = { sessionId, current: () => true };
+    const compiler = createCompiler(), lifecycle = readerLifecycle(host.db, { compiler });
+    const capability = createTeamCapability(host.db, { compiler });
+    const service = createAuthoringService({ db: host.db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler,
+      config: readAuthoringConfig({}), providerFactory() { throw new Error('Confirm must not call a provider'); } });
+    try {
+      const api = service.sharedCompletion;
+      const { conversation } = api.read('maya', targetKey, lease, discussionId);
+      expect(conversation).toMatchObject({ runId, version: expectedVersion, offer: { digest: offerDigest } });
+      const result = await api.confirm('maya', targetKey, { runId, expectedVersion, offerDigest }, lease, undefined, discussionId);
+      expect(result.conversation.confirmation).toMatchObject({ status: 'CHECKED', eligible: true });
+    } finally {
+      await service.close();
+      await capability.close();
+    }
+    const readerProofs = proofs();
+    expect(readerProofs).toHaveLength(2);
+    expect(readerProofs[0]).toEqual(issuerProof);
+    const { revision_id: revision, report } = readerProofs[1];
+    const projectId = team ? host.team.id : taskService(host.db).listProjects('maya').find(item => item.mode === 'PERSONAL').id;
+    expect(JSON.parse(report).harness).toBe(TRIGGER_DUE_CHECK);
+    expect(bundleProofMatches(savedBundle(host.db, scope, projectId, revision), revision, JSON.parse(report))).toBe(true);
+
+    app = await host.start(host.db, createReaderApp);
     await page.reload();
     const signIn = page.getByRole('button', { name: /Continue as Maya/ });
     await expect(signIn.or(saved)).toBeVisible();
     if (await signIn.isVisible()) await signIn.click();
     for (const [i, stage] of stages.entries()) await expect(dueCopy(saved, stage)).toHaveText(proposed[i]);
     await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeVisible();
-  } finally { await app.close(); host.db.close(); }
+    expect(proofs()).toEqual(readerProofs);
+    await reject(duePresenceRequest, { code: 'TRIGGER_DUE_CHECK_UNAVAILABLE', path: '/bindings/TaskCreated' },
+      'Daymark can’t verify this due-date condition for the requested rule.');
+    const requests = host.requests.length;
+    if (team) {
+      await expect(saved.getByText('This request created no draft. The earlier saved rule is unchanged.')).toBeVisible();
+      await expect(saved.getByText('Version 2', { exact: true })).toBeVisible();
+      await expect(saved.getByText('Draft · Off', { exact: true })).toBeVisible();
+      await saved.getByRole('button', { name: 'Open earlier saved rule' }).click();
+    }
+    for (const [i, stage] of stages.entries()) await expect(dueCopy(saved, stage)).toHaveText(proposed[i]);
+    await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeVisible();
+    expect(host.requests).toHaveLength(requests);
+  } finally {
+    await app.close();
+    host.db.close();
+    if (readerDir) rmSync(readerDir, { recursive: true, force: true });
+  }
 });
 
 for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: normalized source tag in Studio and HTTP readback`, async ({ page }, info) => {

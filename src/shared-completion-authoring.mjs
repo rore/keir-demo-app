@@ -256,7 +256,7 @@ const issueCatalogRules = true;
 const issueGroupedGuardLookup = true;
 const issuePriorityInequality = true;
 const issueAfterSavePriorityInequality = true;
-const issueTriggerDuePresence = false;
+const issueTriggerDuePresence = true;
 const instructions = `Discuss a task customization for the opened target using currentContext and the ordered transcript.
  In Personal, when asked about existing work, page discover_customizations, inspect the exact owned item with inspect_customization,
  and use search_tasks for relevant bounded task context. Keep draft, approval and selected revision distinct. Examples are synthetic.
