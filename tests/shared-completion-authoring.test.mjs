@@ -1211,12 +1211,16 @@ test('Personal Studio pages owned projects before resolving a duplicate name thr
 });
 
 test('Shared Studio sends the same title matching limits to both scopes and saves only a clarification', async t => {
-  const guides = [];
   const question = 'Daymark matches full task titles exactly. Which exact title or other supported condition should I use?';
   for (const scope of ['PERSONAL', 'TEAM']) {
     const f = setup(t, scope, ({ input, instructions }) => {
       assert.equal(JSON.parse(input).hostContext.target.scope, scope);
-      guides.push(instructions);
+      assert.match(instructions, /compare the full title for exact, case-sensitive equality/);
+      assert.match(instructions, /Prefix, substring, and pattern matching are unsupported\./);
+      assert.match(instructions, /Wait for explicit agreement before offering a narrower or different condition\./);
+      const scenarioGuidance = /cases\.TaskCompleted\.situations/;
+      if (scope === 'PERSONAL') assert.match(instructions, scenarioGuidance);
+      else assert.doesNotMatch(instructions, scenarioGuidance);
       return { text: '', usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2,
         calls: [{ id: 'clarify-title', name: 'ask_clarification', arguments: { question } }] };
     });
@@ -1236,10 +1240,6 @@ test('Shared Studio sends the same title matching limits to both scopes and save
     assert.deepEqual(f.counters(), { called: 1, compiled: 0 });
     assert.deepEqual(snapshot(), before);
   }
-  assert.equal(guides[0], guides[1]);
-  assert.match(guides[0], /compare the full title for exact, case-sensitive equality/);
-  assert.match(guides[0], /Prefix, substring, and pattern matching are unsupported\./);
-  assert.match(guides[0], /Wait for explicit agreement before offering a narrower or different condition\./);
 });
 
 for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: repairs OR witnesses or a safe compiler diagnostic before offering`, async t => {
