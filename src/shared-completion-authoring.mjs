@@ -13,7 +13,9 @@ import { completionReportBound, decisiveExamples, readCompletionManifest,
   EXACT_CREATED_CREATE_CHECK, EXACT_COMPLETED_CREATE_CHECK,
   EXACT_CREATED_LOOKUP_UPDATE_CHECK, EXACT_COMPLETED_LOOKUP_UPDATE_CHECK,
   guardCheck, ownedProjectCheck, hasLookupCases, sourceExpectation, SHARED_MANIFEST, sharedHost, sharedHook } from './shared-completion-contract.mjs';
-import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, CATALOG_CHECK, GROUPED_GUARD_LOOKUP_CHECK, PRIORITY_INEQUALITY_CHECK, AFTER_SAVE_PRIORITY_CHECK, TRIGGER_DUE_CHECK, TASK_BUNDLE_EXAMPLE_BYTES, isTaskBundle, bundleDescriptionOptions, allHooks, presentHooks, harnessFor, compileTaskBundle, readTaskBundle, readTeamSequencePlan } from './shared-task-bundle.mjs';
+import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, CATALOG_CHECK, GROUPED_GUARD_LOOKUP_CHECK, GROUPED_OWNED_GUARD_CHECK,
+  PRIORITY_INEQUALITY_CHECK, AFTER_SAVE_PRIORITY_CHECK, TRIGGER_DUE_CHECK, TASK_BUNDLE_EXAMPLE_BYTES, isTaskBundle,
+  bundleDescriptionOptions, allHooks, presentHooks, harnessFor, compileTaskBundle, readTaskBundle, readTeamSequencePlan } from './shared-task-bundle.mjs';
 import { TEAM_SEQUENCE_CHECK, createsOwnChild } from './team-sequence-proof.mjs';
 import { normalizeTeamCases } from './team-simulation.mjs';
 import { projectAccess, taskAccess, teamProjectService } from './team-native.mjs';
@@ -22,6 +24,7 @@ import { materializePersonalCompletion, scenarioFields } from './personal-comple
 
 const definitionId = 'daymark.shared-completion-authoring/1';
 const issueTeamSequence = true;
+const issueGroupedOwnedGuardLookup = false;
 const conflict = () => new AppError(409, 'The saved offer, draft or access changed. Read it before continuing.');
 const nullable = schema => ({ anyOf: [schema, { type: 'null' }] });
 const object = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
@@ -353,9 +356,10 @@ DENY plus a short literal correction when it matches, otherwise ALLOW plus an em
  Personal project. Supply referenceTasks and openProjects with the source, destination and any lookup project. Give matched examples
  changing only the decisive reference field and, if using the lookup, a separate pair changing only the lookup result.
  Keep the reference, lookup and destination separate in the proposal. No link, assignee or source update with this create.
- Personal ownedBeforeCreateModel can use the same exact task read and/or check an exact open title in an owned project by fixed ProjectId.
- It makes a decision without writes. Supply referenceTasks and openProjects arrays (empty for reads not used).
- Give a pair for each read, holding other facts fixed, with opposite decisions. Use a different candidate project in the lookup pair.
+  Personal ownedBeforeCreateModel can use the same exact task read and/or check an exact open title in an owned project by fixed ProjectId.
+  It makes a decision without writes. Supply referenceTasks and openProjects arrays (empty for reads not used).
+  Give a pair for each read, holding other facts fixed, with opposite decisions. Use a different candidate project in the lookup pair.${issueGroupedOwnedGuardLookup
+    ? ' You can group one exact open-title lookup (without a tasks.get read) with candidate conditions. Give a separate decisive DENY/ALLOW pair for each condition.' : ''}
 Explain unsupported requests and ask before narrowing. TaskBeforeCreate reads normalized candidate project, priority,
  tags, hasNotes and hasDueDate. ${issueCatalogRules ? 'Group candidate-only conditions with AND or OR' : 'Use a conjunction of candidate conditions'}: exact priority/project, tag presence/absence,
  tag count above a threshold, notes or a due date present/absent.${issueCatalogRules
@@ -975,8 +979,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
          try {
              const subject = team ? id : actor;
               const supportedCheck = issueGroupedGuardLookup ? GROUPED_GUARD_LOOKUP_CHECK : issueCatalogRules ? CATALOG_CHECK : undefined;
-               const options = { ...bundleDescriptionOptions({ format, harness: supportedCheck }), priorityInequality: true,
-                 afterSavePriorityInequality: issueAfterSavePriorityInequality, triggerDuePresence: true };
+                const options = { ...bundleDescriptionOptions({ format, harness: supportedCheck }), priorityInequality: true,
+                  groupedOwnedGuardLookup: !team, afterSavePriorityInequality: issueAfterSavePriorityInequality, triggerDuePresence: true };
               let materialized, scenarioRule;
               const materialize = buildCases && (artifacts => {
                 scenarioRule = taskRuleDescription(JSON.parse(artifacts[TASK_HOOK]), sharedHost(scope, TAG_CHECK), options);
@@ -1008,9 +1012,12 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
               for (const hook of hooks) if (description[hook].coverage !== 'complete' || input.bindings[hook].steps.some(step => step.onError?.length))
                 rejectOffer(description[hook].unsupportedDueRead ? 'TRIGGER_DUE_CHECK_UNAVAILABLE' : 'UNSUPPORTED_DESCRIPTION', `/bindings/${hook}`,
                   description[hook].unsupportedDueRead && 'This hook can verify due dates only on the unguarded read of the triggering task.');
-              if (description[TASK_CREATED]?.when && description[TASK_CREATED].conditions.some(c => c.field === 'status'))
-                rejectOffer('AFTER_SAVE_STATUS_EXAMPLE_UNAVAILABLE', `/bindings/${TASK_CREATED}`);
-                 let qualification;
+               if (description[TASK_CREATED]?.when && description[TASK_CREATED].conditions.some(c => c.field === 'status'))
+                 rejectOffer('AFTER_SAVE_STATUS_EXAMPLE_UNAVAILABLE', `/bindings/${TASK_CREATED}`);
+                 const groupedOwnedGuard = description[BEFORE_CREATE]?.ownedReads && description[BEFORE_CREATE].guard?.when;
+                 if (groupedOwnedGuard && !issueGroupedOwnedGuardLookup)
+                   return { message: 'This build cannot offer a new before-save rule that combines another project’s open tasks with grouped conditions. No proposal was made and no draft was saved.' };
+                  let qualification;
                  const historicalDue = new Map();
                  for (const hook of hooks) {
                    let rule = description[hook];
@@ -1074,7 +1081,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                       else if (qualification !== AFTER_SAVE_PRIORITY_CHECK) qualification = PRIORITY_INEQUALITY_CHECK;
                     }
                 }
-               if (qualification !== TRIGGER_DUE_CHECK) for (const [hook, rule] of historicalDue) description[hook] = rule;
+                if (groupedOwnedGuard) qualification = GROUPED_OWNED_GUARD_CHECK;
+                if (qualification !== TRIGGER_DUE_CHECK && qualification !== GROUPED_OWNED_GUARD_CHECK)
+                  for (const [hook, rule] of historicalDue) description[hook] = rule;
                 let orderedSequence;
                 if (team && description[BEFORE_COMPLETE]?.gate?.linked) {
                   if (!createsOwnChild(description[TASK_CREATED]))

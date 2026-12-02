@@ -30,7 +30,8 @@ function groupedConditions(expr, leaf, raw = expr, alternatives) {
 
 // Saved source/artifact digests are checked by the caller; this verifies the selected host definition.
 export function taskRuleDescription(artifact, definition, { positiveSameProjectLookup = false, sourceComposition = false,
-  groupedGuardLookup = false, priorityInequality = false, afterSavePriorityInequality = false, triggerDuePresence = false } = {}) {
+  groupedGuardLookup = false, groupedOwnedGuardLookup = false, priorityInequality = false,
+  afterSavePriorityInequality = false, triggerDuePresence = false } = {}) {
   const hook = definition?.pins?.hook;
   const unavailable = reason => ({ coverage: 'unavailable', hook, reason });
   try {
@@ -242,8 +243,8 @@ export function taskRuleDescription(artifact, definition, { positiveSameProjectL
         }
       }
        const flat = guardConditions(decision.args[0]);
-       const guard = flat ? { conditions: flat }
-         : sourceComposition && !ownedReads && (!lookup || groupedGuardLookup) ? groupedConditions(decision.args[0], guardConditions) : null;
+       const canGroup = ownedReads ? groupedOwnedGuardLookup && lookup && !read : sourceComposition && (!lookup || groupedGuardLookup);
+       const guard = flat ? { conditions: flat } : canGroup ? groupedConditions(decision.args[0], guardConditions) : null;
        if (!guard || steps.some(step => !used.has(step.id)) || ownedReads && !read && !lookup)
          return unavailable('The before-save conditions could not be fully described.');
        return { coverage: 'complete', hook, ...(ownedReads && { ownedReads: true }), guard: { ...guard, message: message.args[1].value.trim() } };

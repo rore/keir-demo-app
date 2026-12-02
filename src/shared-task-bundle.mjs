@@ -24,18 +24,24 @@ export const GROUPED_GUARD_LOOKUP_CHECK = 'daymark.shared-task-bundle-check/5';
 export const PRIORITY_INEQUALITY_CHECK = 'daymark.shared-task-bundle-check/6';
 export const AFTER_SAVE_PRIORITY_CHECK = 'daymark.shared-task-bundle-check/7';
 export const TRIGGER_DUE_CHECK = 'daymark.shared-task-bundle-check/8';
+export const GROUPED_OWNED_GUARD_CHECK = 'daymark.shared-task-bundle-check/10';
 const priorityChecks = [PRIORITY_INEQUALITY_CHECK, AFTER_SAVE_PRIORITY_CHECK, TRIGGER_DUE_CHECK];
 const groupedLookupChecks = [GROUPED_GUARD_LOOKUP_CHECK, ...priorityChecks];
 const catalogChecks = [CATALOG_CHECK, ...groupedLookupChecks];
 export const readTeamSequencePlan = (input, hooks) => teamSequencePlan(input, [teamGateCheck, ...catalogChecks], hooks);
-export const bundleDescriptionOptions = ({ format, harness }) => ({
-  positiveSameProjectLookup: format === COMPOSED_MANIFEST || format === TEAM_GATE_MANIFEST,
-  sourceComposition: catalogChecks.includes(harness),
-  groupedGuardLookup: groupedLookupChecks.includes(harness),
-  priorityInequality: priorityChecks.includes(harness),
-  afterSavePriorityInequality: [AFTER_SAVE_PRIORITY_CHECK, TRIGGER_DUE_CHECK].includes(harness),
-  triggerDuePresence: harness === TRIGGER_DUE_CHECK,
-});
+export function bundleDescriptionOptions({ format, harness }) {
+  const groupedOwnedGuardLookup = harness === GROUPED_OWNED_GUARD_CHECK;
+  const hookCheck = groupedOwnedGuardLookup ? TRIGGER_DUE_CHECK : harness;
+  return {
+    positiveSameProjectLookup: format === COMPOSED_MANIFEST || format === TEAM_GATE_MANIFEST,
+    sourceComposition: catalogChecks.includes(hookCheck),
+    groupedGuardLookup: groupedLookupChecks.includes(hookCheck),
+    groupedOwnedGuardLookup,
+    priorityInequality: priorityChecks.includes(hookCheck),
+    afterSavePriorityInequality: [AFTER_SAVE_PRIORITY_CHECK, TRIGGER_DUE_CHECK].includes(hookCheck),
+    triggerDuePresence: hookCheck === TRIGGER_DUE_CHECK,
+  };
+}
 export const bundleHooks = Object.freeze([BEFORE_CREATE, TASK_CREATED, TASK_HOOK]);
 export const allHooks = Object.freeze([BEFORE_CREATE, TASK_CREATED, BEFORE_COMPLETE, TASK_HOOK]);
 export const presentHooks = manifest => allHooks.filter(hook => manifest.hooks[hook] !== null);
@@ -143,8 +149,10 @@ export function readTaskBundle(scope, subject, sources, artifacts, cases, expect
   const gate = format === TEAM_GATE_MANIFEST;
   const originalCheck = gate ? teamGateCheck : composed ? composedCheck : bundleCheck;
   const ordered = harness === TEAM_SEQUENCE_CHECK;
+  const groupedOwnedGuard = harness === GROUPED_OWNED_GUARD_CHECK;
   if (ordered ? !gate || scope !== 'TEAM' : orderedSequence !== undefined) throw unavailable();
-  if (!ordered && harness !== originalCheck && (!(composed || gate)
+  if (groupedOwnedGuard && (!composed || scope !== 'PERSONAL')) throw unavailable();
+  if (!ordered && !groupedOwnedGuard && harness !== originalCheck && (!(composed || gate)
       || !catalogChecks.includes(harness))) throw unavailable();
   const present = composed || gate ? allHooks.filter(hook => sources && Object.hasOwn(sources, hook)) : bundleHooks;
   if (gate ? scope !== 'TEAM' || !present.includes(BEFORE_COMPLETE) : present.includes(BEFORE_COMPLETE)) throw unavailable();
@@ -163,6 +171,11 @@ export function readTaskBundle(scope, subject, sources, artifacts, cases, expect
     bindings[hook] = { ...readCompletionManifest(scope, subject, fragment, source, bytes, local, aggregate),
       cases: inputs, exampleIdentity: digest(json(inputs)) };
     hooks[hook] = { ...fragment.hooks[hook], harness, caseDigest: fragment.caseDigest };
+  }
+  if (groupedOwnedGuard) {
+    const guard = bindings[BEFORE_CREATE];
+    if (guard?.harness !== OWNED_GUARD_CHECK || !taskRuleDescription(JSON.parse(guard.artifact), guard.host,
+      bundleDescriptionOptions({ format, harness })).guard?.when) throw unavailable();
   }
   const sequence = ordered ? readTeamSequencePlan(orderedSequence, hooks) : null;
   if (ordered) {
