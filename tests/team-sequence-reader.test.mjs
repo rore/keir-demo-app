@@ -570,6 +570,13 @@ test('private Team checker derives effects from human actions and native capture
   t.diagnostic('Linked child had verified no capture. A separate no-gate workflow required the native save update for its completion effect.');
 });
 
+function compactCases(cases) {
+  const { expect: _expect, ...baseline } = cases[0];
+  return { baseline, rows: cases.map(({ expect, ...facts }) => ({ expect,
+    changes: Object.entries(facts).filter(([field, value]) => JSON.stringify(value) !== JSON.stringify(baseline[field]))
+      .map(([field, value]) => ({ field, value })) })) };
+}
+
 for (const business of [false, true]) for (const provider of ['openai', 'anthropic'])
 test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${provider}`, async t => {
   const db = openData(':memory:'), compiler = createCompiler(), lifecycle = createLifecycle(db, { compiler });
@@ -647,11 +654,36 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
             assert.deepEqual(feedback.diagnostics, [assigneeIssue(mode)]);
             assert.match(feedback.next, /assigneeId argument requires UserId/);
             assert.doesNotMatch(JSON.stringify(feedback), /undiscovered-reviewer|Verify the tide gauge|\"TaskId\"/);
-            if (mode === 'original') assignee.value.type = 'UserId';
+            if (mode === 'original') {
+              assignee.value.type = 'UserId';
+              input.cases.TaskCreated = compactCases(input.cases.TaskCreated);
+            }
             if (mode === 'nominal-drift') {
               assignee.value.type = 'UserId';
               input.orderedSequence[0].actions[0].effect.title = 'Different expectation';
             }
+          }
+        }
+        const caseRepair = mode.startsWith('cases-'), caseMode = mode.slice('cases-'.length);
+        if (caseRepair) {
+          if (!repair) input.bindings.TaskCreated.steps[1].let.cel = 0;
+          if (caseMode === 'limit') {
+            for (const hook of ['TaskCreated', 'TaskCompleted']) {
+              input.cases[hook][0].title = 'x'.repeat(16_000);
+            }
+          }
+          if (caseMode === 'reverse' ? !repair : repair)
+            input.cases.TaskCreated = compactCases(input.cases.TaskCreated);
+          if (caseMode === 'invalid-first' && !repair) input.cases.Unexpected = null;
+          if (repair) {
+            const { baseline, rows } = input.cases.TaskCreated;
+            if (caseMode === 'given') baseline.priority = 'high';
+            if (caseMode === 'outcome') rows[0].expect = null;
+            if (caseMode === 'reorder') rows.reverse();
+            if (caseMode === 'remove') rows.pop();
+            if (caseMode === 'null-hook') input.cases.TaskCompleted = null;
+            if (caseMode === 'duplicate') rows[0].changes.push({ field: 'priority', value: baseline.priority }, { field: 'priority', value: baseline.priority });
+            if (caseMode === 'invalid-retry') delete input.cases.TaskBeforeCreate;
           }
         }
         if (mode === 'repair-drift' && !repair) {
@@ -665,8 +697,9 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
         if (mode === 'foreign') input.orderedSequence[0].actors[1].userId = 'not-a-member';
         assert.equal(tool.strict, true);
         const validate = new Ajv().compile(tool.parameters ?? tool.input_schema);
-        assert.equal(validate(input), repair || !partialEffect && !partialOutcome
-          && mode !== 'partial-wire-drift' && (openai || mode !== 'repair-drift'), JSON.stringify(validate.errors));
+        assert.equal(validate(input), caseRepair ? repair && caseMode !== 'invalid-retry'
+          : repair || !partialEffect && !partialOutcome && mode !== 'partial-wire-drift' && (openai || mode !== 'repair-drift'),
+        JSON.stringify(validate.errors));
         if (business) assert.equal(validate(tideGaugeOffer(project, false)), false);
         const bypass = structuredClone(input);
         bypass.orderedSequence[0].actors[0].role = 'ADMIN';
@@ -709,8 +742,9 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
       assert.deepEqual(saved.steps[2].args.assigneeId, { literal: 'leo', type: 'UserId' });
       assert.deepEqual(saved.steps[2].args.parentTaskId, { cel: 'input.taskId' });
       assert.deepEqual(saved.steps[2].args.title, { literal: 'Verify the tide gauge reading' });
-      assert.deepEqual(sourceBundle.cases.TaskCreated.map(({ expect }) => expect),
-        (mode === 'revision' ? revised : original).cases.TaskCreated.map(({ expect }) => expect));
+      for (const [hook, cases] of Object.entries((mode === 'revision' ? revised : original).cases)) {
+        if (cases) assert.deepEqual(sourceBundle.cases[hook], cases.map((row, i) => ({ ...row, id: `example-${i + 1}` })));
+      }
       const stored = readTaskBundle('TEAM', project, sourceBundle.sources,
         Object.fromEntries(Object.entries(manifest.hooks).filter(([, pins]) => pins)
           .map(([hook, pins]) => [hook, Buffer.from(source.artifacts[pins.artifactDigest])])),
@@ -745,6 +779,18 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
       if (mode === 'nominal-drift') assert.match(rejected.messages.at(-1).text, /could not keep the agreed ordered examples/);
       else assert.deepEqual(JSON.parse(state).offerDiagnostic, assigneeIssue(mode));
       assert.doesNotMatch(state + view, /undiscovered-reviewer|\"TaskId\"|Verify the tide gauge/);
+    }
+    for (const caseMode of ['reverse', 'given', 'outcome', 'reorder', 'remove', 'null-hook',
+      'duplicate', 'invalid-first', 'invalid-retry', 'limit']) {
+      const before = calls;
+      const checked = await send(`cases-${caseMode}`, 'Correct the program and keep the agreed examples.');
+      assert.equal(calls - before, 2, caseMode);
+      assert.equal(checked.canConfirm, caseMode === 'reverse', JSON.stringify(checked.messages.at(-1)));
+      if (caseMode !== 'reverse') {
+        assert.equal(checked.offer, null, caseMode);
+        assert.match(checked.messages.at(-1).text, /could not keep the agreed ordered examples/, caseMode);
+      }
+      assert.equal(capability.state('maya', project).draftVersion, 0, caseMode);
     }
     discussionId = 'new';
     version = 0;
@@ -855,7 +901,7 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
     t.diagnostic('Studio repair restored missing effect notes and outcome message with identical examples; changed kind, title or human result and unclear effect intent returned no proposal and wrote no draft.');
   }
   assert.equal(capability.state('maya', project).draftVersion, 2);
-  if (business && openai) t.diagnostic('One annotation-only repair reached eligible Confirm with unchanged examples after verified assigneeId: UserId feedback.');
+  if (business && openai) t.diagnostic('One annotation repair with equivalent full-to-compact cases reached eligible Confirm and saved identical expanded rows and ordered examples. Reverse accepted; changed inputs/outcomes, reordered/removed rows, changed null hook, duplicates, invalid maps and combined overflow blocked.');
   if (business) t.diagnostic('Known UserId with plain annotation reached proposal on the first call, confirmed unchanged cases and produced the exact native member link.');
   t.diagnostic(`${provider}: fresh strict offers, exact saved readback, Stop gap, old pin and native [1,0,1] → [1,0,0].`);
 });

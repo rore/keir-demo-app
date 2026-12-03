@@ -182,20 +182,21 @@ const tools = team => [AUTHORING_TOOLS.find(item => item.name === 'ask_clarifica
   ...(team ? [] : [discoverProjectsTool, taskSelectionTool, ...personalContextTools]), offerTool(team)];
 const ajv = new Ajv({ ownProperties: true, allErrors: true });
 // Inline the wire's local refs for Ajv so repair diagnostics retain each anyOf branch's path.
-function validateTool(team) {
-  const { $defs, ...schema } = offerTool(team).parameters;
+function validateTool({ $defs, ...schema }, casesOnly = false) {
   function inline(node) {
     if (Array.isArray(node)) return node.map(inline);
     if (node?.$ref) return inline($defs[node.$ref.slice('#/$defs/'.length)]);
     if (node && typeof node === 'object') return Object.fromEntries(Object.entries(node).map(([key, value]) => [key, inline(value)]));
     return node;
   }
-  return ajv.compile(inline(schema));
+  return ajv.compile(inline(casesOnly ? schema.properties.cases : schema));
 }
+const teamOfferSchema = offerTool(true).parameters;
 const validateOffer = {
-  PERSONAL: validateTool(false),
-  TEAM: validateTool(true),
+  PERSONAL: validateTool(offerTool(false).parameters),
+  TEAM: validateTool(teamOfferSchema),
 };
+const validateTeamHookCases = validateTool(teamOfferSchema, true);
 const validateSituations = ajv.compile(personalScenarios);
 const validateOrderedSequence = ajv.compile(orderedSequenceSchema);
 const validateBusinessSequence = ajv.compile(businessSequenceSchema);
@@ -265,6 +266,25 @@ function expandExamples(input, path) {
     if (bytes > TASK_BUNDLE_EXAMPLE_BYTES) rejectOffer('INVALID_HOOK_EXAMPLES', '/cases');
     return example;
   });
+}
+
+function expandedTeamHookCases(cases) {
+  if (!validateTeamHookCases(cases)) return null;
+  try {
+    const expanded = Object.fromEntries(allHooks.filter(hook => cases[hook] !== null)
+      .map(hook => [hook, expandExamples(cases[hook], `/cases/${hook}`)]));
+    const snapshot = json(expanded);
+    return Buffer.byteLength(snapshot) <= TASK_BUNDLE_EXAMPLE_BYTES ? snapshot : null;
+  } catch (error) {
+    if (!(error instanceof AuthoringError) || error.code !== 'INVALID_TOOL_ARGUMENTS') throw error;
+    return null;
+  }
+}
+
+function keepsBusinessHookCases(first, cases) {
+  if (first === json(cases)) return true;
+  const expanded = first && expandedTeamHookCases(JSON.parse(first));
+  return Boolean(expanded) && expanded === expandedTeamHookCases(cases);
 }
 function lowerOffer(args, retainModel, retainArgument, lowerArgument) {
   const bindings = {}, cases = {};
@@ -1106,7 +1126,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
              const business = team && issueTeamBusiness && validateBusinessSequence(input?.orderedSequence);
              if (team && issueTeamBusiness && issueTeamSequence) {
                if (agreedBusiness && (agreedBusiness.labels.some(c => c.actions?.some(a => a.ambiguous))
-                   || !keepsBusinessLabels(agreedBusiness.labels, input?.orderedSequence) || agreedBusiness.hooks !== json(input?.cases)))
+                   || !keepsBusinessLabels(agreedBusiness.labels, input?.orderedSequence)
+                   || !keepsBusinessHookCases(agreedBusiness.hooks, input?.cases)))
                  return { message: 'Daymark could not keep the agreed ordered examples and outcomes through the program repair. Clarify which task or outcome you intend. No proposal was made and no draft was saved.' };
                const labels = !agreedBusiness && businessRepairLabels(input?.orderedSequence);
                if (labels) agreedBusiness = { labels, hooks: json(input.cases) };
