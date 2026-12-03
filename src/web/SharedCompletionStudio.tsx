@@ -55,6 +55,8 @@ type PendingConfirm = ConfirmInput & { target: string; rejected?: true };
 type Message = { sequence: number; id: string; role: string; text: string; offer?: Behavior | null; receipt?: ConfirmResult & { offerDigest?: string } };
 type Page = { messages: Message[]; before: number | null };
 type OrderedExample = { name: string; actions: {
+  effect?: { kind: "none" } | { kind: "create"; title: string; linked: boolean; assigneeId: string | null; priority: string; notes: string; tags: string[]; dueAt: string | null }
+    | { kind: "update"; fields: { priority?: string; tags?: string[]; dueAt?: string | null } };
   op: "create" | "dispatch" | "complete"; person?: { name: string; role: string }; ref: string; title?: string; priority?: string;
   tags?: string[]; notes?: string; dueAt?: string | null; occurredAt?: string; hook?: string;
   expect: { status?: string; statusCode?: number; receipt?: string; childTitle?: string; childAssigneeId?: string; reportStatus?: string; message?: string; changed?: boolean };
@@ -382,26 +384,53 @@ const terminalConfirm = (result?: ConfirmResult) =>
   !!result && ["UNSAVED", "SAVED_UNCHECKED", "CHECK_FAILED", "CHECKED"].includes(result.status);
 function OrderedExamples({ examples }: { examples?: OrderedExample[] }) {
   if (!examples?.length) return null;
-  return examples.map(({ name, actions }, index) => <details key={index} aria-label="Ordered example">
+  return examples.map(({ name, actions }, index) => {
+    const titles = new Map<string, string>();
+    for (const action of actions) {
+      if (action.op === "create" && action.title) titles.set(action.ref, `original “${action.title}”`);
+      if (action.effect?.kind === "create") titles.set(`${action.ref}.${action.op === "create" ? "child" : "followup"}`,
+        `${action.effect.linked ? "linked task" : "follow-up"} “${action.effect.title}” for ${titles.get(action.ref)}`);
+    }
+    return <details key={index} aria-label="Ordered example">
     <summary>{name} · Ordered example</summary>
     <ol>{actions.map((action, step) => <li key={step}>
-      {action.op === "create" ? <>{action.person?.name} ({action.person?.role === "ADMIN" ? "admin" : "member"}) adds “{action.title}” ({action.ref}).
+      {action.op === "create" ? <>{action.person?.name} ({action.person?.role === "ADMIN" ? "admin" : "member"}) adds “{action.title}”{!action.effect && ` (${action.ref})`}.
         {action.priority && ` Priority: ${action.priority}.`}
         {!!action.tags?.length && ` Tags: ${action.tags.join(", ")}.`}
         {action.notes && ` Notes: ${action.notes}.`}
-        {" "}Due: {action.dueAt ?? "none"}. Expected: {action.expect.status === "not-created" ? "task not saved" : "open"}.
-        {action.occurredAt && ` Example save time: ${action.occurredAt}.`}
+        {" "}Due: {action.dueAt ? offerTime(action.dueAt) : "none"}. Expected: {action.expect.status === "not-created" ? "task not saved" : "open"}.
+        {action.occurredAt && ` Example save time: ${offerTime(action.occurredAt)}.`}
         {" "}{action.expect.message}</>
         : action.op === "dispatch" ? <>Run the {action.hook === "TaskCompleted" ? "after-completion" : "after-save"} rule for {action.ref}.
           {" "}Expected: {action.expect.childTitle ? `create “${action.expect.childTitle}”${action.expect.childAssigneeId ? ` for ${action.expect.childAssigneeId}` : ""}`
             : action.expect.changed === true ? "task updated" : action.expect.changed === false ? "task already matches; no changes"
             : action.expect.reportStatus === "NO_OP" ? "no action"
             : action.expect.reportStatus?.toLowerCase()}.</>
-        : <>{action.person?.name} ({action.person?.role === "ADMIN" ? "admin" : "member"}) tries to complete {action.ref}. Expected: {
+        : <>{action.person?.name} ({action.person?.role === "ADMIN" ? "admin" : "member"}) tries to complete {titles.get(action.ref) ?? action.ref}. Expected: {
           action.expect.statusCode === 403 ? "permission refused" : action.expect.statusCode === 503 ? "check unavailable"
             : action.expect.statusCode === 422 ? "blocked by the rule" : "completed"}. {action.expect.message}</>}
+      {action.effect?.kind === "none" && " No further task changes."}
+      {action.effect?.kind === "create" && <> Create {action.effect.linked ? "linked task" : "follow-up"} “{action.effect.title}”
+        {action.effect.assigneeId && ` for ${action.effect.assigneeId}`} in this project. Priority: {action.effect.priority}.
+        {action.effect.notes && ` Notes: ${action.effect.notes}.`}
+        {action.effect.tags.length > 0 && ` Tags: ${action.effect.tags.join(", ")}.`}
+        {" "}Due: {action.effect.dueAt ? offerTime(action.effect.dueAt) : "none"}.</>}
+      {action.effect?.kind === "update" && <> {action.effect.fields.priority && `Set priority to ${action.effect.fields.priority}. `}
+        {action.effect.fields.tags && `Set tags to ${action.effect.fields.tags.join(", ") || "none"}. `}
+        {action.effect.fields.dueAt !== undefined && (action.effect.fields.dueAt ? `Set due date to ${offerTime(action.effect.fields.dueAt)}.` : "Clear the due date.")}
+        {!Object.keys(action.effect.fields).length && "The task already matches; no fields change."}</>}
     </li>)}</ol>
-  </details>);
+  </details>;
+  });
+}
+
+function TeamExampleCoverage({ behavior, ordered, saved = false, eligible }: {
+  behavior: Behavior; ordered: boolean; saved?: boolean; eligible?: boolean;
+}) {
+  if (!("stages" in behavior) || behavior.stages.length < 2) return null;
+  if (!ordered) return <p>Per-hook examples only. They check each part separately. No whole-sequence check.</p>;
+  return <p>{saved ? eligible ? "Whole sequence checked." : "Whole-sequence check did not qualify."
+    : "Whole-sequence check planned."} The ordered examples cover how the parts work together.</p>;
 }
 
 const sameOfferAvailable = (conversation: Conversation, { runId, expectedVersion, offerDigest }: ConfirmInput) =>
@@ -975,6 +1004,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
         {review?.scope === "TEAM" && <p>{teamScope}</p>}
         {review?.legacyDraft && <p>Confirm saves this as the current draft. The earlier Team revision stays in saved history. Any active rule stays on.</p>}
          <Proposal value={conversation.offer} personal={review?.scope === "PERSONAL"} />
+         {review?.scope === "TEAM" && <TeamExampleCoverage behavior={conversation.offer} ordered={!!conversation.offer.orderedExamples?.length} />}
          <OrderedExamples examples={conversation.offer.orderedExamples} />
       </section>}
       {conversation?.offerStale && <p role="status">This offer is no longer current. Review the saved state or ask for a new proposal.</p>}
@@ -1004,7 +1034,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
            {review.occupied && <p>A rule already uses one or more of these hooks. {review.scope === "PERSONAL"
              ? <>Turn off {review.occupants.length ? review.occupants.map(name => `“${name}”`).join(", ") : "the current rule"} before turning this one on.</>
              : "This Studio will not replace it automatically."}</p>}
-           <Proposal value={review.behavior} checked={review.checked} personal={review.scope === "PERSONAL"} />
+            <Proposal value={review.behavior} checked={review.checked} personal={review.scope === "PERSONAL"} />
+            {review.scope === "TEAM" && <TeamExampleCoverage behavior={review.behavior} ordered={!!review.orderedExamples?.length}
+              saved eligible={review.eligible} />}
            <OrderedExamples examples={review.orderedExamples} />
          </>}
       </section>}

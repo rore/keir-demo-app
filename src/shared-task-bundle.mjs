@@ -10,6 +10,7 @@ import { COMPLETION_GATE_CHECK, CREATED_CHECK, CREATED_UPDATE_CHECK, COMPLETED_U
   readCompletionManifest, scopedCompletionManifest } from './shared-completion-contract.mjs';
 import { checkNativeTeamSequence, checkSharedCompletion } from './shared-completion.mjs';
 import { createsOwnChild, TEAM_SEQUENCE_CHECK, teamSequenceMatches, teamSequencePlan } from './team-sequence-proof.mjs';
+import { TEAM_BUSINESS_CHECK, businessSequenceMatches, businessSequencePlan, checkTeamBusinessSequence } from './team-business-proof.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
 
 export const BUNDLE_MANIFEST = 'daymark.shared-task-bundle/1';
@@ -29,6 +30,9 @@ const priorityChecks = [PRIORITY_INEQUALITY_CHECK, AFTER_SAVE_PRIORITY_CHECK, TR
 const groupedLookupChecks = [GROUPED_GUARD_LOOKUP_CHECK, ...priorityChecks];
 const catalogChecks = [CATALOG_CHECK, ...groupedLookupChecks];
 export const readTeamSequencePlan = (input, hooks) => teamSequencePlan(input, [teamGateCheck, ...catalogChecks], hooks);
+export const readTeamBusinessPlan = (input, hooks, linked, invalid) =>
+  businessSequencePlan(input, [composedCheck, teamGateCheck, ...catalogChecks], hooks, linked, invalid);
+export const orderedTeamCheck = harness => harness === TEAM_SEQUENCE_CHECK || harness === TEAM_BUSINESS_CHECK;
 export function bundleDescriptionOptions({ format, harness }) {
   const groupedOwnedGuardLookup = harness === GROUPED_OWNED_GUARD_CHECK;
   const hookCheck = groupedOwnedGuardLookup ? TRIGGER_DUE_CHECK : harness;
@@ -148,9 +152,9 @@ export function readTaskBundle(scope, subject, sources, artifacts, cases, expect
   const composed = format === COMPOSED_MANIFEST;
   const gate = format === TEAM_GATE_MANIFEST;
   const originalCheck = gate ? teamGateCheck : composed ? composedCheck : bundleCheck;
-  const ordered = harness === TEAM_SEQUENCE_CHECK;
+  const ordered = orderedTeamCheck(harness), business = harness === TEAM_BUSINESS_CHECK;
   const groupedOwnedGuard = harness === GROUPED_OWNED_GUARD_CHECK;
-  if (ordered ? !gate || scope !== 'TEAM' : orderedSequence !== undefined) throw unavailable();
+  if (ordered ? scope !== 'TEAM' || (business ? !(composed || gate) : !gate) : orderedSequence !== undefined) throw unavailable();
   if (groupedOwnedGuard && (!composed || scope !== 'PERSONAL')) throw unavailable();
   if (!ordered && !groupedOwnedGuard && harness !== originalCheck && (!(composed || gate)
       || !catalogChecks.includes(harness))) throw unavailable();
@@ -177,12 +181,13 @@ export function readTaskBundle(scope, subject, sources, artifacts, cases, expect
     if (guard?.harness !== OWNED_GUARD_CHECK || !taskRuleDescription(JSON.parse(guard.artifact), guard.host,
       bundleDescriptionOptions({ format, harness })).guard?.when) throw unavailable();
   }
-  const sequence = ordered ? readTeamSequencePlan(orderedSequence, hooks) : null;
+  const linked = bindings[BEFORE_COMPLETE]?.usesLinkedTask;
+  const sequence = business ? readTeamBusinessPlan(orderedSequence, hooks, linked) : ordered ? readTeamSequencePlan(orderedSequence, hooks) : null;
   if (ordered) {
     const producer = bindings[TASK_CREATED];
     const options = bundleDescriptionOptions({ format, harness: sequence?.hookCheck });
-    if (!sequence || !bindings[BEFORE_COMPLETE]?.usesLinkedTask || !producer
-        || !createsOwnChild(taskRuleDescription(JSON.parse(producer.artifact), producer.host, options))) throw unavailable();
+    if (!sequence || !business && !linked || linked && (!producer
+        || !createsOwnChild(taskRuleDescription(JSON.parse(producer.artifact), producer.host, options)))) throw unavailable();
   }
   const manifest = { format, scope, subject, harness, caseDigest: digest(json(cases)), hooks,
     ...(ordered && { sequenceDigest: digest(json(sequence)) }) };
@@ -197,6 +202,7 @@ export function bundleProofMatches(bundle, revisionId, report) {
     && report.caseDigest === bundle.manifest.caseDigest && report.executableIdentity === bundle.executableIdentity
     && exactKeys(report.reports, present) && report.passed === true
     && (bundle.manifest.harness !== TEAM_SEQUENCE_CHECK || teamSequenceMatches(bundle, revisionId, report.sequence))
+    && (bundle.manifest.harness !== TEAM_BUSINESS_CHECK || businessSequenceMatches(bundle, revisionId, report.sequence))
     && (!legacy || bundle.bindings[TASK_CREATED].write?.capability === 'tasks.create' && !!bundle.bindings[TASK_HOOK].write)
     && (!bundle.bindings[BEFORE_COMPLETE]?.usesLinkedTask || bundle.bindings[TASK_CREATED]?.cases.some(c => c.expect?.linked))
     && present.every(hook => report.reports[hook]?.exampleIdentity === bundle.bindings[hook].exampleIdentity
@@ -210,7 +216,8 @@ export async function checkTaskBundle(bundle, revisionId, actor, members, check,
     ...await checkSharedCompletion(bundle.bindings[hook], revisionId, actor, members, check, policy),
     exampleIdentity: bundle.bindings[hook].exampleIdentity,
   };
-  const sequence = bundle.manifest.harness === TEAM_SEQUENCE_CHECK ? await checkNativeTeamSequence(bundle, revisionId, check, lease) : null;
+  const sequence = bundle.manifest.harness === TEAM_BUSINESS_CHECK ? await checkTeamBusinessSequence(bundle, revisionId, check, lease)
+    : bundle.manifest.harness === TEAM_SEQUENCE_CHECK ? await checkNativeTeamSequence(bundle, revisionId, check, lease) : null;
   const report = { harness: bundle.manifest.harness, revisionId, executableIdentity: bundle.executableIdentity,
     caseDigest: bundle.manifest.caseDigest, reports, passed: present.every(hook => reports[hook].passed) && (sequence?.passed ?? true),
     ...(sequence && { sequence }) };

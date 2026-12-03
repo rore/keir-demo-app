@@ -26,15 +26,27 @@ async function loadAuthoringModule(name, suffix, transform) {
 // Use the pre-reader offer policy in historical authoring fixtures. Confirm and all saved readers stay current.
 export function legacyLinkedModule(name = 'authoring-service', readerOnly = false) {
   return loadAuthoringModule(name, readerOnly ? 'reader-only-test' : 'legacy-linked-test', source => {
-    const guard = 'if (team && description[BEFORE_COMPLETE]?.gate?.linked) {';
+    const guard = '} else if (linked) {';
     assert.ok(source.includes(guard));
-    const off = source.replace('const issueTeamSequence = true;', 'const issueTeamSequence = false;');
+    const off = source.replace('const issueTeamSequence = true;', 'const issueTeamSequence = false;')
+      .replace('const issueTeamBusiness = true;', 'const issueTeamBusiness = false;');
     assert.notEqual(off, source);
-    return readerOnly ? off : off.replace(guard, 'if (false) {');
+    return readerOnly ? off : off.replace(guard, '} else if (false) {');
   });
 }
 
 export const legacyLinkedAuthoringService = async () => (await legacyLinkedModule()).createAuthoringService;
+
+export async function teamBusinessModule(issuance, name = 'authoring-service') {
+  const source = readFileSync(new URL('../../src/shared-completion-authoring.mjs', import.meta.url), 'utf8');
+  const flags = source.match(/^const issueTeamBusiness = (?:true|false);$/gm);
+  assert.equal(flags?.length, 1);
+  const [flag] = flags, requested = `const issueTeamBusiness = ${issuance};`;
+  return flag === requested ? import(`../../src/${name}.mjs`) : loadAuthoringModule(name, `team-business-${issuance}-test`, text => {
+    assert.equal(text, source);
+    return text.replace(flag, requested);
+  });
+}
 
 export async function groupedOwnedAuthoringService(issuance) {
   const file = new URL('../../src/shared-completion-authoring.mjs', import.meta.url);

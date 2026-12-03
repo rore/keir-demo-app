@@ -4,20 +4,20 @@ import { randomUUID } from 'node:crypto';
 import Ajv from 'ajv';
 import { readAuthoringConfig } from '../src/authoring-config.mjs';
 import { performance } from 'node:perf_hooks';
-import { createAuthoringService } from '../src/authoring-service.mjs';
 import { createCompiler } from '../src/compiler.mjs';
 import { openData, taskService } from '../src/data.mjs';
 import { createLifecycle } from '../src/extension-lifecycle.mjs';
 import { digest, json } from '../src/extension-catalog.mjs';
-import { createSharedCompletion } from '../src/shared-completion.mjs';
-import { COMPLETED_UPDATE_CHECK, COMPLETION_GATE_CHECK, CREATED_CHECK, GUARD_CHECK, sharedHost, TAG_CHECK } from '../src/shared-completion-contract.mjs';
-import { bundleProofMatches, checkTaskBundle, compileTaskBundle, readTaskBundle, TEAM_GATE_MANIFEST, TRIGGER_DUE_CHECK } from '../src/shared-task-bundle.mjs';
+import { createSharedCompletion, observeNativeTeamBusinessCase } from '../src/shared-completion.mjs';
+import { COMPLETED_UPDATE_CHECK, COMPLETION_GATE_CHECK, CREATED_CHECK, CREATED_UPDATE_CHECK, GUARD_CHECK, sharedHost, TAG_CHECK } from '../src/shared-completion-contract.mjs';
+import { bundleProofMatches, checkTaskBundle, compileTaskBundle, COMPOSED_MANIFEST, readTaskBundle, TEAM_GATE_MANIFEST, TRIGGER_DUE_CHECK } from '../src/shared-task-bundle.mjs';
 import { createTeamCapability } from '../src/team-capability.mjs';
 import { teamProjectService } from '../src/team-native.mjs';
 import { createSequenceTeamRuntime, createTeamRuntime } from '../src/team-runtime.mjs';
 import { TEAM_SEQUENCE_CHECK } from '../src/team-sequence-proof.mjs';
+import { TEAM_BUSINESS_CHECK, businessSequenceMatches } from '../src/team-business-proof.mjs';
 import { authoredTaskBundle, sourceUpdateOffer, studioOffer, teamGateOffer } from './fixtures/shared-task-bundle.mjs';
-import { legacyLinkedAuthoringService, legacyLinkedModule } from './fixtures/legacy-linked-authoring.mjs';
+import { legacyLinkedAuthoringService, legacyLinkedModule, teamBusinessModule } from './fixtures/legacy-linked-authoring.mjs';
 import { seaTrialTags as wet, tideGaugeTitle as beacon, tideGaugeOffer, tideGaugeRequest, tideGaugeRevision } from './fixtures/team-sequence-issuer.mjs';
 
 const roles = { admin: 'maya', creator: 'sam', reviewer: 'leo' };
@@ -371,7 +371,17 @@ test('ordered checks retain an extra completion hook and verify its native effec
   const missing = structuredClone(sequence);
   missing.cases[0].actions.pop();
   await assert.rejects(compile(missing), { status: 503 });
+  const childDispatch = structuredClone(sequence);
+  const childActions = childDispatch.cases[0].actions;
+  const childCompleted = childActions.findIndex(action => action.op === 'complete' && action.ref === 'high.child' && action.expect.statusCode === 200);
+  assert.notEqual(childCompleted, -1);
+  childActions.splice(childCompleted + 1, 0, { ...dispatch('high.child'), hook: 'TaskCompleted' });
+  await assert.rejects(compile(childDispatch), { status: 503 });
+  const unconfirmedCreation = structuredClone(sequence);
+  unconfirmedCreation.cases[0].actions.find(action => action.expect.reportStatus === 'CREATED').expect.receipt = 'NONE';
+  await assert.rejects(compile(unconfirmedCreation), { status: 503 });
   t.diagnostic('Mixed /8 + /9 retained TaskCompleted: two verified archives, two no-ops, missing and borrowed effects rejected.');
+  t.diagnostic('Legacy /9 rejects a generated-child dispatch and an expected creation with no confirmed receipt.');
 
   const host = sharedHost('TEAM', COMPLETED_UPDATE_CHECK);
   const update = sourceUpdateOffer(project, { ...JSON.parse(host.dcmBytes), fingerprint: host.pins.modelDigest }, 'TaskCompleted');
@@ -414,7 +424,154 @@ test('ordered checks retain an extra completion hook and verify its native effec
   t.diagnostic('Same program returned UPDATED twice; verified receipts showed unchanged and changed. Flipping the native expectation failed execution and readback.');
 });
 
-for (const provider of ['openai', 'anthropic']) test(`fresh ordered Team issuer through strict ${provider}`, async t => {
+test('private Team checker derives effects from human actions and native capture', async t => {
+  const project = randomUUID(), revision = randomUUID(), compiler = createCompiler();
+  const cleanup = authoredTaskBundle(project, models);
+  const linked = orderedOffer(project);
+  linked.bindings.TaskCompleted = cleanup.bindings.TaskCompleted;
+  linked.cases.TaskCompleted = cleanup.cases.TaskCompleted;
+  const compile = (offer, format) => compileTaskBundle(compiler, 'TEAM', project, offer, () => {}, undefined, format);
+  const observe = (bundle, actions) => observeNativeTeamBusinessCase(bundle, revision,
+    orderedCheck('business-check', actions.map(({ expect, ...action }) => action)).cases[0], () => {}, executionLease());
+  const humanActions = [
+    create('source', 'File receipt', { priority: 'high', tags: ['receipt', 'urgent'] }),
+    complete('source', 422),
+    complete('source.child', 200, 'reviewer'),
+    complete('source', 200),
+    create('miss', 'Unrelated receipt', { tags: ['receipts'] }),
+    complete('miss', 200),
+  ];
+  const rows = await observe(await compile(linked, TEAM_GATE_MANIFEST), humanActions);
+  assert.deepEqual(rows.map(r => [r.human.statusCode, r.capture.kind, r.effect.kind]), [
+    [201, 'settled', 'create'], [422, 'not-performed', 'none'], [200, 'generated-task', 'none'],
+    [200, 'settled', 'create'], [201, 'settled', 'none'], [200, 'settled', 'none'],
+  ]);
+  assert.equal(rows[0].effect.linked, true);
+  assert.equal(rows[0].effect.assigneeId, 'leo');
+  assert.equal(rows[2].target, rows[0].receipt.result.value.id);
+  assert.equal(rows[3].effect.title, 'Archive receipt');
+  assert.equal(rows[3].effect.linked, false);
+  assert.equal(rows[5].capture.outcome.result.status, 'NO_OP');
+  assert.equal(Object.hasOwn(rows[5], 'receipt'), false);
+  assert.equal(Object.hasOwn(rows[2], 'receipt'), false);
+
+  const host = sharedHost('TEAM', CREATED_UPDATE_CHECK);
+  const marker = sourceUpdateOffer(project, { ...JSON.parse(host.dcmBytes), fingerprint: host.pins.modelDigest }, 'TaskCreated');
+  marker.bindings.TaskCompleted = cleanup.bindings.TaskCompleted;
+  marker.cases.TaskCompleted = cleanup.cases.TaskCompleted;
+  const completion = JSON.parse(marker.bindings.TaskCompleted);
+  completion.steps[1].let.cel = '"ready" in source.tags';
+  marker.bindings.TaskCompleted = JSON.stringify(completion);
+  marker.cases.TaskCompleted[0].tags = ['ready'];
+  const actions = [create('source', 'File intake', { tags: ['intake'], priority: 'low' }), complete('source', 200)];
+  const checked = await observe(await compile(marker, COMPOSED_MANIFEST), actions);
+  assert.deepEqual(checked.map(r => r.effect.kind), ['update', 'create']);
+  assert.deepEqual(checked[0].effect.fields, { priority: 'high', tags: ['intake', 'ready'] });
+  assert.equal(checked[0].receipt.result.value.id, checked[1].target);
+  assert.equal(checked[1].effect.title, 'Archive receipt');
+  const plan = orderedCheck('marker-business', [
+    { ...actions[0], effect: { kind: 'update', fields: { priority: 'high', tags: ['intake', 'ready'] } } },
+    { ...actions[1], effect: { kind: 'create', title: 'Archive receipt', linked: false, assigneeId: null,
+      notes: 'Keep the intake record.', priority: 'normal', tags: [], dueAt: null } },
+  ], TRIGGER_DUE_CHECK);
+  const pinned = await compileTaskBundle(compiler, 'TEAM', project, marker, () => {}, undefined,
+    COMPOSED_MANIFEST, TEAM_BUSINESS_CHECK, undefined, undefined, plan);
+  const report = await checkTaskBundle(pinned, revision, 'maya', Object.values(roles), () => {}, executionLease());
+  assert.equal(report.eligible, true, JSON.stringify(report));
+  const forgedBefore = structuredClone(report);
+  forgedBefore.sequence.rows[0].receipt.observation.updated.before.priority = 'normal';
+  assert.equal(bundleProofMatches(pinned, revision, forgedBefore), false);
+  const updateHost = sharedHost('TEAM', COMPLETED_UPDATE_CHECK);
+  const afterUpdate = sourceUpdateOffer(project, { ...JSON.parse(updateHost.dcmBytes), fingerprint: updateHost.pins.modelDigest }, 'TaskCompleted', happenedAt);
+  const chained = { bindings: { ...marker.bindings, TaskCompleted: afterUpdate.bindings.TaskCompleted },
+    cases: { ...marker.cases, TaskCompleted: afterUpdate.cases.TaskCompleted } };
+  const chainedPlan = structuredClone(plan);
+  chainedPlan.cases[0].actions[1].effect = { kind: 'update', fields: { dueAt: happenedAt } };
+  const chainedBundle = await compileTaskBundle(compiler, 'TEAM', project, chained, () => {}, undefined,
+    COMPOSED_MANIFEST, TEAM_BUSINESS_CHECK, undefined, undefined, chainedPlan);
+  const chainedReport = await checkTaskBundle(chainedBundle, revision, 'maya', Object.values(roles), () => {}, executionLease());
+  assert.equal(chainedReport.sequence.passed, true, JSON.stringify(chainedReport.sequence));
+  const forgedSecond = structuredClone(chainedReport.sequence);
+  forgedSecond.rows[1].receipt.observation.updated.before.dueAt = '2026-05-11T00:00:00.000Z';
+  assert.equal(businessSequenceMatches(chainedBundle, revision, forgedSecond), false);
+  t.diagnostic('Verified update before-images must match initial inputs and the state after earlier effects.');
+  const wrongLabel = structuredClone(plan);
+  wrongLabel.cases[0].actions[0].effect.fields.priority = 'normal';
+  const wrong = await compileTaskBundle(compiler, 'TEAM', project, marker, () => {}, undefined,
+    COMPOSED_MANIFEST, TEAM_BUSINESS_CHECK, undefined, undefined, wrongLabel);
+  assert.equal((await checkTaskBundle(wrong, revision, 'maya', Object.values(roles), () => {}, executionLease())).eligible, false);
+  const db = openData(':memory:'), lifecycle = createLifecycle(db, { compiler }), capability = createTeamCapability(db, { compiler });
+  const shared = createSharedCompletion({ db, lifecycle, teamCapability: capability });
+  const runtime = createTeamRuntime({ db, sharedCompletion: shared }), tasks = taskService(db, { team: runtime, sharedCompletion: shared });
+  const liveProject = tasks.createProject('maya', { name: 'Intake review', mode: 'TEAM' }).id, target = `TEAM:${liveProject}`;
+  for (const userId of ['leo', 'sam']) teamProjectService(db).addMember('maya', liveProject, { userId });
+  const offers = structuredClone(marker);
+  for (const hook of ['TaskCreated', 'TaskCompleted']) for (const c of offers.cases[hook]) c.projectId = liveProject;
+  const examples = plan.cases.map(({ id, name, actors, actions }) => ({ id, name, actors: actors.map(({ id, userId }) => ({ id, userId })),
+    actions: actions.map(({ expect, effect, ...action }) => ({
+      ...(action.op === 'create' && { notes: '', dueAt: null }), ...action,
+      expect: { result: action.op === 'create' ? 'saved' : 'completed', message: null },
+      effect: effect.kind === 'update' ? { kind: 'update', fields: Object.entries(effect.fields).map(([name, value]) => ({ name, value })) } : effect,
+    })) }));
+  const { createAuthoringService: createService } = await teamBusinessModule(true);
+  let mode = 'missing-sequence', diagnostic;
+  const service = createService({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler,
+    config: { status: 'ready', provider: 'openai', model: 'fixture', reserveMicros: 10, maxMicros: 100 },
+    providerFactory: () => ({ reserveMicros: 10, maxMicros: 100, async complete({ toolResult }) {
+      const input = { ...studioOffer(offers), orderedSequence: mode === 'combined' ? examples : null };
+      if (toolResult) diagnostic = JSON.parse(toolResult.output).diagnostics[0];
+      if (mode === 'independent' || mode === 'narrow' && toolResult) {
+        input.bindings.TaskCompleted.steps[1].let.cel = '"reviewed" in source.tags';
+        input.cases.TaskCompleted[0].tags = ['reviewed'];
+      }
+      return { text: '', usage: { inputTokens: 4, outputTokens: 4 }, estimatedMicros: 2, calls: [{ id: toolResult ? 'marker-repair' : 'marker-offer',
+        name: 'offer_proposal', arguments: input }] };
+    } }) });
+  t.after(async () => { await service.close(); await runtime.close(); await capability.close(); db.close(); });
+  const api = service.sharedCompletion, lease = { sessionId: 'intake-review', current: () => true };
+  async function sendMarker(next) {
+    mode = next;
+    const sent = await api.turn('maya', target, { operationId: randomUUID(), text: 'Check the intake and follow-up rules.',
+      expectedVersion: 0, expectedDraftVersion: 0 }, lease, { discussionId: 'new' });
+    return (await api.wait('maya', target, lease, sent.conversation.id)).conversation;
+  }
+  assert.equal((await sendMarker('missing-sequence')).canConfirm, false);
+  assert.deepEqual(diagnostic, { code: 'TEAM_SEQUENCE_REQUIRED', path: '/orderedSequence' });
+  const narrowed = await sendMarker('narrow');
+  assert.equal(narrowed.canConfirm, false);
+  assert.match(narrowed.messages.at(-1).text, /only the hooks separately/);
+  const independent = await sendMarker('independent');
+  assert.equal(independent.canConfirm, true);
+  assert.equal(independent.offer.orderedExamples, undefined);
+  t.diagnostic('Missing sequence and silent narrowing rejected; independent hooks still offer per-hook checks.');
+  const pending = await sendMarker('combined');
+  assert.equal(pending.canConfirm, true, JSON.stringify(pending.messages.at(-1)));
+  const reviewed = await api.confirm('maya', target, { runId: pending.runId, expectedVersion: pending.version, offerDigest: pending.offer.digest },
+    lease, undefined, pending.id);
+  assert.equal(reviewed.conversation.confirmation.eligible, true);
+  for (const action of ['approve', 'activate'])
+    await api.decide('maya', target, lease, action, api.review('maya', target, lease).token);
+  const task = await tasks.createTask('sam', { projectId: liveProject, title: 'File intake', tags: ['intake'], priority: 'low' }, { operationId: randomUUID() });
+  assert.equal(await shared.run(shared.reaction('sam', task.id, false, 'TaskCreated').eventId), true);
+  assert.deepEqual(tasks.getTask('sam', task.id).tags, ['intake', 'ready']);
+  await tasks.completeTask('sam', task.id);
+  assert.equal(await shared.run(shared.reaction('sam', task.id).eventId), true);
+  assert.equal(tasks.getTask('sam', shared.reaction('sam', task.id).receipt.value.id).title, 'Archive receipt');
+  const program = JSON.parse(marker.bindings.TaskCreated);
+  program.steps[1].let.cel = '"other" in source.tags';
+  marker.bindings.TaskCreated = JSON.stringify(program);
+  const missing = await observe(await compile(marker, COMPOSED_MANIFEST), actions);
+  assert.deepEqual(missing.map(r => r.effect.kind), ['none', 'none']);
+  const removed = await compileTaskBundle(compiler, 'TEAM', project, marker, () => {}, undefined,
+    COMPOSED_MANIFEST, TEAM_BUSINESS_CHECK, undefined, undefined, plan);
+  const missingProof = await checkTaskBundle(removed, revision, 'maya', Object.values(roles), () => {}, executionLease());
+  assert.equal(missingProof.sequence.passed, false);
+  assert.equal(missingProof.eligible, false);
+  t.diagnostic('Linked child had verified no capture. A separate no-gate workflow required the native save update for its completion effect.');
+});
+
+for (const business of [false, true]) for (const provider of ['openai', 'anthropic'])
+test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${provider}`, async t => {
   const db = openData(':memory:'), compiler = createCompiler(), lifecycle = createLifecycle(db, { compiler });
   const capability = createTeamCapability(db, { compiler });
   const shared = createSharedCompletion({ db, lifecycle, teamCapability: capability });
@@ -426,9 +583,10 @@ for (const provider of ['openai', 'anthropic']) test(`fresh ordered Team issuer 
   const config = readAuthoringConfig({ KEIR_AI_PROVIDER: provider, KEIR_AI_MAX_USD: '20',
     KEIR_AI_MODEL: openai ? 'gpt-5.6-terra' : 'claude-haiku-5-5', OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
   const lease = { sessionId: 'tide-gauge-review', current: () => true };
-  const original = tideGaugeOffer(project, false), revised = tideGaugeOffer(project, true);
+  const original = tideGaugeOffer(project, false, business), revised = tideGaugeOffer(project, true, business);
   let calls = 0, mode, failure, discussionId = 'new', version = 0;
-  const service = createAuthoringService({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler, config,
+  const { createAuthoringService: createService } = await teamBusinessModule(business);
+  const service = createService({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler, config,
     async fetchImpl(_url, { body }) {
       try {
         const wire = JSON.parse(body), tool = wire.tools.find(tool => tool.name === 'offer_proposal');
@@ -436,6 +594,28 @@ for (const provider of ['openai', 'anthropic']) test(`fresh ordered Team issuer 
         const part = openai ? last : last.content[0];
         const repair = ['function_call_output', 'tool_result'].includes(part.type);
         const input = structuredClone(mode === 'revision' ? revised : original);
+        const refRepair = ['ref-fix', 'ref-drift', 'ambiguous-ref'].includes(mode);
+        if (refRepair && !repair)
+          input.orderedSequence[0].actions[mode === 'ambiguous-ref' ? 2 : 3].ref = 'missing-ref';
+        const partialEffect = mode.startsWith('partial-effect-');
+        const partialOutcome = mode.startsWith('partial-outcome-');
+        if (partialEffect || partialOutcome) {
+          const action = input.orderedSequence[0].actions.at(-1);
+          assert.equal(action.op, 'complete');
+          assert.equal(action.effect.kind, 'create');
+          if (!repair) {
+            if (mode === 'partial-effect-unclear') delete action.effect.title;
+            else if (partialEffect) delete action.effect.notes;
+            else delete action.expect.message;
+          } else {
+            if (mode === 'partial-effect-none') action.effect = { kind: 'none' };
+            if (mode === 'partial-effect-title') action.effect.title = 'Different expectation';
+            if (mode === 'partial-outcome-result') action.expect.result = 'denied';
+          }
+        }
+        if (mode === 'partial-wire-drift' && !repair) delete input.orderedSequence[1].actions[0].priority;
+        if (['ref-drift', 'partial-wire-drift'].includes(mode) && repair)
+          input.orderedSequence[0].actions[0].effect.title = 'Different expectation';
         if (!repair) {
           const { currentContext } = JSON.parse(openai ? last.content : part.text);
           assert.deepEqual(currentContext.members.find(member => member.id === 'leo').role, 'MEMBER');
@@ -450,12 +630,16 @@ for (const provider of ['openai', 'anthropic']) test(`fresh ordered Team issuer 
           if (openai) input.bindings.TaskCreated.steps[1].let.cel = '(';
           else input.bindings.TaskCreated.steps[0].call = { name: 'tasks.get' };
         }
-        if (mode === 'repair-drift' && repair)
-          input.orderedSequence[0].actions[1].expect.childTitle = 'Different expectation';
+        if (mode === 'repair-drift' && repair) {
+          if (business) input.orderedSequence[0].actions[0].effect.title = 'Different expectation';
+          else input.orderedSequence[0].actions[1].expect.childTitle = 'Different expectation';
+        }
         if (mode === 'foreign') input.orderedSequence[0].actors[1].userId = 'not-a-member';
         assert.equal(tool.strict, true);
         const validate = new Ajv().compile(tool.parameters ?? tool.input_schema);
-        assert.equal(validate(input), openai || mode !== 'repair-drift' || repair, JSON.stringify(validate.errors));
+        assert.equal(validate(input), repair || !partialEffect && !partialOutcome
+          && mode !== 'partial-wire-drift' && (openai || mode !== 'repair-drift'), JSON.stringify(validate.errors));
+        if (business) assert.equal(validate(tideGaugeOffer(project, false)), false);
         const bypass = structuredClone(input);
         bypass.orderedSequence[0].actors[0].role = 'ADMIN';
         assert.equal(validate(bypass), false);
@@ -486,7 +670,27 @@ for (const provider of ['openai', 'anthropic']) test(`fresh ordered Team issuer 
     const result = await api.confirm('maya', target, { runId: offer.runId, expectedVersion: offer.version,
       offerDigest: offer.offer.digest }, lease, undefined, discussionId);
     assert.equal(result.conversation.confirmation.eligible, true, JSON.stringify(result.conversation.confirmation));
-    assert.equal(capability.source('maya', project, result.conversation.confirmation.revisionId).manifest.harness, TEAM_SEQUENCE_CHECK);
+    assert.equal(capability.source('maya', project, result.conversation.confirmation.revisionId).manifest.harness,
+      business ? TEAM_BUSINESS_CHECK : TEAM_SEQUENCE_CHECK);
+    if (business) {
+      const { revisionId, evidenceId } = result.conversation.confirmation;
+      const source = capability.source('maya', project, revisionId);
+      const { manifest, sourceBundle } = source;
+      const stored = readTaskBundle('TEAM', project, sourceBundle.sources,
+        Object.fromEntries(Object.entries(manifest.hooks).filter(([, pins]) => pins)
+          .map(([hook, pins]) => [hook, Buffer.from(source.artifacts[pins.artifactDigest])])),
+        sourceBundle.cases, manifest, undefined, undefined, sourceBundle.orderedSequence);
+      const proof = capability.evidence('maya', project, evidenceId).report;
+      assert.equal(bundleProofMatches(stored, revisionId, proof), true);
+      for (const [index, capture] of [[2, { kind: 'no-hook' }], [5, { kind: 'not-performed' }]]) {
+        const forged = structuredClone(proof);
+        forged.sequence.rows[index].capture = capture;
+        assert.equal(bundleProofMatches(stored, revisionId, forged), false);
+      }
+      const forgedEffect = structuredClone(proof);
+      forgedEffect.sequence.rows[3].capture.outcome.effects[0] = { step: 'unrelated', capability: 'tasks.update', state: 'UNKNOWN' };
+      assert.equal(bundleProofMatches(stored, revisionId, forgedEffect), false);
+    }
     assert.deepEqual(api.review('maya', target, lease).orderedExamples, offer.offer.orderedExamples);
     assert.equal(api.read('maya', target, lease, discussionId).conversation.confirmation.revisionId,
       result.conversation.confirmation.revisionId);
@@ -512,8 +716,18 @@ for (const provider of ['openai', 'anthropic']) test(`fresh ordered Team issuer 
     const child = tasks.getTask('leo', observed.child);
     assert.equal(child.parentTaskId, task.id);
     assert.equal(child.originEventId, observed.event);
+    const before = db.prepare('SELECT count(*) n FROM shared_completion_events').get().n;
     assert.equal((await tasks.completeTask('leo', child.id)).status, 'completed');
+    assert.equal(shared.reaction('maya', child.id), null);
+    assert.equal(db.prepare('SELECT count(*) n FROM shared_completion_events').get().n, before);
     assert.equal((await tasks.completeTask('maya', task.id)).status, 'completed');
+    if (business) {
+      const parent = shared.reaction('maya', task.id);
+      assert.equal(await shared.run(parent.eventId), true);
+      assert.equal(await shared.run(parent.eventId), false);
+      const cleanup = shared.reaction('maya', task.id).receipt;
+      assert.equal(tasks.getTask('maya', cleanup.value.id).title, 'File the verified tide gauge reading');
+    }
   }
   const match = await add(beacon, wet), miss = await add(beacon.toLowerCase(), wet), pinned = await add(beacon, []);
   const firstEffects = [await effect(match), await effect(miss)];
@@ -523,6 +737,16 @@ for (const provider of ['openai', 'anthropic']) test(`fresh ordered Team issuer 
   version = 0;
   const change = await send('revision', tideGaugeRevision);
   const replacement = await checkAndApprove(change);
+  if (business && openai) {
+    const { createAuthoringService: createReader } = await teamBusinessModule(false);
+    const reader = createReader({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler, config,
+      fetchImpl() { assert.fail('Reading saved business examples must not call the provider'); } });
+    try {
+      const reopened = reader.sharedCompletion.review('maya', target, lease);
+      assert.equal(reopened.eligible, true);
+      assert.deepEqual(reopened.orderedExamples, change.offer.orderedExamples);
+    } finally { await reader.close(); }
+  }
   assert.equal(capability.state('maya', project).selection.revisionId, firstRevision);
   assert.equal(api.review('maya', target, lease).token, null);
   const active = capability.state('maya', project).selection;
@@ -544,9 +768,35 @@ for (const provider of ['openai', 'anthropic']) test(`fresh ordered Team issuer 
   await finishPair(nextTasks[0], nextEffects[0]);
   assert.equal(read(gap), null);
   const failed = await send('foreign', 'Check against the current team.');
-  assert.match(failed.messages.at(-1).text, /could not verify these ordered examples/);
+  assert.match(failed.messages.at(-1).text, business ? /couldn’t prepare a proposal/ : /could not verify these ordered examples/);
   const drift = await send('repair-drift', 'Keep the originally agreed outcome through a program correction.');
   assert.match(drift.messages.at(-1).text, /could not keep the agreed ordered examples/);
+  if (business && openai) {
+    const fixed = await send('ref-fix', 'Fix the unambiguous reference in the example.');
+    assert.equal(fixed.canConfirm, true, JSON.stringify(fixed.messages.at(-1)));
+    for (const mode of ['ref-drift', 'partial-wire-drift', 'ambiguous-ref']) {
+      const rejected = await send(mode, 'Keep the agreed outcomes while correcting the example.');
+      assert.equal(rejected.canConfirm, false);
+      assert.match(rejected.messages.at(-1).text, /could not keep the agreed ordered examples/, mode);
+    }
+    t.diagnostic('Unique reference repair accepted; changed labels, partial-wire label drift and ambiguous target rejected.');
+    for (const mode of ['partial-effect-restore', 'partial-effect-none', 'partial-effect-title', 'partial-effect-unclear',
+      'partial-outcome-restore', 'partial-outcome-result']) {
+      const before = calls;
+      const repaired = await send(mode, 'Keep the agreed completion and follow-up while correcting the example.');
+      assert.equal(calls - before, 2, mode);
+      if (mode.endsWith('-restore')) {
+        assert.equal(repaired.canConfirm, true, JSON.stringify(repaired.messages.at(-1)));
+        assert.deepEqual(repaired.offer.orderedExamples, first.offer.orderedExamples);
+      } else {
+        assert.equal(repaired.canConfirm, false, mode);
+        assert.equal(repaired.offer, null);
+        assert.match(repaired.messages.at(-1).text, /could not keep the agreed ordered examples/, mode);
+      }
+      assert.equal(capability.state('maya', project).draftVersion, 2, mode);
+    }
+    t.diagnostic('Studio repair restored missing effect notes and outcome message with identical examples; changed kind, title or human result and unclear effect intent returned no proposal and wrote no draft.');
+  }
   assert.equal(capability.state('maya', project).draftVersion, 2);
   t.diagnostic(`${provider}: fresh strict offers, exact saved readback, Stop gap, old pin and native [1,0,1] → [1,0,0].`);
 });

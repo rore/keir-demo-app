@@ -6,7 +6,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createApp } from '../../src/app.mjs';
-import { legacyLinkedModule } from '../fixtures/legacy-linked-authoring.mjs';
+import { legacyLinkedModule, teamBusinessModule } from '../fixtures/legacy-linked-authoring.mjs';
 import { createCompiler } from '../../src/compiler.mjs';
 import { readAuthoringConfig } from '../../src/authoring-config.mjs';
 import { AuthoringError } from '../../src/authoring-provider.mjs';
@@ -73,13 +73,15 @@ const replacementSuffix = ' against the warehouse handover ledger before the fin
 const scenarioDueRevision = 'Keep everything else and make the follow-up due exactly 24 hours after completion.';
 const priorityParityTitle = 'Review the packing slip';
 const contextRequest = 'Check context from my exact reference.';
-async function fixture({ lost = false, loseWrite = false, dueMismatch = false, intake = false, providerOff = false, db = openData(':memory:'), appFactory = createApp } = {}) {
+async function fixture({ lost = false, loseWrite = false, dueMismatch = false, intake = false, providerOff = false,
+  businessOffer, db = openData(':memory:'), appFactory = createApp } = {}) {
   const team = taskService(db).createProject('maya', { name: 'Fulfillment Team', mode: 'TEAM' });
   const intakeProjects = intake ? [...cafeNames, cafeNames[0]].map((name, i) =>
     taskService(db).createProject(i < 2 ? 'maya' : 'leo', { name, mode: 'PERSONAL' }).id) : [];
   const exactReference = intake && await taskService(db).createTask('maya', { projectId: intakeProjects[1], title: 'Exact reference' },
     { operationId: randomUUID() });
   teamProjectService(db).addMember('maya', team.id, { userId: 'leo' });
+  if (businessOffer) teamProjectService(db).addMember('maya', team.id, { userId: 'sam' });
   const socket = createServer();
   await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve));
   const { port } = socket.address();
@@ -121,7 +123,9 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
        const { model, beforeCreateModel, beforeCreateProjects, createdModel, beforeCompleteModel, priorOffer, currentRule } = user.currentContext;
        const teamScope = user.hostContext.target.scope === 'TEAM';
        const projectId = beforeCreateProjects[0].id;
-      requests.push(user);
+       requests.push(user);
+        if (businessOffer) return { text: '', usage, estimatedMicros: 2,
+          calls: [{ id: 'business-offer', name: 'offer_proposal', arguments: businessOffer(projectId, user) }] };
        assert.equal(input.continuation, undefined);
        assert.equal(input.toolResult, undefined);
        if (teamScope) {
@@ -609,6 +613,60 @@ async function send(page, text) {
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(box).toHaveValue('');
 }
+
+test('Team business examples reopen at phone and desktop widths without another send', async ({ page, browser }) => {
+  test.setTimeout(70_000);
+  const { tideGaugeOffer, tideGaugeRequest, tideGaugeRevision } = await import('../fixtures/team-sequence-issuer.mjs');
+  const { createApp: appFactory } = await teamBusinessModule(true, 'app');
+  const host = await fixture({ appFactory, businessOffer(project, user) {
+    const revised = user.currentUserMessage === tideGaugeRevision;
+    const offer = tideGaugeOffer(project, revised, true);
+    if (revised) offer.orderedSequence.splice(0, 2, ...user.currentContext.currentRule.orderedSequence.slice(0, 2));
+    return offer;
+  } });
+  try {
+    const saved = page.getByRole('region', { name: 'Saved draft' });
+    const proposal = page.getByRole('region', { name: 'Current proposal' });
+    await enter(page, host, 'TEAM');
+    for (const text of [tideGaugeRequest, tideGaugeRevision]) {
+      if (text === tideGaugeRevision) await page.getByRole('button', { name: 'New discussion', exact: true }).click();
+      await send(page, text);
+      await expect(proposal.getByText(/Whole-sequence check planned/)).toBeVisible({ timeout: 20_000 });
+      await proposal.getByRole('button', { name: 'Confirm and check' }).click({ timeout: 20_000 });
+      await saved.getByRole('button', { name: 'Approve this draft' }).click({ timeout: 20_000 });
+    }
+    const openExamples = async panel => {
+      await expect(panel.getByText(/Whole sequence checked/)).toBeVisible();
+      const examples = panel.getByLabel('Ordered example');
+      await expect(examples).toHaveCount(3);
+      for (const group of await examples.all()) if (await group.getAttribute('open') === null) await group.locator('summary').click();
+      await expect(examples.first()).toContainText('tries to complete linked task “Verify the tide gauge reading” for original “Inspect the tide gauge”');
+      await expect(examples.first()).toContainText('No further task changes.');
+      await expect(examples.first()).toContainText('Create follow-up “File the verified tide gauge reading”');
+      return examples.allTextContents();
+    };
+    const expected = await openExamples(saved);
+    const state = await page.context().storageState();
+    for (const width of [390, 1440]) {
+      const context = await browser.newContext({ storageState: state, viewport: { width, height: width === 390 ? 844 : 1000 },
+        hasTouch: width === 390, isMobile: width === 390 });
+      try {
+        const reopened = await context.newPage();
+        await reopened.goto(host.origin);
+        await reopened.getByRole('button', { name: 'Customizations', exact: true }).click();
+        await reopened.getByLabel('Personal or Team project').selectOption(host.team.id);
+        await reopened.getByRole('button', { name: /^(Open Studio|New customization)$/ }).click();
+        const panel = reopened.getByRole('region', { name: 'Saved draft' });
+        await expect(panel).toContainText(/Version 2/);
+        await expect(panel.getByText('Approved · Off')).toBeVisible();
+        await expect(panel.getByRole('button', { name: 'Turn on', exact: true })).toBeEnabled();
+        expect(await openExamples(panel)).toEqual(expected);
+        expect(await reopened.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      } finally { await context.close(); }
+    }
+    expect(host.requests).toHaveLength(2);
+  } finally { await host.app.close(); host.db.close(); }
+});
 
 function savedBundle(db, scope, projectId, revision) {
   if (scope === 'TEAM') {
@@ -1321,6 +1379,10 @@ for (const scope of ['PERSONAL', 'TEAM']) for (const [request, stages, trigger, 
     const verifyStages = async panel => {
       for (const stage of ['Before save', 'After save', 'After completion'])
         await expect(panel.getByRole('region', { name: stage, exact: true })).toHaveCount(stages.includes(stage) ? 1 : 0);
+      if (scope === 'TEAM' && stages.length > 1) {
+        await expect(panel.getByText(/Per-hook examples only.*No whole-sequence check/)).toBeVisible();
+        await expect(panel.getByLabel('Ordered example')).toHaveCount(0);
+      }
     };
     await verifyStages(proposal);
     await proposal.getByRole('button', { name: 'Confirm and check' }).click();

@@ -169,5 +169,53 @@ test('native Team field and linked completion gates respect authority, admission
   const archive = shared.reaction('sam', layered.id, true).receipt.value.id;
   assert.equal(tasks.getTask('sam', archive).title, 'Archive receipt');
   assert.equal(db.prepare('SELECT count(*) n FROM shared_completion_events').get().n, 1);
+
+  // The same completion hook captures a human-started miss but never captures a generated child.
+  beforeCommit = null;
+  const threeHooks = linkedOffer(' with cleanup');
+  threeHooks.bindings.TaskCompleted = effects.bindings.TaskCompleted;
+  threeHooks.cases.TaskCompleted = effects.cases.TaskCompleted;
+  const revision = await activate(threeHooks);
+  const parent = await make('sam', { tags: ['receipt', 'urgent'] });
+  const noMatch = await make('sam', { tags: ['receipts'] });
+  for (const task of [parent, noMatch]) assert.equal(await shared.run(original(task).event_id), true);
+  const emitted = shared.reaction('maya', parent.id, true, 'TaskCreated').receipt;
+  const linked = tasks.getTask('leo', emitted.value.id);
+  assert.equal(linked.parentTaskId, parent.id);
+  assert.equal(linked.originEventId, original(parent).event_id);
+  const captured = () => db.prepare('SELECT id,source_id,state FROM shared_completion_events ORDER BY id').all();
+  const taskCount = () => db.prepare('SELECT count(*) n FROM tasks WHERE project_id=?').get(project).n;
+  const beforeChild = captured(), beforeCleanup = taskCount();
+  await assert.rejects(finish(parent), { status: 422 });
+  assert.deepEqual(captured(), beforeChild);
+  assert.equal((await finish(linked, 'leo')).status, 'completed');
+  assert.deepEqual(captured(), beforeChild);
+  assert.equal(shared.reaction('leo', linked.id), null);
+  assert.equal(taskCount(), beforeCleanup);
+
+  assert.equal((await finish(noMatch)).status, 'completed');
+  const missEvent = shared.reaction('maya', noMatch.id);
+  assert.equal(missEvent.state, 'PENDING');
+  assert.equal(missEvent.revisionId, revision);
+  assert.equal(await shared.run(missEvent.eventId), true);
+  const miss = shared.reaction('maya', noMatch.id);
+  assert.equal(miss.outcome.classification, 'COMPLETED');
+  assert.equal(miss.outcome.result.status, 'NO_OP');
+  assert.deepEqual(miss.outcome.effects, []);
+  assert.equal(miss.receipt, null);
+  assert.equal(taskCount(), beforeCleanup);
+
+  assert.equal((await finish(parent)).status, 'completed');
+  const parentEvent = shared.reaction('maya', parent.id);
+  assert.equal(parentEvent.state, 'PENDING');
+  assert.equal(parentEvent.revisionId, revision);
+  assert.equal(await shared.run(parentEvent.eventId), true);
+  assert.equal(await shared.run(parentEvent.eventId), false);
+  const result = shared.reaction('maya', parent.id, true);
+  assert.equal(result.receipt.effect, 'CONFIRMED');
+  assert.equal(tasks.getTask('maya', result.receipt.value.id).title, 'Archive receipt');
+  assert.equal(captured().length, beforeChild.length + 2);
+  assert.equal(taskCount(), beforeCleanup + 1);
+  t.diagnostic('Three hooks: child completion captured no event or cleanup; human near miss captured a verified no-op; parent captured one confirmed cleanup.');
   await assert.rejects(compileTaskBundle(compiler, 'PERSONAL', 'maya', fieldOffer, () => {}, undefined, TEAM_GATE_MANIFEST), { status: 503 });
 });

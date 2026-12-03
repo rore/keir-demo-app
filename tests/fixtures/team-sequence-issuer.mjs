@@ -8,7 +8,7 @@ export const tideGaugeHold = 'Finish the linked check before completing this tas
 export const tideGaugeRequest = 'When the task title is exactly Inspect the tide gauge, add a linked verification for Leo, and keep the parent open while that verification is open.';
 export const tideGaugeRevision = 'Require the sea-trial tag as well. Keep the exact title, reviewer and completion rule.';
 
-export function tideGaugeOffer(project, revised) {
+export function tideGaugeOffer(project, revised, business = false) {
   const models = Object.fromEntries(Object.entries({ TaskBeforeComplete: COMPLETION_GATE_CHECK, TaskCreated: CREATED_CHECK,
     TaskBeforeCreate: GUARD_CHECK, TaskCompleted: TAG_CHECK }).map(([hook, harness]) => {
     const { dcmBytes, pins } = sharedHost('TEAM', harness);
@@ -51,12 +51,38 @@ export function tideGaugeOffer(project, revised) {
       complete('inspection', 'admin'),
     ],
   });
+  const cleanupTitle = 'File the verified tide gauge reading';
+  const cleanup = { title: cleanupTitle, linked: false, assigneeId: null, notes: '', priority: 'normal', tags: [], dueAt: null };
+  if (business) {
+    const hook = 'TaskCompleted', { domain, fingerprint } = models[hook];
+    candidate.bindings[hook] = JSON.stringify({ language: 'keir/3', entrypoint: hook, domain: { ...domain, fingerprint }, name: 'file-tide-gauge-reading',
+      steps: [
+        { id: 'task', call: 'tasks.get', args: { taskId: { cel: 'input.taskId' } } },
+        { id: 'applies', let: { cel: `task.title == ${JSON.stringify(tideGaugeTitle)}` } },
+        { id: 'followup', call: 'tasks.create', when: 'applies', args: { projectId: { cel: 'task.projectId' }, title: { literal: cleanupTitle } } },
+      ],
+      return: { record: { status: { cel: 'applies ? "CREATED" : "NO_OP"' } } } });
+    candidate.cases[hook] = [tideGaugeTitle, tideGaugeTitle.toLowerCase()].map((title, i) => ({ ...base,
+      id: `cleanup-${i}`, title, expect: i ? null : { ...cleanup, project: 'SAME_PROJECT' } }));
+  }
+  const cases = [
+    scenario('exact', 'Exact title with sea-trial tag', tideGaugeTitle, seaTrialTags, true),
+    scenario('case-miss', 'Case-sensitive near miss', tideGaugeTitle.toLowerCase(), seaTrialTags, false),
+    scenario('tag-comparison', 'Exact title without sea-trial tag', tideGaugeTitle, [], !revised),
+  ];
   return {
     ...studioOffer(candidate),
-    orderedSequence: [
-      scenario('exact', 'Exact title with sea-trial tag', tideGaugeTitle, seaTrialTags, true),
-      scenario('case-miss', 'Case-sensitive near miss', tideGaugeTitle.toLowerCase(), seaTrialTags, false),
-      scenario('tag-comparison', 'Exact title without sea-trial tag', tideGaugeTitle, [], !revised),
-    ],
+    orderedSequence: business ? cases.map(c => ({ ...c, actions: c.actions.flatMap((action, i) => {
+      const { expect, ...input } = action;
+      if (action.op === 'dispatch') return [];
+      if (action.op === 'create') {
+        const creates = c.actions[i + 1].expect.children === 1;
+        return [{ ...input, expect: { result: 'saved', message: null }, effect: creates
+          ? { kind: 'create', title: tideGaugeChild, linked: true, assigneeId: 'leo', notes: effect.notes,
+            priority: effect.priority, tags: effect.tags, dueAt: effect.dueAt } : { kind: 'none' } }];
+      }
+      return [{ ...input, expect: { result: expect.decision === 'ALLOW' ? 'completed' : 'denied', message: expect.message },
+        effect: i === c.actions.length - 1 && c.id !== 'case-miss' ? { kind: 'create', ...cleanup } : { kind: 'none' } }];
+    }) })) : cases,
   };
 }

@@ -11,7 +11,7 @@ import { normalizeTeamAgreement, qualifyAuthoredTeam, teamAgreementUsers, TEAM_B
 import { scopedCompletionManifest, readCompletionManifest, completionOffer, completionCases, completionHarness, completionProofMatches, SHARED_MANIFEST, sharedHook, sharedHost } from './shared-completion-contract.mjs';
 import { BUNDLE_MANIFEST, isTaskBundle, presentHooks, cachedBundleProof, cachedTaskBundle, checkTaskBundle, compileTaskBundle } from './shared-task-bundle.mjs';
 import { checkSharedCompletion } from './shared-completion.mjs';
-import { TEAM_SEQUENCE_CHECK } from './team-sequence-proof.mjs';
+import { orderedTeamCheck } from './shared-task-bundle.mjs';
 
 const hooks = ['TaskCreated', 'TaskBeforeComplete'];
 const template = readFileSync(new URL('../keir/team-review-v1.json', import.meta.url), 'utf8');
@@ -503,7 +503,7 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
       return operation(15000, signal, async lease => {
         const expected = input.expectedDraftVersion, id = randomUUID(), outgoing = draft(projectId).revision_id;
         const sequence = input.orderedSequence;
-        const ordered = input.harness === TEAM_SEQUENCE_CHECK;
+         const ordered = orderedTeamCheck(input.harness);
         if (ordered && (!sequence || !prepared)) throw conflict();
         let verifiedActors = [];
         const check = (version, revisionId, allowRevoked = false) => {
