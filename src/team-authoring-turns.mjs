@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isCompilerDiagnosticCode } from './compiler.mjs';
 import { AppError, transaction } from './data.mjs';
 import { digest, json } from './extension-catalog.mjs';
 import { AuthoringError } from './authoring-provider.mjs';
@@ -12,6 +13,18 @@ const version = value => Number.isSafeInteger(value) && value >= 0;
 const draftMatches = (a, b) => a?.revisionId === b?.revisionId && a?.draftVersion === b?.draftVersion && a?.suiteDigest === b?.suiteDigest;
 const conflict = () => new AppError(409, 'The saved discussion or draft changed. Read it before continuing.');
 const unavailableDiscussion = () => Object.assign(new AppError(404, 'That Team discussion is unavailable.'), { code: 'DISCUSSION_UNAVAILABLE' });
+const repairStopReasons = new Set([
+  'ORIGINAL_ACTION_AMBIGUOUS', 'ORDERED_EXAMPLES_NOT_PRESERVED', 'HOOK_EXAMPLES_UNCOMPARABLE', 'HOOK_EXAMPLES_DIFFERED',
+]);
+const offerRejectionCodes = new Set([
+  'REQUIRED_FIELD', 'UNEXPECTED_FIELD', 'WRONG_FIELD_TYPE', 'UNSUPPORTED_FIELD_VALUE', 'INVALID_OFFER_SHAPE',
+  'DUPLICATE_NAME', 'BINDING_CASES_MISMATCH', 'INVALID_HOOK_EXAMPLES', 'LINKED_SOURCE_WITNESS_REQUIRED',
+  'TEAM_EXAMPLE_ACTOR_UNAVAILABLE', 'TEAM_EXAMPLE_EFFECT_INVALID', 'TEAM_EXAMPLE_SEQUENCE_INVALID', 'TEAM_SEQUENCE_REQUIRED',
+  'SAVED_REFERENCE_UNAVAILABLE', 'SAVED_REFERENCE_MODEL_UNAVAILABLE', 'SAVED_REFERENCE_MODEL_MISMATCH',
+  'TRIGGER_DUE_CHECK_UNAVAILABLE', 'TRIGGER_DUE_WITNESSES_REQUIRED', 'AFTER_SAVE_STATUS_EXAMPLE_UNAVAILABLE',
+  'BEFORE_SAVE_WITNESSES_REQUIRED', 'OR_WITNESSES_REQUIRED', 'NEGATED_TAG_WITNESSES_REQUIRED',
+  'UNSUPPORTED_DESCRIPTION', 'BUSINESS_OUTCOME_MISMATCH', 'BINDING_DID_NOT_COMPILE',
+]);
 
 // Use the same durable conversation, operation and spend journal as Personal.
 // The project binding lives in the conversation state and is never taken from the model.
@@ -128,8 +141,8 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
     const state = createAuthoringState({ ownerId: actor, sessionId: lease.sessionId, conversationId: id, runId });
     Object.assign(state, { version: input.expectedVersion, definitionId, projectId, handles: start, baseDraft: start });
     const base = shared && scoped.base();
-    const encoded = offerDiagnostic => JSON.stringify({ definitionId, ...(shared ? { targetKey: projectId, base } : { projectId }),
-      sessionId: lease.sessionId, baseDraft: start, handles: state.handles, offerDiagnostic });
+    const encoded = (offerDiagnostic, repairStop) => JSON.stringify({ definitionId, ...(shared ? { targetKey: projectId, base } : { projectId }),
+      sessionId: lease.sessionId, baseDraft: start, handles: state.handles, offerDiagnostic, repairStop });
     const row = { id, owner_id: actor };
      const transcript = authoringTranscript(prior ? db.prepare(`SELECT payload FROM authoring_messages
        WHERE conversation_id=? AND owner_id=? ORDER BY sequence DESC`).iterate(prior.id, actor) : []);
@@ -202,6 +215,13 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
            const proposal = accepted ? result.proposal : undefined;
             const offerDiagnostic = shared && ['SHARED_OFFER_INVALID', 'PROVIDER_REPLY_BODY_INTERRUPTED'].includes(code)
               ? result.diagnostics?.[0] : undefined;
+           let repairStop;
+           if (accepted && fresh && shared && projectId.startsWith('TEAM:') && status === 'AWAITING_USER' && !proposal
+               && repairStopReasons.has(result.repairStop?.reason)) {
+             const { reason, firstRejectionCode } = result.repairStop;
+             repairStop = { reason, ...(typeof firstRejectionCode === 'string'
+               && (offerRejectionCodes.has(firstRejectionCode) || isCompilerDiagnosticCode(firstRejectionCode)) && { firstRejectionCode }) };
+           }
            const dueMessage = offerDiagnostic?.code === 'TRIGGER_DUE_CHECK_UNAVAILABLE'
              ? 'Daymark can’t verify this due-date condition for the requested rule. No proposal was made and no draft was saved.'
              : offerDiagnostic?.code === 'TRIGGER_DUE_WITNESSES_REQUIRED'
@@ -213,7 +233,7 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
           append(row, `${runId}-assistant`, 'assistant', text, undefined, shared && proposal);
           db.prepare(`UPDATE authoring_dispatches SET outcome='UNKNOWN' WHERE conversation_id=? AND owner_id=? AND run_id=? AND outcome IS NULL`).run(id, actor, runId);
           db.prepare('UPDATE authoring_conversations SET status=?,updated_at=?,state=?,view=? WHERE id=? AND run_id=?')
-             .run(status, Date.now(), encoded(offerDiagnostic), JSON.stringify({ code, proposal }), id, runId);
+             .run(status, Date.now(), encoded(offerDiagnostic, repairStop), JSON.stringify({ code, proposal }), id, runId);
         });
       } finally { live.delete(runId); }
     })();
