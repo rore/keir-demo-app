@@ -92,17 +92,22 @@ function diagnostics(bytes) {
   } catch { throw failure('COMPILER_FAILED'); }
 }
 
-export function nominalStringParameter(model, entrypoint, capability, parameter) {
+function agentParameterType(model, entrypoint, capability, parameter) {
   const hook = model.entrypoints[entrypoint], call = Object.hasOwn(model.capabilities, capability) && model.capabilities[capability];
   const policy = hook?.capabilityPolicy;
   if (!hook || !call || policy?.allow && !policy.allow.includes(capability) || policy?.deny?.includes(capability)
       || policy?.maxCalls?.[capability] === 0 || call.effect === 'WRITE' && (hook.trigger !== 'EVENT' || hook.effectGrant === 0)) return null;
   const slot = Object.hasOwn(call.parameters, parameter) && call.parameters[parameter];
-  const type = slot && Object.hasOwn(model.types, slot.type) && model.types[slot.type];
-  return slot?.binding === 'agent' && type?.kind === 'nominal' && type.base === 'String' ? slot.type : null;
+  return slot?.binding === 'agent' ? slot.type : null;
 }
 
-export function sourceRepairDiagnostic(item, binding, definition) {
+export function nominalStringParameter(model, entrypoint, capability, parameter) {
+  const name = agentParameterType(model, entrypoint, capability, parameter);
+  const type = name && Object.hasOwn(model.types, name) && model.types[name];
+  return type?.kind === 'nominal' && type.base === 'String' ? name : null;
+}
+
+export function sourceRepairDiagnostic(item, binding, definition, plainStringFeedback = false) {
   if (typeof item?.code !== 'string' || !Object.hasOwn(messages, item.code) || typeof item.path !== 'string') return null;
   const collection = /^\/source(\/steps\/(0|[1-9][0-9]?)\/args|\/return\/record)(?:\/|$)/.exec(item.path);
   const code = item.code;
@@ -128,6 +133,11 @@ export function sourceRepairDiagnostic(item, binding, definition) {
         if (Object.hasOwn(value, leaf) && (leaf !== 'type' || value.type !== null)) {
           path += `/${index}/value/${leaf}`;
           if (code === 'NOMINAL_MISMATCH' && stepIndex !== undefined && Object.hasOwn(value, 'literal')) {
+            if (plainStringFeedback && leaf === 'type' && value.type === 'String' && typeof value.literal === 'string'
+                && agentParameterType(model, definition.pins.hook, step.call, name) === 'String') {
+              return { code, path, parameter: name, expectedType: 'String',
+                hint: 'Keep the exact literal text and set its required type field to null. Do not omit the field. Retry offer_proposal once only if you can preserve the same value, behavior, and all per-hook and ordered expectations. Otherwise, do not submit a replacement offer.' };
+            }
             const expectedType = nominalStringParameter(model, definition.pins.hook, step.call, name);
             if (expectedType) return { code, path, parameter: name, expectedType,
               hint: `The declared ${name} argument requires ${expectedType}. Keep the agreed value and behavior. Use its exact ID from the authorized context and annotate the literal as ${expectedType}; if the ID is unclear, ask rather than guessing.` };
