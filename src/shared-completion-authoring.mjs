@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import Ajv from 'ajv';
 import { AppError, transaction } from './data.mjs';
+import { nominalStringParameter } from './compiler.mjs';
 import { BEFORE_CREATE, BEFORE_COMPLETE, TASK_CREATED, TASK_HOOK, digest, json, sharedCompletionDefinition } from './extension-catalog.mjs';
 import { discoverProjectsHandler, discoverProjectsTool, personalContextHandlers, personalContextTools } from './authoring-agent.mjs';
 import { createAuthoringContext } from './authoring-context.mjs';
@@ -206,8 +207,8 @@ const businessEffectFields = new Map(businessEffect.anyOf
   .map(({ properties }) => [properties.kind.enum[0], repairFields(properties)]));
 const businessUpdateFields = repairFields(businessUpdateField.properties);
 class ScenarioQuestion extends Error {}
-function rejectOffer(code, path, repairHint) {
-  throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), { diagnostics: [{ code, path }], repairHint });
+function rejectOffer(code, path, repairHint, slot) {
+  throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), { diagnostics: [{ code, path, ...slot }], repairHint });
 }
 function offerShapeError(errors) {
   // Ajv reports a failed anyOf after its branches. Prefer the closest branch,
@@ -265,23 +266,23 @@ function expandExamples(input, path) {
     return example;
   });
 }
-function lowerOffer(args, retainModel, retainArgument) {
+function lowerOffer(args, retainModel, retainArgument, lowerArgument) {
   const bindings = {}, cases = {};
   const scenarios = args.cases[TASK_HOOK]?.situations ? args.cases[TASK_HOOK] : null;
   for (const hook of allHooks) {
     const input = args.bindings[hook], examples = args.cases[hook];
     if ((input === null) !== (examples === null)) rejectOffer('BINDING_CASES_MISMATCH', `/cases/${hook}`);
     cases[hook] = examples === null || examples === scenarios ? null : expandExamples(examples, `/cases/${hook}`);
+    const domain = input && (Object.hasOwn(input.domain, 'retain') ? retainModel(hook) : input.domain);
     bindings[hook] = input === null ? null : JSON.stringify({
-      language: 'keir/3', entrypoint: hook, name: input.name,
-      domain: Object.hasOwn(input.domain, 'retain') ? retainModel(hook) : input.domain,
+      language: 'keir/3', entrypoint: hook, name: input.name, domain,
       steps: input.steps.map((step, index) => {
         const path = `/bindings/${hook}/steps/${index}`;
         if (Object.hasOwn(step, 'let')) return { id: step.id, let: sourceValue(step.let) };
         return { id: step.id, call: step.call,
-          args: namedEntries(step.args, 'name', (entry, argIndex) => Object.hasOwn(entry.value, 'retain')
-            ? retainArgument(hook, input.domain, step, entry, input.steps.slice(0, index), `${path}/args/${argIndex}/value`)
-            : sourceValue(entry.value), `${path}/args`),
+           args: namedEntries(step.args, 'name', (entry, argIndex) => Object.hasOwn(entry.value, 'retain')
+             ? retainArgument(hook, input.domain, step, entry, input.steps.slice(0, index), `${path}/args/${argIndex}/value`)
+            : lowerArgument(hook, domain, step.call, entry), `${path}/args`),
           ...(step.when !== null && { when: step.when }),
           ...(step.onError.length && { onError: namedEntries(step.onError, 'code',
             (entry) => sourceRecord(entry.return, `${path}/onError`), `${path}/onError`) }),
@@ -956,6 +957,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
   const guardGeneration = actor => db.prepare('SELECT generation FROM extension_selections WHERE owner_id=? AND hook_id=?').get(actor, BEFORE_CREATE)?.generation;
   function host(actor, key, authorize, prior, includeTaskNotes = false) {
     const { scope, id } = target(key), team = scope === 'TEAM';
+    const knownIds = { ProjectId: new Set(), UserId: new Set(), TaskId: new Set() };
     let modelCatalog, agreedScenarios, agreedSequence, agreedBusiness, requiredBusinessSequence;
     function authoringModels() {
       const describe = definition => ({ ...JSON.parse(definition.dcmBytes), fingerprint: definition.pins.modelDigest });
@@ -978,6 +980,43 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
           ownedProjectUpdateModels: models([OWNED_CREATED_UPDATE_CHECK, OWNED_COMPLETED_UPDATE_CHECK]),
         }),
       };
+    }
+    function authoringModel(hook, { id, version, fingerprint }) {
+      return Object.values(authoringModels()).map(model => model.entrypoints ? model : model[hook])
+        .find(model => model?.entrypoints[hook] && model.fingerprint === fingerprint
+          && model.domain.id === id && model.domain.version === version);
+    }
+    function nominalIdAvailable(type, literal) {
+      if (type === 'UserId') return memberNames(actor, { scope, id }).has(literal);
+      if (type === 'ProjectId') return projectAccess(db, actor, literal).mode === scope && (!team || literal === id);
+      return taskAccess(db, actor, literal).project.mode === 'PERSONAL';
+    }
+    function lowerArgument(hook, domain, capability, { name, value }) {
+      const { literal, type } = value;
+      if (typeof literal === 'string' && (type === 'String' || type === null)) {
+        const model = authoringModel(hook, domain);
+        const expected = model && nominalStringParameter(model, hook, capability, name);
+        if (Object.hasOwn(knownIds, expected) && knownIds[expected].has(literal)) {
+          authorize();
+          try {
+            if (nominalIdAvailable(expected, literal)) return { literal, type: expected };
+          } catch (error) {
+            if (!(error instanceof AppError) || ![403, 404, 409].includes(error.status)) throw error;
+          }
+        }
+      }
+      return sourceValue(value);
+    }
+    function rememberProjects(page) {
+      for (const project of page.projects) knownIds.ProjectId.add(project.id);
+      return page;
+    }
+    function rememberTasks(result) {
+      if (result.available) {
+        knownIds.ProjectId.add(result.projectId);
+        for (const task of result.items) knownIds.TaskId.add(task.id);
+      }
+      return result;
     }
     const current = () => {
       authorize();
@@ -1015,15 +1054,16 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     return {
       base, readDraft,
       ...(!team && {
-        projects: before => { authorize(); return projects(actor, before); },
-        customizations: personalContext.customizations,
-        inspectCustomization: personalContext.inspectCustomization,
-        tasks: args => {
-          authorize();
-          return args.includeNotes === 'yes' && !includeTaskNotes
-            ? { available: false, unavailableReason: 'TASK_NOTES_NOT_ENABLED' } : personalContext.tasks(args);
-        },
-        taskSelection: ({ projectId, query, after }) => personalContext.tasks({ projectId, query, after, tag: '', includeNotes: 'no' }),
+         projects: before => { authorize(); return rememberProjects(projects(actor, before)); },
+         customizations: personalContext.customizations,
+         inspectCustomization: personalContext.inspectCustomization,
+         tasks: args => {
+           authorize();
+           return args.includeNotes === 'yes' && !includeTaskNotes
+             ? { available: false, unavailableReason: 'TASK_NOTES_NOT_ENABLED' } : rememberTasks(personalContext.tasks(args));
+         },
+         taskSelection: ({ projectId, query, after }) =>
+           rememberTasks(personalContext.tasks({ projectId, query, after, tag: '', includeNotes: 'no' })),
       }),
       awareness() {
         const state = current();
@@ -1034,6 +1074,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
           WHERE conversation_id=? AND owner_id=? AND json_type(payload,'$.offer')='object' ORDER BY sequence DESC LIMIT 1`).get(prior.id, actor);
           const previous = newest && JSON.parse(newest.offer), state = current(), saved = revision(actor, key, state, authorize);
            const members = team ? teamProjectService(db).members(actor, id).members : [];
+           for (const member of members) knownIds.UserId.add(member.id);
            const scopedRule = (behavior, plan) => {
              if (!behavior || !team || !issueTeamSequence || !plan) return behavior;
               const sequence = issueTeamBusiness === Boolean(plan.cases[0]?.actions[0]?.effect)
@@ -1042,10 +1083,10 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
            };
            const currentRule = saved && scopedRule(presentation(actor, key, saved.description, saved.cases, saved.harness), saved.bundle?.sequence);
           const references = currentRule && checkedDraft(state, team) ? savedActionReferences(actor, key, saved) : null;
-          const projectPage = !team && projects(actor);
+           const projectPage = rememberProjects(team ? { projects: [state.project] } : projects(actor));
         return { ...authoringModels(),
            ...(includeTaskNotes && !team && { taskNoteExcerptsEnabledForThisMessage: true }),
-           beforeCreateProjects: team ? [state.project] : projectPage.projects,
+           beforeCreateProjects: projectPage.projects,
            ...(!team && { beforeCreateProjectsNext: projectPage.next }),
            ...(previous?.target === key && { priorOffer: scopedRule(presentation(actor, key, previous.description, previous.offer?.cases, previous.harness),
              orderedTeamCheck(previous.qualification) && previous.offer?.bindings
@@ -1093,12 +1134,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
               : retained?.binding.hook === hook ? retained.binding : null;
             if (!binding) rejectOffer('SAVED_REFERENCE_UNAVAILABLE', path);
             const { domainId: id, domainVersion: version, digest: fingerprint } = binding.host.pins.modelRef;
-            const supported = Object.values(authoringModels()).some(model => {
-              const definition = model.entrypoints ? model : model[hook];
-              return definition?.entrypoints[hook] && definition.fingerprint === fingerprint;
-            });
-            if (!supported) rejectOffer('SAVED_REFERENCE_MODEL_UNAVAILABLE', path);
-            return { id, version, fingerprint };
+            const domain = { id, version, fingerprint };
+            if (!authoringModel(hook, domain)) rejectOffer('SAVED_REFERENCE_MODEL_UNAVAILABLE', path);
+            return domain;
           };
            const args = lowerOffer(input, hook => retainBinding(hook, `/bindings/${hook}/domain`),
             (hook, domain, step, entry, preceding, path) => {
@@ -1122,7 +1160,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
               }
               triggered.push({ ...ref, step: step.id, read, path });
               return { cel: `${read}.${ref.field}` };
-             });
+             }, lowerArgument);
            const buildCases = Boolean(scenarios?.situations);
            if (buildCases && Buffer.byteLength(agreedScenarios) > TASK_BUNDLE_EXAMPLE_BYTES)
              return { message: 'Daymark cannot check that much example detail in one offer. No proposal was made and no draft was saved.' };
@@ -1292,9 +1330,10 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
               }
              if (error.status === 400) throw error;
              if (error.status === 422 && hooks.includes(error.rejectedHook)) {
-                const { code = 'BINDING_DID_NOT_COMPILE', path = '', hint } = error.repairDiagnostic ?? {};
+                const { code = 'BINDING_DID_NOT_COMPILE', path = '', hint, parameter, expectedType } = error.repairDiagnostic ?? {};
                 rejectOffer(code, `/bindings/${error.rejectedHook}${path}`,
-                  hint && `${hint} Keep the agreed behavior and independent examples, and call this tool once more.`);
+                  hint && `${hint} Keep the agreed behavior and independent examples, and call this tool once more.`,
+                  parameter && { parameter, expectedType });
              }
             return unavailable;
           }

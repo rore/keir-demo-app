@@ -78,7 +78,10 @@ function diagnostics(value) {
   return value.map(item => {
     if (!object(item) || typeof item.code !== 'string' || !/^[A-Z][A-Z0-9_]{0,63}$/.test(item.code)
         || typeof item.path !== 'string' || item.path.length > 512) fail('HOST_RESULT_INVALID');
-    return { code: item.code, path: item.path };
+    const identifier = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+    const slot = item.code === 'NOMINAL_MISMATCH' && typeof item.parameter === 'string' && identifier.test(item.parameter)
+      && typeof item.expectedType === 'string' && identifier.test(item.expectedType);
+    return { code: item.code, path: item.path, ...(slot && { parameter: item.parameter, expectedType: item.expectedType }) };
   });
 }
 

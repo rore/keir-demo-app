@@ -584,6 +584,11 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
     KEIR_AI_MODEL: openai ? 'gpt-5.6-terra' : 'claude-haiku-5-5', OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
   const lease = { sessionId: 'tide-gauge-review', current: () => true };
   const original = tideGaugeOffer(project, false, business), revised = tideGaugeOffer(project, true, business);
+  const assigneeIssue = mode => ({ code: 'NOMINAL_MISMATCH',
+    path: `/bindings/TaskCreated/steps/2/args/2/value/${mode === 'nominal-unknown' ? 'type' : 'literal'}`,
+    parameter: 'assigneeId', expectedType: 'UserId' });
+  const unknownAssignee = 'undiscovered-reviewer';
+  let createdDomain;
   let calls = 0, mode, failure, discussionId = 'new', version = 0;
   const { createAuthoringService: createService } = await teamBusinessModule(business);
   const service = createService({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler, config,
@@ -619,12 +624,35 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
         if (!repair) {
           const { currentContext } = JSON.parse(openai ? last.content : part.text);
           assert.deepEqual(currentContext.members.find(member => member.id === 'leo').role, 'MEMBER');
+          const { domain, fingerprint } = currentContext.createdModel;
+          createdDomain = { ...domain, fingerprint };
           if (mode === 'revision') {
             assert.deepEqual(currentContext.currentRule.orderedSequence, original.orderedSequence);
             assert.equal(currentContext.priorOffer, undefined);
             input.orderedSequence.splice(0, 2, ...currentContext.currentRule.orderedSequence.slice(0, 2));
           }
           if (mode === 'foreign') assert.deepEqual(currentContext.priorOffer.orderedSequence, revised.orderedSequence);
+        }
+        if (business && (mode === 'original' || mode === 'revision' || mode.startsWith('nominal-'))) {
+          const binding = input.bindings.TaskCreated;
+          binding.domain = createdDomain;
+          const args = binding.steps[2].args;
+          const [assignee] = args.splice(args.findIndex(arg => arg.name === 'assigneeId'), 1);
+          args.splice(2, 0, assignee);
+          assignee.value.type = mode === 'original' && openai || mode === 'nominal-wrong' || mode === 'nominal-drift'
+            ? 'TaskId' : mode === 'revision' && openai ? null : 'String';
+          if (mode === 'nominal-unknown') assignee.value.literal = unknownAssignee;
+          if (repair) {
+            const feedback = JSON.parse(openai ? part.output : part.content);
+            assert.deepEqual(feedback.diagnostics, [assigneeIssue(mode)]);
+            assert.match(feedback.next, /assigneeId argument requires UserId/);
+            assert.doesNotMatch(JSON.stringify(feedback), /undiscovered-reviewer|Verify the tide gauge|\"TaskId\"/);
+            if (mode === 'original') assignee.value.type = 'UserId';
+            if (mode === 'nominal-drift') {
+              assignee.value.type = 'UserId';
+              input.orderedSequence[0].actions[0].effect.title = 'Different expectation';
+            }
+          }
         }
         if (mode === 'repair-drift' && !repair) {
           if (openai) input.bindings.TaskCreated.steps[1].let.cel = '(';
@@ -676,6 +704,13 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
       const { revisionId, evidenceId } = result.conversation.confirmation;
       const source = capability.source('maya', project, revisionId);
       const { manifest, sourceBundle } = source;
+      const saved = JSON.parse(sourceBundle.sources.TaskCreated);
+      assert.deepEqual(saved.domain, createdDomain);
+      assert.deepEqual(saved.steps[2].args.assigneeId, { literal: 'leo', type: 'UserId' });
+      assert.deepEqual(saved.steps[2].args.parentTaskId, { cel: 'input.taskId' });
+      assert.deepEqual(saved.steps[2].args.title, { literal: 'Verify the tide gauge reading' });
+      assert.deepEqual(sourceBundle.cases.TaskCreated.map(({ expect }) => expect),
+        (mode === 'revision' ? revised : original).cases.TaskCreated.map(({ expect }) => expect));
       const stored = readTaskBundle('TEAM', project, sourceBundle.sources,
         Object.fromEntries(Object.entries(manifest.hooks).filter(([, pins]) => pins)
           .map(([hook, pins]) => [hook, Buffer.from(source.artifacts[pins.artifactDigest])])),
@@ -698,7 +733,26 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
     assert.equal(calls, before);
     return result.conversation.confirmation.revisionId;
   }
+  if (business && openai) {
+    for (const mode of ['nominal-wrong', 'nominal-unknown', 'nominal-drift']) {
+      const before = calls;
+      const rejected = await send(mode, 'Keep the linked verification and its agreed examples.');
+      assert.equal(calls - before, 2, mode);
+      assert.equal(rejected.offer, null, mode);
+      assert.equal(rejected.canConfirm, false, mode);
+      assert.equal(capability.state('maya', project).draftVersion, 0);
+      const { state, view } = db.prepare('SELECT state,view FROM authoring_conversations WHERE run_id=?').get(rejected.runId);
+      if (mode === 'nominal-drift') assert.match(rejected.messages.at(-1).text, /could not keep the agreed ordered examples/);
+      else assert.deepEqual(JSON.parse(state).offerDiagnostic, assigneeIssue(mode));
+      assert.doesNotMatch(state + view, /undiscovered-reviewer|\"TaskId\"|Verify the tide gauge/);
+    }
+    discussionId = 'new';
+    version = 0;
+    t.diagnostic('Wrong nominal and undiscovered ID stayed compiler rejections with only the verified slot retained. Repair with changed expectations produced no offer.');
+  }
+  const beforeFirst = calls;
   const first = await send('original', tideGaugeRequest);
+  if (business) assert.equal(calls - beforeFirst, openai ? 2 : 1);
   const firstRevision = await checkAndApprove(first);
   assert.equal(capability.state('maya', project).selection.revisionId, null);
   await activate('activate');
@@ -716,6 +770,7 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
     const child = tasks.getTask('leo', observed.child);
     assert.equal(child.parentTaskId, task.id);
     assert.equal(child.originEventId, observed.event);
+    assert.equal(child.assigneeId, 'leo');
     const before = db.prepare('SELECT count(*) n FROM shared_completion_events').get().n;
     assert.equal((await tasks.completeTask('leo', child.id)).status, 'completed');
     assert.equal(shared.reaction('maya', child.id), null);
@@ -735,7 +790,9 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
   assert.equal((await tasks.completeTask('maya', miss.id)).status, 'completed');
   discussionId = 'new';
   version = 0;
+  const beforeRevision = calls;
   const change = await send('revision', tideGaugeRevision);
+  if (business) assert.equal(calls - beforeRevision, 1);
   const replacement = await checkAndApprove(change);
   if (business && openai) {
     const { createAuthoringService: createReader } = await teamBusinessModule(false);
@@ -798,5 +855,7 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
     t.diagnostic('Studio repair restored missing effect notes and outcome message with identical examples; changed kind, title or human result and unclear effect intent returned no proposal and wrote no draft.');
   }
   assert.equal(capability.state('maya', project).draftVersion, 2);
+  if (business && openai) t.diagnostic('One annotation-only repair reached eligible Confirm with unchanged examples after verified assigneeId: UserId feedback.');
+  if (business) t.diagnostic('Known UserId with plain annotation reached proposal on the first call, confirmed unchanged cases and produced the exact native member link.');
   t.diagnostic(`${provider}: fresh strict offers, exact saved readback, Stop gap, old pin and native [1,0,1] → [1,0,0].`);
 });

@@ -956,18 +956,36 @@ test('Team decisions, source updates and Personal owned-project offers fit both 
     transaction(db, () => lifecycle.admit('maya', { extensionId, operationId, hash: sharedStudioCreationHash(operationId), name: 'Route' }, permit));
     const config = readAuthoringConfig({ KEIR_AI_PROVIDER: provider, KEIR_AI_MAX_USD: '10',
       KEIR_AI_MODEL: openai ? 'gpt-5.6-terra' : 'claude-haiku-5-5', OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
-    let wireFailure, calls = 0;
+    let wireFailure, calls = 0, exactContext;
     const service = createAuthoringService({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler, config,
       async fetchImpl(_url, { body }) {
         try {
           const wire = JSON.parse(body), tool = wire.tools.find(tool => tool.name === 'offer_proposal');
-          const user = (wire.input ?? wire.messages).at(-1);
-          const { currentContext: ctx, currentUserMessage } = JSON.parse(openai ? user.content : user.content[0].text);
+           const user = (wire.input ?? wire.messages).at(-1);
+           const part = openai ? user : user.content[0];
+           const result = ['function_call_output', 'tool_result'].includes(part.type)
+             && JSON.parse(openai ? part.output : part.content);
+           if (result) {
+             assert.equal(result.ok, true);
+             assert.deepEqual(result.result.items.map(item => item.id), [referenceId]);
+           }
+           const { currentContext: ctx, currentUserMessage } = result ? exactContext : JSON.parse(openai ? user.content : part.text);
+           const lowerExact = currentUserMessage === exactCreateRequest('TaskCompleted') && !ctx.currentDraft.revisionId;
+           if (lowerExact && !result) {
+             exactContext = { currentContext: ctx, currentUserMessage };
+             const find = wire.tools.find(item => item.name === 'find_personal_tasks');
+             const args = { projectId: destination, query: referenceTitle, after: '' };
+             const id = `find-exact-${++calls}`;
+             assert.equal(ajv.compile(find.parameters ?? find.input_schema)(args), true);
+             return Response.json({ usage: { input_tokens: 20, output_tokens: 4 }, ...(openai
+               ? { status: 'completed', output: [{ type: 'function_call', call_id: id, name: find.name, arguments: JSON.stringify(args) }] }
+               : { stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name: find.name, input: args }] }) });
+           }
           const owned = currentUserMessage.startsWith('Owned ');
           const ownedHook = ['TaskCreated', 'TaskCompleted'].find(hook => currentUserMessage.startsWith(ownedLookupUpdateRequest(hook)));
           const exactHook = ['TaskCreated', 'TaskCompleted', 'TaskBeforeCreate'].find(hook => currentUserMessage === exactReadRequest(hook));
            const createHook = ['TaskCreated', 'TaskCompleted'].find(hook => currentUserMessage === exactCreateRequest(hook));
-           if (createHook && ctx.currentDraft.revisionId) {
+            if (createHook && ctx.currentDraft.revisionId) {
              assert.deepEqual(ctx.savedActionReferences, [{ hook: createHook, capability: 'tasks.create',
                parameter: 'projectId', type: 'ProjectId', source: 'literal', value: destination }]);
            }
@@ -991,8 +1009,16 @@ test('Team decisions, source updates and Personal owned-project offers fit both 
              ? composedOffer(beforeCreateOffer(ctx.beforeCreateModel, projectId), projectId)
              : currentUserMessage === createdUpdateRequest ? createdUpdateOffer(projectId, ctx.createdModel)
              : completedUpdate ? sourceUpdateOffer(personalScope ? source : projectId, ctx.completionUpdateModel, 'TaskCompleted')
-            : teamGateOffer(projectId, { TaskBeforeCreate: ctx.beforeCreateModel, TaskBeforeComplete: ctx.beforeCompleteModel,
-                TaskCreated: ctx.createdModel, TaskCompleted: ctx.model }, currentUserMessage === 'Linked gate'));
+             : teamGateOffer(projectId, { TaskBeforeCreate: ctx.beforeCreateModel, TaskBeforeComplete: ctx.beforeCompleteModel,
+                 TaskCreated: ctx.createdModel, TaskCompleted: ctx.model }, currentUserMessage === 'Linked gate'));
+            if (lowerExact) {
+              for (const { args: entries } of args.bindings[createHook].steps) {
+                for (const { value } of entries ?? []) {
+                  if (value.type === 'TaskId') value.type = 'String';
+                  if (value.type === 'ProjectId') value.type = null;
+                }
+              }
+            }
            if (createHook && ctx.currentDraft.revisionId) {
              const binding = args.bindings[createHook];
              binding.domain = { retain: 'saved' };
@@ -1115,10 +1141,11 @@ test('Team decisions, source updates and Personal owned-project offers fit both 
           assert.equal(stage.title, null);
         }
       }
-       assert.equal(calls, 21);
+        assert.equal(calls, 22);
       assert.equal(capability.state('maya', projectId).draftVersion, 0);
     } finally { await service.close(); }
   }
+  t.diagnostic('Both strict adapters confirmed a Personal rule with plain TaskId and ProjectId operands from exact discovery; retained revision operands stayed fixed.');
 });
 
 test('Personal Studio pages owned projects before resolving a duplicate name through both strict wrappers', async t => {
