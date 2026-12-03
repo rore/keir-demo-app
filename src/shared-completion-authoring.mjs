@@ -26,7 +26,7 @@ import { materializePersonalCompletion, scenarioFields } from './personal-comple
 
 const definitionId = 'daymark.shared-completion-authoring/1';
 const issueTeamSequence = true;
-const issueTeamBusiness = false;
+const issueTeamBusiness = true;
 const issueGroupedOwnedGuardLookup = false;
 const conflict = () => new AppError(409, 'The saved offer, draft or access changed. Read it before continuing.');
 const nullable = schema => ({ anyOf: [schema, { type: 'null' }] });
