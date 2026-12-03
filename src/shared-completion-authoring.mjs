@@ -344,6 +344,7 @@ const issueGroupedGuardLookup = true;
 const issuePriorityInequality = true;
 const issueAfterSavePriorityInequality = true;
 const issueTriggerDuePresence = true;
+const eventReportStatus = 'For a conditional event write, use the same Boolean let named in when to select the return status: CREATED for creation or UPDATED for update on the true branch, and NO_OP only when the write is skipped. Do not read the guarded call result to decide status. Daymark verifies delivery from native effects and receipts.';
 const instructions = `Discuss a task customization for the opened target using currentContext and the ordered transcript.
  In Personal, when asked about existing work, page discover_customizations, inspect the exact owned item with inspect_customization,
  and use search_tasks for relevant bounded task context. Keep draft, approval and selected revision distinct. Examples are synthetic.
@@ -432,7 +433,8 @@ earlier pinned rules. Ask before narrowing a broader request. Personal also chec
  fingerprint from the chosen discovered model, steps and return. The host supplies the entrypoint and language.
   A call step has a capability name in call, an args array of {name,value} entries, when (a previous Boolean step ID or null),
   and onError ([] when unused). A let step has id and let. Return is an array of {name,value} entries: status for an event,
-  decision and message for a gate. Values are {cel:"expression"} or {literal:value,type:null} for String or Boolean.
+   decision and message for a gate. Values are {cel:"expression"} or {literal:value,type:null} for String or Boolean.
+   ${eventReportStatus}
   On a revision, use {"retain":"saved"} as domain to keep that hook's checked model, or as a call argument value to keep
   its matching savedActionReferences operand on the same hook, model, call and parameter. A retained triggering project needs
   one earlier unguarded tasks.get(input.taskId). Supply all other program fields and independent examples normally.
@@ -1352,8 +1354,13 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
              if (error.status === 400) throw error;
              if (error.status === 422 && hooks.includes(error.rejectedHook)) {
                 const { code = 'BINDING_DID_NOT_COMPILE', path = '', hint, parameter, expectedType } = error.repairDiagnostic ?? {};
+                const hook = error.rejectedHook;
+                const statusReturn = code === 'DATAFLOW_UNAVAILABLE' && (hook === TASK_CREATED || hook === TASK_HOOK)
+                  && /^\/return\/(\d+)\/value\/cel$/.exec(path);
+                const guidance = statusReturn && input.bindings[hook].return[statusReturn[1]]?.name === 'status'
+                  ? eventReportStatus : hint;
                 rejectOffer(code, `/bindings/${error.rejectedHook}${path}`,
-                  hint && `${hint} Keep the agreed behavior and independent examples, and call this tool once more.`,
+                  guidance && `${guidance} Keep the agreed behavior and independent examples, and call this tool once more.`,
                   parameter && { parameter, expectedType });
              }
             return unavailable;
