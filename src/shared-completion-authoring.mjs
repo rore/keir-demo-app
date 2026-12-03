@@ -281,10 +281,12 @@ function expandedTeamHookCases(cases) {
   }
 }
 
-function keepsBusinessHookCases(first, cases) {
-  if (first === json(cases)) return true;
+function businessHookRepairStop(first, cases) {
+  if (first === json(cases)) return null;
   const expanded = first && expandedTeamHookCases(JSON.parse(first));
-  return Boolean(expanded) && expanded === expandedTeamHookCases(cases);
+  const replacement = expanded && expandedTeamHookCases(cases);
+  if (!replacement) return 'HOOK_EXAMPLES_UNCOMPARABLE';
+  return expanded === replacement ? null : 'HOOK_EXAMPLES_DIFFERED';
 }
 function lowerOffer(args, retainModel, retainArgument, lowerArgument) {
   const bindings = {}, cases = {};
@@ -538,8 +540,9 @@ const handlers = {
       if (error.status === 400) throw new AuthoringError('INVALID_TOOL_ARGUMENTS');
       throw error;
     }
-    const { message, comparison, ...offered } = proposal;
-    if (message) return { event: { result: { status: 'AWAITING_USER' }, terminal: { status: 'AWAITING_USER', message } } };
+    const { message, comparison, repairStopReason, ...offered } = proposal;
+    if (message) return { event: { result: { status: 'AWAITING_USER' }, terminal: { status: 'AWAITING_USER', message },
+      ...(repairStopReason && { repairStopReason }) } };
     return { event: { result: { status: 'AWAITING_USER' }, terminal: {
       status: 'AWAITING_USER', message: offered.description
         ? 'Review the proposed behavior and expected examples. Confirm saves and checks it without turning it on.'
@@ -1152,10 +1155,14 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
              let sequenceCases;
              const business = team && issueTeamBusiness && validateBusinessSequence(input?.orderedSequence);
              if (team && issueTeamBusiness && issueTeamSequence) {
-               if (agreedBusiness && (agreedBusiness.labels.some(c => c.actions?.some(a => a.ambiguous))
-                   || !keepsBusinessLabels(agreedBusiness.labels, input?.orderedSequence)
-                   || !keepsBusinessHookCases(agreedBusiness.hooks, input?.cases)))
-                 return { message: 'Daymark could not keep the agreed ordered examples and outcomes through the program repair. Clarify which task or outcome you intend. No proposal was made and no draft was saved.' };
+                if (agreedBusiness) {
+                  const repairStopReason = agreedBusiness.labels.some(c => c.actions?.some(a => a.ambiguous))
+                    ? 'ORIGINAL_ACTION_AMBIGUOUS'
+                    : !keepsBusinessLabels(agreedBusiness.labels, input?.orderedSequence) ? 'ORDERED_EXAMPLES_NOT_PRESERVED'
+                      : businessHookRepairStop(agreedBusiness.hooks, input?.cases);
+                  if (repairStopReason) return { repairStopReason,
+                    message: 'Daymark could not keep the agreed ordered examples and outcomes through the program repair. Clarify which task or outcome you intend. No proposal was made and no draft was saved.' };
+                }
                const labels = !agreedBusiness && businessRepairLabels(input?.orderedSequence);
                if (labels) agreedBusiness = { labels, hooks: json(input.cases) };
              }
