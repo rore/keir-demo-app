@@ -127,7 +127,8 @@ export function taskBundleOffer(input, format = BUNDLE_MANIFEST) {
   return { sources, cases };
 }
 
-export async function compileTaskBundle(compiler, scope, subject, input, check, signal, format = BUNDLE_MANIFEST, harness, wireBindings, materializeCases, orderedSequence) {
+export async function compileTaskBundle(compiler, scope, subject, input, check, signal, format = BUNDLE_MANIFEST, harness,
+    { wireBindings, plainStringFeedback } = {}, materializeCases, orderedSequence) {
   if (format === TEAM_GATE_MANIFEST && scope !== 'TEAM') throw unavailable();
   const prepared = materializeCases ? { sources: composedInput(input, format) } : taskBundleOffer(input, format);
   const { sources } = prepared, artifacts = {};
@@ -137,7 +138,8 @@ export async function compileTaskBundle(compiler, scope, subject, input, check, 
     const definition = sharedHost(scope, harness);
     const result = await compiler.compile(Buffer.from(sources[hook]), { definition, signal });
     if (!result.artifact) throw Object.assign(new AppError(422, 'A binding in the shared task revision did not compile.'),
-      result.diagnostics?.length ? { rejectedHook: hook, repairDiagnostic: sourceRepairDiagnostic(result.diagnostics[0], wireBindings?.[hook], definition) } : {});
+       result.diagnostics?.length ? { rejectedHook: hook,
+         repairDiagnostic: sourceRepairDiagnostic(result.diagnostics[0], wireBindings?.[hook], definition, plainStringFeedback) } : {});
     artifacts[hook] = result.artifact;
   }
   check();

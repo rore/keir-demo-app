@@ -100,6 +100,8 @@ test('Team offers give exact hook-example feedback and preserve outcomes through
     const config = readAuthoringConfig({ KEIR_AI_PROVIDER: provider, KEIR_AI_MAX_USD: '20',
       KEIR_AI_MODEL: openai ? 'gpt-5.6-terra' : 'claude-haiku-5-5', OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
     let mode, form, original, rejectedInput, calls = 0, compileCalls = 0, failure, feedback, validate;
+    const stringIssue = { code: 'NOMINAL_MISMATCH', path: `/bindings/${created}/steps/2/args/1/value/type`,
+      parameter: 'title', expectedType: 'String' };
     const service = createAuthoringService({ db, lifecycle, teamCapability: capability, config,
       sharedCompletionCompiler: { compile(...args) { compileCalls++; return compiler.compile(...args); } },
       async fetchImpl(_, { body }) {
@@ -127,7 +129,21 @@ test('Team offers give exact hook-example feedback and preserve outcomes through
             mode[3](rows[0], rows);
           }
           if (!repair && mode === 'program') input.bindings[created].return[0].value.cel = 'unknownStatus';
-          if (form === 'compact') for (const hook of [created, gate, completed]) input.cases[hook] = compact(input.cases[hook]);
+          const stringAnnotation = mode === 'string-annotation' || mode === 'repeat-string-annotation';
+          if (stringAnnotation) {
+            const args = input.bindings[created].steps[2].args;
+            const [title] = args.splice(args.findIndex(arg => arg.name === 'title'), 1);
+            args.splice(1, 0, title);
+            if (!repair || mode === 'repeat-string-annotation') title.value.type = 'String';
+            if (repair && mode === 'string-annotation') {
+              const expected = structuredClone(rejectedInput.bindings);
+              expected[created].steps[2].args[1].value.type = null;
+              assert.deepEqual(input.bindings, expected);
+              assert.deepEqual(input.orderedSequence, rejectedInput.orderedSequence);
+            }
+          }
+          const useCompact = stringAnnotation && repair ? form === 'full' : form === 'compact';
+          if (useCompact) for (const hook of [created, gate, completed]) input.cases[hook] = compact(input.cases[hook]);
           if (!repair) rejectedInput = input;
           assert.equal(tool.strict, true);
           validate ??= new Ajv().compile(tool.parameters ?? tool.input_schema);
@@ -170,17 +186,44 @@ test('Team offers give exact hook-example feedback and preserve outcomes through
     }
     t.diagnostic(`${provider}: ${mutations.length * 2} strict-schema-valid malformed cases reached canonical validation, then blocked correction before compile. Paths matched across full/compact wire forms.`);
 
+    function checkStringFeedback() {
+      assert.deepEqual(feedback.diagnostics, [stringIssue]);
+      assert.equal(feedback.remainingAttempts, 1);
+      assert.equal(feedback.saved, false);
+      assert.match(feedback.next, /Keep the exact literal text and set its required type field to null\. Do not omit the field\./);
+      assert.match(feedback.next, /Retry offer_proposal once only if you can preserve the same value, behavior, and all per-hook and ordered expectations\. Otherwise, do not submit a replacement offer\.$/);
+      assert.doesNotMatch(JSON.stringify(feedback), /Return check|equipment-loan|input\.taskId/);
+    }
+
     form = openai ? 'full' : 'compact';
-    for (mode of [null, 'program']) {
+    mode = 'repeat-string-annotation';
+    const beforeRejected = calls;
+    const draftBeforeRejected = capability.state('maya', id).draftVersion;
+    const rejected = await send();
+    checkStringFeedback();
+    assert.equal(calls - beforeRejected, 2);
+    assert.equal(rejected.offer, null);
+    const { state, view, status } = db.prepare('SELECT state,view,status FROM authoring_conversations WHERE run_id=?')
+      .get(rejected.runId);
+    assert.equal(status, 'BLOCKED');
+    assert.equal(JSON.parse(view).code, 'SHARED_OFFER_INVALID');
+    assert.deepEqual(JSON.parse(state).offerDiagnostic, stringIssue);
+    assert.doesNotMatch(state + view, /Return check|equipment-loan|input\.taskId/);
+    assert.equal(capability.state('maya', id).draftVersion, draftBeforeRejected);
+    assert.equal(capability.state('maya', id).selection.revisionId, null);
+    assert.equal(projectTasks(), 0);
+
+    for (mode of [null, 'program', 'string-annotation']) {
       const before = calls;
       const result = await send();
       assert.equal(calls - before, mode ? 2 : 1);
-      if (mode) {
+      if (mode === 'program') {
         assert.deepEqual(feedback.diagnostics, [{ code: 'DATAFLOW_UNAVAILABLE', path: `/bindings/${created}/return/0/value/cel` }]);
         assert.equal(feedback.remainingAttempts, 1);
         assert.match(feedback.next, /same Boolean let.*NO_OP/);
         assert.deepEqual(rejectedInput.orderedSequence, original.orderedSequence);
       }
+      if (mode === 'string-annotation') checkStringFeedback();
       assert.equal(result.canConfirm, true, JSON.stringify(result.messages.at(-1)));
       const { conversation } = await api.confirm('maya', target, { runId: result.runId, expectedVersion: result.version,
         offerDigest: result.offer.digest }, lease, undefined, result.id);
@@ -200,7 +243,9 @@ test('Team offers give exact hook-example feedback and preserve outcomes through
       assert.equal(capability.state('maya', id).selection.revisionId, null);
       assert.equal(projectTasks(), 0);
       assert.equal(calls - before, mode ? 2 : 1);
-      t.diagnostic(`${provider}: ${form} ${mode ? 'program-only repair' : 'clean first scripted offer'} reached eligible Confirm with fixed examples and verified native sequence; selection off.`);
+      const variation = mode === 'string-annotation' ? `annotation-only repair (${form} to ${openai ? 'compact' : 'full'})`
+        : mode === 'program' ? `${form} program-only repair` : `${form} clean first scripted offer`;
+      t.diagnostic(`${provider}: ${variation} reached eligible Confirm with fixed examples and verified native sequence; selection off.`);
     }
   }
 });

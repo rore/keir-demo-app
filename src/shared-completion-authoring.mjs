@@ -1245,7 +1245,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                 if (materialized.message) throw new ScenarioQuestion(materialized.message);
                 return { ...args.cases, [TASK_HOOK]: materialized.rows };
               });
-              const bundle = await compileTaskBundle(compiler, scope, subject, args, check, signal, format, undefined, input.bindings, materialize);
+               const bundle = await compileTaskBundle(compiler, scope, subject, args, check, signal, format, undefined,
+                 { wireBindings: input.bindings, plainStringFeedback: business && issueTeamSequence && !retained }, materialize);
              const description = Object.fromEntries(hooks.map(hook => {
               const { artifact, host } = bundle.bindings[hook];
                return [hook, scenarioRule ?? taskRuleDescription(JSON.parse(artifact), host, options)];
@@ -1387,7 +1388,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                 const guidance = statusReturn && input.bindings[hook].return[statusReturn[1]]?.name === 'status'
                   ? eventReportStatus : hint;
                 rejectOffer(code, `/bindings/${error.rejectedHook}${path}`,
-                  guidance && `${guidance} Keep the agreed behavior and independent examples, and call this tool once more.`,
+                   expectedType === 'String' ? hint : guidance && `${guidance} Keep the agreed behavior and independent examples, and call this tool once more.`,
                   parameter && { parameter, expectedType });
              }
             return unavailable;
