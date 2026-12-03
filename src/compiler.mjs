@@ -92,6 +92,16 @@ function diagnostics(bytes) {
   } catch { throw failure('COMPILER_FAILED'); }
 }
 
+export function nominalStringParameter(model, entrypoint, capability, parameter) {
+  const hook = model.entrypoints[entrypoint], call = Object.hasOwn(model.capabilities, capability) && model.capabilities[capability];
+  const policy = hook?.capabilityPolicy;
+  if (!hook || !call || policy?.allow && !policy.allow.includes(capability) || policy?.deny?.includes(capability)
+      || policy?.maxCalls?.[capability] === 0 || call.effect === 'WRITE' && (hook.trigger !== 'EVENT' || hook.effectGrant === 0)) return null;
+  const slot = Object.hasOwn(call.parameters, parameter) && call.parameters[parameter];
+  const type = slot && Object.hasOwn(model.types, slot.type) && model.types[slot.type];
+  return slot?.binding === 'agent' && type?.kind === 'nominal' && type.base === 'String' ? slot.type : null;
+}
+
 export function sourceRepairDiagnostic(item, binding, definition) {
   if (typeof item?.code !== 'string' || !Object.hasOwn(messages, item.code) || typeof item.path !== 'string') return null;
   const collection = /^\/source(\/steps\/(0|[1-9][0-9]?)\/args|\/return\/record)(?:\/|$)/.exec(item.path);
@@ -117,6 +127,11 @@ export function sourceRepairDiagnostic(item, binding, definition) {
         const [index] = matches, value = entries[index].value;
         if (Object.hasOwn(value, leaf) && (leaf !== 'type' || value.type !== null)) {
           path += `/${index}/value/${leaf}`;
+          if (code === 'NOMINAL_MISMATCH' && stepIndex !== undefined && Object.hasOwn(value, 'literal')) {
+            const expectedType = nominalStringParameter(model, definition.pins.hook, step.call, name);
+            if (expectedType) return { code, path, parameter: name, expectedType,
+              hint: `The declared ${name} argument requires ${expectedType}. Keep the agreed value and behavior. Use its exact ID from the authorized context and annotate the literal as ${expectedType}; if the ID is unclear, ask rather than guessing.` };
+          }
         }
       }
     }
