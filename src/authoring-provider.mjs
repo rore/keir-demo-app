@@ -17,6 +17,7 @@ const integer = value => Number.isSafeInteger(value) && value >= 0;
 const bytes = value => Buffer.byteLength(JSON.stringify(value));
 const id = value => typeof value === 'string' && value === value.trim() && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 let activeRequests = 0;
+const PROVIDER_TIMEOUT_MS = 60_000;
 
 export function abortable(promise, signal, code = 'CANCELLED') {
   if (signal.aborted) return Promise.reject(new AuthoringError(code));
@@ -27,12 +28,12 @@ export function abortable(promise, signal, code = 'CANCELLED') {
   });
 }
 
-export function createAuthoringProvider(config, { fetchImpl = globalThis.fetch, timeoutMs = 30000, maxBytes = 131072, maxOutputTokens = 4096 } = {}) {
+export function createAuthoringProvider(config, { fetchImpl = globalThis.fetch, timeoutMs = PROVIDER_TIMEOUT_MS, maxBytes = 131072, maxOutputTokens = 4096 } = {}) {
   if (config?.status !== 'ready' || !['openai', 'anthropic'].includes(config.provider)
       || config.model !== (config.provider === 'openai' ? 'gpt-5.6-terra' : 'claude-haiku-5-5')
       || typeof config.apiKey !== 'string' || !config.apiKey || typeof fetchImpl !== 'function'
       || ![timeoutMs, maxBytes, maxOutputTokens].every(value => Number.isSafeInteger(value) && value > 0)
-      || timeoutMs > 30000 || maxBytes > 131072 || maxOutputTokens > 4096
+       || timeoutMs > PROVIDER_TIMEOUT_MS || maxBytes > 131072 || maxOutputTokens > 4096
       || !integer(config.maxMicros) || !integer(config.reserveMicros) || !config.reserveMicros) fail('CONFIG_INVALID');
   const provider = config.provider;
   // Responses can echo large instructions and tool schemas outside model output.
