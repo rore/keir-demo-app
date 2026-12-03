@@ -314,6 +314,22 @@ function lowerOffer(args, retainModel, retainArgument, lowerArgument) {
   return { bindings, cases };
 }
 
+function hookExampleWirePath(error, cases) {
+  const match = /^\/cases\/([A-Za-z]+)\/(\d+)(?:\/|$)/.exec(error.examplePath);
+  if (!match) return error.examplePath;
+  const [, hook, index] = match;
+  const root = `/cases/${hook}`, source = cases[hook];
+  const detail = error.caseField ?? error.casePath;
+  if (Array.isArray(source)) return `${root}${detail}`;
+  const [, , field, ...rest] = detail.split('/');
+  const rowPath = `${root}/rows/${index}`;
+  if (field === 'expect') return [rowPath, field, ...rest].join('/');
+  if (!field) return rowPath;
+  const change = source.rows[index].changes.findIndex(entry => entry.field === field);
+  if (change >= 0) return `${rowPath}/changes/${change}/value`;
+  return Object.hasOwn(source.baseline, field) ? `${root}/baseline/${field}` : rowPath;
+}
+
 function checkLinkedSourceExamples(gate, cases) {
   if (!gate?.linked) return;
   const leaves = node => 'op' in node ? node.children.flatMap(leaves) : [node];
@@ -457,8 +473,8 @@ For each example also specify the triggering task’s priority. To check copied 
  the event time plus an exact whole-second offset, or clearDue: true. Keep fields that are not supplied. Adding a tag keeps
  the other tags in order and does not add a duplicate. Do not combine dueAt and clearDue, or combine an update with creation in one hook.
  Later edits take precedence. An after-save update also skips if the task has since been completed.
- For every update example supply sourceDueAt. Expect {sourceAfter:{priority,dueAt,tags}} with all three exact saved values
- when the update is called, even if unchanged. Expect null if skipped. Include a changed example.
+ For updates using createdModel or completionUpdateModel, supply sourceDueAt in every example. Expect {sourceAfter:{priority,dueAt,tags}}
+  with all three exact saved values when the update is called, even if unchanged. Expect null if skipped. Include a changed example.
  Use sourceDueAt: null when the task has no starting due date. Ask before narrowing an unsupported edit.
   To make a same-project after-save or after-completion write depend on an exact open title, make one unguarded
   tasks.openMatch call with the triggering task’s projectId and the exact title. Use matches or !matches according to the request.
@@ -494,6 +510,15 @@ const teamSequenceInstructions = `
  alongside any changed outcome. Reuse orderedSequence from the current saved rule or prior offer when relevant. If the expected
  sequence cannot be checked, explain why and do not substitute a narrower rule.`;
 const teamBusinessInstructions = `
+ In per-hook cases, choose expect for the action and selected model, not another shape from the tool's union:
+ - TaskCreated and TaskCompleted: for a create, use the full creation outcome and SAME_PROJECT; for a skipped write use null.
+ - For an update with createdModel or completionUpdateModel, give sourceDueAt (timestamp or null) and expect sourceAfter with exact priority, dueAt and tags.
+ - With the default TaskCompleted model, a supported single-field update expects only sourcePriority, sourceDueAt or sourceTags, as appropriate to the write, not sourceAfter.
+   For a sourceDueAt expectation, also supply the starting sourceDueAt input (timestamp or null).
+ - For a before-save or before-complete decision use ALLOW with an empty message, or DENY with a nonblank message of at most 256 UTF-8 bytes.
+ Use exact trimmed titles of 1–120 characters, well-formed notes of at most 4,000 characters, and up to eight distinct, trimmed, lowercase NFC tags in saved order.
+ Tags must be 1–32 characters with no commas or controls. Use exact discovered project and teammate IDs. All timestamps use YYYY-MM-DDTHH:mm:ss.sssZ; use null for an absent due time.
+ These rules apply to full rows and compact baselines, changes and expectations.
  For combined Team checks, use orderedSequence with named business examples and current teammates. Use only human create and complete actions;
  Daymark discovers and runs eligible events. Give an independent expected human result and effect for every action. Use kind none for zero effects,
  create for one new task (including its title, link to the source, assignment and starting fields), or update for changed fields on that source.
@@ -1349,7 +1374,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
              if (error instanceof AuthoringError) throw error;
               if (error.status === 400 && error.examplePath) {
                 if (buildCases) return { message: 'Daymark could not build valid task examples within the supported limits. No proposal was made and no draft was saved.' };
-                rejectOffer('INVALID_HOOK_EXAMPLES', error.examplePath);
+                 if (team && issueTeamBusiness) rejectOffer('INVALID_HOOK_EXAMPLES', hookExampleWirePath(error, input.cases),
+                   `${error.caseHint ?? 'Supply bounded examples with the required facts for the selected hook.'} Retry offer_proposal once only if you can preserve the same agreed inputs and independent outcomes. Otherwise, do not submit a replacement offer.`);
+                 rejectOffer('INVALID_HOOK_EXAMPLES', error.examplePath);
               }
              if (error.status === 400) throw error;
              if (error.status === 422 && hooks.includes(error.rejectedHook)) {

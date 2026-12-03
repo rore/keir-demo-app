@@ -1,0 +1,206 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test from 'node:test';
+import Ajv from 'ajv';
+import { readAuthoringConfig } from '../src/authoring-config.mjs';
+import { createAuthoringService } from '../src/authoring-service.mjs';
+import { createCompiler } from '../src/compiler.mjs';
+import { openData, taskService } from '../src/data.mjs';
+import { createLifecycle } from '../src/extension-lifecycle.mjs';
+import { teamProjectService } from '../src/team-native.mjs';
+import { createTeamCapability } from '../src/team-capability.mjs';
+import { TEAM_BUSINESS_CHECK } from '../src/team-business-proof.mjs';
+import { COMPLETED_UPDATE_CHECK, CREATED_UPDATE_CHECK, TAG_CHECK, completionCases } from '../src/shared-completion-contract.mjs';
+import { tideGaugeOffer } from './fixtures/team-sequence-issuer.mjs';
+
+const created = 'TaskCreated', gate = 'TaskBeforeComplete', completed = 'TaskCompleted';
+const compact = rows => {
+  const { expect: _expect, ...baseline } = rows[0];
+  return { baseline, rows: rows.map(({ expect, ...facts }) => ({ expect,
+    changes: Object.entries(facts).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(baseline[key]))
+      .map(([field, value]) => ({ field, value })) })) };
+};
+
+// Reuse the existing synthetic sequence fixture. Expectations are fixed before compiling.
+function equipmentOffer(project, context) {
+  const names = new Map([['Inspect the tide gauge', 'Equipment loan'], ['inspect the tide gauge', 'Other task'],
+    ['Verify the tide gauge reading', 'Return check'], ['File the verified tide gauge reading', 'Clean and reshelve'],
+    ['leo', 'sam'], ['sam', 'leo']]);
+  const offer = JSON.parse(JSON.stringify(tideGaugeOffer(project, false, true)), (_, value) => names.get(value) ?? value);
+  for (const [hook, model] of [[created, context.createdModel], [gate, context.beforeCompleteModel], [completed, context.model]]) {
+    offer.bindings[hook].domain = { ...model.domain, fingerprint: model.fingerprint };
+    for (const [index, row] of offer.cases[hook].entries()) {
+      row.tags = hook === gate || index !== 1 ? ['equipment-loan'] : ['equipment-loans'];
+    }
+  }
+  offer.bindings[created].steps[1].let.cel = '"equipment-loan" in source.tags';
+  offer.bindings[completed].steps[1].let.cel = '"equipment-loan" in task.tags';
+  for (const [index, c] of offer.orderedSequence.entries()) c.actions[0].tags = index === 1 ? ['equipment-loans'] : ['equipment-loan'];
+  return offer;
+}
+
+const expectPath = (hook, field = '', index = 0) => `/cases/${hook}/${index}/expect${field}`;
+const mutations = [
+  [completed, expectPath(completed, '/title'), /exact trimmed task title/, row => { row.expect.title += ' '; }],
+  [completed, expectPath(completed, '/dueAt'), /YYYY-MM-DDTHH:mm:ss.sssZ/, row => { row.expect.dueAt = '2026-05-10T12:00:00Z'; }],
+  [completed, expectPath(completed, '/tags'), /distinct canonical tags/, row => { row.expect.tags = ['cleanup', 'cleanup']; }],
+  [completed, expectPath(completed), /single-field update/, row => { row.expect = { sourceAfter: { priority: 'high', dueAt: null, tags: [] } }; }],
+  [completed, expectPath(completed, '/notes'), /at most 4,000 characters/, row => { row.expect.notes = 'n'.repeat(4001); }],
+  [created, `/cases/${created}/0/occurredAt`, /YYYY-MM-DDTHH:mm:ss.sssZ/, row => { row.occurredAt = '2026-05-10T12:00:00Z'; }],
+  [created, expectPath(created, '/assigneeId'), /exact teammate ID/, row => { row.expect.assigneeId = 'Sam Member'; }],
+  [gate, expectPath(gate, '/message'), /empty message for ALLOW.*nonblank message/, row => { row.expect.message = ''; }],
+  [gate, expectPath(gate, '/message', 1), /empty message for ALLOW.*nonblank message/, (_row, rows) => { rows[1].expect.message = 'This is not an empty allow message.'; }],
+  [created, `/cases/${created}/1/occurredAt`, /YYYY-MM-DDTHH:mm:ss.sssZ/,
+    (_row, rows) => { rows[1].occurredAt = '2026-05-10T12:00:00Z'; }],
+];
+
+function wirePath(path, input) {
+  const [, , hook, index, field, ...rest] = path.split('/');
+  const source = input.cases[hook], root = `/cases/${hook}`;
+  if (Array.isArray(source)) return path;
+  if (field === 'expect') return [`${root}/rows/${index}`, field, ...rest].join('/');
+  if (index === '0') return `${root}/baseline/${field}`;
+  // Fixture row 1 changes title and tags before its changed time.
+  return `${root}/rows/1/changes/2/value`;
+}
+
+test('Canonical expectation families differ by discovered event model', t => {
+  const row = { id: 'sample', title: 'Equipment loan', tags: [], priority: 'normal',
+    sourceDueAt: null, occurredAt: '2026-05-10T12:00:00.417Z', openTitles: [] };
+  const expects = { none: null, create: { title: 'Cleanup', project: 'SAME_PROJECT', linked: false, assigneeId: null,
+    notes: '', tags: [], priority: 'normal', dueAt: null }, priority: { sourcePriority: 'high' },
+    tags: { sourceTags: ['cleanup'] }, due: { sourceDueAt: null },
+    update: { sourceAfter: { priority: 'high', tags: [], dueAt: null } } };
+  for (const [harness, allowed] of [
+    [CREATED_UPDATE_CHECK, ['none', 'create', 'update']],
+    [TAG_CHECK, ['none', 'create', 'priority', 'tags', 'due']],
+    [COMPLETED_UPDATE_CHECK, ['none', 'create', 'update']],
+  ]) {
+    const accepted = [];
+    for (const [label, expect] of Object.entries(expects)) {
+      try { completionCases([{ ...row, expect }], harness); accepted.push(label); }
+      catch (error) { assert.equal(error.casePath, '/0/expect'); }
+    }
+    assert.deepEqual(accepted, allowed);
+    t.diagnostic(`${harness}: admitted ${accepted.join(', ')} as shape/value families, before effect-specific checks.`);
+  }
+});
+
+test('Team offers give exact hook-example feedback and preserve outcomes through repair on both adapters', async t => {
+  const db = openData(':memory:'), compiler = createCompiler(), lifecycle = createLifecycle(db, { compiler });
+  const capability = createTeamCapability(db, { compiler });
+  const { id } = taskService(db).createProject('maya', { mode: 'TEAM', name: 'Offline equipment desk' });
+  const projectTasks = () => db.prepare('SELECT count(*) AS count FROM tasks WHERE project_id=?').get(id).count;
+  for (const userId of ['leo', 'sam']) teamProjectService(db).addMember('maya', id, { userId });
+  const target = `TEAM:${id}`, lease = { sessionId: 'first-send-audit', current: () => true };
+  const services = [];
+  t.after(async () => { for (const service of services) await service.close(); await capability.close(); db.close(); });
+  for (const provider of ['openai', 'anthropic']) {
+    const openai = provider === 'openai';
+    const config = readAuthoringConfig({ KEIR_AI_PROVIDER: provider, KEIR_AI_MAX_USD: '20',
+      KEIR_AI_MODEL: openai ? 'gpt-5.6-terra' : 'claude-haiku-5-5', OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
+    let mode, form, original, rejectedInput, calls = 0, compileCalls = 0, failure, feedback, validate;
+    const service = createAuthoringService({ db, lifecycle, teamCapability: capability, config,
+      sharedCompletionCompiler: { compile(...args) { compileCalls++; return compiler.compile(...args); } },
+      async fetchImpl(_, { body }) {
+        try {
+          const request = JSON.parse(body), tool = request.tools.find(item => item.name === 'offer_proposal');
+          const last = (request.input ?? request.messages).at(-1), part = openai ? last : last.content[0];
+          const repair = ['function_call_output', 'tool_result'].includes(part.type);
+          if (repair) {
+            assert.deepEqual(request.tools.map(tool => tool.name), ['offer_proposal']);
+            feedback = JSON.parse(openai ? part.output : part.content);
+          } else {
+            const { currentContext } = JSON.parse(openai ? part.content : part.text);
+            assert.ok(currentContext.members.some(user => user.id === 'sam' && user.role === 'MEMBER'));
+            original = equipmentOffer(id, currentContext);
+          }
+          const instructions = request.instructions ?? request.system;
+          assert.match(instructions, /expect SAME_PROJECT/);
+          assert.match(instructions, /For updates using createdModel or completionUpdateModel, supply sourceDueAt in every example\. Expect \{sourceAfter:/);
+          assert.match(instructions, /default TaskCompleted model.*sourcePriority.*sourceDueAt.*sourceTags.*not sourceAfter\.\s+For a sourceDueAt expectation, also supply the starting sourceDueAt input \(timestamp or null\)/);
+          assert.doesNotMatch(instructions, /For every update example supply sourceDueAt/);
+          assert.match(instructions, /ALLOW with an empty message/);
+          const input = structuredClone(original);
+          if (!repair && Array.isArray(mode)) {
+            const rows = input.cases[mode[0]];
+            mode[3](rows[0], rows);
+          }
+          if (!repair && mode === 'program') input.bindings[created].return[0].value.cel = 'unknownStatus';
+          if (form === 'compact') for (const hook of [created, gate, completed]) input.cases[hook] = compact(input.cases[hook]);
+          if (!repair) rejectedInput = input;
+          assert.equal(tool.strict, true);
+          validate ??= new Ajv().compile(tool.parameters ?? tool.input_schema);
+          assert.equal(validate(input), true, JSON.stringify(validate.errors));
+          const call = `audit-${++calls}`;
+          return Response.json(openai
+            ? { status: 'completed', output: [{ type: 'function_call', call_id: call, name: tool.name, arguments: JSON.stringify(input) }],
+              usage: { input_tokens: 10, output_tokens: 10 } }
+            : { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: call, name: tool.name, input }],
+              usage: { input_tokens: 10, output_tokens: 10 } });
+        } catch (error) { failure = error; throw error; }
+      } });
+    services.push(service);
+    const api = service.sharedCompletion;
+    async function send() {
+      feedback = undefined;
+      const sent = await api.turn('maya', target, { operationId: randomUUID(), text: 'Check the equipment loan, hold it for its return check, then clean and reshelve.',
+        expectedVersion: 0, expectedDraftVersion: capability.state('maya', id).draftVersion }, lease, { discussionId: 'new' });
+      const { conversation } = await api.wait('maya', target, lease, sent.conversation.id);
+      if (failure) throw failure;
+      return conversation;
+    }
+    for (form of ['full', 'compact']) for (mode of mutations) {
+      const before = calls, compilerBefore = compileCalls, draft = capability.state('maya', id).draftVersion;
+      const result = await send();
+      assert.deepEqual(feedback.diagnostics, [{ code: 'INVALID_HOOK_EXAMPLES', path: wirePath(mode[1], rejectedInput) }]);
+      assert.equal(feedback.remainingAttempts, 1);
+      assert.equal(feedback.saved, false);
+      assert.match(feedback.next, mode[2]);
+      assert.match(feedback.next, /Retry offer_proposal once only if you can preserve the same agreed inputs and independent outcomes\. Otherwise, do not submit a replacement offer\./);
+      assert.doesNotMatch(feedback.next, /clarif/i);
+      assert.doesNotMatch(JSON.stringify(feedback), /Equipment loan|Clean and reshelve|Sam Member|2026-05-10T12:00:00Z|This is not an empty allow message/);
+      assert.equal(calls - before, 2);
+      assert.equal(compileCalls, compilerBefore);
+      assert.equal(result.offer, null);
+      assert.match(result.messages.at(-1).text, /could not keep the agreed ordered examples/);
+      assert.equal(capability.state('maya', id).draftVersion, draft);
+      assert.equal(capability.state('maya', id).selection.revisionId, null);
+      assert.equal(projectTasks(), 0);
+    }
+    t.diagnostic(`${provider}: ${mutations.length * 2} strict-schema-valid malformed cases reached canonical validation, then blocked correction before compile. Paths matched across full/compact wire forms.`);
+
+    form = openai ? 'full' : 'compact';
+    for (mode of [null, 'program']) {
+      const before = calls;
+      const result = await send();
+      assert.equal(calls - before, mode ? 2 : 1);
+      if (mode) {
+        assert.deepEqual(feedback.diagnostics, [{ code: 'DATAFLOW_UNAVAILABLE', path: `/bindings/${created}/return/0/value/cel` }]);
+        assert.equal(feedback.remainingAttempts, 1);
+        assert.match(feedback.next, /same Boolean let.*NO_OP/);
+        assert.deepEqual(rejectedInput.orderedSequence, original.orderedSequence);
+      }
+      assert.equal(result.canConfirm, true, JSON.stringify(result.messages.at(-1)));
+      const { conversation } = await api.confirm('maya', target, { runId: result.runId, expectedVersion: result.version,
+        offerDigest: result.offer.digest }, lease, undefined, result.id);
+      const { eligible, revisionId, evidenceId } = conversation.confirmation;
+      assert.equal(eligible, true);
+      const saved = capability.source('maya', id, revisionId);
+      assert.equal(saved.manifest.harness, TEAM_BUSINESS_CHECK);
+      for (const hook of [created, gate, completed]) {
+        assert.deepEqual(saved.sourceBundle.cases[hook], original.cases[hook].map((row, index) => ({ ...row, id: `example-${index + 1}` })));
+      }
+      const proof = capability.evidence('maya', id, evidenceId).report;
+      assert.deepEqual(proof.sequence.rows.slice(0, 4).map(row => row.effect.kind), ['create', 'none', 'none', 'create']);
+      assert.deepEqual(proof.sequence.rows.slice(0, 4).map(row => row.capture.kind), ['settled', 'not-performed', 'generated-task', 'settled']);
+      assert.equal(proof.sequence.rows[0].effect.assigneeId, 'sam');
+      assert.equal(proof.sequence.rows[3].effect.title, 'Clean and reshelve');
+      assert.deepEqual(api.review('maya', target, lease).orderedExamples, result.offer.orderedExamples);
+      assert.equal(capability.state('maya', id).selection.revisionId, null);
+      assert.equal(projectTasks(), 0);
+      assert.equal(calls - before, mode ? 2 : 1);
+      t.diagnostic(`${provider}: ${form} ${mode ? 'program-only repair' : 'clean first scripted offer'} reached eligible Confirm with fixed examples and verified native sequence; selection off.`);
+    }
+  }
+});

@@ -83,7 +83,7 @@ function bundleCases(hook, cases, harness = harnessFor(hook), aggregate = false)
     throw new AppError(400, 'Choose a project for each lifecycle example.');
   const invalidProject = cases.findIndex(c => typeof c?.projectId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(c.projectId));
   if (invalidProject !== -1) throw Object.assign(new AppError(400, 'Choose a project for each lifecycle example.'),
-    { casePath: `/${invalidProject}/projectId` });
+    { casePath: `/${invalidProject}/projectId`, caseField: `/${invalidProject}/projectId`, caseHint: 'Use the exact project ID from discovery.' });
   const normalized = completionCases(cases.map(({ projectId, ...example }) => example), harness, aggregate);
   return normalized.map((c, i) => ({ ...c, projectId: cases[i].projectId }));
 }

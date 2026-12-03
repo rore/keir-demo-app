@@ -120,7 +120,8 @@ export function completionOffer(input) {
 }
 
 export function completionCases(cases, harness = TAG_CHECK, aggregateExamples = false) {
-  const invalid = (casePath = '') => Object.assign(new AppError(400, 'Supply independent bounded completion examples.'), { casePath });
+  const invalid = (casePath = '', caseHint, caseField = casePath) =>
+    Object.assign(new AppError(400, 'Supply independent bounded completion examples.'), { casePath, caseHint, caseField });
   if (![LEGACY_CHECK, SHARED_CHECK, COMPLETION_GATE_CHECK].includes(harness) && !guardCheck(harness) && !hasLookupCases(harness)) throw invalid();
   const lookup = hasLookupCases(harness), full = harness !== LEGACY_CHECK, owned = ownedProjectCheck(harness);
   const exact = exactTaskCheck(harness), ownedGuard = harness === OWNED_GUARD_CHECK;
@@ -137,6 +138,9 @@ export function completionCases(cases, harness = TAG_CHECK, aggregateExamples = 
   const canonicalTags = value => {
     try { return json(normalizeTaskTags(value)) === json(value); } catch { return false; }
   };
+  const titleHint = 'Use an exact trimmed task title of 1–120 characters.';
+  const instantHint = 'Use a valid UTC timestamp in YYYY-MM-DDTHH:mm:ss.sssZ format.';
+  const tagsHint = 'Use up to eight distinct canonical tags in saved order: trimmed, lowercase, NFC, 1–32 characters each, without commas or control characters.';
   const titles = values => Array.isArray(values) && values.length <= 8 && new Set(values).size === values.length && values.every(title);
   const projectRows = rows => Array.isArray(rows) && rows.length <= 4
     && rows.every(row => keys(row, ['projectId', 'titles']) && projectRefValid(row.projectId) && titles(row.titles))
@@ -146,14 +150,16 @@ export function completionCases(cases, harness = TAG_CHECK, aggregateExamples = 
       && projectRefValid(row.id) && projectRefValid(row.projectId) && title(row.title)
       && priority(row.priority) && canonicalTags(row.tags) && due(row.dueAt) && ['OPEN', 'COMPLETED'].includes(row.status))
     && new Set(rows.map(row => row.id)).size === rows.length;
-  if (!Array.isArray(cases) || !cases.length || !aggregateExamples && cases.length > 8) throw invalid();
+  if (!Array.isArray(cases) || !cases.length || !aggregateExamples && cases.length > 8)
+    throw invalid('', aggregateExamples ? 'Supply at least one example for the hook.' : 'Supply one to eight examples for the hook.');
   const ids = new Set();
   for (const [index, c] of cases.entries()) {
-    const invalidCase = (field = '') => invalid(`/${index}${field}`);
+    const invalidCase = (field = '', hint, detail = field) => invalid(`/${index}${field}`, hint, `/${index}${detail}`);
     function checkCandidate(candidate) {
       try { completionCases([candidate], GUARD_CHECK); }
       catch (error) {
-        if (error instanceof AppError && error.status === 400) throw invalidCase(error.casePath.slice(2));
+        if (error instanceof AppError && error.status === 400)
+          throw invalidCase(error.casePath.slice(2), error.caseHint, error.caseField.slice(2));
         throw error;
       }
     }
@@ -168,8 +174,9 @@ export function completionCases(cases, harness = TAG_CHECK, aggregateExamples = 
     }
     if (harness === COMPLETION_GATE_CHECK) {
       if (!keys(c, ['id', 'projectId', 'title', 'priority', 'tags', 'hasNotes', 'hasDueDate', 'linkedStatus', 'expect'])) throw invalidCase();
-      if (!title(c.title)) throw invalidCase('/title');
-      if (![null, 'MISSING', 'OPEN', 'COMPLETED'].includes(c.linkedStatus)) throw invalidCase('/linkedStatus');
+      if (!title(c.title)) throw invalidCase('/title', titleHint);
+      if (![null, 'MISSING', 'OPEN', 'COMPLETED'].includes(c.linkedStatus))
+        throw invalidCase('/linkedStatus', 'Use MISSING, OPEN or COMPLETED for a linked-task example, or null without a linked read.');
       const { title: _title, linkedStatus, ...candidate } = c;
       checkCandidate(candidate);
       if (ids.has(c.id)) throw invalidCase();
@@ -182,42 +189,68 @@ export function completionCases(cases, harness = TAG_CHECK, aggregateExamples = 
           || !/^[A-Za-z0-9_-]{1,64}$/.test(c.id) || ids.has(c.id) || typeof c.projectId !== 'string'
           || !/^[A-Za-z0-9_-]{1,128}$/.test(c.projectId) || !priority(c.priority)
           || typeof c.hasNotes !== 'boolean' || typeof c.hasDueDate !== 'boolean') throw invalidCase();
-      if (!canonicalTags(c.tags)) throw invalidCase('/tags');
-      if (openTitles && !titles(c.openTitles)) throw invalidCase('/openTitles');
+      if (!canonicalTags(c.tags)) throw invalidCase('/tags', tagsHint);
+      if (openTitles && !titles(c.openTitles)) throw invalidCase('/openTitles', 'Use up to eight distinct exact open task titles.');
       if (!keys(e, ['decision', 'message']) || typeof e.message !== 'string' || !e.message.isWellFormed()
           || Buffer.byteLength(e.message) > 256 || (e.decision === 'ALLOW' ? e.message !== '' : e.decision !== 'DENY' || !e.message.trim()))
-        throw invalidCase('/expect');
+        throw keys(e, ['decision', 'message']) && ['ALLOW', 'DENY'].includes(e.decision)
+          ? invalidCase('/expect', 'Use an empty message for ALLOW or a nonblank message of at most 256 UTF-8 bytes for DENY.', '/expect/message')
+          : invalidCase('/expect', 'Supply a decision of ALLOW or DENY and its message.');
       ids.add(c.id);
       continue;
     }
     const dueInput = (owned || exact || createdChecks.includes(harness) || harness === COMPLETED_UPDATE_CHECK || dueChecks.includes(harness))
       && Object.hasOwn(c ?? {}, 'sourceDueAt');
-    if ((owned || exact) && !dueInput || dueInput && !due(c.sourceDueAt)) throw invalidCase('/sourceDueAt');
+    if ((owned || exact) && !dueInput || dueInput && !due(c.sourceDueAt)) throw invalidCase('/sourceDueAt', `${instantHint} Use null for no due time.`);
     if (!keys(c, dueInput ? [...inputFields, 'sourceDueAt'] : inputFields) || typeof c.id !== 'string'
         || !/^[A-Za-z0-9_-]{1,64}$/.test(c.id) || ids.has(c.id)) throw invalidCase();
-    if (!title(c.title)) throw invalidCase('/title');
-    if (!instant(c.occurredAt)) throw invalidCase('/occurredAt');
+    if (!title(c.title)) throw invalidCase('/title', titleHint);
+    if (!instant(c.occurredAt)) throw invalidCase('/occurredAt', instantHint);
     if (full && !priority(c.priority)) throw invalidCase('/priority');
-    if (!canonicalTags(c.tags)) throw invalidCase('/tags');
+    if (!canonicalTags(c.tags)) throw invalidCase('/tags', tagsHint);
     if (exact && !referenceTasks(c.referenceTasks, true)) throw invalidCase('/referenceTasks');
     if (owned && !projectRefValid(c.projectId)) throw invalidCase('/projectId');
     if (owned && (!projectRows(c.openProjects) || !c.openProjects.some(row => row.projectId === c.projectId))) throw invalidCase('/openProjects');
-    if (!owned && lookup && !exact && !titles(c.openTitles)) throw invalidCase('/openTitles');
+    if (!owned && lookup && !exact && !titles(c.openTitles))
+      throw invalidCase('/openTitles', 'Use up to eight distinct exact open task titles.');
     ids.add(c.id);
     const e = c.expect;
+    const badOutcome = (field, hint) => invalidCase('/expect', hint, `/expect${field}`);
     if (combinedUpdateChecks.includes(harness) && dueInput && keys(e, ['sourceAfter'])
-        && keys(e.sourceAfter, ['priority', 'dueAt', 'tags']) && priority(e.sourceAfter.priority)
-        && due(e.sourceAfter.dueAt) && canonicalTags(e.sourceAfter.tags)) continue;
+        && keys(e.sourceAfter, ['priority', 'dueAt', 'tags'])) {
+      if (!priority(e.sourceAfter.priority)) throw badOutcome('/sourceAfter/priority', 'Use low, normal or high priority.');
+      if (!due(e.sourceAfter.dueAt)) throw badOutcome('/sourceAfter/dueAt', `${instantHint} Use null for no due time.`);
+      if (!canonicalTags(e.sourceAfter.tags)) throw badOutcome('/sourceAfter/tags', tagsHint);
+      continue;
+    }
     if ((ownedUpdates.includes(harness) || exact && !owned) && e !== null) throw invalidCase('/expect');
-    if ([PRIORITY_CHECK, ...dueChecks].includes(harness) && keys(e, ['sourcePriority']) && priority(e.sourcePriority)) continue;
-    if (dueInput && dueChecks.includes(harness) && keys(e, ['sourceDueAt']) && due(e.sourceDueAt)) continue;
-    if (harness === TAG_CHECK && keys(e, ['sourceTags']) && canonicalTags(e.sourceTags)) continue;
-    if (e !== null && (!keys(e, fields) || !title(e.title)
-        || e.dueAt !== null && !instant(e.dueAt) || typeof e.linked !== 'boolean'
-        || e.assigneeId !== null && (typeof e.assigneeId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(e.assigneeId))
-         || full && ((owned ? !projectRefValid(e.project) || !c.openProjects.some(row => row.projectId === e.project) || e.linked || e.assigneeId !== null
-           : e.project !== SAME_PROJECT) || typeof e.notes !== 'string' || !e.notes.isWellFormed() || e.notes.length > 4000
-           || !canonicalTags(e.tags) || !priority(e.priority)))) throw invalidCase('/expect');
+    if ([PRIORITY_CHECK, ...dueChecks].includes(harness) && keys(e, ['sourcePriority'])) {
+      if (!priority(e.sourcePriority)) throw badOutcome('/sourcePriority', 'Use low, normal or high priority.');
+      continue;
+    }
+    if (dueInput && dueChecks.includes(harness) && keys(e, ['sourceDueAt'])) {
+      if (!due(e.sourceDueAt)) throw badOutcome('/sourceDueAt', `${instantHint} Use null for no due time.`);
+      continue;
+    }
+    if (harness === TAG_CHECK && keys(e, ['sourceTags'])) {
+      if (!canonicalTags(e.sourceTags)) throw badOutcome('/sourceTags', tagsHint);
+      continue;
+    }
+    if (e === null) continue;
+    if (!keys(e, fields)) throw badOutcome('', combinedUpdateChecks.includes(harness)
+      ? 'Use the full creation outcome or a sourceAfter record with priority, dueAt and tags. A sourceAfter row needs an explicit sourceDueAt input. Use null only for no write.'
+      : 'Use the full creation outcome for a create, or the selected model’s supported single-field update outcome for an update. Use null only for no write.');
+    if (!title(e.title)) throw badOutcome('/title', titleHint);
+    if (!due(e.dueAt)) throw badOutcome('/dueAt', `${instantHint} Use null for no due time.`);
+    if (typeof e.linked !== 'boolean') throw badOutcome('/linked', 'Use a boolean for whether the task is linked.');
+    if (e.assigneeId !== null && !projectRefValid(e.assigneeId)) throw badOutcome('/assigneeId', 'Use an exact teammate ID from discovery or null for no assignee.');
+    if (!full) continue;
+    if (owned ? !projectRefValid(e.project) || !c.openProjects.some(row => row.projectId === e.project) || e.linked || e.assigneeId !== null
+      : e.project !== SAME_PROJECT) throw badOutcome(owned ? '' : '/project', 'Use the supported destination and placement for the selected model.');
+    if (typeof e.notes !== 'string' || !e.notes.isWellFormed() || e.notes.length > 4000)
+      throw badOutcome('/notes', 'Use well-formed notes of at most 4,000 characters.');
+    if (!canonicalTags(e.tags)) throw badOutcome('/tags', tagsHint);
+    if (!priority(e.priority)) throw badOutcome('/priority', 'Use low, normal or high priority.');
 
   }
   return JSON.parse(json(cases));
