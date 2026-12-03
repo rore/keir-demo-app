@@ -377,7 +377,10 @@ for (const [scope, provider, hook] of [['PERSONAL', 'openai', 'TaskCompleted'], 
             assert.equal(feedback.remainingAttempts, 1);
             assert.equal(feedback.saved, false);
             assert.doesNotMatch(JSON.stringify(feedback), /privateSentinelBinding|item\.id|staged|Review shelf label/);
-            assert.match(feedback.next, team || mode === 'return' ? /earlier steps.*guard/s : /declared.*ProjectId/s);
+            if (mode === 'return') {
+              assert.match(feedback.next, /same Boolean let named in when.*CREATED for creation or UPDATED for update.*NO_OP only when the write is skipped/s);
+              assert.match(feedback.next, /Do not read the guarded call result.*native effects and receipts/s);
+            } else assert.match(feedback.next, team ? /earlier steps.*guard/s : /declared.*ProjectId/s);
           }
           const offer = repair && !['repeat', 'unmapped'].includes(mode) ? valid : bad;
           assert.equal(schema.strict, true);
