@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { setImmediate } from 'node:timers/promises';
 import { readAuthoringConfig } from '../src/authoring-config.mjs';
 import { AuthoringError, createAuthoringProvider } from '../src/authoring-provider.mjs';
 import { teamConversationTools } from '../src/team-authoring-host.mjs';
@@ -204,6 +205,47 @@ test('caller abort and timeout abort fetch with distinct fixed errors', async ()
     .complete(request), errorCode('PROVIDER_TIMEOUT'));
 });
 
+test('the shared 60-second provider deadline covers headers and body without restarting', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const deadline = t.mock.method(AbortSignal, 'timeout', ms => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), ms);
+    return controller.signal;
+  });
+  for (const provider of ['openai', 'anthropic']) {
+    const reply = provider === 'openai' ? openai([]) : anthropic([]);
+    for (const phase of ['success', 'headers', 'body']) {
+      let deliverHeaders, transportSignal, released = false, calls = 0;
+      const response = phase === 'success' ? json(reply) : new Response(new ReadableStream({
+        cancel() { released = true; },
+      }), { headers: { 'content-type': 'application/json' } });
+      const adapter = createAuthoringProvider(config(provider), { fetchImpl: (_, { signal }) => {
+        calls++;
+        transportSignal = signal;
+        return new Promise(resolve => { deliverHeaders = () => resolve(response); });
+      } });
+      const pending = adapter.complete(request);
+      const rejected = phase === 'success' ? null : assert.rejects(pending, errorCode('PROVIDER_TIMEOUT'));
+      t.mock.timers.tick(31_000);
+      assert.equal(transportSignal.aborted, false);
+      if (phase !== 'headers') deliverHeaders();
+      if (phase === 'success') assert.deepEqual((await pending).calls, []);
+      else {
+        await setImmediate();
+        t.mock.timers.tick(28_999);
+        assert.equal(transportSignal.aborted, false);
+        t.mock.timers.tick(1);
+        assert.equal(transportSignal.aborted, true);
+        if (phase === 'headers') deliverHeaders();
+        await rejected;
+        assert.equal(released, true);
+      }
+      assert.equal(calls, 1);
+    }
+  }
+  assert.deepEqual(deadline.mock.calls.map(call => call.arguments), Array.from({ length: 6 }, () => [60_000]));
+});
+
 test('bounds request and chunked response bytes and rejects non-JSON content', async () => {
   let fetched = false;
   const provider = createAuthoringProvider(config('openai'), { maxBytes: 1,
@@ -344,22 +386,37 @@ for (const name of ['openai', 'anthropic']) test(`${name} preflight checks the e
 
 test('rejects invalid setup and upward limit overrides', () => {
   assert.throws(() => createAuthoringProvider(readAuthoringConfig({})), errorCode('CONFIG_INVALID'));
-  for (const options of [{ timeoutMs: 30001 }, { maxBytes: 131073 }, { maxOutputTokens: 4097 },
+  assert.doesNotThrow(() => createAuthoringProvider(config('openai'), { timeoutMs: 60_000 }));
+  for (const options of [{ timeoutMs: 60_001 }, { maxBytes: 131073 }, { maxOutputTokens: 4097 },
     { timeoutMs: 0 }, { maxBytes: -1 }, { maxOutputTokens: 1.5 }]) {
     assert.throws(() => createAuthoringProvider(config('openai'), options), errorCode('CONFIG_INVALID'));
   }
 });
 
-test('two global requests run and a third fails immediately without a queue', async () => {
+test('two global requests occupy their slots until late transport cleanup settles', async () => {
   const releases = [];
-  const fetchImpl = async () => new Promise(resolve => releases.push(() => resolve(json(openai([])))));
+  const cleanup = Promise.withResolvers(), cancelled = Promise.withResolvers();
+  const fetchImpl = () => new Promise(resolve => releases.push(resolve));
   const first = createAuthoringProvider(config('openai'), { fetchImpl });
-  const second = createAuthoringProvider(config('anthropic'), { fetchImpl });
-  const pending = [first.complete(request), first.complete(request)];
+  const second = createAuthoringProvider(config('anthropic'), { fetchImpl: async () => json(anthropic([])) });
+  const controller = new AbortController();
+  const stopped = assert.rejects(first.complete({ ...request, signal: controller.signal }), errorCode('CANCELLED'));
+  const other = first.complete(request);
   try {
     await assert.rejects(second.complete(request), errorCode('AI_BUSY'));
+    controller.abort();
+    releases[0](new Response(new ReadableStream({
+      cancel() { cancelled.resolve(); return cleanup.promise; },
+    })));
+    await cancelled.promise;
+    await assert.rejects(second.complete(request), errorCode('AI_BUSY'));
+    cleanup.resolve();
+    await stopped;
+    assert.deepEqual((await second.complete(request)).calls, []);
   } finally {
-    releases.forEach(release => release());
-    await Promise.all(pending);
+    controller.abort();
+    cleanup.resolve();
+    for (const release of releases) release(json(openai([])));
+    await Promise.all([stopped, other]);
   }
 });
