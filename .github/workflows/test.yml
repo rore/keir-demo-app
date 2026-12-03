@@ -95,7 +95,7 @@ jobs:
         if: steps.changes.outputs.docs_only != 'true'
       - run: npm run test:browser:install
         if: steps.changes.outputs.docs_only != 'true'
-      - run: npm run test:e2e
+      - run: npm run test:e2e -- --workers=2
         if: steps.changes.outputs.docs_only != 'true'
       - uses: actions/upload-artifact@v4
         if: failure()
