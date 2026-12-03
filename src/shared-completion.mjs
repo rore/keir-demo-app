@@ -563,17 +563,24 @@ export async function checkNativeTeamSequence(bundle, revisionId, check, lease) 
   return { ...evidence, passed: teamSequenceMatches(bundle, revisionId, evidence) };
 }
 
-async function checkNativeSequenceCase(bundle, revisionId, scenario, check, lease) {
+// Only normalized business cases may enter the private checker. Unlike /9, the
+// case supplies human actions only; a native captured event determines dispatch.
+export async function observeNativeTeamBusinessCase(bundle, revisionId, scenario, check, lease) {
+  return checkNativeSequenceCase(bundle, revisionId, scenario, check, lease, true);
+}
+
+async function checkNativeSequenceCase(bundle, revisionId, scenario, check, lease, business = false) {
   const { manifest } = bundle;
   const projectId = manifest.subject, manifestBytes = json(manifest);
   const clock = () => { check(); return lease.now(); };
   const db = openData(':memory:', { seed: false });
   db.exec(addSequenceCompletion);
   const guard = createTaskCreateGuard({ db, commitReserveMs: 100 });
-  const staged = new Map(), receipts = new Map(), creators = new Map(), aliases = new Map(), completers = new Map(), rows = [];
+  const staged = new Map(), receipts = new Map(), completionReceipts = new Map(), creators = new Map(), aliases = new Map(), completers = new Map(), rows = [];
   const actors = new Map(scenario.actors.map(actor => [actor.id, actor.userId]));
   const admin = scenario.actors.find(actor => actor.role === 'ADMIN').userId;
   const read = id => db.prepare('SELECT * FROM team_admissions WHERE source_task_id=?').get(id);
+  const readCompletion = id => db.prepare('SELECT * FROM sequence_completion_events WHERE source_id=?').get(id);
   const immutable = root => root && {
     event_id: root.event_id, project_id: root.project_id, source_task_id: root.source_task_id,
     initiator_id: root.initiator_id, operation_id: root.operation_id, original_key: root.original_key,
@@ -599,6 +606,80 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
   stagedTeamRuntimes.set(executor, { db, clock, admissionIdentity: id => validate(read(id)) });
   const team = createSequenceTeamRuntime(executor);
   const tasks = taskService(db, { team, sharedCompletion: executor });
+  const taskIds = () => db.prepare('SELECT id FROM tasks ORDER BY id').all().map(row => row.id);
+  const taskFields = ({ priority, dueAt, tags }) => ({ priority, dueAt, tags });
+  const observedEvents = new Set();
+  async function observeBusinessEvent(action, target, origin, actor, human, startingIds) {
+    const created = action.op === 'create';
+    const hook = created ? TASK_CREATED : TASK_HOOK;
+    const generated = target !== origin.parentId;
+    const admission = read(target);
+    const capture = created ? admission : readCompletion(target);
+    const currentIds = taskIds(), targetInserted = created && human.statusCode === 201;
+    const inserted = json(currentIds) === json(targetInserted ? [...startingIds, target].sort() : startingIds);
+    if (!inserted) throw unavailable();
+    if (human.statusCode !== (created ? 201 : 200)) {
+      if (capture || created && admission) throw unavailable();
+      return { capture: { kind: 'not-performed' }, effect: { kind: 'none' } };
+    }
+    if (generated) {
+      const { row } = taskAccess(db, actor, target);
+      const fromCompletion = action.ref.endsWith('.followup');
+      const producer = fromCompletion ? readCompletion(origin.parentId) : read(origin.parentId);
+      if (admission || capture || !executor.verifiedCreatedTask(row)
+          || (fromCompletion ? producer?.created_task_id : producer?.child_id) !== target) throw unavailable();
+      return { capture: { kind: 'generated-task', originEventId: fromCompletion ? producer.id : producer.event_id }, effect: { kind: 'none' } };
+    }
+    const identity = created ? origin : sequenceCompletion(bundle, revisionId, scenario.id, action.ref);
+    if (!bundle.bindings[hook]) {
+      if (created ? capture?.state !== 'NO_HOOK' : capture) throw unavailable();
+      return { capture: { kind: 'no-hook' }, effect: { kind: 'none' } };
+    }
+    const eventId = created ? capture?.event_id : capture?.id;
+    if (!capture || capture.state !== 'PENDING' || eventId !== identity.eventId || capture.original_key !== identity.originalKey
+        || capture.project_id !== projectId || (created ? capture.initiator_id : capture.actor_id) !== actor
+        || (created ? capture.source_task_id : capture.source_id) !== target
+        || (!created && capture.root_id !== origin.eventId) || observedEvents.has(eventId)) throw unavailable();
+    observedEvents.add(eventId);
+    const before = tasks.getTask(admin, target), beforeIds = taskIds();
+    if (!await executor.run(eventId) || await executor.run(eventId)) throw unavailable();
+    const finished = executor.reaction(actor, target, false, hook);
+    if (finished?.state !== 'FINISHED' || finished.eventId !== eventId || finished.originalKey !== identity.originalKey
+        || finished.revisionId !== revisionId || finished.outcome?.classification !== 'COMPLETED'
+        || !Array.isArray(finished.outcome.effects)) throw unavailable();
+    const after = tasks.getTask(admin, target), allIds = taskIds(), added = allIds.filter(id => !beforeIds.includes(id));
+    if (json(allIds) !== json([...beforeIds, ...added].sort())) throw unavailable();
+    const settled = { kind: 'settled', hook, eventId, originalKey: identity.originalKey,
+      artifactDigest: manifest.hooks[hook].artifactDigest, outcome: finished.outcome };
+    const receipt = finished.receipt;
+    if (!receipt) {
+      if (finished.outcome.result?.status !== 'NO_OP' || finished.outcome.effects.length || added.length || json(before) !== json(after)) throw unavailable();
+      return { capture: settled, effect: { kind: 'none' } };
+    }
+    if (finished.outcome.effects.length !== 1) throw unavailable();
+    if (finished.capability === 'tasks.update') {
+      const raw = JSON.parse(created
+        ? db.prepare('SELECT receipt FROM shared_created_updates WHERE event_id=? AND source_id=?').get(eventId, target).receipt
+        : readCompletion(target).receipt);
+      const { updated } = finished.observation;
+      if (added.length || receipt.value.id !== target || json(updated.before) !== json(taskFields(before))
+          || json(updated.after) !== json(taskFields(after))) throw unavailable();
+      const fields = Object.fromEntries(Object.entries(updated.after).filter(([name, value]) => json(value) !== json(updated.before[name])));
+      return { capture: settled, receipt: raw, effect: { kind: 'update', fields } };
+    }
+    const id = receipt.value.id;
+    const { row } = taskAccess(db, actor, id);
+    if (added.length !== 1 || added[0] !== id || id !== sequenceEffect(bundle, revisionId, scenario.id, eventId)
+        || row.project_id !== projectId || read(id) || readCompletion(id) || !executor.verifiedCreatedTask(row)
+        || json(before) !== json(after)) throw unavailable();
+    const made = tasks.getTask(admin, id), linked = made.parentTaskId === target;
+    if (linked !== finished.linked || made.parentTaskId !== (linked ? target : null)) throw unavailable();
+    const saved = JSON.parse((created ? read(target) : readCompletion(target)).receipt);
+    (created ? receipts : completionReceipts).set(action.ref, saved);
+    return { capture: settled, receipt: saved,
+      effect: { kind: 'create', title: made.title, linked, assigneeId: made.assigneeId ?? null,
+        priority: made.priority, tags: made.tags, dueAt: made.dueAt, notes: made.notes } };
+  }
   try {
     transaction(db, () => {
       check();
@@ -613,7 +694,9 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
     });
     for (const [index, action] of scenario.actions.entries()) {
       check();
-      const ref = rootRef(action.ref);
+      if (business && !['create', 'complete'].includes(action.op)) throw unavailable();
+      const startingIds = business && taskIds();
+      const ref = business ? action.ref.replace(/\.(?:child|followup)$/, '') : rootRef(action.ref);
       const origin = sequenceRoot(bundle, revisionId, scenario.id, ref);
       const afterCompletion = action.op === 'dispatch' && action.hook === TASK_HOOK;
       const actor = action.op === 'dispatch' ? (afterCompletion ? completers : creators).get(ref) : actors.get(action.actor);
@@ -631,8 +714,9 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
           transaction(db, () => {
             creation.insert(target, at);
             db.prepare(`INSERT INTO team_admissions(event_id,project_id,source_task_id,initiator_id,operation_id,original_key,
-              revision_id,policy_state,manifest,state,created_at) VALUES (?,?,?,?,?,?,?,'PINNED',?,'PENDING',?)`)
-              .run(origin.eventId, projectId, target, actor, origin.rootOperationId, origin.originalKey, revisionId, manifestBytes, at);
+                revision_id,policy_state,manifest,state,created_at) VALUES (?,?,?,?,?,?,?,'PINNED',?,?,?)`)
+              .run(origin.eventId, projectId, target, actor, origin.rootOperationId, origin.originalKey, revisionId, manifestBytes,
+                business && !bundle.bindings.TaskCreated ? 'NO_HOOK' : 'PENDING', at);
             creation.checkCommit();
           });
           staged.set(target, json(immutable(read(target))));
@@ -669,9 +753,13 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
         } else if (root.receipt || root.child_id || outcome.effects.length) throw unavailable();
       } else {
         if (action.ref !== ref) {
-          const current = executor.reaction(actor, origin.parentId, false, TASK_CREATED)?.receipt;
+          const fromCompletion = business && action.ref.endsWith('.followup');
+          const current = executor.reaction(actor, origin.parentId, false, fromCompletion ? TASK_HOOK : TASK_CREATED)?.receipt;
           target = current?.value.id;
-          if (!target || target !== receipts.get(ref)?.result.value.id) break;
+          if (!target || target !== (fromCompletion ? completionReceipts : receipts).get(ref)?.result.value.id) {
+            if (business) throw unavailable();
+            break;
+          }
         }
         const before = tasks.getTask(admin, target);
         try {
@@ -686,6 +774,11 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
           result = { status: before.status, statusCode: error.status,
             decision: error.status === 422 ? 'DENY' : 'BLOCKED', message: error.message };
         }
+      }
+      if (business) {
+        rows.push({ scenario: scenario.id, index, actor, target, origin, human: result,
+          ...await observeBusinessEvent(action, target, origin, actor, result, startingIds) });
+        continue;
       }
       const observed = Object.fromEntries(Object.keys(action.expect).map(key => [key, result[key] ?? null]));
       rows.push(sequenceRow(bundle, revisionId, scenario, index, actor, target,

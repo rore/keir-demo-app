@@ -15,8 +15,10 @@ import { completionReportBound, decisiveExamples, readCompletionManifest,
   guardCheck, ownedProjectCheck, hasLookupCases, sourceExpectation, SHARED_MANIFEST, sharedHost, sharedHook } from './shared-completion-contract.mjs';
 import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, CATALOG_CHECK, GROUPED_GUARD_LOOKUP_CHECK, GROUPED_OWNED_GUARD_CHECK,
   PRIORITY_INEQUALITY_CHECK, AFTER_SAVE_PRIORITY_CHECK, TRIGGER_DUE_CHECK, TASK_BUNDLE_EXAMPLE_BYTES, isTaskBundle,
-  bundleDescriptionOptions, allHooks, presentHooks, harnessFor, compileTaskBundle, readTaskBundle, readTeamSequencePlan } from './shared-task-bundle.mjs';
+  bundleDescriptionOptions, allHooks, presentHooks, harnessFor, compileTaskBundle, readTaskBundle, readTeamSequencePlan,
+  readTeamBusinessPlan, orderedTeamCheck } from './shared-task-bundle.mjs';
 import { TEAM_SEQUENCE_CHECK, createsOwnChild } from './team-sequence-proof.mjs';
+import { TEAM_BUSINESS_CHECK } from './team-business-proof.mjs';
 import { normalizeTeamCases } from './team-simulation.mjs';
 import { projectAccess, taskAccess, teamProjectService } from './team-native.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
@@ -24,6 +26,7 @@ import { materializePersonalCompletion, scenarioFields } from './personal-comple
 
 const definitionId = 'daymark.shared-completion-authoring/1';
 const issueTeamSequence = true;
+const issueTeamBusiness = false;
 const issueGroupedOwnedGuardLookup = false;
 const conflict = () => new AppError(409, 'The saved offer, draft or access changed. Read it before continuing.');
 const nullable = schema => ({ anyOf: [schema, { type: 'null' }] });
@@ -73,6 +76,24 @@ const orderedSequenceSchema = examples(object({
     object({ op: enumOf('complete'), actor: string, ref: string,
       expect: object({ decision: enumOf('ALLOW', 'DENY', 'BLOCKED'), status: enumOf('open', 'completed'),
         statusCode: enumOf(200, 403, 422, 503), message: nullable(string) }) }),
+  ] }),
+}));
+const businessUpdateField = object({ name: enumOf('priority', 'tags', 'dueAt'),
+  value: { anyOf: [string, examples(string), { type: 'null' }] } });
+const businessEffect = { anyOf: [
+  object({ kind: enumOf('none') }),
+  object({ kind: enumOf('create'), title: string, linked: { type: 'boolean' }, assigneeId: nullable(string),
+    notes: string, priority, tags: examples(string), dueAt: nullable(string) }),
+  object({ kind: enumOf('update'), fields: examples(businessUpdateField) }),
+] };
+const businessSequenceSchema = examples(object({
+  id: string, name: string, actors: orderedSequenceSchema.items.properties.actors,
+  actions: examples({ anyOf: [
+    object({ op: enumOf('create'), actor: string, ref: string, title: string, priority, tags: examples(string),
+      notes: string, dueAt: nullable(string), occurredAt: nullable(string),
+      expect: object({ result: enumOf('saved', 'denied'), message: nullable(string) }), effect: businessEffect }),
+    object({ op: enumOf('complete'), actor: string, ref: string,
+      expect: object({ result: enumOf('completed', 'denied', 'permission-refused'), message: nullable(string) }), effect: businessEffect }),
   ] }),
 }));
 const inputFacts = {
@@ -129,7 +150,7 @@ const offerTool = team => {
       cases: object({ TaskBeforeComplete: team ? hookExamples(gate) : { type: 'null' },
           TaskBeforeCreate: hookExamples(decisions), TaskCreated: hookExamples(created), TaskCompleted: team ? hookExamples(completed)
             : { anyOf: [...hookExamples(completed).anyOf, schemaRef('personal-completion-scenarios')] } }),
-      ...(team && issueTeamSequence && { orderedSequence: nullable(schemaRef('ordered-sequence')) }),
+      ...(team && issueTeamSequence && { orderedSequence: nullable(schemaRef(issueTeamBusiness ? 'business-sequence' : 'ordered-sequence')) }),
     });
   // Reuse repeated schema fragments to fit the existing provider request budget.
   const definitions = Object.fromEntries(Object.entries(inputFacts).filter(([field]) => field !== 'expect' && (team
@@ -138,7 +159,8 @@ const offerTool = team => {
     [`change-${field}`, object({ field: { type: 'string', enum: [field] }, value: schemaRef(`fact-${field}`) })],
   ]));
   const $defs = { program, ...definitions, ...(!team && { 'personal-completion-scenarios': personalScenarios }),
-    ...(team && issueTeamSequence && { 'ordered-sequence': orderedSequenceSchema }) };
+    ...(team && issueTeamSequence && (issueTeamBusiness
+      ? { 'business-sequence': businessSequenceSchema } : { 'ordered-sequence': orderedSequenceSchema })) };
   for (const name of new Set([...gate, ...decisions, ...created, ...completed])) {
     const [{ properties: { expect, ...facts } }, expectation] = casesByName[name];
     const expectKey = `${expectation}-expect`;
@@ -175,6 +197,14 @@ const validateOffer = {
 };
 const validateSituations = ajv.compile(personalScenarios);
 const validateOrderedSequence = ajv.compile(orderedSequenceSchema);
+const validateBusinessSequence = ajv.compile(businessSequenceSchema);
+const repairFields = properties => Object.entries(properties).map(([key, schema]) => [key, ajv.compile(schema)]);
+const businessActionFields = new Map(businessSequenceSchema.items.properties.actions.items.anyOf
+  .map(({ properties: { effect, ref, expect, ...fields } }) => [fields.op.enum[0],
+    { action: repairFields(fields), expect: repairFields(expect.properties) }]));
+const businessEffectFields = new Map(businessEffect.anyOf
+  .map(({ properties }) => [properties.kind.enum[0], repairFields(properties)]));
+const businessUpdateFields = repairFields(businessUpdateField.properties);
 class ScenarioQuestion extends Error {}
 function rejectOffer(code, path, repairHint) {
   throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), { diagnostics: [{ code, path }], repairHint });
@@ -440,6 +470,16 @@ const teamSequenceInstructions = `
  On program repair, keep the same ordered plan and all independent outcomes. On revision, retain a comparable unchanged case
  alongside any changed outcome. Reuse orderedSequence from the current saved rule or prior offer when relevant. If the expected
  sequence cannot be checked, explain why and do not substitute a narrower rule.`;
+const teamBusinessInstructions = `
+ For combined Team checks, use orderedSequence with named business examples and current teammates. Use only human create and complete actions;
+ Daymark discovers and runs eligible events. Give an independent expected human result and effect for every action. Use kind none for zero effects,
+ create for one new task (including its title, link to the source, assignment and starting fields), or update for changed fields on that source.
+ Use the original's ref followed by .child for a task made after save, or .followup for one made after completion. If a rule holds the original
+ until its own child is done, show the denial, the child's completion with no further effect, then the original's completion and its effect.
+ Include a separate miss when requested. Use null for unused nullable fields. Set orderedSequence to null for independent hook checks.
+ If completion reads a field the save rule changes, include the same task before and after that change and its later completion.
+ Keep the expected outcomes fixed through program repair. On revision, reuse the saved examples that still apply and show what changes.
+ Use at most four cases and 24 actions including Daymark's derived work per case. If the combined check cannot be verified, ask before narrowing.`;
 const handlers = {
   discover_projects: discoverProjectsHandler,
   ...personalContextHandlers,
@@ -480,15 +520,122 @@ function normalizeOfferedSequence(cases, members) {
     };
   }), { authored: true, sequence: true });
 }
+function businessOfferCases(cases, members) {
+  const roles = new Map(members.map(({ id, role }) => [id, role]));
+  return cases.map(({ actors, actions, ...c }, i) => ({ ...c, initialTasks: [], fault: 'NONE',
+    actors: actors.map((actor, j) => {
+      if (!roles.has(actor.userId)) rejectOffer('TEAM_EXAMPLE_ACTOR_UNAVAILABLE', `/orderedSequence/${i}/actors/${j}/userId`, 'Choose a current teammate.');
+      return { ...actor, role: roles.get(actor.userId) };
+    }),
+    actions: actions.map(({ expect, effect, occurredAt, ...row }, j) => {
+      const allowed = ['saved', 'completed'].includes(expect.result);
+      const statusCode = allowed ? row.op === 'create' ? 201 : 200 : expect.result === 'denied' ? 422 : 403;
+      let fields;
+      if (effect.kind === 'update') {
+        fields = Object.fromEntries(effect.fields.map(({ name, value }) => [name, value]));
+        if (Object.keys(fields).length !== effect.fields.length)
+          rejectOffer('TEAM_EXAMPLE_EFFECT_INVALID', `/orderedSequence/${i}/actions/${j}/effect/fields`, 'List each changed field once.');
+      }
+      return { ...row, ...(occurredAt != null && { occurredAt }),
+        expect: { statusCode, status: row.op === 'create' ? allowed ? 'open' : 'not-created' : allowed ? 'completed' : 'open',
+          ...(row.op === 'complete' && { decision: allowed ? 'ALLOW' : statusCode === 422 ? 'DENY' : 'BLOCKED' }),
+          ...(expect.message != null && { message: expect.message }) },
+        effect: fields ? { ...effect, fields } : effect };
+    }),
+  }));
+}
+function validRepairFields(validators, input) {
+  return Object.fromEntries((validators ?? []).filter(([key, validate]) => validate(input?.[key]))
+    .map(([key]) => [key, input[key]]));
+}
+
+function businessRepairLabels(cases) {
+  if (!Array.isArray(cases) || cases.length > 4) return null;
+  return cases.map(c => {
+    const open = new Set(), roots = new Set();
+    let known = true;
+    const actions = Array.isArray(c?.actions) && c.actions.length <= 24 ? c.actions.map(row => {
+      const { op, ref, expect, effect } = row ?? {};
+      const validators = businessActionFields.get(op);
+      const fixed = validRepairFields(validators?.action, row);
+      const fixedExpect = validRepairFields(validators?.expect, expect);
+      const fixedEffect = validRepairFields(businessEffectFields.get(effect?.kind), effect);
+      if (fixedEffect.kind === 'update' && Array.isArray(effect.fields) && !Object.hasOwn(fixedEffect, 'fields'))
+        fixedEffect.fields = effect.fields.map(field => validRepairFields(businessUpdateFields, field));
+      let target = ref;
+      let ambiguous = !fixedExpect.result || !fixedEffect.kind
+        || fixedEffect.kind === 'create' && !Object.hasOwn(fixedEffect, 'title')
+        || fixedEffect.kind === 'update' && (!fixedEffect.fields || fixedEffect.fields.some(field => !field.name));
+      if (op === 'complete' && !open.has(ref)) {
+        if (known && open.size === 1) [target] = open;
+        else ambiguous = true;
+      }
+      if (op === 'create' && fixedExpect.result === 'saved') {
+        if (typeof ref === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(ref) && !roots.has(ref)) {
+          roots.add(ref);
+          open.add(ref);
+        } else known = false;
+      }
+      if (op === 'complete' && fixedExpect.result === 'completed') open.delete(target);
+      if (fixedEffect.kind === 'create' && open.has(target) && op === 'create') open.add(`${target}.child`);
+      if (fixedEffect.kind === 'create' && op === 'complete' && fixedExpect.result === 'completed' && roots.has(target))
+        open.add(`${target}.followup`);
+      if (ambiguous) known = false;
+      return { ...fixed, ...(target !== undefined && { ref: target }),
+        expect: fixedExpect, effect: fixedEffect, ...(ambiguous && { ambiguous }) };
+    }) : null;
+    const actors = Array.isArray(c?.actors) && c.actors.length <= 4
+      ? c.actors.map(a => Object.fromEntries(['id', 'userId'].filter(key => typeof a?.[key] === 'string').map(key => [key, a[key]])))
+      : null;
+    return { id: c?.id, actors, actions };
+  });
+}
+
+function keepsRepairFields(fixed, value) {
+  if (fixed === null || typeof fixed !== 'object') return fixed === value;
+  if (Array.isArray(fixed))
+    return Array.isArray(value) && fixed.length === value.length && fixed.every((item, i) => keepsRepairFields(item, value[i]));
+  return value && typeof value === 'object' && !Array.isArray(value)
+    && Object.entries(fixed).every(([key, item]) => Object.hasOwn(value, key) && keepsRepairFields(item, value[key]));
+}
+
+function keepsBusinessLabels(saved, cases) {
+  return Array.isArray(cases) && cases.length === saved.length && saved.every(({ id, actors, actions }, i) => {
+    const c = cases[i];
+    return c && (typeof id !== 'string' || c.id === id)
+      && (!actors || Array.isArray(c.actors) && actors.length === c.actors.length
+        && actors.every((a, j) => Object.entries(a).every(([key, value]) => c.actors[j]?.[key] === value)))
+      && (!actions || Array.isArray(c.actions)
+      && actions.length === c.actions.length && actions.every(({ ambiguous, ...fixed }, j) => keepsRepairFields(fixed, c.actions[j])));
+  });
+}
+
+function completionReadsSaveUpdate(description) {
+  const save = description[TASK_CREATED]?.action, complete = description[TASK_HOOK];
+  if (save?.capability !== 'tasks.update' || !complete) return false;
+  const observes = new Set(complete.conditions.map(({ field }) => field));
+  for (const operand of Object.values(complete.action?.fields ?? {}))
+    if (operand.kind === 'taskField') observes.add(operand.field);
+  return Object.keys(save.fields).some(field => field === 'addTag'
+    ? complete.conditions.some(c => c.field === 'tag' && c.value === save.fields.addTag.value)
+    : field === 'dueAt' ? ['dueAt', 'dueAbsent', 'duePresence'].some(read => observes.has(read)) : observes.has(field));
+}
 function offerSequenceContext(plan, members) {
   if (!plan) return null;
   const roles = new Map(members.map(({ id, role }) => [id, role]));
   if (plan.cases.some(c => c.actors.some(a => roles.get(a.userId) !== a.role)
-      || c.actions.some(a => a.expect.childAssigneeId && !roles.has(a.expect.childAssigneeId)))) return null;
+      || c.actions.some(a => (a.effect?.assigneeId ?? a.expect.childAssigneeId) && !roles.has(a.effect?.assigneeId ?? a.expect.childAssigneeId)))) return null;
   return plan.cases.map(({ id, name, actors, actions }) => ({
     id, name, actors: actors.map(({ id, userId }) => ({ id, userId })),
     actions: actions.map(action => {
       const { expect } = action;
+      if (action.effect) {
+        const result = expect.statusCode === 422 ? 'denied' : expect.statusCode === 403 ? 'permission-refused'
+          : action.op === 'create' ? 'saved' : 'completed';
+        const effect = action.effect.kind === 'update' ? { kind: 'update',
+          fields: Object.entries(action.effect.fields).map(([name, value]) => ({ name, value })) } : action.effect;
+        return { ...(action.op === 'create' && { occurredAt: null }), ...action, effect, expect: { result, message: expect.message ?? null } };
+      }
       if (action.op === 'create') return { priority: 'normal', tags: [], notes: '', dueAt: null, occurredAt: null, ...action,
         expect: { statusCode: null, message: null, ...expect } };
       if (action.op === 'dispatch') return { hook: TASK_CREATED, ...action,
@@ -695,10 +842,13 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
   }
   function currentOffer(actor, key, proposal) {
     if (!proposal) return null;
-    const ordered = proposal.qualification === TEAM_SEQUENCE_CHECK;
+    const ordered = orderedTeamCheck(proposal.qualification);
     if (Object.hasOwn(proposal, 'orderedSequence') !== ordered
-        || ordered && (target(key).scope !== 'TEAM' || proposal.harness !== TEAM_GATE_MANIFEST
-          || !proposal.offer?.bindings || !readTeamSequencePlan(proposal.orderedSequence, proposal.offer.bindings))) return null;
+        || ordered && (target(key).scope !== 'TEAM' || (proposal.qualification === TEAM_BUSINESS_CHECK
+          ? ![COMPOSED_MANIFEST, TEAM_GATE_MANIFEST].includes(proposal.harness) : proposal.harness !== TEAM_GATE_MANIFEST)
+          || !proposal.offer?.bindings || !(proposal.qualification === TEAM_BUSINESS_CHECK
+            ? readTeamBusinessPlan(proposal.orderedSequence, proposal.offer.bindings, proposal.description?.[BEFORE_COMPLETE]?.gate?.linked)
+            : readTeamSequencePlan(proposal.orderedSequence, proposal.offer.bindings)))) return null;
     const behavior = ([TAG_CHECK, GUARD_CHECK].includes(proposal?.harness) || isTaskBundle(proposal?.harness)) &&
       presentation(actor, key, proposal.description, proposal.offer?.cases, proposal.harness);
     return behavior && hash(behavior) === proposal.presentationDigest ? behavior : null;
@@ -707,9 +857,10 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const names = memberNames(actor, target(key));
     return plan.cases.map(({ name, actors, actions }) => {
       const people = new Map(actors.map(({ id, userId, role }) => [id, { name: names.get(userId) ?? 'Unavailable teammate', role }]));
-      return { name, actions: actions.map(({ op, actor, ref, title, priority, tags, notes, dueAt, occurredAt, hook, expect }) => ({
+      return { name, actions: actions.map(({ op, actor, ref, title, priority, tags, notes, dueAt, occurredAt, hook, expect, effect }) => ({
         op, person: people.get(actor), ref, title, priority, tags, notes, dueAt, occurredAt, hook,
         expect: { ...expect, ...(expect.childAssigneeId && { childAssigneeId: names.get(expect.childAssigneeId) ?? 'Unavailable teammate' }) },
+        ...(effect && { effect: { ...effect, ...(effect.assigneeId && { assigneeId: names.get(effect.assigneeId) ?? 'Unavailable teammate' }) } }),
       })) };
     });
   }
@@ -805,7 +956,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
   const guardGeneration = actor => db.prepare('SELECT generation FROM extension_selections WHERE owner_id=? AND hook_id=?').get(actor, BEFORE_CREATE)?.generation;
   function host(actor, key, authorize, prior, includeTaskNotes = false) {
     const { scope, id } = target(key), team = scope === 'TEAM';
-    let modelCatalog, agreedScenarios, agreedSequence;
+    let modelCatalog, agreedScenarios, agreedSequence, agreedBusiness, requiredBusinessSequence;
     function authoringModels() {
       const describe = definition => ({ ...JSON.parse(definition.dcmBytes), fingerprint: definition.pins.modelDigest });
       const model = harness => describe(sharedHost(scope, harness));
@@ -885,7 +1036,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
            const members = team ? teamProjectService(db).members(actor, id).members : [];
            const scopedRule = (behavior, plan) => {
              if (!behavior || !team || !issueTeamSequence || !plan) return behavior;
-             const sequence = offerSequenceContext(plan, members);
+              const sequence = issueTeamBusiness === Boolean(plan.cases[0]?.actions[0]?.effect)
+                && offerSequenceContext(plan, members);
              return sequence ? { ...behavior, orderedSequence: sequence } : { ...behavior, orderedSequenceUnavailable: true };
            };
            const currentRule = saved && scopedRule(presentation(actor, key, saved.description, saved.cases, saved.harness), saved.bundle?.sequence);
@@ -896,8 +1048,10 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
            beforeCreateProjects: team ? [state.project] : projectPage.projects,
            ...(!team && { beforeCreateProjectsNext: projectPage.next }),
            ...(previous?.target === key && { priorOffer: scopedRule(presentation(actor, key, previous.description, previous.offer?.cases, previous.harness),
-             previous.qualification === TEAM_SEQUENCE_CHECK && previous.offer?.bindings
-               && readTeamSequencePlan(previous.orderedSequence, previous.offer.bindings)) }),
+             orderedTeamCheck(previous.qualification) && previous.offer?.bindings
+               && (previous.qualification === TEAM_BUSINESS_CHECK
+                 ? readTeamBusinessPlan(previous.orderedSequence, previous.offer.bindings, previous.description?.[BEFORE_COMPLETE]?.gate?.linked)
+                 : readTeamSequencePlan(previous.orderedSequence, previous.offer.bindings))) }),
              currentRule, ...(state.draft && (references === null || references.length > 0) && { savedActionReferences: references }),
            currentDraft: readDraft(), ...(team && { members: members.map(({ id, name, role }) => ({ id, name, ...(issueTeamSequence && { role }) })) }) };
       },
@@ -907,11 +1061,20 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
            if (agreedScenarios && json(scenarios) !== agreedScenarios)
              return { message: 'Daymark could not keep the agreed situations and outcomes through the program repair. No proposal was made and no draft was saved.' };
            if (!team && scenarios?.situations && validateSituations(scenarios)) agreedScenarios = json(scenarios);
-            let sequenceCases;
+             let sequenceCases;
+             const business = team && issueTeamBusiness && validateBusinessSequence(input?.orderedSequence);
+             if (team && issueTeamBusiness && issueTeamSequence) {
+               if (agreedBusiness && (agreedBusiness.labels.some(c => c.actions?.some(a => a.ambiguous))
+                   || !keepsBusinessLabels(agreedBusiness.labels, input?.orderedSequence) || agreedBusiness.hooks !== json(input?.cases)))
+                 return { message: 'Daymark could not keep the agreed ordered examples and outcomes through the program repair. Clarify which task or outcome you intend. No proposal was made and no draft was saved.' };
+               const labels = !agreedBusiness && businessRepairLabels(input?.orderedSequence);
+               if (labels) agreedBusiness = { labels, hooks: json(input.cases) };
+             }
             // Capture valid expectations even when the program itself needs a schema repair.
-            if (team && issueTeamSequence && validateOrderedSequence(input?.orderedSequence)) {
+             if (team && issueTeamSequence && (business || !issueTeamBusiness && validateOrderedSequence(input?.orderedSequence))) {
               try {
-                sequenceCases = normalizeOfferedSequence(input.orderedSequence, teamProjectService(db).members(actor, id).members);
+                const members = teamProjectService(db).members(actor, id).members;
+                sequenceCases = business ? businessOfferCases(input.orderedSequence, members) : normalizeOfferedSequence(input.orderedSequence, members);
               } catch (error) {
                 if (error.status !== 400) throw error;
                 return { message: invalidSequence };
@@ -919,7 +1082,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
             }
             if (agreedSequence && json([sequenceCases, input?.cases]) !== agreedSequence)
               return { message: 'Daymark could not keep the agreed ordered examples and outcomes through the program repair. No proposal was made and no draft was saved.' };
-            if (sequenceCases) agreedSequence = json([sequenceCases, input.cases]);
+             if (sequenceCases && !business) agreedSequence = json([sequenceCases, input.cases]);
             const validate = validateOffer[scope];
             if (!validate(input)) offerShapeError(validate.errors);
            let retained, references;
@@ -1084,10 +1247,24 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                 if (groupedOwnedGuard) qualification = GROUPED_OWNED_GUARD_CHECK;
                 if (qualification !== TRIGGER_DUE_CHECK && qualification !== GROUPED_OWNED_GUARD_CHECK)
                   for (const [hook, rule] of historicalDue) description[hook] = rule;
-                let orderedSequence;
-                if (team && description[BEFORE_COMPLETE]?.gate?.linked) {
-                  if (!createsOwnChild(description[TASK_CREATED]))
-                    return { message: 'The completion rule checks this task’s own linked child, but the after-save rule does not create that link. No proposal was made and no draft was saved.' };
+                 let orderedSequence;
+                  const linked = team && description[BEFORE_COMPLETE]?.gate?.linked;
+                  const handoff = team && issueTeamBusiness && completionReadsSaveUpdate(description);
+                  if (requiredBusinessSequence && !handoff)
+                    return { message: 'The revised proposal drops the dependency between saving and completion. Should Daymark check only the hooks separately? No proposal was made and no draft was saved.' };
+                  if (handoff && !business) {
+                    requiredBusinessSequence = true;
+                    rejectOffer('TEAM_SEQUENCE_REQUIRED', '/orderedSequence',
+                      'Show the same task through the earlier action and its later result. Per-hook examples alone do not check that dependency. Ask before narrowing the rule.');
+                  }
+                 if (linked && !createsOwnChild(description[TASK_CREATED]))
+                   return { message: 'The completion rule checks this task’s own linked child, but the after-save rule does not create that link. No proposal was made and no draft was saved.' };
+                 if (business) {
+                   orderedSequence = readTeamBusinessPlan({ hookCheck: qualification ?? bundle.manifest.harness, cases: sequenceCases },
+                     bundle.manifest.hooks, linked, path => rejectOffer('TEAM_EXAMPLE_SEQUENCE_INVALID', `/orderedSequence${path}`,
+                       'Use current teammates, earlier task references, explicit effects and a connected example across the hooks. Keep the intended outcomes.'));
+                   qualification = TEAM_BUSINESS_CHECK;
+                 } else if (linked) {
                   if (!issueTeamSequence) return { message: sequenceOff };
                   orderedSequence = readTeamSequencePlan({ hookCheck: qualification ?? bundle.manifest.harness, cases: sequenceCases }, bundle.manifest.hooks);
                   if (!orderedSequence) return { message: invalidSequence };
@@ -1181,7 +1358,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
             const bundle = { offer, format: proposal.harness, ...(proposal.qualification && { harness: proposal.qualification }) };
              if (scope === 'TEAM') await teamCapability.confirmTaskBundle(actor, id, { expectedDraftVersion: draftVersion,
                expectedSelectionGeneration: generation, ...bundle,
-               ...(proposal.qualification === TEAM_SEQUENCE_CHECK && { orderedSequence: proposal.orderedSequence }) }, authorize, controls);
+                ...(orderedTeamCheck(proposal.qualification) && { orderedSequence: proposal.orderedSequence }) }, authorize, controls);
             else await lifecycle.confirmTaskBundle(actor, { extensionId: id, revisionId, draftVersion, selections: proposal.selections, ...bundle }, authorize, controls);
         } else if (scope === 'TEAM') await teamCapability.confirmSharedCompletion(actor, id, {
           expectedDraftVersion: draftVersion, expectedSelectionGeneration: generation, offer,
@@ -1279,7 +1456,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         : state.selection.revision?.extensionName ?? 'An earlier Personal rule' } };
   }
    return { definitionId, access, host, instructions: key => instructions + (target(key).scope === 'PERSONAL' ? scenarioInstructions
-      : issueTeamSequence ? teamSequenceInstructions : ''),
+      : issueTeamSequence ? issueTeamBusiness ? teamBusinessInstructions : teamSequenceInstructions : ''),
      tools: key => tools(target(key).scope === 'TEAM'), handlers, confirm,
     review(actor, key, lease) { return lifecycleView(actor, key, lease).view; },
     async decide(actor, key, lease, command, token, signal) {
@@ -1313,7 +1490,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         ? empty('UNKNOWN') : view.confirmation ?? null;
       const behavior = confirmableOffer(actor, key, lease, row, proposal);
        return { offer: behavior ? { ...behavior, target: key, digest: hash(proposal),
-         ...(proposal.qualification === TEAM_SEQUENCE_CHECK && { orderedExamples: orderedExamples(actor, key, proposal.orderedSequence) }) } : null, confirmation,
+          ...(orderedTeamCheck(proposal.qualification) && { orderedExamples: orderedExamples(actor, key, proposal.orderedSequence) }) } : null, confirmation,
         baseDraftVersion: JSON.parse(row.state).baseDraft?.draftVersion ?? null,
         canConfirm: !!behavior, offerStale: !!proposal?.description && !behavior };
     },
