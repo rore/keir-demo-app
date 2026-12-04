@@ -23,6 +23,7 @@ import { TEAM_BUSINESS_CHECK } from './team-business-proof.mjs';
 import { normalizeTeamCases } from './team-simulation.mjs';
 import { projectAccess, taskAccess, teamProjectService } from './team-native.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
+import { lowerTeamOfferBinding } from './team-offer-binding.mjs';
 import { materializePersonalCompletion, scenarioFields } from './personal-completion-scenarios.mjs';
 
 const definitionId = 'daymark.shared-completion-authoring/1';
@@ -130,9 +131,10 @@ const value = { anyOf: [
 const fields = examples(object({ name: string, value }));
 const retain = object({ retain: { type: 'string', enum: ['saved'] } });
 const callArguments = examples(object({ name: string, value: { anyOf: [...value.anyOf, retain] } }));
+const domainPin = object({ id: string, version: string, fingerprint: string });
 const program = object({
   name: { ...string, description: 'Lowercase program name, using letters, digits and hyphens. Start with a letter.' },
-  domain: { anyOf: [object({ id: string, version: string, fingerprint: string }), retain] },
+   domain: { anyOf: [domainPin, retain] },
   steps: examples({ anyOf: [
     object({ id: string, let: value }),
     object({ id: string, call: string, args: callArguments, when: nullable(string),
@@ -140,14 +142,26 @@ const program = object({
   ] }),
   return: fields,
 });
+const descriptor = { name: string, domain: domainPin, tag: string };
+const eventBinding = object({ ...descriptor, action: enumOf('tasks.create', 'tasks.update'),
+  args: examples(object({ name: string, value: { anyOf: [
+    object({ literal: string }), object({ literal: { type: 'boolean' } }),
+    object({ ref: enumOf('triggerTaskId', 'sourceProjectId') }),
+  ] } })) });
+const linkedBinding = object({ ...descriptor, comparison: enumOf('eq', 'ne'),
+  status: enumOf('OPEN', 'COMPLETED', 'MISSING'), denial: string });
 const offerTool = team => {
   const owned = team ? [] : ['owned', 'exact', 'exactOwned'];
   const gate = team ? ['gate'] : [], decisions = team ? ['decision'] : ['decision', 'ownedDecision'];
   const created = ['created', 'created-no-due', ...owned], completed = ['completed', 'completed-no-due', ...owned];
-  const proposal = tool('offer_proposal',
+   const binding = choice => {
+     const { anyOf } = nullable(schemaRef('program'));
+     return { anyOf: [...anyOf, ...(team && choice ? [schemaRef(choice)] : [])] };
+   };
+   const proposal = tool('offer_proposal',
    'Offer a structured program and independent examples for each requested hook. Use full cases or one baseline with input changes and an explicit expectation per row. Set bindings and cases to null for every unused hook. This does not save, approve or turn it on.', {
-        bindings: object({ TaskBeforeComplete: team ? nullable(schemaRef('program')) : { type: 'null' }, TaskBeforeCreate: nullable(schemaRef('program')),
-          TaskCompleted: nullable(schemaRef('program')), TaskCreated: nullable(schemaRef('program')) }),
+         bindings: object({ TaskBeforeComplete: team ? binding('linked-binding') : { type: 'null' }, TaskBeforeCreate: binding(),
+           TaskCompleted: binding('event-binding'), TaskCreated: binding('event-binding') }),
       cases: object({ TaskBeforeComplete: team ? hookExamples(gate) : { type: 'null' },
           TaskBeforeCreate: hookExamples(decisions), TaskCreated: hookExamples(created), TaskCompleted: team ? hookExamples(completed)
             : { anyOf: [...hookExamples(completed).anyOf, schemaRef('personal-completion-scenarios')] } }),
@@ -159,7 +173,8 @@ const offerTool = team => {
     [`fact-${field}`, value],
     [`change-${field}`, object({ field: { type: 'string', enum: [field] }, value: schemaRef(`fact-${field}`) })],
   ]));
-  const $defs = { program, ...definitions, ...(!team && { 'personal-completion-scenarios': personalScenarios }),
+   const $defs = { program, ...definitions, ...(team && { 'event-binding': eventBinding, 'linked-binding': linkedBinding }),
+     ...(!team && { 'personal-completion-scenarios': personalScenarios }),
     ...(team && issueTeamSequence && (issueTeamBusiness
       ? { 'business-sequence': businessSequenceSchema } : { 'ordered-sequence': orderedSequenceSchema })) };
   for (const name of new Set([...gate, ...decisions, ...created, ...completed])) {
@@ -447,7 +462,7 @@ earlier pinned rules. Ask before narrowing a broader request. Personal also chec
   condition to use. Wait for explicit agreement before offering a narrower or different condition.
  Generated insertions do not dispatch creation rules. Do not exclude human tasks by the generated title to prevent recursion.
  Leave onError empty; do not invent exceptions or convert an unverified operation into a no-op.
- For each requested hook, fill the structured bindings object with a lowercase name, the exact domain id, version and
+ For each requested hook, choose a binding form from the tool schema. For a source binding, supply a lowercase name, the exact domain id, version and
  fingerprint from the chosen discovered model, steps and return. The host supplies the entrypoint and language.
   A call step has a capability name in call, an args array of {name,value} entries, when (a previous Boolean step ID or null),
   and onError ([] when unused). A let step has id and let. Return is an array of {name,value} entries: status for an event,
@@ -529,7 +544,18 @@ const teamBusinessInstructions = `
  Include a separate miss when requested. Use null for unused nullable fields. Set orderedSequence to null for independent hook checks.
  If completion reads a field the save rule changes, include the same task before and after that change and its later completion.
  Keep the expected outcomes fixed through program repair. On revision, reuse the saved examples that still apply and show what changes.
- Use at most four cases and 24 actions including Daymark's derived work per case. If the combined check cannot be verified, ask before narrowing.`;
+  Use at most four cases and 24 actions including Daymark's derived work per case. If the combined check cannot be verified, ask before narrowing.`;
+const teamBindingInstructions = `
+ For Team, prefer a semantic binding when it expresses the exact requested rule:
+ - TaskCreated or TaskCompleted: supply name, exact discovered domain, tag, action (tasks.create or tasks.update), and args.
+   Use one exact tag match and list each requested model-bound argument once as {name,value}. Use {literal:value} for a supported
+   string or Boolean, {ref:"sourceProjectId"} for the triggering task's projectId, and {ref:"triggerTaskId"} for its parentTaskId link.
+   Use exact discovered current teammate IDs for assigneeId. Do not supply host-bound arguments or type annotations.
+ - TaskBeforeComplete: supply name, exact discovered domain, tag, comparison ("eq" or "ne"), status (OPEN, COMPLETED, or MISSING),
+   and denial text. This denies on the exact tag and selected comparison against the original's own linked child.
+ Daymark generates the reads, guard, calls and report for these forms. Do not add CEL, steps, or a return to them.
+ Use the existing source form for other supported behavior, before-save rules, or saved model/operand references.
+ Both forms use the same independent hook and ordered examples. Do not change the requested rule or examples to fit a semantic form.`;
 const handlers = {
   discover_projects: discoverProjectsHandler,
   ...personalContextHandlers,
@@ -1179,8 +1205,19 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
             if (agreedSequence && json([sequenceCases, input?.cases]) !== agreedSequence)
               return { message: 'Daymark could not keep the agreed ordered examples and outcomes through the program repair. No proposal was made and no draft was saved.' };
              if (sequenceCases && !business) agreedSequence = json([sequenceCases, input.cases]);
-            const validate = validateOffer[scope];
-            if (!validate(input)) offerShapeError(validate.errors);
+             const validate = validateOffer[scope];
+             if (!validate(input)) offerShapeError(validate.errors);
+            const generated = team ? allHooks.filter(hook => input.bindings[hook] && !Object.hasOwn(input.bindings[hook], 'steps')) : [];
+            if (generated.length) {
+              authorize();
+              const members = new Set(teamProjectService(db).members(actor, id).members.map(({ id }) => id));
+              const bindings = { ...input.bindings };
+              for (const hook of generated) bindings[hook] = lowerTeamOfferBinding(hook, bindings[hook],
+                authoringModel(hook, bindings[hook].domain), id => knownIds.UserId.has(id) && members.has(id),
+                (path, hint) => rejectOffer('INVALID_STRUCTURED_BINDING', `/bindings/${hook}${path}`,
+                  `${hint} Retry offer_proposal once only if the agreed behavior and independent examples stay the same.`));
+              input = { ...input, bindings };
+            }
            let retained, references;
           const triggered = [];
           const retainBinding = (hook, path) => {
@@ -1253,7 +1290,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                 return { ...args.cases, [TASK_HOOK]: materialized.rows };
               });
                const bundle = await compileTaskBundle(compiler, scope, subject, args, check, signal, format, undefined,
-                 { wireBindings: input.bindings, plainStringFeedback: business && issueTeamSequence && !retained }, materialize);
+                  { wireBindings: Object.fromEntries(allHooks.filter(hook => !generated.includes(hook)).map(hook => [hook, input.bindings[hook]])),
+                    plainStringFeedback: business && issueTeamSequence && !retained }, materialize);
              const description = Object.fromEntries(hooks.map(hook => {
               const { artifact, host } = bundle.bindings[hook];
                return [hook, scenarioRule ?? taskRuleDescription(JSON.parse(artifact), host, options)];
@@ -1387,7 +1425,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                  rejectOffer('INVALID_HOOK_EXAMPLES', error.examplePath);
               }
              if (error.status === 400) throw error;
-             if (error.status === 422 && hooks.includes(error.rejectedHook)) {
+              if (error.status === 422 && hooks.includes(error.rejectedHook)) {
+                 if (generated.includes(error.rejectedHook)) rejectOffer('BINDING_DID_NOT_COMPILE', `/bindings/${error.rejectedHook}`,
+                   'Recheck the semantic binding against the discovered model. Retry offer_proposal once only if the agreed behavior and independent examples stay the same.');
                 const { code = 'BINDING_DID_NOT_COMPILE', path = '', hint, parameter, expectedType } = error.repairDiagnostic ?? {};
                 const hook = error.rejectedHook;
                 const statusReturn = code === 'DATAFLOW_UNAVAILABLE' && (hook === TASK_CREATED || hook === TASK_HOOK)
@@ -1558,7 +1598,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         : state.selection.revision?.extensionName ?? 'An earlier Personal rule' } };
   }
    return { definitionId, access, host, instructions: key => instructions + (target(key).scope === 'PERSONAL' ? scenarioInstructions
-      : issueTeamSequence ? issueTeamBusiness ? teamBusinessInstructions : teamSequenceInstructions : ''),
+      : teamBindingInstructions + (issueTeamSequence ? issueTeamBusiness ? teamBusinessInstructions : teamSequenceInstructions : '')),
      tools: key => tools(target(key).scope === 'TEAM'), handlers, confirm,
     review(actor, key, lease) { return lifecycleView(actor, key, lease).view; },
     async decide(actor, key, lease, command, token, signal) {

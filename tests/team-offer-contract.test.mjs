@@ -7,10 +7,11 @@ import { createAuthoringService } from '../src/authoring-service.mjs';
 import { createCompiler } from '../src/compiler.mjs';
 import { openData, taskService } from '../src/data.mjs';
 import { createLifecycle } from '../src/extension-lifecycle.mjs';
-import { teamProjectService } from '../src/team-native.mjs';
+import { teamProjectService, teamTables } from '../src/team-native.mjs';
 import { createTeamCapability } from '../src/team-capability.mjs';
 import { TEAM_BUSINESS_CHECK } from '../src/team-business-proof.mjs';
-import { COMPLETED_UPDATE_CHECK, CREATED_UPDATE_CHECK, TAG_CHECK, completionCases } from '../src/shared-completion-contract.mjs';
+import { COMPLETED_UPDATE_CHECK, CREATED_UPDATE_CHECK, TAG_CHECK, completionCases, sharedHost } from '../src/shared-completion-contract.mjs';
+import { bundleProofMatches, readTaskBundle } from '../src/shared-task-bundle.mjs';
 import { tideGaugeOffer } from './fixtures/team-sequence-issuer.mjs';
 
 const created = 'TaskCreated', gate = 'TaskBeforeComplete', completed = 'TaskCompleted';
@@ -84,6 +85,190 @@ test('Canonical expectation families differ by discovered event model', t => {
     assert.deepEqual(accepted, allowed);
     t.diagnostic(`${harness}: admitted ${accepted.join(', ')} as shape/value families, before effect-specific checks.`);
   }
+});
+
+test('Team semantic offers repair inside the accounted host tool on both native adapters', async t => {
+  for (const provider of ['openai', 'anthropic']) await t.test(provider, async t => {
+    const openai = provider === 'openai', db = openData(':memory:');
+    const compiler = createCompiler(), lifecycle = createLifecycle(db, { compiler }), capability = createTeamCapability(db, { compiler });
+    const tasks = taskService(db), teams = teamProjectService(db);
+    const { id } = tasks.createProject('maya', { mode: 'TEAM', name: 'Offline equipment desk' });
+    const foreign = tasks.createProject('maya', { mode: 'TEAM', name: 'Other team' }).id;
+    db.prepare('INSERT INTO users VALUES (?, ?)').run('outsider', 'Other Team Member');
+    teams.addMember('maya', foreign, { userId: 'outsider' });
+    for (const userId of ['sam', 'leo']) teams.addMember('maya', id, { userId });
+    const target = `TEAM:${id}`, lease = { sessionId: 'semantic-offer-test', current: () => true };
+    const config = readAuthoringConfig({ KEIR_AI_PROVIDER: provider, KEIR_AI_MAX_USD: '20',
+      KEIR_AI_MODEL: openai ? 'gpt-5.6-terra' : 'claude-haiku-5-5', OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
+    const personal = sharedHost('PERSONAL', CREATED_UPDATE_CHECK);
+    const foreignModel = { ...JSON.parse(personal.dcmBytes).domain, fingerprint: personal.pins.modelDigest };
+    const snapshot = () => ['tasks', 'task_events', ...teamTables, 'shared_completion_events', 'shared_created_updates']
+      .map(table => db.prepare(`SELECT * FROM ${table}`).all());
+    const journal = runId => db.prepare(`SELECT kind,outcome,reserved_micros,estimated_micros FROM authoring_dispatches
+      WHERE run_id=? ORDER BY ordinal`).all(runId).map(row => Object.values(row));
+    const providerSuccess = micros => ['provider', 'SUCCESS', config.reserveMicros, micros];
+    const toolResult = outcome => ['tool', outcome, 0, null];
+    const estimates = openai ? [30, 67] : [2, 3];
+    const expectedJournal = [providerSuccess(estimates[0]), toolResult('REJECTED'), providerSuccess(estimates[1]), toolResult('SUCCESS')];
+    let mode, fixed, direct, feedback, failure, calls = 0, bytes = 0, compiles = 0;
+    const artifactsBySource = new Map(), ajv = new Ajv();
+    const service = createAuthoringService({ db, lifecycle, teamCapability: capability, config,
+      sharedCompletionCompiler: { async compile(source, options) {
+        compiles++;
+        const program = JSON.parse(source);
+        if (mode === 'compiler' && compiles === 1) {
+          assert.equal(program.entrypoint, created);
+          // Exercise compiler feedback after lowering with the actual compiler's checked-expression diagnostic.
+          program.return.record.status.cel = 'notDeclared';
+          return compiler.compile(Buffer.from(JSON.stringify(program)), options);
+        }
+        const result = await compiler.compile(source, options);
+        if (result.artifact) artifactsBySource.set(source.toString(), result.artifact);
+        return result;
+      } },
+      async fetchImpl(_, { body }) {
+        try {
+          const request = JSON.parse(body);
+          bytes = Math.max(bytes, Buffer.byteLength(body));
+          const last = openai ? request.input.at(-1) : request.messages.at(-1).content[0];
+          const repair = ['function_call_output', 'tool_result'].includes(last.type);
+          if (repair) {
+            assert.deepEqual(request.tools.map(tool => tool.name), ['offer_proposal']);
+            feedback = JSON.parse(openai ? last.output : last.content);
+          } else {
+            const { currentContext: context } = JSON.parse(openai ? last.content : last.text);
+            assert.ok(context.members.some(member => member.id === 'sam'));
+            assert.ok(context.members.every(member => member.id !== 'outsider'));
+            direct = equipmentOffer(id, context);
+            const save = direct.bindings[created];
+            save.steps[2].args = save.steps[2].args.filter(({ name }) => !['notes', 'dueAt'].includes(name));
+            for (const row of direct.cases[created]) if (row.expect) Object.assign(row.expect, { notes: '', dueAt: null });
+            const message = 'Finish the linked check before completing this task.';
+            const before = direct.bindings[gate];
+            before.steps[1].let.cel = '"equipment-loan" in input.tags && checkTask.status != "COMPLETED"';
+            before.return.find(row => row.name === 'message').value.cel = `hold ? ${JSON.stringify(message)} : ""`;
+            const [open, , missing] = direct.cases[gate];
+            missing.expect = structuredClone(open.expect);
+            direct.cases[gate].push({ ...missing, tags: [], expect: { decision: 'ALLOW', message: '' } });
+            for (const { actions } of direct.orderedSequence) if (actions[0].effect.kind === 'create')
+              Object.assign(actions[0].effect, { notes: '', dueAt: null });
+            const part = (hook, tag) => ({ name: direct.bindings[hook].name, domain: direct.bindings[hook].domain, tag });
+            const projectArg = { name: 'projectId', value: { ref: 'sourceProjectId' } };
+            fixed = { ...direct, bindings: { TaskBeforeCreate: null,
+              [created]: { ...part(created, 'equipment-loan'), action: 'tasks.create', args: [
+                projectArg, { name: 'title', value: { literal: 'Return check' } },
+                { name: 'parentTaskId', value: { ref: 'triggerTaskId' } }, { name: 'assigneeId', value: { literal: 'sam' } },
+              ] },
+              [gate]: { ...part(gate, 'equipment-loan'), comparison: 'ne', status: 'COMPLETED', denial: message },
+              [completed]: { ...part(completed, 'equipment-loan'), action: 'tasks.create', args: [
+                projectArg, { name: 'title', value: { literal: 'Clean and reshelve' } },
+              ] },
+            } };
+          }
+          const tool = request.tools.find(item => item.name === 'offer_proposal');
+          assert.equal(request.tools.filter(item => item.name === 'offer_proposal').length, 1);
+          assert.equal(tool.strict, true);
+          assert.match(request.instructions ?? request.system, /prefer a semantic binding/);
+          assert.match(request.instructions ?? request.system, /existing source form.*saved model\/operand references/);
+          const schema = tool.parameters ?? tool.input_schema;
+          const validate = ajv.compile(schema);
+          assert.equal(validate(direct), true, ajv.errorsText(validate.errors));
+          const input = structuredClone(mode === 'direct' || mode === 'retain' ? direct : fixed);
+          if (mode === 'retain') {
+            input.bindings[completed].domain = { retain: 'saved' };
+            input.bindings[completed].steps[2].args.find(({ name }) => name === 'projectId').value = { retain: 'saved' };
+          }
+          if (!repair || ['model', 'member', 'host'].includes(mode)) {
+            const binding = input.bindings[created];
+            if (mode === 'model') binding.domain = foreignModel;
+            if (mode === 'member') binding.args.find(({ name }) => name === 'assigneeId').value.literal = 'outsider';
+            if (mode === 'host') binding.args.push({ name: 'actorId', value: { literal: 'maya' } });
+            if (mode === 'repair' || mode === 'changed-examples') binding.args.push(structuredClone(binding.args[0]));
+          }
+          if (mode === 'changed-examples' && repair) input.orderedSequence[0].actions[0].effect.title = 'Different task';
+          else assert.deepEqual(input.orderedSequence, fixed.orderedSequence);
+          assert.deepEqual(input.cases, fixed.cases);
+          assert.equal(validate(input), true, ajv.errorsText(validate.errors));
+          const callId = `semantic-${++calls}`, usage = repair ? { input_tokens: 17, output_tokens: 2 } : { input_tokens: 7, output_tokens: 1 };
+          return Response.json(openai
+            ? { status: 'completed', output: [{ type: 'function_call', call_id: callId, name: tool.name, arguments: JSON.stringify(input) }], usage }
+            : { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: callId, name: tool.name, input }], usage });
+        } catch (error) { failure = error; throw error; }
+      } });
+    t.after(async () => { await service.close(); await capability.close(); db.close(); });
+    const api = service.sharedCompletion;
+    const errors = {
+      repair: '/args/4/name', 'changed-examples': '/args/4/name', model: '/domain',
+      member: '/args/3/value', host: '/args/4/name', compiler: '',
+    };
+    let expectedSpend = 0, proven;
+    for (mode of ['repair', 'model', 'member', 'host', 'changed-examples', 'compiler', 'direct', 'retain']) {
+      const before = snapshot(), used = calls;
+      compiles = 0;
+      feedback = undefined;
+      const { conversation: sent } = await api.turn('maya', target, { operationId: randomUUID(), text: 'Check the equipment return.',
+        expectedVersion: 0, expectedDraftVersion: capability.state('maya', id).draftVersion }, lease, { discussionId: 'new' });
+      const { conversation } = await api.wait('maya', target, lease, sent.id);
+      if (failure) throw failure;
+      assert.deepEqual(snapshot(), before);
+      const failed = ['model', 'member', 'host', 'changed-examples'].includes(mode);
+      const retry = Object.hasOwn(errors, mode);
+      const rows = retry ? expectedJournal.map(row => [...row]) : [providerSuccess(estimates[0]), toolResult('SUCCESS')];
+      if (['model', 'member', 'host'].includes(mode)) rows[3][1] = 'REJECTED';
+      if (retry) {
+        const code = mode === 'compiler' ? 'BINDING_DID_NOT_COMPILE' : 'INVALID_STRUCTURED_BINDING';
+        assert.deepEqual(feedback.diagnostics, [{ code, path: `/bindings/${created}${errors[mode]}` }]);
+        assert.equal(feedback.remainingAttempts, 1);
+        assert.equal(feedback.saved, false);
+        assert.doesNotMatch(JSON.stringify(feedback), /\/steps|\/return|input\.taskId|Return check|outsider/);
+      }
+      assert.deepEqual(journal(conversation.runId), rows);
+      assert.equal(calls - used, retry ? 2 : 1);
+      expectedSpend += estimates[0] + (retry ? estimates[1] : 0);
+      assert.deepEqual(service.allowance(), { estimatedMicros: expectedSpend, heldMicros: 0 });
+      if (failed) {
+        assert.equal(compiles, 0);
+        assert.equal(conversation.offer, null);
+        assert.equal(conversation.canConfirm, false);
+        if (mode === 'changed-examples') {
+          assert.match(conversation.messages.at(-1).text, /could not keep the agreed ordered examples/);
+          const { state } = db.prepare('SELECT state FROM authoring_conversations WHERE run_id=?').get(conversation.runId);
+          assert.deepEqual(JSON.parse(state).repairStop, { reason: 'ORDERED_EXAMPLES_NOT_PRESERVED',
+            firstRejectionCode: 'INVALID_STRUCTURED_BINDING' });
+          assert.doesNotMatch(JSON.stringify(conversation), /repairStop|INVALID_STRUCTURED_BINDING|\/args\/4\/name/);
+        }
+        continue;
+      }
+      assert.equal(conversation.canConfirm, true, JSON.stringify(conversation.messages.at(-1)));
+      const { conversation: checked } = await api.confirm('maya', target, { runId: conversation.runId,
+        expectedVersion: conversation.version, offerDigest: conversation.offer.digest }, lease, undefined, conversation.id);
+      const { eligible, revisionId, evidenceId } = checked.confirmation;
+      assert.equal(eligible, true);
+      const saved = capability.source('maya', id, revisionId), { report } = capability.evidence('maya', id, evidenceId);
+      const { sources, cases, orderedSequence } = saved.sourceBundle;
+      assert.equal(saved.manifest.harness, TEAM_BUSINESS_CHECK);
+      for (const hook of [created, gate, completed]) {
+        assert.deepEqual(cases[hook], fixed.cases[hook].map((row, index) => ({ ...row, id: `example-${index + 1}` })));
+        assert.equal(report.reports[hook].passed, true);
+      }
+      assert.deepEqual(api.review('maya', target, lease).orderedExamples, conversation.offer.orderedExamples);
+      const artifacts = Object.fromEntries(Object.entries(saved.manifest.hooks).filter(([, pin]) => pin)
+        .map(([hook, pin]) => [hook, Buffer.from(saved.artifacts[pin.artifactDigest])]));
+      for (const [hook, artifact] of Object.entries(artifacts))
+        assert.deepEqual(artifact, artifactsBySource.get(sources[hook]));
+      const bundle = readTaskBundle('TEAM', id, sources, artifacts, cases, saved.manifest, undefined, undefined, orderedSequence);
+      assert.equal(bundleProofMatches(bundle, revisionId, report), true);
+      assert.equal(report.sequence.rows[0].effect.assigneeId, 'sam');
+      assert.equal(report.sequence.rows[3].effect.title, 'Clean and reshelve');
+      const checkedPins = { sources, cases, orderedSequence, manifest: saved.manifest, artifacts };
+      if (mode === 'repair') proven = checkedPins;
+      else assert.deepEqual(checkedPins, proven);
+      assert.equal(capability.state('maya', id).selection.revisionId, null);
+      assert.deepEqual(snapshot()[0], before[0]);
+      assert.equal(calls - used, retry ? 2 : 1);
+    }
+    t.diagnostic(`${provider}: same-turn repair settled ${estimates[0] + estimates[1]} micros with zero held; all controls settled ${expectedSpend} micros. Largest strict request ${bytes} bytes. Source, retained revision and semantic offers have identical saved pins.`);
+  });
 });
 
 test('Team offers give exact hook-example feedback and preserve outcomes through repair on both adapters', async t => {
