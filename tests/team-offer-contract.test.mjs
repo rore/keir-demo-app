@@ -9,7 +9,7 @@ import { openData, taskService } from '../src/data.mjs';
 import { createLifecycle } from '../src/extension-lifecycle.mjs';
 import { teamProjectService, teamTables } from '../src/team-native.mjs';
 import { createTeamCapability } from '../src/team-capability.mjs';
-import { TEAM_BUSINESS_CHECK } from '../src/team-business-proof.mjs';
+import { TEAM_BUSINESS_CHECK, TEAM_CORE_BUSINESS_CHECK, issueTeamCoreBusiness } from '../src/team-business-proof.mjs';
 import { COMPLETED_UPDATE_CHECK, CREATED_UPDATE_CHECK, TAG_CHECK, completionCases, sharedHost } from '../src/shared-completion-contract.mjs';
 import { bundleProofMatches, readTaskBundle } from '../src/shared-task-bundle.mjs';
 import { tideGaugeOffer } from './fixtures/team-sequence-issuer.mjs';
@@ -246,7 +246,7 @@ test('Team semantic offers repair inside the accounted host tool on both native 
       assert.equal(eligible, true);
       const saved = capability.source('maya', id, revisionId), { report } = capability.evidence('maya', id, evidenceId);
       const { sources, cases, orderedSequence } = saved.sourceBundle;
-      assert.equal(saved.manifest.harness, TEAM_BUSINESS_CHECK);
+      assert.equal(saved.manifest.harness, issueTeamCoreBusiness ? TEAM_CORE_BUSINESS_CHECK : TEAM_BUSINESS_CHECK);
       for (const hook of [created, gate, completed]) {
         assert.deepEqual(cases[hook], fixed.cases[hook].map((row, index) => ({ ...row, id: `example-${index + 1}` })));
         assert.equal(report.reports[hook].passed, true);
@@ -415,7 +415,7 @@ test('Team offers give exact hook-example feedback and preserve outcomes through
       const { eligible, revisionId, evidenceId } = conversation.confirmation;
       assert.equal(eligible, true);
       const saved = capability.source('maya', id, revisionId);
-      assert.equal(saved.manifest.harness, TEAM_BUSINESS_CHECK);
+      assert.equal(saved.manifest.harness, issueTeamCoreBusiness ? TEAM_CORE_BUSINESS_CHECK : TEAM_BUSINESS_CHECK);
       for (const hook of [created, gate, completed]) {
         assert.deepEqual(saved.sourceBundle.cases[hook], original.cases[hook].map((row, index) => ({ ...row, id: `example-${index + 1}` })));
       }

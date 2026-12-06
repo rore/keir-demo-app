@@ -19,7 +19,7 @@ import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, CATALOG_CHECK, GROUPED_GUARD_LOO
   bundleDescriptionOptions, allHooks, presentHooks, harnessFor, compileTaskBundle, readTaskBundle, readTeamSequencePlan,
   readTeamBusinessPlan, orderedTeamCheck } from './shared-task-bundle.mjs';
 import { TEAM_SEQUENCE_CHECK, createsOwnChild } from './team-sequence-proof.mjs';
-import { TEAM_BUSINESS_CHECK } from './team-business-proof.mjs';
+import { TEAM_BUSINESS_CHECK, TEAM_CORE_BUSINESS_CHECK, issueTeamCoreBusiness, teamBusinessCheck } from './team-business-proof.mjs';
 import { normalizeTeamCases } from './team-simulation.mjs';
 import { projectAccess, taskAccess, teamProjectService } from './team-native.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
@@ -921,9 +921,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     if (!proposal) return null;
     const ordered = orderedTeamCheck(proposal.qualification);
     if (Object.hasOwn(proposal, 'orderedSequence') !== ordered
-        || ordered && (target(key).scope !== 'TEAM' || (proposal.qualification === TEAM_BUSINESS_CHECK
+        || ordered && (target(key).scope !== 'TEAM' || (teamBusinessCheck(proposal.qualification)
           ? ![COMPOSED_MANIFEST, TEAM_GATE_MANIFEST].includes(proposal.harness) : proposal.harness !== TEAM_GATE_MANIFEST)
-          || !proposal.offer?.bindings || !(proposal.qualification === TEAM_BUSINESS_CHECK
+          || !proposal.offer?.bindings || !(teamBusinessCheck(proposal.qualification)
             ? readTeamBusinessPlan(proposal.orderedSequence, proposal.offer.bindings, proposal.description?.[BEFORE_COMPLETE]?.gate?.linked)
             : readTeamSequencePlan(proposal.orderedSequence, proposal.offer.bindings)))) return null;
     const behavior = ([TAG_CHECK, GUARD_CHECK].includes(proposal?.harness) || isTaskBundle(proposal?.harness)) &&
@@ -1166,7 +1166,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
            ...(!team && { beforeCreateProjectsNext: projectPage.next }),
            ...(previous?.target === key && { priorOffer: scopedRule(presentation(actor, key, previous.description, previous.offer?.cases, previous.harness),
              orderedTeamCheck(previous.qualification) && previous.offer?.bindings
-               && (previous.qualification === TEAM_BUSINESS_CHECK
+               && (teamBusinessCheck(previous.qualification)
                  ? readTeamBusinessPlan(previous.orderedSequence, previous.offer.bindings, previous.description?.[BEFORE_COMPLETE]?.gate?.linked)
                  : readTeamSequencePlan(previous.orderedSequence, previous.offer.bindings))) }),
              currentRule, ...(state.draft && (references === null || references.length > 0) && { savedActionReferences: references }),
@@ -1395,7 +1395,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                    orderedSequence = readTeamBusinessPlan({ hookCheck: qualification ?? bundle.manifest.harness, cases: sequenceCases },
                      bundle.manifest.hooks, linked, path => rejectOffer('TEAM_EXAMPLE_SEQUENCE_INVALID', `/orderedSequence${path}`,
                        'Use current teammates, earlier task references, explicit effects and a connected example across the hooks. Keep the intended outcomes.'));
-                   qualification = TEAM_BUSINESS_CHECK;
+                    qualification = issueTeamCoreBusiness ? TEAM_CORE_BUSINESS_CHECK : TEAM_BUSINESS_CHECK;
                  } else if (linked) {
                   if (!issueTeamSequence) return { message: sequenceOff };
                   orderedSequence = readTeamSequencePlan({ hookCheck: qualification ?? bundle.manifest.harness, cases: sequenceCases }, bundle.manifest.hooks);
@@ -1453,6 +1453,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     if (prior.sessionId !== lease.sessionId || prior.targetKey !== targetKey) throw conflict();
     if (view.confirmationDigest === offerDigest) return read(); // Never resubmit an admitted confirmation.
     const { proposal } = view;
+    if (!issueTeamCoreBusiness && proposal?.qualification === TEAM_CORE_BUSINESS_CHECK) throw conflict();
     if (!confirmableOffer(actor, targetKey, lease, row, proposal) || hash(proposal) !== offerDigest || signal?.aborted)
       throw conflict();
     if (live.size >= 2 || [...live.values()].some(job => job.owner === actor || job.projectId === targetKey)) throw conflict();
@@ -1634,7 +1635,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
        return { offer: behavior ? { ...behavior, target: key, digest: hash(proposal),
           ...(orderedTeamCheck(proposal.qualification) && { orderedExamples: orderedExamples(actor, key, proposal.orderedSequence) }) } : null, confirmation,
         baseDraftVersion: JSON.parse(row.state).baseDraft?.draftVersion ?? null,
-        canConfirm: !!behavior, offerStale: !!proposal?.description && !behavior };
+         canConfirm: !!behavior && (issueTeamCoreBusiness || proposal.qualification !== TEAM_CORE_BUSINESS_CHECK),
+         offerStale: !!proposal?.description && !behavior };
     },
   };
 }

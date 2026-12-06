@@ -786,6 +786,10 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
       if (json(observed) !== json(action.expect)) break;
     }
     return rows;
+  } catch (error) {
+    if (!business || !bundle.miniApp || error.status !== 503) throw error;
+    check();
+    return rows;
   } finally {
     stagedTeamRuntimes.delete(executor);
     await team.close();

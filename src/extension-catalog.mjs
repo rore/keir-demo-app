@@ -325,7 +325,7 @@ export function definitionForPins(pins) {
 }
 
 // This adapter only admits bytes. Business operations are bound separately.
-export function admitArtifact(artifactBytes, host) {
+export function admissionModel(artifactBytes, host) {
   const trusted = definitionForPins(host.pins);
   if (digest(host.dcmBytes) !== trusted.pins.modelDigest) throw new Error('Host definition mismatch');
   const artifact = JSON.parse(Buffer.from(artifactBytes).toString('utf8'));
@@ -337,8 +337,13 @@ export function admitArtifact(artifactBytes, host) {
     invoke: async () => { throw new Error('Admission cannot dispatch'); },
   }]));
   const binding = bindModel(trusted.dcmBytes, implementations);
-  if (binding.diagnostic) throw new Error('Invalid host model');
-  const result = prepareProgram(artifactBytes, binding.boundModel);
+  if (!binding.boundModel || binding.diagnostic) throw new Error('Invalid host model');
+  return { artifact, boundModel: binding.boundModel };
+}
+
+export function admitArtifact(artifactBytes, host) {
+  const { artifact, boundModel } = admissionModel(artifactBytes, host);
+  const result = prepareProgram(artifactBytes, boundModel);
   if (result.diagnostic) throw new Error('Invalid authored program');
   return artifact;
 }

@@ -9,7 +9,7 @@ import { openData, taskService } from '../src/data.mjs';
 import { createLifecycle } from '../src/extension-lifecycle.mjs';
 import { teamProjectService } from '../src/team-native.mjs';
 import { createTeamCapability } from '../src/team-capability.mjs';
-import { TEAM_BUSINESS_CHECK } from '../src/team-business-proof.mjs';
+import { TEAM_BUSINESS_CHECK, TEAM_CORE_BUSINESS_CHECK, issueTeamCoreBusiness } from '../src/team-business-proof.mjs';
 import { tideGaugeOffer } from './fixtures/team-sequence-issuer.mjs';
 
 const hook = 'TaskCreated';
@@ -134,7 +134,7 @@ test('Studio guides event status repair without changing checked loan outcomes',
     const { revisionId, eligible, evidenceId } = checked.confirmation;
     assert.equal(eligible, true, JSON.stringify(checked.confirmation));
     const saved = capability.source('maya', project, revisionId);
-    assert.equal(saved.manifest.harness, TEAM_BUSINESS_CHECK);
+    assert.equal(saved.manifest.harness, issueTeamCoreBusiness ? TEAM_CORE_BUSINESS_CHECK : TEAM_BUSINESS_CHECK);
     for (const [name, rows] of Object.entries(original.cases)) {
       if (rows) assert.deepEqual(saved.sourceBundle.cases[name], rows.map((row, index) => ({ ...row, id: `example-${index + 1}` })));
     }

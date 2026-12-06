@@ -1,4 +1,5 @@
-import { json } from './extension-catalog.mjs';
+import { compareMiniApp } from '@keir/runtime-node/mini-app';
+import { digest, json } from './extension-catalog.mjs';
 import { normalizeTeamCases } from './team-simulation.mjs';
 import { observeNativeTeamBusinessCase, verifiedUpdate } from './shared-completion.mjs';
 import { sequenceCompletion, sequenceEffect, sequenceRoot } from './team-sequence-proof.mjs';
@@ -6,6 +7,9 @@ import { taskDueAt } from './data.mjs';
 import { normalizeTaskTags, normalizeWorkflowTitle, parseWorkflowTagsText } from './task-workflow-values.mjs';
 
 export const TEAM_BUSINESS_CHECK = 'daymark.shared-task-bundle-check/11';
+export const TEAM_CORE_BUSINESS_CHECK = 'daymark.shared-task-bundle-check/12';
+export const issueTeamCoreBusiness = false;
+export const teamBusinessCheck = harness => harness === TEAM_BUSINESS_CHECK || harness === TEAM_CORE_BUSINESS_CHECK;
 const rootRef = ref => ref.replace(/\.(?:child|followup)$/, '');
 const equals = (a, b) => json(a) === json(b);
 const keys = (value, fields) => value && Object.keys(value).length === fields.length && fields.every(key => Object.hasOwn(value, key));
@@ -72,11 +76,57 @@ export function businessSequencePlan(input, hookChecks, hooks, linked, invalid =
   return { hookCheck: input.hookCheck, cases };
 }
 
+// Core's canonical facts exclude null. Encode both complete records the same
+// way so explicit null and a missing field remain different.
+const coreFacts = (human, effect) => ({ human: json(human), effect: json(effect) });
+
+export function freezeMiniAppCases(bundleDigest, { hookCheck, cases }) {
+  return cases.map(scenario => {
+    const expected = { bundleDigest, caseDigest: digest(json({ policy: TEAM_CORE_BUSINESS_CHECK, hookCheck, scenario })),
+      rows: scenario.actions.map(({ expect, effect }, index) => ({ step: `action${index}`, facts: coreFacts(expect, effect) })) };
+    const unknown = expected.rows.map(({ step }) => ({ step, state: 'UNKNOWN' }));
+    const matching = expected.rows.map(row => ({ ...row, state: 'KNOWN' }));
+    if (compareMiniApp(expected, { ...expected, rows: unknown }).status !== 'INCONCLUSIVE' ||
+        compareMiniApp(expected, { ...expected, rows: matching }).status !== 'PASS')
+      throw new Error('Ordered examples exceed the Core evidence contract');
+    return expected;
+  });
+}
+
+export function compareTeamMiniApp(bundle, revisionId, evidence) {
+  if (!evidence || evidence.revisionId !== revisionId || evidence.executableIdentity !== bundle.executableIdentity
+      || evidence.sequenceDigest !== bundle.manifest.sequenceDigest || !Array.isArray(evidence.rows)) return null;
+  let cursor = 0;
+  const cases = [];
+  for (const [caseIndex, scenario] of bundle.sequence.cases.entries()) {
+    const expected = bundle.miniApp.cases[caseIndex], rows = [];
+    for (const [index, action] of scenario.actions.entries()) {
+      const { step } = expected.rows[index];
+      if (cursor === evidence.rows.length) {
+        rows.push({ step, state: 'UNKNOWN' });
+        continue;
+      }
+      const row = evidence.rows[cursor++];
+      const actor = scenario.actors.find(a => a.id === action.actor)?.userId;
+      const origin = sequenceRoot(bundle, revisionId, scenario.id, rootRef(action.ref));
+      if (!row || row.scenario !== scenario.id || row.index !== index || row.actor !== actor || !equals(row.origin, origin)
+          || !row.human || !Number.isInteger(row.human.statusCode) || !row.effect || !row.capture) return null;
+      const human = Object.fromEntries(Object.keys(action.expect).map(field => [field, row.human[field]]));
+      rows.push({ step, state: 'KNOWN', facts: coreFacts(human, row.effect) });
+    }
+    cases.push({ caseDigest: expected.caseDigest, verdict: compareMiniApp(expected, { ...expected, rows }) });
+  }
+  return cursor === evidence.rows.length ? { bundleDigest: bundle.miniApp.bundleDigest, cases } : null;
+}
+
 export async function checkTeamBusinessSequence(bundle, revisionId, check, lease) {
   const rows = [];
   for (const scenario of bundle.sequence.cases) {
-    try { rows.push(...await observeNativeTeamBusinessCase(bundle, revisionId, scenario, check, lease)); }
-    catch (error) {
+    try {
+      const observed = await observeNativeTeamBusinessCase(bundle, revisionId, scenario, check, lease);
+      rows.push(...observed);
+      if (observed.length !== scenario.actions.length) break;
+    } catch (error) {
       if (error.status !== 503) throw error;
       check();
       break;
