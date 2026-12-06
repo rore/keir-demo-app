@@ -308,7 +308,7 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
             event = result.event.terminal;
             if (repairOffer?.name === call.name && result.event.repairStopReason) {
               event = { ...event, repairStop: { reason: result.event.repairStopReason,
-                firstRejectionCode: repairOffer.diagnostics?.[0]?.code } };
+                 firstRejectionCode: repairOffer.diagnostics?.[0]?.code, firstSequenceReason: repairOffer.firstSequenceReason } };
             }
           }
         } else fail('INVALID_TOOL_ARGUMENTS');
@@ -326,7 +326,8 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
           && Buffer.byteLength(error.repairHint) <= 4096 && error.repairHint;
         if (offerCode) {
           const retained = offer.retainOfferDiagnostic ? { diagnostics: issues } : {};
-          repairOffer = { name: call.name, code: offerCode, ...retained };
+           repairOffer = { name: call.name, code: offerCode, ...retained,
+             ...(remaining && issues[0].code === 'TEAM_EXAMPLE_SEQUENCE_INVALID' && { firstSequenceReason: error.sequenceReason }) };
           if (!remaining) event = { status: 'BLOCKED', code: offerCode, ...retained };
         }
         state.pending = { id: call.id, output: JSON.stringify({ ok: false, code: error.code,

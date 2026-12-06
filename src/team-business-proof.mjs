@@ -6,6 +6,11 @@ import { taskDueAt } from './data.mjs';
 import { normalizeTaskTags, normalizeWorkflowTitle, parseWorkflowTagsText } from './task-workflow-values.mjs';
 
 export const TEAM_BUSINESS_CHECK = 'daymark.shared-task-bundle-check/11';
+const rejectionReasons = new Set([
+  'PLAN_SHAPE', 'CASE_NORMALIZATION', 'ACTION_NOT_SUPPORTED', 'INVALID_EFFECT', 'INVALID_ACTION_REFERENCE',
+  'EFFECT_NOT_PERMITTED', 'WORK_LIMIT', 'MISSING_WITNESS', 'PLAN_BYTE_LIMIT',
+]);
+export const isBusinessSequenceRejectionReason = reason => rejectionReasons.has(reason);
 const rootRef = ref => ref.replace(/\.(?:child|followup)$/, '');
 const equals = (a, b) => json(a) === json(b);
 const keys = (value, fields) => value && Object.keys(value).length === fields.length && fields.every(key => Object.hasOwn(value, key));
@@ -30,13 +35,13 @@ function validFields(value) {
 
 export function businessSequencePlan(input, hookChecks, hooks, linked, invalid = () => null) {
   if (!keys(input, ['hookCheck', 'cases']) || !hookChecks.includes(input.hookCheck)
-      || !Array.isArray(input.cases) || input.cases.length > 4 || Object.values(hooks).filter(Boolean).length < 2) return invalid('');
+      || !Array.isArray(input.cases) || input.cases.length > 4 || Object.values(hooks).filter(Boolean).length < 2) return invalid('', 'PLAN_SHAPE');
   const path = (i, j, field) => `/${i}/actions/${j}/${field}`;
   let cases;
   try {
     cases = normalizeTeamCases(input.cases.map(c => ({ ...c, actions: c.actions.map(({ effect, ...row }) =>
       ({ ...row, ref: row.ref.replace(/\.followup$/, '.child') })) })), { authored: true, sequence: true });
-  } catch (error) { return invalid(error.fieldPath?.replace(/^\/agreement\/examples/, '') ?? ''); }
+  } catch (error) { return invalid(error.fieldPath?.replace(/^\/agreement\/examples/, '') ?? '', 'CASE_NORMALIZATION'); }
   let witness = false, crossHook = false;
   for (const [i, c] of cases.entries()) {
     const actors = new Set(c.actors.map(a => a.userId));
@@ -45,16 +50,16 @@ export function businessSequencePlan(input, hookChecks, hooks, linked, invalid =
     for (const [j, row] of c.actions.entries()) {
       const { ref, effect } = input.cases[i].actions[j], root = rootRef(ref);
       const create = row.op === 'create', child = root !== ref;
-      if (!create && row.op !== 'complete') return invalid(path(i, j, 'op'));
+      if (!create && row.op !== 'complete') return invalid(path(i, j, 'op'), 'ACTION_NOT_SUPPORTED');
       let effectValid = false;
       try { effectValid = validEffect(effect, actors); } catch { /* The business field is invalid. */ }
-      if (!effectValid) return invalid(path(i, j, 'effect'));
+      if (!effectValid) return invalid(path(i, j, 'effect'), 'INVALID_EFFECT');
       const success = row.expect.status === (create ? 'open' : 'completed');
       if (create ? child || (success ? (row.expect.statusCode ?? 201) !== 201 : !hooks.TaskBeforeCreate || !row.expect.statusCode)
         : completed.has(ref) || (child ? !generated.has(ref) : !created.has(ref)) || success !== (row.expect.statusCode === 200))
-        return invalid(path(i, j, 'ref'));
+        return invalid(path(i, j, 'ref'), 'INVALID_ACTION_REFERENCE');
       const after = hooks[create ? 'TaskCreated' : 'TaskCompleted'];
-      if ((!success || child || !after) && effect.kind !== 'none') return invalid(path(i, j, 'effect'));
+      if ((!success || child || !after) && effect.kind !== 'none') return invalid(path(i, j, 'effect'), 'EFFECT_NOT_PERMITTED');
       if (success && !child && after) work++;
       if (create && success) created.set(ref, effect);
       if (!create && !child && row.expect.statusCode === 422 && created.get(root)?.linked && !completed.has(`${root}.child`)) held.add(root);
@@ -66,9 +71,10 @@ export function businessSequencePlan(input, hookChecks, hooks, linked, invalid =
       if (effect.kind === 'create') generated.add(`${ref}.${create ? 'child' : 'followup'}`);
       Object.assign(row, { ref, effect });
     }
-    if (work > 24) return invalid(`/${i}/actions`);
+    if (work > 24) return invalid(`/${i}/actions`, 'WORK_LIMIT');
   }
-  if ((linked ? !witness : !crossHook) || Buffer.byteLength(json(cases)) > 32768) return invalid('');
+  if (linked ? !witness : !crossHook) return invalid('', 'MISSING_WITNESS');
+  if (Buffer.byteLength(json(cases)) > 32768) return invalid('', 'PLAN_BYTE_LIMIT');
   return { hookCheck: input.hookCheck, cases };
 }
 

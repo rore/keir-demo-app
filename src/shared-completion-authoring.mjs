@@ -223,8 +223,8 @@ const businessEffectFields = new Map(businessEffect.anyOf
   .map(({ properties }) => [properties.kind.enum[0], repairFields(properties)]));
 const businessUpdateFields = repairFields(businessUpdateField.properties);
 class ScenarioQuestion extends Error {}
-function rejectOffer(code, path, repairHint, slot) {
-  throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), { diagnostics: [{ code, path, ...slot }], repairHint });
+function rejectOffer(code, path, repairHint, slot, sequenceReason) {
+  throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), { diagnostics: [{ code, path, ...slot }], repairHint, sequenceReason });
 }
 function offerShapeError(errors) {
   // Ajv reports a failed anyOf after its branches. Prefer the closest branch,
@@ -1393,8 +1393,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                    return { message: 'The completion rule checks this task’s own linked child, but the after-save rule does not create that link. No proposal was made and no draft was saved.' };
                  if (business) {
                    orderedSequence = readTeamBusinessPlan({ hookCheck: qualification ?? bundle.manifest.harness, cases: sequenceCases },
-                     bundle.manifest.hooks, linked, path => rejectOffer('TEAM_EXAMPLE_SEQUENCE_INVALID', `/orderedSequence${path}`,
-                       'Use current teammates, earlier task references, explicit effects and a connected example across the hooks. Keep the intended outcomes.'));
+                      bundle.manifest.hooks, linked, (path, reason) => rejectOffer('TEAM_EXAMPLE_SEQUENCE_INVALID', `/orderedSequence${path}`,
+                        'Use current teammates, earlier task references, explicit effects and a connected example across the hooks. Keep the intended outcomes.',
+                        undefined, reason));
                    qualification = TEAM_BUSINESS_CHECK;
                  } else if (linked) {
                   if (!issueTeamSequence) return { message: sequenceOff };
@@ -1415,8 +1416,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                 ...(qualification && { qualification }),
                 ...(orderedSequence && { orderedSequence }),
              ...(selections && { selections }), presentationDigest: hash(behavior), offer: { bindings: args.bindings, cases } };
-           } catch (error) {
-              if (error instanceof ScenarioQuestion) return { message: error.message };
+            } catch (error) {
+               if (error instanceof ScenarioQuestion) return { message: error.message };
              if (error instanceof AuthoringError) throw error;
               if (error.status === 400 && error.examplePath) {
                 if (buildCases) return { message: 'Daymark could not build valid task examples within the supported limits. No proposal was made and no draft was saved.' };

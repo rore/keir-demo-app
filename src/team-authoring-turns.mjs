@@ -6,6 +6,7 @@ import { AuthoringError } from './authoring-provider.mjs';
 import { createAuthoringState, loadAuthoringInstructions, runAuthoringTurn } from './keir-authoring-agent.mjs';
 import { teamAuthoringHost, teamConversationTools, teamConversationHandlers, teamConversationInstructions } from './team-authoring-host.mjs';
 import { authoringTranscript } from './authoring-transcript.mjs';
+import { isBusinessSequenceRejectionReason } from './team-business-proof.mjs';
 
 const teamDefinition = 'daymark.team-authoring/1';
 const token = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
@@ -218,9 +219,11 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
            let repairStop;
            if (accepted && fresh && shared && projectId.startsWith('TEAM:') && status === 'AWAITING_USER' && !proposal
                && repairStopReasons.has(result.repairStop?.reason)) {
-             const { reason, firstRejectionCode } = result.repairStop;
-             repairStop = { reason, ...(typeof firstRejectionCode === 'string'
-               && (offerRejectionCodes.has(firstRejectionCode) || isCompilerDiagnosticCode(firstRejectionCode)) && { firstRejectionCode }) };
+              const { reason, firstRejectionCode, firstSequenceReason } = result.repairStop;
+              repairStop = { reason, ...(typeof firstRejectionCode === 'string'
+                && (offerRejectionCodes.has(firstRejectionCode) || isCompilerDiagnosticCode(firstRejectionCode)) && { firstRejectionCode }),
+                ...(firstRejectionCode === 'TEAM_EXAMPLE_SEQUENCE_INVALID' && isBusinessSequenceRejectionReason(firstSequenceReason)
+                  && { firstSequenceReason }) };
            }
            const dueMessage = offerDiagnostic?.code === 'TRIGGER_DUE_CHECK_UNAVAILABLE'
              ? 'Daymark can’t verify this due-date condition for the requested rule. No proposal was made and no draft was saved.'

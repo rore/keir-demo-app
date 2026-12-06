@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Ajv from 'ajv';
 import { readAuthoringConfig } from '../src/authoring-config.mjs';
+import { AuthoringError } from '../src/authoring-provider.mjs';
 import { performance } from 'node:perf_hooks';
 import { createCompiler } from '../src/compiler.mjs';
 import { AppError, openData, taskService } from '../src/data.mjs';
@@ -18,7 +19,7 @@ import { createTeamCapability } from '../src/team-capability.mjs';
 import { teamProjectService } from '../src/team-native.mjs';
 import { createSequenceTeamRuntime, createTeamRuntime } from '../src/team-runtime.mjs';
 import { TEAM_SEQUENCE_CHECK } from '../src/team-sequence-proof.mjs';
-import { TEAM_BUSINESS_CHECK, businessSequenceMatches } from '../src/team-business-proof.mjs';
+import { TEAM_BUSINESS_CHECK, businessSequenceMatches, businessSequencePlan } from '../src/team-business-proof.mjs';
 import { authoredTaskBundle, sourceUpdateOffer, studioOffer, teamGateOffer } from './fixtures/shared-task-bundle.mjs';
 import { legacyLinkedAuthoringService, legacyLinkedModule, teamBusinessModule } from './fixtures/legacy-linked-authoring.mjs';
 import { seaTrialTags as wet, tideGaugeTitle as beacon, tideGaugeOffer, tideGaugeRequest, tideGaugeRevision } from './fixtures/team-sequence-issuer.mjs';
@@ -580,8 +581,35 @@ function compactCases(cases) {
       .map(([field, value]) => ({ field, value })) })) };
 }
 
-for (const business of [false, true]) for (const provider of ['openai', 'anthropic'])
-test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${provider}`, async t => {
+test('business sequence rejection reasons distinguish identical paths without changing reader results', () => {
+  const create = (ref, effect) => ({ op: 'create', ref, actor: 'creator', title: 'Parent',
+    expect: { status: 'open', statusCode: 201 }, effect });
+  const complete = (ref, deny = false) => ({ op: 'complete', ref, actor: 'admin',
+    expect: { status: deny ? 'open' : 'completed', statusCode: deny ? 422 : 200, decision: deny ? 'DENY' : 'ALLOW' },
+    effect: { kind: 'none' } });
+  const effect = { kind: 'create', title: 'Child', linked: true, assigneeId: null, notes: '', priority: 'normal', tags: [], dueAt: null };
+  const input = { hookCheck: 'check', cases: [{ id: 'witness', name: 'Linked witness', fault: 'NONE', initialTasks: [],
+    actors: [{ id: 'admin', userId: 'maya', role: 'ADMIN' }, { id: 'creator', userId: 'sam', role: 'MEMBER' }],
+    actions: [create('root', effect), complete('root', true), complete('root.child'), complete('root')] }] };
+  const read = (plan, invalid) => businessSequencePlan(plan, ['check'], { TaskCreated: true, TaskCompleted: true }, true, invalid);
+  assert.ok(read(input));
+  const check = (edit, path, reason) => {
+    const plan = structuredClone(input);
+    edit(plan.cases[0].actions);
+    assert.deepEqual(read(plan, (...diagnostic) => diagnostic), [path, reason]);
+    assert.equal(read(plan), null);
+  };
+  check(actions => { actions[2].effect = { ...effect, title: 'Noncanonical ' }; }, '/0/actions/2/effect', 'INVALID_EFFECT');
+  check(actions => { actions[2].effect = effect; }, '/0/actions/2/effect', 'EFFECT_NOT_PERMITTED');
+  check(actions => actions.splice(1, 1), '', 'MISSING_WITNESS');
+  check(actions => {
+    for (let i = 0; i < 9; i++) actions.push(create(`root-${i}`, { ...effect, notes: 'x'.repeat(3900) }));
+  }, '', 'PLAN_BYTE_LIMIT');
+});
+
+for (const [business, probe] of [[false, false], [true, false], [true, true]]) for (const provider of ['openai', 'anthropic'])
+test(probe ? `private business sequence rejection reason: ${provider}`
+  : `fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${provider}`, async t => {
   const openai = provider === 'openai';
   const directory = business && openai ? mkdtempSync(join(tmpdir(), 'daymark-repair-stop-')) : null;
   const path = directory ? join(directory, 'app.sqlite') : ':memory:';
@@ -600,7 +628,7 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
     path: `/bindings/TaskCreated/steps/2/args/2/value/${mode === 'nominal-unknown' ? 'type' : 'literal'}`,
     parameter: 'assigneeId', expectedType: 'UserId' });
   const unknownAssignee = 'undiscovered-reviewer';
-  const privateStop = /repairStop|firstRejectionCode|ORIGINAL_ACTION_AMBIGUOUS|ORDERED_EXAMPLES_NOT_PRESERVED|HOOK_EXAMPLES_(UNCOMPARABLE|DIFFERED)/;
+  const privateStop = /repairStop|firstRejectionCode|firstSequenceReason|ORIGINAL_ACTION_AMBIGUOUS|ORDERED_EXAMPLES_NOT_PRESERVED|HOOK_EXAMPLES_(UNCOMPARABLE|DIFFERED)|CASE_NORMALIZATION|INVALID_EFFECT|EFFECT_NOT_PERMITTED|foreign-sequence-reason/;
   let createdDomain;
   let calls = 0, mode, failure, discussionId = 'new', version = 0;
   const { createAuthoringService: createService } = await teamBusinessModule(business);
@@ -608,6 +636,11 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
     sharedCompletionCompiler: { compile(...args) {
       // The host handles a bad request without a specific diagnostic code.
       if (mode === 'unknown-first') throw new AppError(400, 'An unclassified offer rejection.');
+      if (probe && ['foreign-reason', 'wrong-code'].includes(mode))
+        throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), {
+          diagnostics: [{ code: mode === 'foreign-reason' ? 'TEAM_EXAMPLE_SEQUENCE_INVALID' : 'INVALID_OFFER_SHAPE', path: '/arguments' }],
+          sequenceReason: mode === 'foreign-reason' ? 'foreign-sequence-reason' : 'INVALID_EFFECT',
+        });
       return compiler.compile(...args);
     } },
     async fetchImpl(_url, { body }) {
@@ -619,6 +652,28 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
         const repair = ['function_call_output', 'tool_result'].includes(part.type);
         if (repair) assert.deepEqual(wire.tools.map(tool => tool.name), ['offer_proposal']);
         const input = structuredClone(mode === 'revision' ? revised : original);
+        if (probe && mode !== 'control') {
+          const actions = input.orderedSequence[0].actions;
+          const effectCase = ['effect-invalid', 'effect-forbidden', 'continued'].includes(mode);
+          const injected = ['foreign-reason', 'wrong-code'].includes(mode);
+          const index = mode === 'sequence-ambiguous' || effectCase ? 2 : 3;
+          if (!repair && !injected) {
+            if (!effectCase) actions[index].ref = 'unresolved-test-ref';
+            else actions[index].effect = { ...actions[0].effect, title: mode === 'effect-invalid' ? 'Invalid sentinel ' : 'Forbidden sentinel' };
+          }
+          if (repair) {
+            const feedback = JSON.parse(openai ? part.output : part.content);
+            assert.deepEqual(feedback, {
+              ok: false, code: 'INVALID_TOOL_ARGUMENTS', saved: false,
+              diagnostics: [{ code: mode === 'wrong-code' ? 'INVALID_OFFER_SHAPE' : 'TEAM_EXAMPLE_SEQUENCE_INVALID',
+                path: injected ? '/arguments' : `/orderedSequence/0/actions/${index}/${effectCase ? 'effect' : 'ref'}` }],
+              remainingAttempts: 1,
+              next: injected ? 'Correct only the reported format or field, keep the same agreed behavior, and call this tool once more.'
+                : 'Use current teammates, earlier task references, explicit effects and a connected example across the hooks. Keep the intended outcomes.',
+            });
+            if (mode !== 'sequence-structural') actions.at(-1).effect.title = 'Different follow-up sentinel';
+          }
+        }
         const refRepair = ['ref-fix', 'ref-drift', 'ambiguous-ref'].includes(mode);
         if (refRepair && !repair)
           input.orderedSequence[0].actions[mode === 'ambiguous-ref' ? 2 : 3].ref = 'missing-ref';
@@ -654,6 +709,7 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
           }
           if (mode === 'foreign') assert.deepEqual(currentContext.priorOffer.orderedSequence, revised.orderedSequence);
         }
+        if (probe) input.bindings.TaskCreated.domain = createdDomain;
         if (business && (mode === 'original' || mode === 'revision' || mode.startsWith('nominal-'))) {
           const binding = input.bindings.TaskCreated;
           binding.domain = createdDomain;
@@ -732,9 +788,9 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
   });
   const api = service.sharedCompletion;
   const savedRun = runId => db.prepare('SELECT state,view,status FROM authoring_conversations WHERE run_id=?').get(runId);
-  function checkRepairStop(conversation, reason, firstRejectionCode) {
+  function checkRepairStop(conversation, reason, firstRejectionCode, firstSequenceReason) {
     const { state, view, status } = savedRun(conversation.runId);
-    const diagnostic = reason && { reason, ...(firstRejectionCode && { firstRejectionCode }) };
+    const diagnostic = reason && { reason, ...(firstRejectionCode && { firstRejectionCode }), ...(firstSequenceReason && { firstSequenceReason }) };
     assert.deepEqual(JSON.parse(state).repairStop, diagnostic);
     assert.doesNotMatch(view + JSON.stringify(conversation), privateStop);
     if (!reason) return;
@@ -756,6 +812,62 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
     if (failure) throw failure;
     version = conversation.version;
     return conversation;
+  }
+  if (probe) {
+    const text = 'Check the fixed linked verification examples.';
+    const fresh = next => {
+      discussionId = 'new';
+      version = 0;
+      return send(next, text);
+    };
+    const control = await fresh('control');
+    assert.equal(control.canConfirm, true, JSON.stringify(control.messages.at(-1)));
+    const drift = 'ORDERED_EXAMPLES_NOT_PRESERVED', code = 'TEAM_EXAMPLE_SEQUENCE_INVALID';
+    for (const [mode, stop, firstCode, reason] of [
+      ['effect-invalid', drift, code, 'INVALID_EFFECT'],
+      ['effect-forbidden', drift, code, 'EFFECT_NOT_PERMITTED'],
+      ['sequence-drift', drift, code, 'CASE_NORMALIZATION'],
+      ['sequence-ambiguous', 'ORIGINAL_ACTION_AMBIGUOUS', code, 'CASE_NORMALIZATION'],
+      ['foreign-reason', drift, code],
+      ['wrong-code', drift, 'INVALID_OFFER_SHAPE'],
+    ]) {
+      const before = calls, conversation = await fresh(mode);
+      checkRepairStop(conversation, stop, firstCode, reason);
+      assert.equal(calls - before, 2);
+      const { state, view } = savedRun(conversation.runId);
+      assert.doesNotMatch(state + view, /\/orderedSequence\/|sentinel|unresolved-test-ref|connected example across the hooks/);
+      assert.deepEqual(api.read('maya', target, lease, conversation.id).conversation, conversation);
+      if (mode === 'effect-forbidden') {
+        if (directory) {
+          const reopened = openData(path), lifecycle = createLifecycle(reopened, { compiler });
+          const capability = createTeamCapability(reopened, { compiler });
+          const reader = createService({ db: reopened, lifecycle, teamCapability: capability, config, sharedCompletionCompiler: compiler,
+            fetchImpl() { assert.fail('Reading a stopped turn must not dispatch.'); } });
+          try {
+            assert.deepEqual(reader.sharedCompletion.read('maya', target, lease, conversation.id).conversation, conversation);
+            assert.deepEqual(reopened.prepare('SELECT state,view,status FROM authoring_conversations WHERE run_id=?').get(conversation.runId),
+              savedRun(conversation.runId));
+          } finally { await reader.close(); await capability.close(); reopened.close(); }
+        }
+        const continued = await send('continued', text);
+        assert.match(continued.messages.at(-1).text, /could not keep the agreed ordered examples/);
+        checkRepairStop(continued);
+      }
+      t.diagnostic(`${mode}: ${stop}; private sequence reason ${reason ?? 'omitted'}`);
+    }
+    const fixed = await fresh('sequence-structural');
+    assert.equal(fixed.canConfirm, true, JSON.stringify(fixed.messages.at(-1)));
+    checkRepairStop(fixed);
+    assert.deepEqual(fixed.offer.orderedExamples, control.offer.orderedExamples);
+    assert.equal(capability.state('maya', project).draftVersion, 0);
+    const before = calls;
+    const confirmed = await api.confirm('maya', target, { runId: fixed.runId, expectedVersion: fixed.version,
+      offerDigest: fixed.offer.digest }, lease, undefined, discussionId);
+    assert.equal(confirmed.conversation.confirmation.eligible, true);
+    assert.equal(calls, before);
+    assert.equal(capability.state('maya', project).selection.revisionId, null);
+    t.diagnostic('Structural repair: unchanged ordered examples, eligible Confirm without further dispatch, Team off.');
+    return;
   }
   const activate = action => api.decide('maya', target, lease, action, api.review('maya', target, lease).token);
   async function checkAndApprove(offer) {
