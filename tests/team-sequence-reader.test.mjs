@@ -18,7 +18,8 @@ import { createTeamCapability } from '../src/team-capability.mjs';
 import { teamProjectService } from '../src/team-native.mjs';
 import { createSequenceTeamRuntime, createTeamRuntime } from '../src/team-runtime.mjs';
 import { TEAM_SEQUENCE_CHECK } from '../src/team-sequence-proof.mjs';
-import { TEAM_BUSINESS_CHECK, businessSequenceMatches } from '../src/team-business-proof.mjs';
+import { TEAM_BUSINESS_CHECK, TEAM_CORE_BUSINESS_CHECK, businessSequenceMatches, compareTeamMiniApp,
+  freezeMiniAppCases, issueTeamCoreBusiness } from '../src/team-business-proof.mjs';
 import { authoredTaskBundle, sourceUpdateOffer, studioOffer, teamGateOffer } from './fixtures/shared-task-bundle.mjs';
 import { legacyLinkedAuthoringService, legacyLinkedModule, teamBusinessModule } from './fixtures/legacy-linked-authoring.mjs';
 import { seaTrialTags as wet, tideGaugeTitle as beacon, tideGaugeOffer, tideGaugeRequest, tideGaugeRevision } from './fixtures/team-sequence-issuer.mjs';
@@ -484,6 +485,37 @@ test('private Team checker derives effects from human actions and native capture
   const forgedBefore = structuredClone(report);
   forgedBefore.sequence.rows[0].receipt.observation.updated.before.priority = 'normal';
   assert.equal(bundleProofMatches(pinned, revision, forgedBefore), false);
+  const compileCore = offer => compileTaskBundle(compiler, 'TEAM', project, offer, () => {}, undefined,
+    COMPOSED_MANIFEST, TEAM_CORE_BUSINESS_CHECK, undefined, undefined, plan);
+  const core = await compileCore(marker);
+  const coreReport = await checkTaskBundle(core, revision, 'maya', Object.values(roles), () => {}, executionLease());
+  assert.equal(coreReport.eligible, true, JSON.stringify(coreReport));
+  const [{ caseDigest, verdict }] = coreReport.miniApp.cases;
+  assert.deepEqual(verdict, { status: 'PASS' });
+  const tampered = structuredClone(coreReport);
+  tampered.miniApp.cases[0].caseDigest = digest('another case');
+  assert.equal(bundleProofMatches(core, revision, tampered), false);
+  assert.equal(bundleProofMatches(core, randomUUID(), coreReport), false);
+  const projected = sequence => compareTeamMiniApp(core, revision, sequence)?.cases[0].verdict;
+  const [saved, completed] = coreReport.sequence.rows;
+  const prefix = { ...coreReport.sequence, rows: [saved] };
+  assert.deepEqual(projected(prefix), { status: 'INCONCLUSIVE', row: 1 });
+  const observed503 = { ...completed, human: { status: 'open', statusCode: 503, decision: 'BLOCKED' },
+    capture: { kind: 'not-performed' }, effect: { kind: 'none' } };
+  assert.deepEqual(projected({ ...prefix, rows: [saved, observed503] }), { status: 'FAIL', row: 1 });
+  const missingNull = structuredClone(completed);
+  delete missingNull.effect.dueAt;
+  assert.deepEqual(projected({ ...prefix, rows: [saved, missingNull] }), { status: 'FAIL', row: 1 });
+  for (const rows of [[completed, saved], [saved, completed, completed], [{ ...saved, actor: 'leo' }, completed]])
+    assert.equal(projected({ ...prefix, rows }), undefined);
+  for (const [field, value] of [['target', randomUUID()], ['receipt', { ...saved.receipt, eventId: randomUUID() }]]) {
+    const invalid = { ...coreReport, sequence: { ...prefix, rows: [{ ...saved, [field]: value }, completed] } };
+    assert.deepEqual(projected(invalid.sequence), { status: 'PASS' });
+    assert.equal(bundleProofMatches(core, revision, invalid), false);
+  }
+  const oversized = structuredClone(core.sequence);
+  oversized.cases[0].actions[1].effect.notes = 'x'.repeat(32000);
+  assert.throws(() => freezeMiniAppCases(core.miniApp.bundleDigest, oversized), /Core evidence contract/);
   const updateHost = sharedHost('TEAM', COMPLETED_UPDATE_CHECK);
   const afterUpdate = sourceUpdateOffer(project, { ...JSON.parse(updateHost.dcmBytes), fingerprint: updateHost.pins.modelDigest }, 'TaskCompleted', happenedAt);
   const chained = { bindings: { ...marker.bindings, TaskCompleted: afterUpdate.bindings.TaskCompleted },
@@ -570,6 +602,24 @@ test('private Team checker derives effects from human actions and native capture
   const missingProof = await checkTaskBundle(removed, revision, 'maya', Object.values(roles), () => {}, executionLease());
   assert.equal(missingProof.sequence.passed, false);
   assert.equal(missingProof.eligible, false);
+  const mutant = await compileCore(marker);
+  const mutantReport = await checkTaskBundle(mutant, revision, 'maya', Object.values(roles), () => {}, executionLease());
+  assert.equal(mutant.manifest.sequenceDigest, core.manifest.sequenceDigest);
+  assert.notEqual(mutant.miniApp.bundleDigest, core.miniApp.bundleDigest);
+  assert.deepEqual(mutantReport.miniApp.cases, [{ caseDigest, verdict: { status: 'FAIL', row: 0 } }]);
+  assert.equal(mutantReport.eligible, false);
+  const [, later] = mutantReport.sequence.rows;
+  assert.equal(later.capture.outcome.result.status, 'NO_OP');
+  // Compare the two native completion rows independently, so the earlier
+  // marker difference cannot mask whether the dependent completion failed.
+  const expected = mutant.miniApp.cases[0];
+  const completionOnly = { ...expected, rows: [expected.rows[1]] };
+  const { compareMiniApp } = await import('@keir/runtime-node/mini-app');
+  const human = Object.fromEntries(Object.keys(plan.cases[0].actions[1].expect).map(key => [key, later.human[key]]));
+  assert.deepEqual(compareMiniApp(completionOnly, { ...completionOnly,
+    rows: [{ step: 'action1', state: 'KNOWN', facts: { human: json(human), effect: json(later.effect) } }] }),
+  { status: 'FAIL', row: 0 });
+  t.diagnostic(`/12 ${caseDigest}: marker removal FAIL at save and independently at completion`);
   t.diagnostic('Linked child had verified no capture. A separate no-gate workflow required the native save update for its completion effect.');
 });
 
@@ -765,7 +815,7 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
       offerDigest: offer.offer.digest }, lease, undefined, discussionId);
     assert.equal(result.conversation.confirmation.eligible, true, JSON.stringify(result.conversation.confirmation));
     assert.equal(capability.source('maya', project, result.conversation.confirmation.revisionId).manifest.harness,
-      business ? TEAM_BUSINESS_CHECK : TEAM_SEQUENCE_CHECK);
+      business ? (issueTeamCoreBusiness ? TEAM_CORE_BUSINESS_CHECK : TEAM_BUSINESS_CHECK) : TEAM_SEQUENCE_CHECK);
     if (business) {
       const { revisionId, evidenceId } = result.conversation.confirmation;
       const source = capability.source('maya', project, revisionId);

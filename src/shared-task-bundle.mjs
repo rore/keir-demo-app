@@ -1,6 +1,7 @@
 import { AppError } from './data.mjs';
 import { sourceRepairDiagnostic } from './compiler.mjs';
-import { BEFORE_CREATE, BEFORE_COMPLETE, TASK_CREATED, TASK_HOOK, digest, json } from './extension-catalog.mjs';
+import { prepareMiniApp } from '@keir/runtime-node/mini-app';
+import { BEFORE_CREATE, BEFORE_COMPLETE, TASK_CREATED, TASK_HOOK, admissionModel, digest, json } from './extension-catalog.mjs';
 import { COMPLETION_GATE_CHECK, CREATED_CHECK, CREATED_UPDATE_CHECK, COMPLETED_UPDATE_CHECK, GUARD_CHECK, TAG_CHECK, OWNED_CREATED_CHECK, OWNED_COMPLETED_CHECK,
   OWNED_CREATED_UPDATE_CHECK, OWNED_COMPLETED_UPDATE_CHECK,
   EXACT_CREATED_CHECK, EXACT_COMPLETED_CHECK, OWNED_GUARD_CHECK,
@@ -10,7 +11,8 @@ import { COMPLETION_GATE_CHECK, CREATED_CHECK, CREATED_UPDATE_CHECK, COMPLETED_U
   readCompletionManifest, scopedCompletionManifest } from './shared-completion-contract.mjs';
 import { checkNativeTeamSequence, checkSharedCompletion } from './shared-completion.mjs';
 import { createsOwnChild, TEAM_SEQUENCE_CHECK, teamSequenceMatches, teamSequencePlan } from './team-sequence-proof.mjs';
-import { TEAM_BUSINESS_CHECK, businessSequenceMatches, businessSequencePlan, checkTeamBusinessSequence } from './team-business-proof.mjs';
+import { TEAM_CORE_BUSINESS_CHECK, teamBusinessCheck, businessSequenceMatches, businessSequencePlan, checkTeamBusinessSequence,
+  compareTeamMiniApp, freezeMiniAppCases } from './team-business-proof.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
 
 export const BUNDLE_MANIFEST = 'daymark.shared-task-bundle/1';
@@ -32,7 +34,7 @@ const catalogChecks = [CATALOG_CHECK, ...groupedLookupChecks];
 export const readTeamSequencePlan = (input, hooks) => teamSequencePlan(input, [teamGateCheck, ...catalogChecks], hooks);
 export const readTeamBusinessPlan = (input, hooks, linked, invalid) =>
   businessSequencePlan(input, [composedCheck, teamGateCheck, ...catalogChecks], hooks, linked, invalid);
-export const orderedTeamCheck = harness => harness === TEAM_SEQUENCE_CHECK || harness === TEAM_BUSINESS_CHECK;
+export const orderedTeamCheck = harness => harness === TEAM_SEQUENCE_CHECK || teamBusinessCheck(harness);
 export function bundleDescriptionOptions({ format, harness }) {
   const groupedOwnedGuardLookup = harness === GROUPED_OWNED_GUARD_CHECK;
   const hookCheck = groupedOwnedGuardLookup ? TRIGGER_DUE_CHECK : harness;
@@ -154,7 +156,7 @@ export function readTaskBundle(scope, subject, sources, artifacts, cases, expect
   const composed = format === COMPOSED_MANIFEST;
   const gate = format === TEAM_GATE_MANIFEST;
   const originalCheck = gate ? teamGateCheck : composed ? composedCheck : bundleCheck;
-  const ordered = orderedTeamCheck(harness), business = harness === TEAM_BUSINESS_CHECK;
+  const ordered = orderedTeamCheck(harness), business = teamBusinessCheck(harness);
   const groupedOwnedGuard = harness === GROUPED_OWNED_GUARD_CHECK;
   if (ordered ? scope !== 'TEAM' || (business ? !(composed || gate) : !gate) : orderedSequence !== undefined) throw unavailable();
   if (groupedOwnedGuard && (!composed || scope !== 'PERSONAL')) throw unavailable();
@@ -194,7 +196,26 @@ export function readTaskBundle(scope, subject, sources, artifacts, cases, expect
   const manifest = { format, scope, subject, harness, caseDigest: digest(json(cases)), hooks,
     ...(ordered && { sequenceDigest: digest(json(sequence)) }) };
   if (expected !== undefined && json(expected) !== json(manifest)) throw unavailable();
-  return { manifest, bindings, executableIdentity: digest(json(manifest)), ...(ordered && { sequence }) };
+  let miniApp;
+  if (harness === TEAM_CORE_BUSINESS_CHECK) {
+    try {
+      const manifestBytes = Buffer.from(json({ format: 'keir-mini-app/1',
+        hooks: Object.fromEntries(present.map(hook => [hook, hooks[hook].artifactDigest])) }));
+      const models = Object.fromEntries(present.map(hook => [hook, admissionModel(artifacts[hook], bindings[hook].host).boundModel]));
+      const { bundleDigest } = prepareMiniApp(manifestBytes, artifacts, models);
+      miniApp = { bundleDigest, cases: freezeMiniAppCases(bundleDigest, sequence) };
+    } catch { throw unavailable(); }
+  }
+  return { manifest, bindings, executableIdentity: digest(json(manifest)), ...(ordered && { sequence }), ...(miniApp && { miniApp }) };
+}
+
+const miniAppPassed = evidence => !!evidence && evidence.cases.every(({ verdict }) => verdict.status === 'PASS');
+
+function miniAppProofMatches(bundle, revisionId, report) {
+  try {
+    const exact = compareTeamMiniApp(bundle, revisionId, report.sequence);
+    return miniAppPassed(exact) && json(exact) === json(report.miniApp);
+  } catch { return false; }
 }
 
 export function bundleProofMatches(bundle, revisionId, report) {
@@ -204,7 +225,8 @@ export function bundleProofMatches(bundle, revisionId, report) {
     && report.caseDigest === bundle.manifest.caseDigest && report.executableIdentity === bundle.executableIdentity
     && exactKeys(report.reports, present) && report.passed === true
     && (bundle.manifest.harness !== TEAM_SEQUENCE_CHECK || teamSequenceMatches(bundle, revisionId, report.sequence))
-    && (bundle.manifest.harness !== TEAM_BUSINESS_CHECK || businessSequenceMatches(bundle, revisionId, report.sequence))
+    && (!teamBusinessCheck(bundle.manifest.harness) || businessSequenceMatches(bundle, revisionId, report.sequence))
+    && (bundle.manifest.harness !== TEAM_CORE_BUSINESS_CHECK || miniAppProofMatches(bundle, revisionId, report))
     && (!legacy || bundle.bindings[TASK_CREATED].write?.capability === 'tasks.create' && !!bundle.bindings[TASK_HOOK].write)
     && (!bundle.bindings[BEFORE_COMPLETE]?.usesLinkedTask || bundle.bindings[TASK_CREATED]?.cases.some(c => c.expect?.linked))
     && present.every(hook => report.reports[hook]?.exampleIdentity === bundle.bindings[hook].exampleIdentity
@@ -218,10 +240,13 @@ export async function checkTaskBundle(bundle, revisionId, actor, members, check,
     ...await checkSharedCompletion(bundle.bindings[hook], revisionId, actor, members, check, policy),
     exampleIdentity: bundle.bindings[hook].exampleIdentity,
   };
-  const sequence = bundle.manifest.harness === TEAM_BUSINESS_CHECK ? await checkTeamBusinessSequence(bundle, revisionId, check, lease)
+  const sequence = teamBusinessCheck(bundle.manifest.harness) ? await checkTeamBusinessSequence(bundle, revisionId, check, lease)
     : bundle.manifest.harness === TEAM_SEQUENCE_CHECK ? await checkNativeTeamSequence(bundle, revisionId, check, lease) : null;
+  const miniApp = bundle.miniApp && compareTeamMiniApp(bundle, revisionId, sequence);
   const report = { harness: bundle.manifest.harness, revisionId, executableIdentity: bundle.executableIdentity,
-    caseDigest: bundle.manifest.caseDigest, reports, passed: present.every(hook => reports[hook].passed) && (sequence?.passed ?? true),
+    caseDigest: bundle.manifest.caseDigest, reports,
+    passed: present.every(hook => reports[hook].passed) && (sequence?.passed ?? true) && (!bundle.miniApp || miniAppPassed(miniApp)),
+    ...(bundle.miniApp && { miniApp }),
     ...(sequence && { sequence }) };
   return { ...report, eligible: bundleProofMatches(bundle, revisionId, report) };
 }

@@ -12,6 +12,7 @@ import { scopedCompletionManifest, readCompletionManifest, completionOffer, comp
 import { BUNDLE_MANIFEST, isTaskBundle, presentHooks, cachedBundleProof, cachedTaskBundle, checkTaskBundle, compileTaskBundle } from './shared-task-bundle.mjs';
 import { checkSharedCompletion } from './shared-completion.mjs';
 import { orderedTeamCheck } from './shared-task-bundle.mjs';
+import { TEAM_CORE_BUSINESS_CHECK, issueTeamCoreBusiness } from './team-business-proof.mjs';
 
 const hooks = ['TaskCreated', 'TaskBeforeComplete'];
 const template = readFileSync(new URL('../keir/team-review-v1.json', import.meta.url), 'utf8');
@@ -498,7 +499,8 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
     async confirmTaskBundle(actor, projectId, input, authorize, { signal, saved, checked, prepared } = {}) {
       access(actor, projectId, authorize);
        fields(input, ['expectedDraftVersion', 'expectedSelectionGeneration', 'offer', ...(Object.hasOwn(input, 'format') ? ['format'] : []),
-         ...(Object.hasOwn(input, 'harness') ? ['harness'] : []), ...(Object.hasOwn(input, 'orderedSequence') ? ['orderedSequence'] : [])]);
+          ...(Object.hasOwn(input, 'harness') ? ['harness'] : []), ...(Object.hasOwn(input, 'orderedSequence') ? ['orderedSequence'] : [])]);
+      if (!issueTeamCoreBusiness && input.harness === TEAM_CORE_BUSINESS_CHECK) throw conflict();
       version(input.expectedDraftVersion); version(input.expectedSelectionGeneration);
       return operation(15000, signal, async lease => {
         const expected = input.expectedDraftVersion, id = randomUUID(), outgoing = draft(projectId).revision_id;
