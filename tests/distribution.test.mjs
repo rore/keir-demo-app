@@ -5,26 +5,26 @@ import { createHash } from 'node:crypto';
 
 const hash = (algorithm, bytes, encoding) => createHash(algorithm).update(bytes).digest(encoding);
 
-test('unpublished candidate archive, lock integrity and installed bytes match qualified provenance', () => {
-  const provenance = JSON.parse(readFileSync('vendor/provenance.json'));
+test('released runtime archive, lock integrity and installed bytes match qualified provenance', () => {
+  const provenance = JSON.parse(readFileSync('vendor/keir-0.5.1-provenance.json'));
   const lock = JSON.parse(readFileSync('package-lock.json'));
   const archive = readFileSync(`vendor/${provenance.archive}`);
-  assert.equal(provenance.status, 'verified-candidate');
-  assert.equal(provenance.release, null);
-  assert.equal(provenance.revision, 'b9782d1cb7dd7106d44878f7199cbd4774e91510');
-  assert.equal(provenance.qualification, 'https://github.com/rore/keir-core/actions/runs/43431976777');
-  assert.equal(provenance.archive, 'keir-runtime-node-0.5.0.tgz');
-  assert.equal(provenance.sha256, 'sha256:9c59e4722f4d85bcd0e57580a1cef9526f7ceb52670e345576e39ca29d489736');
+  assert.equal(provenance.status, 'verified-release');
+  assert.equal(provenance.release, 'v0.5.1');
+  assert.equal(provenance.revision, 'e9bc9b9ee86bb8c138a02df622ca21ef1dd67b70');
+  assert.equal(provenance.qualification, 'https://github.com/rore/keir-core/actions/runs/47694541511/attempts/1');
+  assert.equal(provenance.archive, 'keir-runtime-node-0.5.1.tgz');
+  assert.equal(provenance.sha256, 'sha256:41a28df95aaa74d61bce416de7ecd348a503b83fc0aad83d4a940ede3a1c5366');
   assert.equal('sha256:' + hash('sha256', archive, 'hex'), provenance.sha256);
   assert.equal('sha512-' + hash('sha512', archive, 'base64'), provenance.integrity);
   assert.equal(lock.packages['node_modules/@keir/runtime-node'].integrity, provenance.integrity);
   assert.equal(lock.packages['node_modules/@keir/runtime-node'].resolved, `file:vendor/${provenance.archive}`);
-  assert.equal(lock.packages['node_modules/@keir/runtime-node'].version, '0.5.0');
+  assert.equal(lock.packages['node_modules/@keir/runtime-node'].version, '0.5.1');
   assert.equal(lock.packages[''].dependencies['@keir/runtime-node'], `file:vendor/${provenance.archive}`);
   assert.equal(JSON.parse(readFileSync('package.json')).dependencies['@keir/runtime-node'], `file:vendor/${provenance.archive}`);
-  assert.equal(JSON.parse(readFileSync('node_modules/@keir/runtime-node/package.json')).version, '0.5.0');
+  assert.equal(JSON.parse(readFileSync('node_modules/@keir/runtime-node/package.json')).version, '0.5.1');
   assert.deepEqual(provenance.files.map(file => file.path).sort(),
-    ['LICENSE', 'README.md', 'package.json', 'src/canonical.js', 'src/cel.js', 'src/index.js', 'src/model.js', 'src/numeric.js', 'src/validation.js']);
+    ['LICENSE', 'README.md', 'package.json', 'src/canonical.js', 'src/cel.js', 'src/index.js', 'src/mini-app.js', 'src/model.js', 'src/numeric.js', 'src/validation.js']);
   for (const file of provenance.files) assert.equal('sha256:' + hash('sha256',
     readFileSync(`node_modules/@keir/runtime-node/${file.path}`), 'hex'), file.sha256, file.path);
 });

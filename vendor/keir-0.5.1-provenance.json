@@ -1,0 +1,30 @@
+{
+  "repository": "https://github.com/rore/keir-core",
+  "revision": "e9bc9b9ee86bb8c138a02df622ca21ef1dd67b70",
+  "status": "verified-release",
+  "release": "v0.5.1",
+  "qualification": "https://github.com/rore/keir-core/actions/runs/47694541511/attempts/1",
+  "package": "@keir/runtime-node",
+  "version": "0.5.1",
+  "archive": "keir-runtime-node-0.5.1.tgz",
+  "sha256": "sha256:41a28df95aaa74d61bce416de7ecd348a503b83fc0aad83d4a940ede3a1c5366",
+  "integrity": "sha512-Q9uf2vD7DmbjIRLIau8ngE8pyLXAm3EJO0Ilmapsv02tWnqI3VuSqwTxBcRC+Sqdur+ghnMumO5QAsaR5ee68w==",
+  "files": [
+    { "path": "LICENSE", "sha256": "sha256:1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6" },
+    { "path": "README.md", "sha256": "sha256:47c17b381afc9bbec6befeaed4fe7cca94177368c64f0286975b2846c7304d2b" },
+    { "path": "package.json", "sha256": "sha256:6298f20bd7e3b749c4c057e333710583add3cc00e1799ad0790079842a8a5bc0" },
+    { "path": "src/canonical.js", "sha256": "sha256:4789fa540125f571fb586a95f3c564d78a8364e6a091d6e1608c001c377cf4f7" },
+    { "path": "src/cel.js", "sha256": "sha256:aa163194f215585388081f9c637e798e16ee81fdb37ae1d5936de8fc44088619" },
+    { "path": "src/index.js", "sha256": "sha256:cf76ba96ba609606e1efd0db9eea52db90559deda5425db6040e32b828ffd0fe" },
+    { "path": "src/mini-app.js", "sha256": "sha256:e16dd67575729b42b3ba8f951b6fbe82b88057a02a73cf0c13d4d2539f47f207" },
+    { "path": "src/model.js", "sha256": "sha256:39cde5e0c3b3fd3501cfde36c7d42459ccf628b22b2d1544774c11b734fe3f3d" },
+    { "path": "src/numeric.js", "sha256": "sha256:6c630970f413d5d00281b9b8ebb18dd3d35f6250e00057911378e7c5c81641a6" },
+    { "path": "src/validation.js", "sha256": "sha256:1e2a3ff9a4d9c703e7a3c049896dbfdb786f5b0ed0ccd9b130cc5f8e263bb257" }
+  ],
+  "environment": {
+    "celJava": "0.14.0",
+    "celNode": "0.6.1",
+    "protobufJava": "4.35.1",
+    "protobufNode": "2.6.2"
+  }
+}

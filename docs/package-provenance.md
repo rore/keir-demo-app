@@ -1,6 +1,10 @@
 # Package provenance
 
-Daymark uses the exact package and companion bytes now published in [Core 0.5.0](https://github.com/rore/keir-core/releases/tag/v0.5.0). They were originally adopted as independently qualified candidates. Metadata retains `verified-candidate` and `release: null` to record that adoption; publication does not rewrite those records or deploy the app.
+Daymark installs the released [Core 0.5.1 Node runtime](https://github.com/rore/keir-core/releases/tag/v0.5.1) from source revision `e9bc9b9ee86bb8c138a02df622ca21ef1dd67b70`. The vendored archive `keir-runtime-node-0.5.1.tgz` has SHA-256 `41a28df95aaa74d61bce416de7ecd348a503b83fc0aad83d4a940ede3a1c5366`. The compiler JAR and producer `keir-compiler-java/0.5.0`, the edition 9 companion, and Daymark's saved definition and proof identities retain their original pins.
+
+## Retained Core 0.5.0 inputs
+
+The original package and companion bytes are available in [Core 0.5.0](https://github.com/rore/keir-core/releases/tag/v0.5.0). Daymark first adopted them as independently qualified candidates. The original metadata retains `verified-candidate` and `release: null` to record that adoption.
 
 The original downloaded package input was Core `b9782d1cb7dd7106d44878f7199cbd4774e91510`, [Actions run 43431976777](https://github.com/rore/keir-core/actions/runs/43431976777), artifact `14039569337`. Focused source reviews passed. [Hosted run 43474838743](https://github.com/rore/keir-demo-app/actions/runs/43474838743) at Daymark `331f2d910bc8c7117415f978035a017dfaec794f` passed build, 606 Node tests (12 existing opt-in process/crash skips) and all 261 browser tests. These are scripted-provider host integration results, not live-model qualification or deployment.
 
