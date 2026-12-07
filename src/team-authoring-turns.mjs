@@ -219,9 +219,10 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
            let repairStop;
            if (accepted && fresh && shared && projectId.startsWith('TEAM:') && status === 'AWAITING_USER' && !proposal
                && repairStopReasons.has(result.repairStop?.reason)) {
-             const { reason, firstRejectionCode } = result.repairStop;
-             repairStop = { reason, ...(typeof firstRejectionCode === 'string'
-               && (offerRejectionCodes.has(firstRejectionCode) || isCompilerDiagnosticCode(firstRejectionCode)) && { firstRejectionCode }) };
+              const { reason, firstRejectionCode, firstExampleLocation } = result.repairStop;
+              repairStop = { reason, ...(typeof firstRejectionCode === 'string'
+                && (offerRejectionCodes.has(firstRejectionCode) || isCompilerDiagnosticCode(firstRejectionCode)) && { firstRejectionCode }),
+                ...(firstRejectionCode === 'INVALID_HOOK_EXAMPLES' && firstExampleLocation && { firstExampleLocation }) };
            }
            const dueMessage = offerDiagnostic?.code === 'TRIGGER_DUE_CHECK_UNAVAILABLE'
              ? 'Daymark can’t verify this due-date condition for the requested rule. No proposal was made and no draft was saved.'

@@ -305,6 +305,25 @@ function readPairedOffer(input) {
 
 const pairedPath = path => path.replace(/^\/(bindings|cases)(?:\/(TaskBeforeCreate|TaskCreated|TaskBeforeComplete|TaskCompleted))?(?=\/|$)/,
   (_path, field, hook) => hook ? `/hooks/${hook}/${field === 'bindings' ? 'binding' : 'cases'}` : '/hooks');
+
+function firstExampleLocation({ code, path }) {
+  if (code !== 'INVALID_HOOK_EXAMPLES') return;
+  if (path === '/hooks') return { field: 'CASE_SET' };
+  const match = /^\/hooks\/(TaskBeforeCreate|TaskCreated|TaskBeforeComplete|TaskCompleted)\/cases(\/.*)?$/.exec(path);
+  if (!match) return;
+  const [, hook, tail = ''] = match;
+  if (!tail) return { hook, field: 'HOOK_CASES' };
+  const row = /^\/(?:rows\/)?(?:0|[1-9]\d*)(\/.*)?$/.exec(tail);
+  if (row && !row[1]) return { hook, field: 'ROW' };
+  if (/^\/rows\/(?:0|[1-9]\d*)\/changes\/(?:0|[1-9]\d*)\/value$/.test(tail))
+    return { hook, field: 'INPUT_CHANGE' };
+  const input = /^\/(?:baseline|0|[1-9]\d*)\/(projectId|title|tags|occurredAt|priority|sourceDueAt|openTitles|openProjects|referenceTasks|linkedStatus)$/.exec(tail);
+  if (input) return { hook, field: `INPUT:${input[1]}` };
+  if (row?.[1] === '/expect') return { hook, field: 'EXPECTATION' };
+  const expect = /^\/expect\/(title|dueAt|linked|assigneeId|project|notes|tags|priority|sourcePriority|sourceTags|sourceDueAt|message|sourceAfter\/(?:priority|dueAt|tags))$/.exec(row?.[1] ?? '');
+  if (expect) return { hook, field: `EXPECT:${expect[1].replace('/', '.')}` };
+}
+
 function namedEntries(entries, key, decode, path) {
   if (new Set(entries.map(entry => entry[key])).size !== entries.length) rejectOffer('DUPLICATE_NAME', path);
   return Object.fromEntries(entries.map((entry, index) => [entry[key], decode(entry, index)]));
@@ -627,6 +646,7 @@ const pairedHandlers = {
   offer_proposal: {
     ...handlers.offer_proposal,
     readArguments: readPairedOffer,
+    firstExampleLocation,
     async run(...args) {
       try { return await handlers.offer_proposal.run(...args); }
       catch (error) {

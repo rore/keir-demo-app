@@ -722,7 +722,7 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
     path: `${paired ? '/hooks/TaskCreated/binding' : '/bindings/TaskCreated'}/steps/2/args/2/value/${mode === 'nominal-unknown' ? 'type' : 'literal'}`,
     parameter: 'assigneeId', expectedType: 'UserId' });
   const unknownAssignee = 'undiscovered-reviewer';
-  const privateStop = /repairStop|firstRejectionCode|ORIGINAL_ACTION_AMBIGUOUS|ORDERED_EXAMPLES_NOT_PRESERVED|HOOK_EXAMPLES_(UNCOMPARABLE|DIFFERED)/;
+   const privateStop = /repairStop|firstRejectionCode|firstExampleLocation|ORIGINAL_ACTION_AMBIGUOUS|ORDERED_EXAMPLES_NOT_PRESERVED|HOOK_EXAMPLES_(UNCOMPARABLE|DIFFERED)/;
   let createdDomain;
   let calls = 0, mode, failure, discussionId = 'new', version = 0;
   const { createAuthoringService: createService } = await teamBusinessModule(business);
@@ -863,7 +863,8 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
   const savedRun = runId => db.prepare('SELECT state,view,status FROM authoring_conversations WHERE run_id=?').get(runId);
   function checkRepairStop(conversation, reason, firstRejectionCode) {
     const { state, view, status } = savedRun(conversation.runId);
-    const diagnostic = reason && { reason, ...(firstRejectionCode && { firstRejectionCode }) };
+    const diagnostic = reason && { reason, ...(firstRejectionCode && { firstRejectionCode }),
+      ...(paired && firstRejectionCode === 'INVALID_HOOK_EXAMPLES' && { firstExampleLocation: { field: 'CASE_SET' } }) };
     assert.deepEqual(JSON.parse(state).repairStop, diagnostic);
     assert.doesNotMatch(view + JSON.stringify(conversation), privateStop);
     if (!reason) return;

@@ -307,10 +307,12 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
           if (result.event) {
             if (size(result.event) > 131072) fail('BYTE_LIMIT');
             state.pending = { id: call.id, output: JSON.stringify(result.event.result) };
-            event = result.event.terminal;
-            if (repairOffer?.name === call.name && result.event.repairStopReason) {
-              event = { ...event, repairStop: { reason: result.event.repairStopReason,
-                firstRejectionCode: repairOffer.diagnostics?.[0]?.code } };
+             event = result.event.terminal;
+             if (repairOffer?.name === call.name && result.event.repairStopReason) {
+               const first = repairOffer.diagnostics?.[0];
+               const firstExampleLocation = first && hostTool.firstExampleLocation?.(first);
+               event = { ...event, repairStop: { reason: result.event.repairStopReason,
+                 firstRejectionCode: first?.code, ...(firstExampleLocation && { firstExampleLocation }) } };
             }
           }
         } else fail('INVALID_TOOL_ARGUMENTS');

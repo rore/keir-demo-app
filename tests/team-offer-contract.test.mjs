@@ -11,6 +11,7 @@ import { teamProjectService, teamTables } from '../src/team-native.mjs';
 import { createTeamCapability } from '../src/team-capability.mjs';
 import { TEAM_BUSINESS_CHECK, TEAM_CORE_BUSINESS_CHECK, issueTeamCoreBusiness } from '../src/team-business-proof.mjs';
 import { COMPLETED_UPDATE_CHECK, CREATED_UPDATE_CHECK, TAG_CHECK, completionCases, sharedHost } from '../src/shared-completion-contract.mjs';
+import { sharedCompletionAuthoring } from '../src/shared-completion-authoring.mjs';
 import { bundleProofMatches, readTaskBundle } from '../src/shared-task-bundle.mjs';
 import { tideGaugeOffer } from './fixtures/team-sequence-issuer.mjs';
 import { studioWire } from './fixtures/shared-task-bundle.mjs';
@@ -45,8 +46,9 @@ function equipmentOffer(project, context) {
 }
 
 const expectPath = (hook, field = '', index = 0) => `/cases/${hook}/${index}/expect${field}`;
+const rejectedCanary = 'Unretained diagnostic canary';
 const mutations = [
-  [completed, expectPath(completed, '/title'), /exact trimmed task title/, row => { row.expect.title += ' '; }],
+  [completed, expectPath(completed, '/title'), /exact trimmed task title/, row => { row.expect.title = `${rejectedCanary} `; }],
   [completed, expectPath(completed, '/dueAt'), /YYYY-MM-DDTHH:mm:ss.sssZ/, row => { row.expect.dueAt = '2026-05-10T12:00:00Z'; }],
   [completed, expectPath(completed, '/tags'), /distinct canonical tags/, row => { row.expect.tags = ['cleanup', 'cleanup']; }],
   [completed, expectPath(completed), /single-field update/, row => { row.expect = { sourceAfter: { priority: 'high', dueAt: null, tags: [] } }; }],
@@ -68,6 +70,32 @@ function wirePath(path, input) {
   // Fixture row 1 changes title and tags before its changed time.
   return `${root}/rows/1/changes/2/value`;
 }
+
+test('Paired example location retains only recognized wire structure', { skip: !issueTeamCoreBusiness }, () => {
+  const { handlers } = sharedCompletionAuthoring({});
+  assert.equal(handlers('PERSONAL:fixture').offer_proposal.firstExampleLocation, undefined);
+  const { firstExampleLocation } = handlers('TEAM:fixture').offer_proposal;
+  for (const [path, expected] of [
+    ['/hooks', { field: 'CASE_SET' }],
+    ['/hooks/TaskCompleted/cases', { hook: completed, field: 'HOOK_CASES' }],
+    ['/hooks/TaskCompleted/cases/rows/7', { hook: completed, field: 'ROW' }],
+    ['/hooks/TaskCreated/cases/2/occurredAt', { hook: created, field: 'INPUT:occurredAt' }],
+    ['/hooks/TaskCreated/cases/baseline/occurredAt', { hook: created, field: 'INPUT:occurredAt' }],
+    ['/hooks/TaskBeforeCreate/cases/rows/5/changes/2/value', { hook: 'TaskBeforeCreate', field: 'INPUT_CHANGE' }],
+    ['/hooks/TaskBeforeComplete/cases/rows/2/expect/message', { hook: gate, field: 'EXPECT:message' }],
+    ['/hooks/TaskCompleted/cases/0/expect/sourceAfter/tags', { hook: completed, field: 'EXPECT:sourceAfter.tags' }],
+    ['/hooks/TaskCompleted/cases/0/expect', { hook: completed, field: 'EXPECTATION' }],
+    ['/hooks/Unknown/cases/0/expect/title'],
+    ['/hooks/TaskCompleted/cases/0/expect/title/extra'],
+    ['/hooks/TaskCompleted/cases/0/expect/title\n'],
+    ['/hooks/TaskCompleted/cases/rows/0/title'],
+    ['/hooks/TaskCompleted/cases/0/expect/unknown'],
+    ['/hooks/TaskCompleted/cases/00/expect/title'],
+    ['/hooks/TaskCompleted/cases/rows/3/changes/2/value/extra'],
+    ['/cases/TaskCompleted/0/expect/title'],
+  ]) assert.deepEqual(firstExampleLocation({ code: 'INVALID_HOOK_EXAMPLES', path }), expected, path);
+  assert.equal(firstExampleLocation({ code: 'LINKED_SOURCE_WITNESS_REQUIRED', path: '/hooks/TaskBeforeComplete/cases' }), undefined);
+});
 
 test('Canonical expectation families differ by discovered event model', t => {
   const row = { id: 'sample', title: 'Equipment loan', tags: [], priority: 'normal',
@@ -352,21 +380,27 @@ test('Team offers give exact hook-example feedback and preserve outcomes through
     const openai = provider === 'openai';
     const config = readAuthoringConfig({ KEIR_AI_PROVIDER: provider, KEIR_AI_MAX_USD: '20',
       KEIR_AI_MODEL: openai ? 'gpt-5.6-terra' : 'claude-haiku-5-5', OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
-    let mode, form, original, rejectedInput, calls = 0, compileCalls = 0, failure, feedback, validate;
+     let mode, form, original, rejectedInput, calls = 0, compileCalls = 0, failure, feedback, validate;
     const stringIssue = { code: 'NOMINAL_MISMATCH', path: `${bindingPath(created)}/steps/2/args/1/value/type`,
       parameter: 'title', expectedType: 'String' };
     const service = createAuthoringService({ db, lifecycle, teamCapability: capability, config,
       sharedCompletionCompiler: { compile(...args) { compileCalls++; return compiler.compile(...args); } },
-      async fetchImpl(_, { body }) {
-        try {
-          const request = JSON.parse(body), tool = request.tools.find(item => item.name === 'offer_proposal');
+         async fetchImpl(_, { body }) {
+           try {
+             assert.doesNotMatch(body, /firstExampleLocation|EXPECT:title/);
+             const request = JSON.parse(body), tool = request.tools.find(item => item.name === 'offer_proposal');
           const last = (request.input ?? request.messages).at(-1), part = openai ? last : last.content[0];
           const repair = ['function_call_output', 'tool_result'].includes(part.type);
-          if (repair) {
+           if (repair) {
             assert.deepEqual(request.tools.map(tool => tool.name), ['offer_proposal']);
             feedback = JSON.parse(openai ? part.output : part.content);
-          } else {
-            const { currentContext } = JSON.parse(openai ? part.content : part.text);
+           } else {
+             assert.doesNotMatch(body, /Unretained diagnostic canary|\/hooks\/TaskCompleted\/cases|remainingAttempts/);
+             if (mode === 'continue') return Response.json(openai
+               ? { status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Ready.' }] }],
+                 usage: { input_tokens: 10, output_tokens: 10 } }
+               : { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Ready.' }], usage: { input_tokens: 10, output_tokens: 10 } });
+             const { currentContext } = JSON.parse(openai ? part.content : part.text);
             assert.ok(currentContext.members.some(user => user.id === 'sam' && user.role === 'MEMBER'));
             original = equipmentOffer(id, currentContext);
           }
@@ -420,7 +454,8 @@ test('Team offers give exact hook-example feedback and preserve outcomes through
       if (failure) throw failure;
       return conversation;
     }
-    for (form of ['full', 'compact']) for (mode of mutations) {
+     let closed;
+     for (form of ['full', 'compact']) for (mode of mutations) {
       const before = calls, compilerBefore = compileCalls, draft = capability.state('maya', id).draftVersion;
       const result = await send();
       assert.deepEqual(feedback.diagnostics, [{ code: 'INVALID_HOOK_EXAMPLES', path: wirePath(mode[1], rejectedInput) }]);
@@ -432,13 +467,32 @@ test('Team offers give exact hook-example feedback and preserve outcomes through
       assert.doesNotMatch(JSON.stringify(feedback), /Equipment loan|Clean and reshelve|Sam Member|2026-05-10T12:00:00Z|This is not an empty allow message/);
       assert.equal(calls - before, 2);
       assert.equal(compileCalls, compilerBefore);
-      assert.equal(result.offer, null);
-      assert.match(result.messages.at(-1).text, /could not keep the agreed ordered examples/);
+       assert.equal(result.offer, null);
+       assert.match(result.messages.at(-1).text, /could not keep the agreed ordered examples/);
+       if (mode === mutations[0]) {
+         const { state, view } = db.prepare('SELECT state,view FROM authoring_conversations WHERE id=?').get(result.id);
+         const messages = db.prepare('SELECT payload FROM authoring_messages WHERE conversation_id=?').all(result.id);
+         const dispatches = db.prepare('SELECT * FROM authoring_dispatches WHERE conversation_id=?').all(result.id);
+         assert.deepEqual(JSON.parse(state).repairStop, {
+           reason: 'HOOK_EXAMPLES_DIFFERED', firstRejectionCode: 'INVALID_HOOK_EXAMPLES',
+           ...(issueTeamCoreBusiness && { firstExampleLocation: { hook: completed, field: 'EXPECT:title' } }),
+         });
+         assert.doesNotMatch(state + view + JSON.stringify({ messages, dispatches }), /Unretained diagnostic canary|\/hooks\/TaskCompleted\/cases|exact trimmed task title|remainingAttempts/);
+         const reopened = api.read('maya', target, lease, result.id);
+         assert.doesNotMatch(JSON.stringify({ result, reopened }), /firstExampleLocation|EXPECT:title|Unretained diagnostic canary/);
+         closed = result;
+       }
       assert.equal(capability.state('maya', id).draftVersion, draft);
       assert.equal(capability.state('maya', id).selection.revisionId, null);
       assert.equal(projectTasks(), 0);
-    }
-    t.diagnostic(`${provider}: ${mutations.length * 2} strict-schema-valid malformed cases reached canonical validation, then blocked correction before compile. Paths matched across full/compact wire forms.`);
+     }
+     t.diagnostic(`${provider}: ${mutations.length * 2} strict-schema-valid malformed cases reached canonical validation, then blocked correction before compile. Paths matched across full/compact wire forms.`);
+     mode = 'continue';
+     const continued = await api.turn('maya', target, { operationId: randomUUID(), text: 'What can I check next?',
+       expectedVersion: closed.version, expectedDraftVersion: capability.state('maya', id).draftVersion }, lease, { discussionId: closed.id });
+     const { conversation: next } = await api.wait('maya', target, lease, continued.conversation.id);
+     if (failure) throw failure;
+     assert.equal(next.messages.at(-1).text, 'Ready.');
 
     function checkStringFeedback() {
       assert.deepEqual(feedback.diagnostics, [stringIssue]);
