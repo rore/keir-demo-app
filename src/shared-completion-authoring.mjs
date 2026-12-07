@@ -1693,6 +1693,13 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
      return team && pairedTeamWire ? guide
        .replace('Use null in both bindings and cases for every unused hook.',
          'In offer_proposal, give each used hook its binding and independent cases together in hooks. Set each unused hook to null.')
+       .replace(`otherwise give a matched set
+  with identical task facts in all three linked states and show the decision for each. Do not omit a state or infer an exception.
+  If a linked gate also depends on task facts, include a pair that changes the decision by changing one source condition.
+  Keep the linked state and other task facts the same in that pair.`,
+         `otherwise put a matched set in hooks.TaskBeforeComplete.cases: keep task facts identical across MISSING, OPEN and COMPLETED and give each decision.
+  If the gate also depends on task facts, put a pair in those same cases that changes one source condition and the expected decision.
+  Keep linkedStatus and all other task facts fixed between the two cases. orderedSequence does not replace either per-hook check.`)
        .replace('Set both bindings and cases to null for every unused hook. ', '') : guide;
    }, tools: key => tools(target(key).scope === 'TEAM'),
      handlers: key => pairedTeamWire && target(key).scope === 'TEAM' ? pairedHandlers : handlers, confirm,
