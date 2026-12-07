@@ -134,7 +134,7 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
     if (input.expectedVersion !== (prior?.version ?? 0) || ['RUNNING', 'CANCELLING'].includes(prior?.status)) throw conflict();
     const id = prior?.id ?? randomUUID(), runId = randomUUID(), controller = new AbortController();
     const authorize = () => { access(actor, projectId, lease); return actor; };
-    const scoped = shared ? shared.host(actor, projectId, authorize, prior, input.includeTaskNotes === true)
+    const scoped = shared ? shared.host(actor, projectId, authorize, prior, input.includeTaskNotes === true, fresh)
       : teamAuthoringHost({ capability, projects, actor, projectId, authorize });
     const start = scoped.readDraft();
     if (start.draftVersion !== input.expectedDraftVersion) throw conflict();

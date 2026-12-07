@@ -15,6 +15,7 @@ import { bundleProofMatches, readTaskBundle } from '../src/shared-task-bundle.mj
 import { tideGaugeOffer } from './fixtures/team-sequence-issuer.mjs';
 
 const created = 'TaskCreated', gate = 'TaskBeforeComplete', completed = 'TaskCompleted';
+const loanRequest = "When someone adds an equipment loan task tagged equipment-loan, create a linked task called Return check assigned to Sam. Don't allow the loan task to close until its own Return check is done. When the loan task itself is completed, create a task called Clean and reshelve in the same project. Don't create it when completing the Return check.";
 const compact = rows => {
   const { expect: _expect, ...baseline } = rows[0];
   return { baseline, rows: rows.map(({ expect, ...facts }) => ({ expect,
@@ -110,6 +111,9 @@ test('Team semantic offers repair inside the accounted host tool on both native 
     const toolResult = outcome => ['tool', outcome, 0, null];
     const estimates = openai ? [30, 67] : [2, 3];
     const expectedJournal = [providerSuccess(estimates[0]), toolResult('REJECTED'), providerSuccess(estimates[1]), toolResult('SUCCESS')];
+    const idRepairs = ['case-id', 'case-id-alternate', 'case-id-other-id', 'case-id-changed-outcome', 'case-id-changed-actor',
+      'case-id-reordered', 'case-id-dropped-case', 'case-id-changed-fact', 'case-id-changed-hook', 'case-id-changed-name', 'case-id-changed-program'];
+    const caseControls = ['case-id-collision', 'case-id-duplicate', 'case-id-ambiguous', 'case-id-inferred-ref', 'case-id-second-fault'];
     let mode, fixed, direct, feedback, failure, calls = 0, bytes = 0, compiles = 0;
     const artifactsBySource = new Map(), ajv = new Ajv();
     const service = createAuthoringService({ db, lifecycle, teamCapability: capability, config,
@@ -171,6 +175,10 @@ test('Team semantic offers repair inside the accounted host tool on both native 
           assert.match(request.instructions ?? request.system, /prefer a semantic binding/);
           assert.match(request.instructions ?? request.system, /existing source form.*saved model\/operand references/);
           const schema = tool.parameters ?? tool.input_schema;
+          const { items: ordered } = schema.$defs['business-sequence'];
+          assert.match(ordered.properties.id.description, /lowercase ASCII letter/);
+          assert.match(ordered.properties.actors.description, /2–4 distinct.*admin/);
+          assert.match(request.instructions ?? request.system, /actor IDs and new root refs must be unique within each case/);
           const validate = ajv.compile(schema);
           assert.equal(validate(direct), true, ajv.errorsText(validate.errors));
           const input = structuredClone(mode === 'direct' || mode === 'retain' ? direct : fixed);
@@ -185,9 +193,30 @@ test('Team semantic offers repair inside the accounted host tool on both native 
             if (mode === 'host') binding.args.push({ name: 'actorId', value: { literal: 'maya' } });
             if (mode === 'repair' || mode === 'changed-examples') binding.args.push(structuredClone(binding.args[0]));
           }
-          if (mode === 'changed-examples' && repair) input.orderedSequence[0].actions[0].effect.title = 'Different task';
-          else assert.deepEqual(input.orderedSequence, fixed.orderedSequence);
-          assert.deepEqual(input.cases, fixed.cases);
+          const [first, second] = input.orderedSequence;
+          if (!repair && (idRepairs.includes(mode) || caseControls.includes(mode))) {
+            first.id = first.id.toUpperCase();
+            if (mode === 'case-id-collision') second.id = first.id.toLowerCase();
+            if (mode === 'case-id-duplicate') {
+              first.id = fixed.orderedSequence[0].id;
+              Object.assign(second, { id: first.id, name: ' ' });
+            }
+            if (mode === 'case-id-ambiguous') first.actions[1].ref = 'unknown-reference-control';
+            if (mode === 'case-id-inferred-ref') second.actions[1].ref = 'unknown-reference-control';
+            if (mode === 'case-id-second-fault') first.actions[0].tags = ['Noncanonical Probe Tag'];
+          }
+          if (repair) {
+            if (mode === 'case-id-alternate') first.id = 'different-case-control';
+            if (mode === 'case-id-other-id') second.id = 'different-case-control';
+            if (mode === 'case-id-changed-actor') first.actions[1].actor = 'creator';
+            if (mode === 'case-id-reordered') input.orderedSequence.reverse();
+            if (mode === 'case-id-dropped-case') input.orderedSequence.pop();
+            if (mode === 'case-id-changed-fact') first.actions[0].notes = 'Changed input control';
+            if (mode === 'case-id-changed-hook') input.cases[completed][0].expect.title = 'Changed hook control';
+            if (mode === 'case-id-changed-name') first.name = 'Changed name control';
+            if (mode === 'case-id-changed-program') input.bindings[created].tag = 'changed-program-control';
+            if (mode === 'changed-examples' || mode === 'case-id-changed-outcome') first.actions[0].effect.title = 'Changed effect control';
+          }
           assert.equal(validate(input), true, ajv.errorsText(validate.errors));
           const callId = `semantic-${++calls}`, usage = repair ? { input_tokens: 17, output_tokens: 2 } : { input_tokens: 7, output_tokens: 1 };
           return Response.json(openai
@@ -201,21 +230,30 @@ test('Team semantic offers repair inside the accounted host tool on both native 
       repair: '/args/4/name', 'changed-examples': '/args/4/name', model: '/domain',
       member: '/args/3/value', host: '/args/4/name', compiler: '',
     };
-    let expectedSpend = 0, proven;
-    for (mode of ['repair', 'model', 'member', 'host', 'changed-examples', 'compiler', 'direct', 'retain']) {
+    let expectedSpend = 0, proven, cleanReport;
+    for (mode of ['clean', ...idRepairs, ...caseControls, 'repair', 'model', 'member', 'host', 'changed-examples', 'compiler', 'direct', 'retain']) {
       const before = snapshot(), used = calls;
       compiles = 0;
       feedback = undefined;
-      const { conversation: sent } = await api.turn('maya', target, { operationId: randomUUID(), text: 'Check the equipment return.',
+      const { conversation: sent } = await api.turn('maya', target, { operationId: randomUUID(), text: loanRequest,
         expectedVersion: 0, expectedDraftVersion: capability.state('maya', id).draftVersion }, lease, { discussionId: 'new' });
       const { conversation } = await api.wait('maya', target, lease, sent.id);
       if (failure) throw failure;
       assert.deepEqual(snapshot(), before);
-      const failed = ['model', 'member', 'host', 'changed-examples'].includes(mode);
-      const retry = Object.hasOwn(errors, mode);
+      const sequenceRetry = idRepairs.includes(mode) || caseControls.includes(mode);
+      const failed = sequenceRetry ? mode !== 'case-id' : ['model', 'member', 'host', 'changed-examples'].includes(mode);
+      const retry = sequenceRetry || Object.hasOwn(errors, mode);
       const rows = retry ? expectedJournal.map(row => [...row]) : [providerSuccess(estimates[0]), toolResult('SUCCESS')];
       if (['model', 'member', 'host'].includes(mode)) rows[3][1] = 'REJECTED';
-      if (retry) {
+      if (sequenceRetry) {
+        const spelledId = idRepairs.includes(mode) || mode === 'case-id-second-fault';
+        const path = spelledId ? '/0/id' : mode === 'case-id-duplicate' ? '/1' : '/0';
+        assert.deepEqual(feedback.diagnostics, [{ code: 'TEAM_EXAMPLE_SEQUENCE_INVALID', path: `/orderedSequence${path}` }]);
+        assert.equal(feedback.remainingAttempts, 1);
+        assert.equal(feedback.saved, false);
+        assert.equal(feedback.next.includes('ASCII lowercase'), spelledId);
+        assert.doesNotMatch(JSON.stringify(feedback), /EXACT|Noncanonical Probe Tag|unknown-reference-control|Return check/);
+      } else if (retry) {
         const code = mode === 'compiler' ? 'BINDING_DID_NOT_COMPILE' : 'INVALID_STRUCTURED_BINDING';
         assert.deepEqual(feedback.diagnostics, [{ code, path: `/bindings/${created}${errors[mode]}` }]);
         assert.equal(feedback.remainingAttempts, 1);
@@ -227,7 +265,7 @@ test('Team semantic offers repair inside the accounted host tool on both native 
       expectedSpend += estimates[0] + (retry ? estimates[1] : 0);
       assert.deepEqual(service.allowance(), { estimatedMicros: expectedSpend, heldMicros: 0 });
       if (failed) {
-        assert.equal(compiles, 0);
+        if (!sequenceRetry) assert.equal(compiles, 0);
         assert.equal(conversation.offer, null);
         assert.equal(conversation.canConfirm, false);
         if (mode === 'changed-examples') {
@@ -236,6 +274,16 @@ test('Team semantic offers repair inside the accounted host tool on both native 
           assert.deepEqual(JSON.parse(state).repairStop, { reason: 'ORDERED_EXAMPLES_NOT_PRESERVED',
             firstRejectionCode: 'INVALID_STRUCTURED_BINDING' });
           assert.doesNotMatch(JSON.stringify(conversation), /repairStop|INVALID_STRUCTURED_BINDING|\/args\/4\/name/);
+        }
+        if (sequenceRetry) {
+          const { state, view } = db.prepare('SELECT state,view FROM authoring_conversations WHERE run_id=?').get(conversation.runId);
+          const transcript = db.prepare('SELECT payload FROM authoring_messages WHERE conversation_id=?').all(conversation.id);
+          assert.deepEqual(JSON.parse(state).repairStop, {
+            reason: mode === 'case-id-ambiguous' ? 'ORIGINAL_ACTION_AMBIGUOUS'
+              : mode === 'case-id-changed-hook' ? 'HOOK_EXAMPLES_DIFFERED' : 'ORDERED_EXAMPLES_NOT_PRESERVED',
+            firstRejectionCode: 'TEAM_EXAMPLE_SEQUENCE_INVALID',
+          });
+          assert.doesNotMatch(state + view + JSON.stringify(transcript), /Noncanonical Probe Tag|unknown-reference-control|different-case-control|Changed (input|effect|hook|name) control|changed-program-control|ASCII lowercase|caseIdSyntaxIndex/);
         }
         continue;
       }
@@ -261,12 +309,28 @@ test('Team semantic offers repair inside the accounted host tool on both native 
       assert.equal(report.sequence.rows[0].effect.assigneeId, 'sam');
       assert.equal(report.sequence.rows[3].effect.title, 'Clean and reshelve');
       const checkedPins = { sources, cases, orderedSequence, manifest: saved.manifest, artifacts };
-      if (mode === 'repair') proven = checkedPins;
+      if (mode === 'clean') proven = checkedPins;
       else assert.deepEqual(checkedPins, proven);
+      const nativeOutcomes = report.sequence.rows.map(({ scenario, index, actor, human, effect, capture }) =>
+        ({ scenario, index, actor, human, effect, capture: capture.kind, status: capture.outcome?.result?.status }));
+      if (mode === 'clean') cleanReport = { miniApp: report.miniApp, nativeOutcomes };
+      if (mode === 'case-id') assert.deepEqual({ miniApp: report.miniApp, nativeOutcomes }, cleanReport);
+      const [parent, held, child, closed] = report.sequence.rows;
+      assert.equal(parent.target, held.target);
+      assert.equal(held.target, closed.target);
+      assert.equal(held.human.statusCode, 422);
+      assert.equal(child.target, parent.receipt.result.value.id);
+      assert.equal(child.capture.kind, 'generated-task');
+      assert.deepEqual(child.effect, { kind: 'none' });
+      assert.ok(nativeOutcomes.some(row => row.status === 'NO_OP' && row.human.statusCode === 200));
+      assert.deepEqual(cases[gate].map(row => [row.linkedStatus, row.expect.decision]), [
+        ['OPEN', 'DENY'], ['COMPLETED', 'ALLOW'], ['MISSING', 'DENY'], ['MISSING', 'ALLOW'],
+      ]);
       assert.equal(capability.state('maya', id).selection.revisionId, null);
       assert.deepEqual(snapshot()[0], before[0]);
       assert.equal(calls - used, retry ? 2 : 1);
     }
+    t.diagnostic(`${provider}: uppercase-only repair matched the clean canonical /12 and native outcomes; ${idRepairs.length + caseControls.length - 1} mixed or invalid retries stopped.`);
     t.diagnostic(`${provider}: same-turn repair settled ${estimates[0] + estimates[1]} micros with zero held; all controls settled ${expectedSpend} micros. Largest strict request ${bytes} bytes. Source, retained revision and semantic offers have identical saved pins.`);
   });
 });

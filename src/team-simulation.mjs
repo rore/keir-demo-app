@@ -23,7 +23,8 @@ export function normalizeTeamCases(input, { authored = false, sequence = false }
   for (const [i, c] of input.entries()) {
     const path = `/agreement/examples/${i}`;
     object(c, ['id', 'name', 'actors', 'initialTasks', 'fault', 'actions'], undefined, path);
-    if (!word(c.id) || ids.has(c.id) || !title(c.name) || !['NONE', 'BEFORE_WRITE', 'LOST_REPLY'].includes(c.fault)
+    if (!word(c.id)) throw Object.assign(invalid(path), { caseIdSyntaxIndex: i });
+    if (ids.has(c.id) || !title(c.name) || !['NONE', 'BEFORE_WRITE', 'LOST_REPLY'].includes(c.fault)
         || !Array.isArray(c.actors) || c.actors.length < 2 || c.actors.length > 4
         || !Array.isArray(c.initialTasks) || c.initialTasks.length > 16
         || !Array.isArray(c.actions) || !c.actions.length || c.actions.length > (sequence ? 24 : authored ? 12 : 8)

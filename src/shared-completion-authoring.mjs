@@ -88,16 +88,26 @@ const businessEffect = { anyOf: [
     notes: string, priority, tags: examples(string), dueAt: nullable(string) }),
   object({ kind: enumOf('update'), fields: examples(businessUpdateField) }),
 ] };
-const businessSequenceSchema = examples(object({
-  id: string, name: string, actors: orderedSequenceSchema.items.properties.actors,
-  actions: examples({ anyOf: [
-    object({ op: enumOf('create'), actor: string, ref: string, title: string, priority, tags: examples(string),
-      notes: string, dueAt: nullable(string), occurredAt: nullable(string),
-      expect: object({ result: enumOf('saved', 'denied'), message: nullable(string) }), effect: businessEffect }),
-    object({ op: enumOf('complete'), actor: string, ref: string,
-      expect: object({ result: enumOf('completed', 'denied', 'permission-refused'), message: nullable(string) }), effect: businessEffect }),
-  ] }),
-}));
+const describe = (schema, description) => ({ ...schema, description });
+const localExampleId = 'Start with a lowercase ASCII letter; use at most 40 lowercase letters, digits or hyphens.';
+const exampleMessage = describe(nullable(string), 'Use null when not checking a message; otherwise use exact text without controls, at most 256 characters.');
+const businessSequenceSchema = describe(examples(object({
+  id: describe(string, `Unique case ID. ${localExampleId}`),
+  name: describe(string, 'Nonblank display name, at most 120 characters, without controls.'),
+  actors: describe(examples(object({ id: describe(string, `Unique actor ID within this case. ${localExampleId}`),
+    userId: describe(string, 'Exact current teammate ID.') })), 'Use 2–4 distinct current teammates, including an admin.'),
+  actions: describe(examples({ anyOf: [
+    object({ op: enumOf('create'), actor: describe(string, 'An actor ID from this case.'),
+      ref: describe(string, `Unique root task reference within this case. ${localExampleId}`), title: string, priority,
+      tags: describe(examples(string), 'Use distinct canonical tags in saved order.'),
+      notes: describe(string, 'Well-formed notes, at most 4,000 characters.'),
+      dueAt: describe(nullable(string), 'Use YYYY-MM-DDTHH:mm:ss.sssZ or null.'), occurredAt: describe(nullable(string), 'Use YYYY-MM-DDTHH:mm:ss.sssZ or null.'),
+      expect: object({ result: enumOf('saved', 'denied'), message: exampleMessage }), effect: businessEffect }),
+    object({ op: enumOf('complete'), actor: describe(string, 'An actor ID from this case.'),
+      ref: describe(string, 'An earlier saved root or its generated .child or .followup.'),
+      expect: object({ result: enumOf('completed', 'denied', 'permission-refused'), message: exampleMessage }), effect: businessEffect }),
+  ] }), 'Use 1–24 human actions in order, with at most 24 total actions after Daymark adds event work.'),
+})), 'Use 1–4 ordered cases, or null for independent hook checks.');
 const inputFacts = {
   ...decisionFields, ...ownedFields, openTitles: decisionCase.properties.openTitles,
   openProjects: ownedCase.properties.openProjects, referenceTasks, linkedStatus: gateCase.properties.linkedStatus,
@@ -536,7 +546,9 @@ const teamBusinessInstructions = `
  Use exact trimmed titles of 1–120 characters, well-formed notes of at most 4,000 characters, and up to eight distinct, trimmed, lowercase NFC tags in saved order.
  Tags must be 1–32 characters with no commas or controls. Use exact discovered project and teammate IDs. All timestamps use YYYY-MM-DDTHH:mm:ss.sssZ; use null for an absent due time.
  These rules apply to full rows and compact baselines, changes and expectations.
- For combined Team checks, use orderedSequence with named business examples and current teammates. Use only human create and complete actions;
+  For combined Team checks, use orderedSequence with nonblank case names and 2–4 distinct current teammates per case, including an admin.
+  Case IDs must be unique; actor IDs and new root refs must be unique within each case. ${localExampleId}
+  Use only human create and complete actions; each action uses an actor ID from that case.
  Daymark discovers and runs eligible events. Give an independent expected human result and effect for every action. Use kind none for zero effects,
  create for one new task (including its title, link to the source, assignment and starting fields), or update for changed fields on that source.
  Use the original's ref followed by .child for a task made after save, or .followup for one made after completion. If a rule holds the original
@@ -1031,7 +1043,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     return saved && presentation(actor, key, saved.description, saved.cases, saved.harness) ? saved : null;
   }
   const guardGeneration = actor => db.prepare('SELECT generation FROM extension_selections WHERE owner_id=? AND hook_id=?').get(actor, BEFORE_CREATE)?.generation;
-  function host(actor, key, authorize, prior, includeTaskNotes = false) {
+  function host(actor, key, authorize, prior, includeTaskNotes = false, fresh = false) {
     const { scope, id } = target(key), team = scope === 'TEAM';
     const knownIds = { ProjectId: new Set(), UserId: new Set(), TaskId: new Set() };
     let modelCatalog, agreedScenarios, agreedSequence, agreedBusiness, requiredBusinessSequence;
@@ -1173,18 +1185,23 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
            currentDraft: readDraft(), ...(team && { members: members.map(({ id, name, role }) => ({ id, name, ...(issueTeamSequence && { role }) })) }) };
       },
          async offer(input, signal) {
+            const originalInput = input;
             if (team && !issueTeamSequence && Object.hasOwn(input ?? {}, 'orderedSequence')) return { message: sequenceOff };
            const scenarios = input?.cases?.[TASK_HOOK];
            if (agreedScenarios && json(scenarios) !== agreedScenarios)
              return { message: 'Daymark could not keep the agreed situations and outcomes through the program repair. No proposal was made and no draft was saved.' };
            if (!team && scenarios?.situations && validateSituations(scenarios)) agreedScenarios = json(scenarios);
-             let sequenceCases;
-             const business = team && issueTeamBusiness && validateBusinessSequence(input?.orderedSequence);
+              let sequenceCases;
+              const business = team && issueTeamBusiness && validateBusinessSequence(input?.orderedSequence);
+              const firstBusinessOffer = business && !agreedBusiness;
              if (team && issueTeamBusiness && issueTeamSequence) {
-                if (agreedBusiness) {
-                  const repairStopReason = agreedBusiness.labels.some(c => c.actions?.some(a => a.ambiguous))
-                    ? 'ORIGINAL_ACTION_AMBIGUOUS'
-                    : !keepsBusinessLabels(agreedBusiness.labels, input?.orderedSequence) ? 'ORDERED_EXAMPLES_NOT_PRESERVED'
+                 if (agreedBusiness) {
+                   const preservesOrdered = agreedBusiness.caseIdRepair
+                     ? agreedBusiness.caseIdRepair === hash([input?.bindings, input?.orderedSequence])
+                     : keepsBusinessLabels(agreedBusiness.labels, input?.orderedSequence);
+                   const repairStopReason = agreedBusiness.labels.some(c => c.actions?.some(a => a.ambiguous))
+                     ? 'ORIGINAL_ACTION_AMBIGUOUS'
+                     : !preservesOrdered ? 'ORDERED_EXAMPLES_NOT_PRESERVED'
                       : businessHookRepairStop(agreedBusiness.hooks, input?.cases);
                   if (repairStopReason) return { repairStopReason,
                     message: 'Daymark could not keep the agreed ordered examples and outcomes through the program repair. Clarify which task or outcome you intend. No proposal was made and no draft was saved.' };
@@ -1393,8 +1410,26 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                    return { message: 'The completion rule checks this task’s own linked child, but the after-save rule does not create that link. No proposal was made and no draft was saved.' };
                  if (business) {
                    orderedSequence = readTeamBusinessPlan({ hookCheck: qualification ?? bundle.manifest.harness, cases: sequenceCases },
-                     bundle.manifest.hooks, linked, path => rejectOffer('TEAM_EXAMPLE_SEQUENCE_INVALID', `/orderedSequence${path}`,
-                       'Use current teammates, earlier task references, explicit effects and a connected example across the hooks. Keep the intended outcomes.'));
+                      bundle.manifest.hooks, linked, (path, caseIdSyntaxIndex) => {
+                        const labels = firstBusinessOffer && agreedBusiness?.labels;
+                        if (fresh && labels && caseIdSyntaxIndex !== undefined) {
+                          const { id } = labels[caseIdSyntaxIndex];
+                          // A case ID is independent of its actions. Do not combine this
+                          // spelling repair with the existing inferred-reference repair.
+                          const unchangedRefs = labels.every((c, i) => c.actions?.every((a, j) =>
+                            !a.ambiguous && a.ref === sequenceCases[i].actions[j].ref));
+                          if (/^[A-Za-z][A-Za-z0-9-]{0,39}$/.test(id) && unchangedRefs
+                              && !labels.some((c, i) => i !== caseIdSyntaxIndex && c.id.toLowerCase() === id.toLowerCase())) {
+                            const corrected = originalInput.orderedSequence.map((c, i) =>
+                              i === caseIdSyntaxIndex ? { ...c, id: id.toLowerCase() } : c);
+                            agreedBusiness.caseIdRepair = hash([originalInput.bindings, corrected]);
+                            rejectOffer('TEAM_EXAMPLE_SEQUENCE_INVALID', `/orderedSequence/${caseIdSyntaxIndex}/id`,
+                              'Change only this case ID to its ASCII lowercase spelling. Keep all examples, actors, references, facts and outcomes unchanged. Retry offer_proposal once.');
+                          }
+                        }
+                        rejectOffer('TEAM_EXAMPLE_SEQUENCE_INVALID', `/orderedSequence${path}`,
+                          'Use current teammates, earlier task references, explicit effects and a connected example across the hooks. Keep the intended outcomes.');
+                      });
                     qualification = issueTeamCoreBusiness ? TEAM_CORE_BUSINESS_CHECK : TEAM_BUSINESS_CHECK;
                  } else if (linked) {
                   if (!issueTeamSequence) return { message: sequenceOff };

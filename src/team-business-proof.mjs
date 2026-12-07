@@ -40,7 +40,7 @@ export function businessSequencePlan(input, hookChecks, hooks, linked, invalid =
   try {
     cases = normalizeTeamCases(input.cases.map(c => ({ ...c, actions: c.actions.map(({ effect, ...row }) =>
       ({ ...row, ref: row.ref.replace(/\.followup$/, '.child') })) })), { authored: true, sequence: true });
-  } catch (error) { return invalid(error.fieldPath?.replace(/^\/agreement\/examples/, '') ?? ''); }
+  } catch (error) { return invalid(error.fieldPath?.replace(/^\/agreement\/examples/, '') ?? '', error.caseIdSyntaxIndex); }
   let witness = false, crossHook = false;
   for (const [i, c] of cases.entries()) {
     const actors = new Set(c.actors.map(a => a.userId));
