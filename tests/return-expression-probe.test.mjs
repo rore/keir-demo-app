@@ -11,11 +11,13 @@ import { teamProjectService } from '../src/team-native.mjs';
 import { createTeamCapability } from '../src/team-capability.mjs';
 import { TEAM_BUSINESS_CHECK, TEAM_CORE_BUSINESS_CHECK, issueTeamCoreBusiness } from '../src/team-business-proof.mjs';
 import { tideGaugeOffer } from './fixtures/team-sequence-issuer.mjs';
+import { studioWire } from './fixtures/shared-task-bundle.mjs';
 
 const hook = 'TaskCreated';
 const match = '"equipment-loan" in source.tags';
 const report = 'matches ? "CREATED" : "NO_OP"';
-const mismatch = { code: 'DATAFLOW_UNAVAILABLE', path: '/bindings/TaskCreated/return/0/value/cel' };
+const bindingPath = hook => issueTeamCoreBusiness ? `/hooks/${hook}/binding` : `/bindings/${hook}`;
+const mismatch = { code: 'DATAFLOW_UNAVAILABLE', path: `${bindingPath('TaskCreated')}/return/0/value/cel` };
 const statusGuidance = /same Boolean let named in when.*CREATED.*UPDATED.*NO_OP only when the write is skipped.*Do not read the guarded call result.*native effects and receipts/;
 const keepExamples = ' Keep the agreed behavior and independent examples, and call this tool once more.';
 const genericDataflow = 'Use the selected hook model’s input type and the completed earlier steps. A conditional step result is available only in its valid guard context; current, later and unrelated bindings are unavailable. ';
@@ -62,8 +64,8 @@ test('Studio guides event status repair without changing checked loan outcomes',
     repair: 'followup.id != input.taskId ? "CREATED" : "NO_OP"',
   };
   const diagnostic = () => mode === 'wrong-type' ? { ...mismatch, code: 'NOMINAL_MISMATCH' }
-    : mode === 'exact-guard' ? { code: 'UNSUPPORTED_DESCRIPTION', path: '/bindings/TaskCreated' }
-      : mode === 'decision' ? { ...mismatch, path: '/bindings/TaskBeforeComplete/return/0/value/cel' } : mismatch;
+    : mode === 'exact-guard' ? { code: 'UNSUPPORTED_DESCRIPTION', path: bindingPath('TaskCreated') }
+      : mode === 'decision' ? { ...mismatch, path: `${bindingPath('TaskBeforeComplete')}/return/0/value/cel` } : mismatch;
   let mode, original, calls = 0, failed;
   const service = createAuthoringService({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler, config,
     async fetchImpl(_url, { body }) {
@@ -101,9 +103,10 @@ test('Studio guides event status repair without changing checked loan outcomes',
         else assert.deepEqual(input.orderedSequence, original.orderedSequence);
         assert.equal(tool.strict, true);
         const validate = new Ajv({ allErrors: true }).compile(tool.parameters);
-        assert.ok(validate(input), JSON.stringify(validate.errors));
+         const payload = studioWire([tool], input);
+         assert.ok(validate(payload), JSON.stringify(validate.errors));
         return Response.json({ status: 'completed', output: [{ type: 'function_call', call_id: `return-${++calls}`,
-          name: tool.name, arguments: JSON.stringify(input) }], usage: { input_tokens: 10, output_tokens: 10 } });
+           name: tool.name, arguments: JSON.stringify(payload) }], usage: { input_tokens: 10, output_tokens: 10 } });
       } catch (error) { failed = error; throw error; }
     } });
   t.after(async () => { await service.close(); await capability.close(); db.close(); });

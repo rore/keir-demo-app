@@ -25,7 +25,7 @@ import { beforeCreateOffer, correction, guardRequest } from '../fixtures/shared-
 import { authoredTaskBundle, bundleRequest, completedUpdateRequest, composedOffer, createdUpdateOffer, createdUpdateRequest, exactCreateOffer, exactCreateRequest,
   exactLookupUpdateOffer, exactLookupUpdateRequest, exactReadOffer, exactReadRequest, fieldGateRequest, linkedGateRequest,
   ownedLookupUpdateOffer, ownedLookupUpdateRequest, ownedProjectOffer, ownedProjectRequest, ownedProjectTitle, ownedUpdateTitle,
-  personalCompletionScenarios, scenarioFollowUp, sourceUpdateOffer, studioOffer, teamGateOffer } from '../fixtures/shared-task-bundle.mjs';
+  personalCompletionScenarios, scenarioFollowUp, sourceUpdateOffer, studioOffer, studioWire, teamGateOffer } from '../fixtures/shared-task-bundle.mjs';
 
 const occurredAt = '2026-03-07T16:00:00.417Z';
 const cel = value => ({ cel: value });
@@ -125,7 +125,7 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
        const projectId = beforeCreateProjects[0].id;
        requests.push(user);
         if (businessOffer) return { text: '', usage, estimatedMicros: 2,
-          calls: [{ id: 'business-offer', name: 'offer_proposal', arguments: businessOffer(projectId, user) }] };
+          calls: [{ id: 'business-offer', name: 'offer_proposal', arguments: studioWire(input.tools, businessOffer(projectId, user)) }] };
        assert.equal(input.continuation, undefined);
        assert.equal(input.toolResult, undefined);
        if (teamScope) {
@@ -151,12 +151,12 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
         const text = { text: `Reply to ${user.currentUserMessage}`, usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2 };
          const ordered = Object.hasOwn(input.tools.find(item => item.name === 'offer_proposal').parameters.properties, 'orderedSequence');
          const propose = offer => ({ ...text, calls: [{ id: 'offer', name: 'offer_proposal',
-           arguments: { ...studioOffer(offer), ...(ordered && { orderedSequence: null }) } }] });
+           arguments: studioWire(input.tools, { ...studioOffer(offer), ...(ordered && { orderedSequence: null }) }) }] });
         const scenarioMode = new Map([[scenarioRequest, 'either'], [scenarioRevision, 'both'], [scenarioDueRevision, 'due-only']])
           .get(user.currentUserMessage);
         if (scenarioMode) {
           const { wire } = personalCompletionScenarios(model, scenarioMode);
-          return { ...text, calls: [{ id: 'offer', name: 'offer_proposal', arguments: wire }] };
+          return { ...text, calls: [{ id: 'offer', name: 'offer_proposal', arguments: studioWire(input.tools, wire) }] };
         }
         if (user.currentUserMessage.startsWith(duePresenceRequest)) {
           const hook = 'TaskCreated', { bindings } = authoredTaskBundle(projectId, {

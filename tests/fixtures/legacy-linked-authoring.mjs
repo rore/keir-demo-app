@@ -37,6 +37,14 @@ export function legacyLinkedModule(name = 'authoring-service', readerOnly = fals
 
 export const legacyLinkedAuthoringService = async () => (await legacyLinkedModule()).createAuthoringService;
 
+export function flatOfferModule(name = 'authoring-service') {
+  return loadAuthoringModule(name, 'flat-offer-test', source => {
+    const active = 'const pairedTeamWire = issueTeamSequence && issueTeamBusiness && issueTeamCoreBusiness;';
+    assert.ok(source.includes(active));
+    return source.replace(active, 'const pairedTeamWire = false;');
+  });
+}
+
 export async function teamBusinessModule(issuance, name = 'authoring-service') {
   const source = readFileSync(new URL('../../src/shared-completion-authoring.mjs', import.meta.url), 'utf8');
   const flags = source.match(/^const issueTeamBusiness = (?:true|false);$/gm);

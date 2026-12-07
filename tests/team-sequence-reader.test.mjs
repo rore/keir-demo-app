@@ -15,12 +15,12 @@ import { createSharedCompletion, observeNativeTeamBusinessCase } from '../src/sh
 import { COMPLETED_UPDATE_CHECK, COMPLETION_GATE_CHECK, CREATED_CHECK, CREATED_UPDATE_CHECK, GUARD_CHECK, sharedHost, TAG_CHECK } from '../src/shared-completion-contract.mjs';
 import { bundleProofMatches, checkTaskBundle, compileTaskBundle, COMPOSED_MANIFEST, readTaskBundle, TEAM_GATE_MANIFEST, TRIGGER_DUE_CHECK } from '../src/shared-task-bundle.mjs';
 import { createTeamCapability } from '../src/team-capability.mjs';
-import { teamProjectService } from '../src/team-native.mjs';
+import { teamProjectService, teamTables } from '../src/team-native.mjs';
 import { createSequenceTeamRuntime, createTeamRuntime } from '../src/team-runtime.mjs';
 import { TEAM_SEQUENCE_CHECK } from '../src/team-sequence-proof.mjs';
 import { TEAM_BUSINESS_CHECK, TEAM_CORE_BUSINESS_CHECK, businessSequenceMatches, compareTeamMiniApp,
   freezeMiniAppCases, issueTeamCoreBusiness } from '../src/team-business-proof.mjs';
-import { authoredTaskBundle, sourceUpdateOffer, studioOffer, teamGateOffer } from './fixtures/shared-task-bundle.mjs';
+import { authoredTaskBundle, sourceUpdateOffer, studioOffer, studioWire, teamGateOffer } from './fixtures/shared-task-bundle.mjs';
 import { legacyLinkedAuthoringService, legacyLinkedModule, teamBusinessModule } from './fixtures/legacy-linked-authoring.mjs';
 import { seaTrialTags as wet, tideGaugeTitle as beacon, tideGaugeOffer, tideGaugeRequest, tideGaugeRevision } from './fixtures/team-sequence-issuer.mjs';
 
@@ -550,24 +550,24 @@ test('private Team checker derives effects from human actions and native capture
     })) }));
   const { createAuthoringService: createService } = await teamBusinessModule(true);
   let mode = 'missing-sequence', diagnostic;
+  const stubConfig = { status: 'ready', provider: 'openai', model: 'fixture', reserveMicros: 10, maxMicros: 1_000_000 };
   const service = createService({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler,
-    config: { status: 'ready', provider: 'openai', model: 'fixture', reserveMicros: 10, maxMicros: 100 },
-    providerFactory: () => ({ reserveMicros: 10, maxMicros: 100, async complete({ toolResult }) {
+    config: stubConfig,
+     providerFactory: () => ({ ...stubConfig, async complete({ toolResult, tools }) {
       const input = { ...studioOffer(offers), orderedSequence: mode === 'combined' ? examples : null };
       if (toolResult) diagnostic = JSON.parse(toolResult.output).diagnostics[0];
-      if (mode === 'independent' || mode === 'narrow' && toolResult) {
-        input.bindings.TaskCompleted.steps[1].let.cel = '"reviewed" in source.tags';
-        input.cases.TaskCompleted[0].tags = ['reviewed'];
-      }
+       if (mode === 'independent' || mode === 'narrow' && toolResult)
+         input.bindings.TaskCompleted.steps[1].let.cel = '"reviewed" in source.tags';
+       if (mode === 'independent') input.cases.TaskCompleted[0].tags = ['reviewed'];
       return { text: '', usage: { inputTokens: 4, outputTokens: 4 }, estimatedMicros: 2, calls: [{ id: toolResult ? 'marker-repair' : 'marker-offer',
-        name: 'offer_proposal', arguments: input }] };
+         name: 'offer_proposal', arguments: studioWire(tools, input) }] };
     } }) });
   t.after(async () => { await service.close(); await runtime.close(); await capability.close(); db.close(); });
   const api = service.sharedCompletion, lease = { sessionId: 'intake-review', current: () => true };
   async function sendMarker(next) {
     mode = next;
     const sent = await api.turn('maya', target, { operationId: randomUUID(), text: 'Check the intake and follow-up rules.',
-      expectedVersion: 0, expectedDraftVersion: 0 }, lease, { discussionId: 'new' });
+       expectedVersion: 0, expectedDraftVersion: capability.state('maya', liveProject).draftVersion }, lease, { discussionId: 'new' });
     return (await api.wait('maya', target, lease, sent.conversation.id)).conversation;
   }
   assert.equal((await sendMarker('missing-sequence')).canConfirm, false);
@@ -579,6 +579,77 @@ test('private Team checker derives effects from human actions and native capture
   assert.equal(independent.canConfirm, true);
   assert.equal(independent.offer.orderedExamples, undefined);
   t.diagnostic('Missing sequence and silent narrowing rejected; independent hooks still offer per-hook checks.');
+  const snapshot = () => ['tasks', ...teamTables, 'shared_completion_events']
+    .map(table => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+  for (const provider of ['openai', 'anthropic']) await t.test(`missing sequence repair through strict ${provider}`,
+    { skip: !issueTeamCoreBusiness }, async t => {
+      const openai = provider === 'openai';
+      const config = readAuthoringConfig({ KEIR_AI_PROVIDER: provider, KEIR_AI_MAX_USD: '20',
+        KEIR_AI_MODEL: openai ? 'gpt-5.6-terra' : 'claude-haiku-5-5', OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
+      const marker = 'Changed case only';
+      let variant, calls = 0, failure, validate;
+      const strict = createService({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler, config,
+        async fetchImpl(_, { body }) {
+          try {
+            const wire = JSON.parse(body), last = (wire.input ?? wire.messages).at(-1);
+            const part = openai ? last : last.content[0];
+            const retry = ['function_call_output', 'tool_result'].includes(part.type);
+            const input = { ...studioOffer(offers), orderedSequence: retry ? examples : null };
+            if (retry) {
+              assert.deepEqual(wire.tools.map(({ name }) => name), ['offer_proposal']);
+              const feedback = JSON.parse(openai ? part.output : part.content);
+              assert.deepEqual(feedback.diagnostics, [{ code: 'TEAM_SEQUENCE_REQUIRED', path: '/orderedSequence' }]);
+              assert.equal(feedback.remainingAttempts, 1);
+              const cases = input.cases.TaskCompleted;
+              if (variant === 'input') cases[0].title = marker;
+              if (variant === 'expectation') cases[0].expect = { ...cases[0].expect, title: marker };
+              input.cases.TaskCompleted = compactCases(cases);
+            }
+            const tool = wire.tools.find(item => item.name === 'offer_proposal');
+            assert.equal(tool.strict, true);
+            validate ??= new Ajv().compile(tool.parameters ?? tool.input_schema);
+            const payload = studioWire(wire.tools, input);
+            assert.ok(payload.hooks);
+            assert.ok(validate(payload), JSON.stringify(validate.errors));
+            const call = `marker-${++calls}`, usage = { input_tokens: 12, output_tokens: 8 };
+            return Response.json(openai
+              ? { status: 'completed', output: [{ type: 'function_call', call_id: call, name: tool.name, arguments: JSON.stringify(payload) }], usage }
+              : { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: call, name: tool.name, input: payload }], usage });
+          } catch (error) { failure = error; throw error; }
+        } });
+      t.after(() => strict.close());
+      const api = strict.sharedCompletion;
+      for (variant of ['input', 'expectation', 'equivalent']) {
+        const before = snapshot(), used = calls;
+        const { conversation: sent } = await api.turn('maya', target, { operationId: randomUUID(),
+          text: 'Check the intake and follow-up rules.', expectedVersion: 0,
+          expectedDraftVersion: capability.state('maya', liveProject).draftVersion }, lease, { discussionId: 'new' });
+        const { conversation } = await api.wait('maya', target, lease, sent.id);
+        if (failure) throw failure;
+        assert.equal(calls - used, 2, variant);
+        assert.deepEqual(snapshot(), before, variant);
+        const { state, view } = db.prepare('SELECT state,view FROM authoring_conversations WHERE id=?').get(sent.id);
+        if (variant !== 'equivalent') {
+          assert.equal(conversation.status, 'AWAITING_USER', variant);
+          assert.equal(conversation.canConfirm, false, variant);
+          assert.equal(conversation.offer, null, variant);
+          assert.deepEqual(JSON.parse(state).repairStop, { reason: 'HOOK_EXAMPLES_DIFFERED', firstRejectionCode: 'TEAM_SEQUENCE_REQUIRED' });
+          const messages = db.prepare('SELECT payload FROM authoring_messages WHERE conversation_id=?').all(sent.id);
+          assert.doesNotMatch(state + view + json(messages), /Changed case only/);
+          continue;
+        }
+        assert.equal(conversation.canConfirm, true);
+        const { conversation: checked } = await api.confirm('maya', target, { runId: conversation.runId,
+          expectedVersion: conversation.version, offerDigest: conversation.offer.digest }, lease, undefined, sent.id);
+        const { eligible, revisionId, evidenceId } = checked.confirmation;
+        assert.equal(eligible, true);
+        const { sourceBundle } = capability.source('maya', liveProject, revisionId);
+        assert.deepEqual(sourceBundle.cases.TaskCompleted, offers.cases.TaskCompleted.map((row, i) => ({ ...row, id: `example-${i + 1}` })));
+        assert.equal(capability.evidence('maya', liveProject, evidenceId).report.harness, TEAM_CORE_BUSINESS_CHECK);
+        assert.equal(capability.state('maya', liveProject).selection.revisionId, null);
+      }
+      t.diagnostic('One retry adds the sequence with equivalent full-to-compact cases; valid-wire input or expectation drift leaves no proposal or domain writes.');
+    });
   const pending = await sendMarker('combined');
   assert.equal(pending.canConfirm, true, JSON.stringify(pending.messages.at(-1)));
   const reviewed = await api.confirm('maya', target, { runId: pending.runId, expectedVersion: pending.version, offerDigest: pending.offer.digest },
@@ -646,8 +717,9 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
     KEIR_AI_MODEL: openai ? 'gpt-5.6-terra' : 'claude-haiku-5-5', OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
   const lease = { sessionId: 'tide-gauge-review', current: () => true };
   const original = tideGaugeOffer(project, false, business), revised = tideGaugeOffer(project, true, business);
+  const paired = business && issueTeamCoreBusiness;
   const assigneeIssue = mode => ({ code: 'NOMINAL_MISMATCH',
-    path: `/bindings/TaskCreated/steps/2/args/2/value/${mode === 'nominal-unknown' ? 'type' : 'literal'}`,
+    path: `${paired ? '/hooks/TaskCreated/binding' : '/bindings/TaskCreated'}/steps/2/args/2/value/${mode === 'nominal-unknown' ? 'type' : 'literal'}`,
     parameter: 'assigneeId', expectedType: 'UserId' });
   const unknownAssignee = 'undiscovered-reviewer';
   const privateStop = /repairStop|firstRejectionCode|ORIGINAL_ACTION_AMBIGUOUS|ORDERED_EXAMPLES_NOT_PRESERVED|HOOK_EXAMPLES_(UNCOMPARABLE|DIFFERED)/;
@@ -730,7 +802,7 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
         }
         const caseRepair = mode.startsWith('cases-'), caseMode = mode.slice('cases-'.length);
         if (caseRepair) {
-          if (!repair) input.bindings.TaskCreated.steps[1].let.cel = 0;
+           if (!repair) input.bindings.TaskCreated.steps[1].let.cel = paired ? 'unknownExampleCondition' : 0;
           if (caseMode === 'limit') {
             for (const hook of ['TaskCreated', 'TaskCompleted']) {
               input.cases[hook][0].title = 'x'.repeat(16_000);
@@ -760,19 +832,26 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
         }
         if (mode === 'foreign') input.orderedSequence[0].actors[1].userId = 'not-a-member';
         assert.equal(tool.strict, true);
-        const validate = new Ajv().compile(tool.parameters ?? tool.input_schema);
-        assert.equal(validate(input), caseRepair ? repair && caseMode !== 'invalid-retry'
-          : repair || !partialEffect && !partialOutcome && mode !== 'partial-wire-drift' && (openai || mode !== 'repair-drift'),
+           const validate = new Ajv().compile(tool.parameters ?? tool.input_schema);
+         const payload = studioWire(wire.tools, input);
+         if (paired && caseRepair) {
+           if (caseMode === 'invalid-first' && !repair) payload.hooks.Unexpected = null;
+           if (caseMode === 'invalid-retry' && repair) delete payload.hooks.TaskBeforeCreate;
+         }
+         assert.equal(validate(payload), caseRepair ? paired
+           ? !((!repair && caseMode === 'invalid-first') || (repair && ['invalid-retry', 'null-hook'].includes(caseMode)))
+           : repair && caseMode !== 'invalid-retry'
+           : repair || !partialEffect && !partialOutcome && mode !== 'partial-wire-drift' && (openai || mode !== 'repair-drift'),
         JSON.stringify(validate.errors));
         if (business) assert.equal(validate(tideGaugeOffer(project, false)), false);
         const bypass = structuredClone(input);
         bypass.orderedSequence[0].actors[0].role = 'ADMIN';
-        assert.equal(validate(bypass), false);
+         assert.equal(validate(studioWire(wire.tools, bypass)), false);
         const id = `tide-${++calls}`, name = 'offer_proposal';
         return Response.json(openai
-          ? { status: 'completed', output: [{ type: 'function_call', call_id: id, name, arguments: JSON.stringify(input) }],
+           ? { status: 'completed', output: [{ type: 'function_call', call_id: id, name, arguments: JSON.stringify(payload) }],
             usage: { input_tokens: 12, output_tokens: 8 } }
-          : { stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name, input }],
+           : { stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name, input: payload }],
             usage: { input_tokens: 12, output_tokens: 8 } });
       } catch (error) { failure = error; throw error; }
     } });
@@ -879,21 +958,25 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
       'duplicate', 'invalid-first', 'invalid-retry', 'limit']) {
       const before = calls;
       const checked = await sendFresh(`cases-${caseMode}`, 'Correct the program and keep the agreed examples.');
-      assert.equal(calls - before, 2, caseMode);
+       const malformed = paired && ['invalid-first', 'invalid-retry', 'null-hook'].includes(caseMode);
+       assert.equal(calls - before, malformed && caseMode === 'invalid-first' ? 1 : 2, caseMode);
       assert.equal(checked.canConfirm, caseMode === 'reverse', JSON.stringify(checked.messages.at(-1)));
       if (caseMode !== 'reverse') {
         assert.equal(checked.offer, null, caseMode);
-        assert.match(checked.messages.at(-1).text, /could not keep the agreed ordered examples/, caseMode);
+         if (malformed) assert.equal(checked.status, 'BLOCKED', caseMode);
+         else assert.match(checked.messages.at(-1).text, /could not keep the agreed ordered examples/, caseMode);
       }
       const reason = ['duplicate', 'invalid-first', 'invalid-retry', 'limit'].includes(caseMode) ? 'HOOK_EXAMPLES_UNCOMPARABLE'
         : caseMode === 'reverse' ? undefined : 'HOOK_EXAMPLES_DIFFERED';
-      checkRepairStop(checked, reason, 'WRONG_FIELD_TYPE');
+       if (malformed) checkRepairStop(checked);
+       else checkRepairStop(checked, reason, !paired ? 'WRONG_FIELD_TYPE' : caseMode === 'limit' ? 'INVALID_HOOK_EXAMPLES' : 'DATAFLOW_UNAVAILABLE');
       assert.equal(capability.state('maya', project).draftVersion, 0, caseMode);
     }
     const unknown = await sendFresh('unknown-first', 'Keep the agreed examples.');
     checkRepairStop(unknown, 'ORDERED_EXAMPLES_NOT_PRESERVED');
     const ambiguous = await sendFresh('partial-effect-unclear', 'Check the agreed completion examples.');
-    checkRepairStop(ambiguous, 'ORIGINAL_ACTION_AMBIGUOUS', 'REQUIRED_FIELD');
+     if (paired) assert.equal(ambiguous.status, 'BLOCKED');
+     else checkRepairStop(ambiguous, 'ORIGINAL_ACTION_AMBIGUOUS', 'REQUIRED_FIELD');
     assert.deepEqual(countWrites(), writes);
     assert.equal(capability.state('maya', project).selection.revisionId, null);
 
@@ -909,7 +992,7 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
     const beforeContinuation = calls;
     const continued = await send('partial-effect-unclear', 'Check the agreed completion examples on this discussion.');
     assert.equal(continued.id, ambiguous.id);
-    assert.equal(calls - beforeContinuation, 2);
+     assert.equal(calls - beforeContinuation, paired ? 1 : 2);
     assert.equal(continued.offer, null);
     assert.equal(continued.status, ambiguous.status);
     assert.equal(continued.messages.at(-1).text, ambiguous.messages.at(-1).text);
@@ -999,22 +1082,31 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
   assert.equal(read(gap), null);
   const failed = await send('foreign', 'Check against the current team.');
   assert.match(failed.messages.at(-1).text, business ? /couldn’t prepare a proposal/ : /could not verify these ordered examples/);
-  const drift = await send('repair-drift', 'Keep the originally agreed outcome through a program correction.');
-  assert.match(drift.messages.at(-1).text, /could not keep the agreed ordered examples/);
+   const drift = await send('repair-drift', 'Keep the originally agreed outcome through a program correction.');
+   if (paired && !openai) assert.equal(drift.status, 'BLOCKED');
+   else assert.match(drift.messages.at(-1).text, /could not keep the agreed ordered examples/);
   checkRepairStop(drift);
   if (business && openai) {
     const fixed = await send('ref-fix', 'Fix the unambiguous reference in the example.');
     assert.equal(fixed.canConfirm, true, JSON.stringify(fixed.messages.at(-1)));
     for (const mode of ['ref-drift', 'partial-wire-drift', 'ambiguous-ref']) {
-      const rejected = await send(mode, 'Keep the agreed outcomes while correcting the example.');
-      assert.equal(rejected.canConfirm, false);
-      assert.match(rejected.messages.at(-1).text, /could not keep the agreed ordered examples/, mode);
+       const rejected = await send(mode, 'Keep the agreed outcomes while correcting the example.');
+       assert.equal(rejected.canConfirm, false);
+       if (paired && mode === 'partial-wire-drift') assert.equal(rejected.status, 'BLOCKED');
+       else assert.match(rejected.messages.at(-1).text, /could not keep the agreed ordered examples/, mode);
     }
     t.diagnostic('Unique reference repair accepted; changed labels, partial-wire label drift and ambiguous target rejected.');
     for (const mode of ['partial-effect-restore', 'partial-effect-none', 'partial-effect-title', 'partial-effect-unclear',
       'partial-outcome-restore', 'partial-outcome-result']) {
-      const before = calls;
-      const repaired = await send(mode, 'Keep the agreed completion and follow-up while correcting the example.');
+       const before = calls;
+       const repaired = await send(mode, 'Keep the agreed completion and follow-up while correcting the example.');
+       if (paired) {
+         assert.equal(calls - before, 1, mode);
+         assert.equal(repaired.status, 'BLOCKED', mode);
+         assert.equal(repaired.offer, null, mode);
+         assert.equal(capability.state('maya', project).draftVersion, 2, mode);
+         continue;
+       }
       assert.equal(calls - before, 2, mode);
       if (mode.endsWith('-restore')) {
         assert.equal(repaired.canConfirm, true, JSON.stringify(repaired.messages.at(-1)));
@@ -1026,7 +1118,8 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
       }
       assert.equal(capability.state('maya', project).draftVersion, 2, mode);
     }
-    t.diagnostic('Studio repair restored missing effect notes and outcome message with identical examples; changed kind, title or human result and unclear effect intent returned no proposal and wrote no draft.');
+     t.diagnostic(paired ? 'Malformed ordered effects/outcomes stopped without an unanchored retry.'
+       : 'Studio repair restored missing effect notes and outcome message with identical examples; changed kind, title or human result and unclear effect intent returned no proposal and wrote no draft.');
   }
   assert.equal(capability.state('maya', project).draftVersion, 2);
   if (business && openai) t.diagnostic('One annotation repair with equivalent full-to-compact cases reached eligible Confirm and saved identical expanded rows and ordered examples. Reverse accepted; changed inputs/outcomes, reordered/removed rows, changed null hook, duplicates, invalid maps and combined overflow blocked.');

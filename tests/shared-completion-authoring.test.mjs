@@ -22,10 +22,10 @@ import { createTaskCreateGuard } from '../src/task-create-guard.mjs';
 import { beforeCreateOffer } from './fixtures/shared-before-create.mjs';
 import { admitTaskDraft } from './fixtures/task-authoring.mjs';
 import { compileTaskCustomization } from './fixtures/task-customization.mjs';
-import { groupedOwnedAuthoringService, legacyLinkedAuthoringService } from './fixtures/legacy-linked-authoring.mjs';
+import { flatOfferModule, groupedOwnedAuthoringService, legacyLinkedAuthoringService } from './fixtures/legacy-linked-authoring.mjs';
 import { authoredTaskBundle, completedUpdateRequest, composedOffer, createdUpdateOffer, createdUpdateRequest, exactCreateOffer, exactCreateRequest, exactLookupUpdateOffer,
   exactLookupUpdateRequest, exactReadOffer, exactReadRequest, ownedLookupUpdateOffer, ownedLookupUpdateRequest,
-   ownedProjectOffer, personalCompletionScenarios, sourceUpdateOffer, studioOffer, teamGateOffer } from './fixtures/shared-task-bundle.mjs';
+   ownedProjectOffer, personalCompletionScenarios, sourceUpdateOffer, studioOffer, studioWire, teamGateOffer } from './fixtures/shared-task-bundle.mjs';
 
 const permit = () => {};
 const lease = { sessionId: 'review-session', current: () => true };
@@ -229,7 +229,10 @@ function setup(t, scope, complete, createService = createAuthoringService) {
             'repair-examples': { code: 'INVALID_HOOK_EXAMPLES', path: '/cases/TaskCompleted/0/occurredAt' },
            }[mode] ?? (mode === 'invalid' ? { code: 'SYNTAX_INVALID', path: '/bindings/TaskCompleted/name' }
              : { code: 'UNSUPPORTED_DESCRIPTION', path: '/bindings/TaskCompleted' });
-          assert.deepEqual(repair.diagnostics, [issue]);
+           const paired = input.tools.find(tool => tool.name === 'offer_proposal').parameters.properties.hooks;
+           const path = paired ? issue.path.replace(/^\/(bindings|cases)\/TaskCompleted/,
+             (_, field) => `/hooks/TaskCompleted/${field === 'bindings' ? 'binding' : 'cases'}`) : issue.path;
+           assert.deepEqual(repair.diagnostics, [{ ...issue, path }]);
           assert.equal(repair.remainingAttempts, 1);
           assert.doesNotMatch(input.toolResult.output, /private-sample/);
         }
@@ -288,7 +291,7 @@ function setup(t, scope, complete, createService = createAuthoringService) {
           else example.occurredAt = 'private-sample-value';
         }
          if (team) argumentsForOffer.orderedSequence = null;
-         return { ...reply, calls: [{ id: repair ? 'repair' : 'offer', name: 'offer_proposal', arguments: argumentsForOffer }] };
+          return { ...reply, calls: [{ id: repair ? 'repair' : 'offer', name: 'offer_proposal', arguments: studioWire(input.tools, argumentsForOffer) }] };
       } catch (error) { providerFailure = error; throw error; }
     } }),
   });
@@ -330,12 +333,13 @@ for (const [scope, provider, hook] of [['PERSONAL', 'openai', 'TaskCompleted'], 
     const target = `${scope}:${team ? projectId : extensionId}`;
     const config = readAuthoringConfig({ KEIR_AI_PROVIDER: provider, KEIR_AI_MAX_USD: '10',
       KEIR_AI_MODEL: team ? 'claude-haiku-5-5' : 'gpt-5.6-terra', OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
-    const path = `/bindings/${hook}/steps`;
+     const bindingPath = team ? `/hooks/${hook}/binding` : `/bindings/${hook}`;
+     const path = `${bindingPath}/steps`;
     const issue = team ? { code: 'DATAFLOW_UNAVAILABLE', path: `${path}/1/let/cel` }
       : { code: 'NOMINAL_MISMATCH', path: `${path}/2/args/1/value/cel` };
     const unmapped = { code: 'FIELD_UNKNOWN', path: `${path}/2/args` };
     const reordered = { code: 'NOMINAL_MISMATCH', path: `${path}/2/args/0/value/cel` };
-    const returnIssue = { code: 'DATAFLOW_UNAVAILABLE', path: `/bindings/${hook}/return/0/value/cel` };
+     const returnIssue = { code: 'DATAFLOW_UNAVAILABLE', path: `${bindingPath}/return/0/value/cel` };
     const privateName = 'privateSentinelBinding';
     let calls = 0, mode, valid, bad, failure;
     const service = createAuthoringService({ db, lifecycle, teamCapability: capability, config, sharedCompletionCompiler: compiler,
@@ -382,7 +386,7 @@ for (const [scope, provider, hook] of [['PERSONAL', 'openai', 'TaskCompleted'], 
               assert.match(feedback.next, /Do not read the guarded call result.*native effects and receipts/s);
             } else assert.match(feedback.next, team ? /earlier steps.*guard/s : /declared.*ProjectId/s);
           }
-          const offer = repair && !['repeat', 'unmapped'].includes(mode) ? valid : bad;
+           const offer = studioWire(wire.tools, repair && !['repeat', 'unmapped'].includes(mode) ? valid : bad);
           assert.equal(schema.strict, true);
           assert.equal(new Ajv().compile(schema.parameters ?? schema.input_schema)(offer), true);
           const name = schema.name, id = `compiler-offer-${calls}`;
@@ -820,7 +824,8 @@ test('Shared Studio repairs malformed programs once through both strict provider
 for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: after-completion offer repairs a required field once and records only a safe terminal reason`, async t => {
   const table = scope === 'TEAM' ? 'team_revisions' : 'extension_revisions';
   const snapshot = db => ['tasks', table, 'team_selections', 'extension_selections'].map(name => db.prepare(`SELECT * FROM ${name} ORDER BY rowid`).all());
-  const fixed = setup(t, scope), rejected = setup(t, scope);
+   const { createAuthoringService: flat } = await flatOfferModule();
+   const fixed = setup(t, scope, undefined, flat), rejected = setup(t, scope, undefined, flat);
   const before = snapshot(fixed.db);
   const input = await fixed.offer('repair-required');
   const api = fixed.service().sharedCompletion;
@@ -853,7 +858,8 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: after-completion offer
 
 for (const [scope, mode] of [['TEAM', 'repair-text'], ['PERSONAL', 'repair-wrong-tool']])
 test(`${scope}: a repair without the offer tool keeps the first safe reason private (${mode})`, async t => {
-  const f = setup(t, scope);
+   const { createAuthoringService: flat } = await flatOfferModule();
+   const f = setup(t, scope, undefined, flat);
   const tables = ['tasks', 'team_drafts', 'team_revisions', 'team_selections', 'extension_revisions', 'extension_selections'];
   const snapshot = () => tables.map(table => f.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
   const before = snapshot();
@@ -1033,7 +1039,7 @@ test('Team decisions, source updates and Personal owned-project offers fit both 
            assert.equal(tool.strict, true);
            if (!personalScope) args.orderedSequence = null;
            const validate = ajv.compile(tool.parameters ?? tool.input_schema);
-          assert.equal(validate(args), true, `${provider}: ${ajv.errorsText(validate.errors)}`);
+           assert.equal(validate(studioWire(wire.tools, args)), true, `${provider}: ${ajv.errorsText(validate.errors)}`);
           const hook = lookupUpdateHook ?? createHook ?? exactHook ?? ownedHook ?? (owned || completedUpdate ? 'TaskCompleted' : currentUserMessage === 'Before save' ? 'TaskBeforeCreate'
             : currentUserMessage === createdUpdateRequest ? 'TaskCreated' : 'TaskBeforeComplete');
           const wrong = structuredClone(args);
@@ -1053,12 +1059,12 @@ test('Team decisions, source updates and Personal owned-project offers fit both 
            else if (hook === 'TaskCreated' || completedUpdate || ownedHook) delete wrong.cases[hook][0].expect.sourceAfter.dueAt;
           else if (hook === 'TaskBeforeCreate') delete wrong.cases[hook][0].openTitles;
           else if (!owned) wrong.cases[hook][0].openTitles = [];
-          assert.equal(validate(wrong), false, `${provider}: invalid ${hook} example`);
+           assert.equal(validate(studioWire(wire.tools, wrong)), false, `${provider}: invalid ${hook} example`);
           calls++;
           const name = tool.name, id = `offer-${calls}`;
           return Response.json({ usage: { input_tokens: 20, output_tokens: 4 }, ...(openai
-            ? { status: 'completed', output: [{ type: 'function_call', call_id: id, name, arguments: JSON.stringify(args) }] }
-            : { stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name, input: args }] }) });
+             ? { status: 'completed', output: [{ type: 'function_call', call_id: id, name, arguments: JSON.stringify(studioWire(wire.tools, args)) }] }
+             : { stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name, input: studioWire(wire.tools, args) }] }) });
         } catch (error) { wireFailure = error; throw error; }
       } });
     try {
@@ -1286,13 +1292,13 @@ test('Shared Studio sends the same title matching limits to both scopes and save
 
 for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: repairs OR witnesses or a safe compiler diagnostic before offering`, async t => {
   const hook = scope === 'TEAM' ? 'TaskCreated' : 'TaskCompleted';
-  const issue = scope === 'TEAM' ? { code: 'CAPABILITY_UNKNOWN', path: '/bindings/TaskCreated/steps/0/call' }
+   const issue = scope === 'TEAM' ? { code: 'CAPABILITY_UNKNOWN', path: '/hooks/TaskCreated/binding/steps/0/call' }
     : { code: 'OR_WITNESSES_REQUIRED', path: '/cases/TaskCompleted' };
   let correct, wrong = false;
   const f = setup(t, scope, ({ input, instructions, toolResult, tools }) => {
     const reply = argumentsForOffer => ({ text: '', usage: { inputTokens: 20, outputTokens: 4 }, estimatedMicros: 2,
         calls: [{ id: toolResult ? 'repair' : 'offer', name: 'offer_proposal',
-          arguments: { ...argumentsForOffer, ...(scope === 'TEAM' && { orderedSequence: null }) } }] });
+           arguments: studioWire(tools, argumentsForOffer) }] });
     if (toolResult) {
       const { diagnostics, remainingAttempts, saved, next } = JSON.parse(toolResult.output);
       assert.deepEqual({ diagnostics, remainingAttempts, saved }, { diagnostics: [issue], remainingAttempts: 1, saved: false });

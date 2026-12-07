@@ -29,6 +29,7 @@ import { materializePersonalCompletion, scenarioFields } from './personal-comple
 const definitionId = 'daymark.shared-completion-authoring/1';
 const issueTeamSequence = true;
 const issueTeamBusiness = true;
+const pairedTeamWire = issueTeamSequence && issueTeamBusiness && issueTeamCoreBusiness;
 const issueGroupedOwnedGuardLookup = false;
 const conflict = () => new AppError(409, 'The saved offer, draft or access changed. Read it before continuing.');
 const nullable = schema => ({ anyOf: [schema, { type: 'null' }] });
@@ -203,8 +204,21 @@ const offerTool = team => {
   }
   return { ...proposal, parameters: { ...proposal.parameters, $defs } };
 };
+const teamOfferTool = offerTool(true);
+function pairedOfferTool() {
+  const { properties: { bindings, cases, orderedSequence }, $defs } = teamOfferTool.parameters;
+  const nonNull = ({ anyOf }) => ({ anyOf: anyOf.filter(option => option.type !== 'null') });
+  const hooks = object(Object.fromEntries(Object.entries(bindings.properties).map(([hook, binding]) =>
+    [hook, nullable(object({ binding: nonNull(binding), cases: nonNull(cases.properties[hook]) }))])));
+  const offer = tool('offer_proposal',
+    'For each hook, give a binding and independent cases together, or set that hook to null. Use full cases or a baseline with input changes and an explicit expectation per row. This does not save, approve or turn it on.',
+    { hooks, orderedSequence });
+  return { ...offer, parameters: { ...offer.parameters, $defs } };
+}
+const pairedProposal = pairedTeamWire && pairedOfferTool();
 const tools = team => [AUTHORING_TOOLS.find(item => item.name === 'ask_clarification'),
-  ...(team ? [] : [discoverProjectsTool, taskSelectionTool, ...personalContextTools]), offerTool(team)];
+  ...(team ? [] : [discoverProjectsTool, taskSelectionTool, ...personalContextTools]),
+  team ? (pairedProposal || teamOfferTool) : offerTool(false)];
 const ajv = new Ajv({ ownProperties: true, allErrors: true });
 // Inline the wire's local refs for Ajv so repair diagnostics retain each anyOf branch's path.
 function validateTool({ $defs, ...schema }, casesOnly = false) {
@@ -216,7 +230,8 @@ function validateTool({ $defs, ...schema }, casesOnly = false) {
   }
   return ajv.compile(inline(casesOnly ? schema.properties.cases : schema));
 }
-const teamOfferSchema = offerTool(true).parameters;
+const teamOfferSchema = teamOfferTool.parameters;
+const validatePairedOffer = pairedProposal && validateTool(pairedProposal.parameters);
 const validateOffer = {
   PERSONAL: validateTool(offerTool(false).parameters),
   TEAM: validateTool(teamOfferSchema),
@@ -236,7 +251,7 @@ class ScenarioQuestion extends Error {}
 function rejectOffer(code, path, repairHint, slot) {
   throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), { diagnostics: [{ code, path, ...slot }], repairHint });
 }
-function offerShapeError(errors) {
+function offerShapeError(errors, stopRepair = false) {
   // Ajv reports a failed anyOf after its branches. Prefer the closest branch,
   // falling back to the union location if equally plausible branches disagree.
   const pending = [];
@@ -271,8 +286,25 @@ function offerShapeError(errors) {
     pending.push({ schemaPath, instancePath, code, path, cost });
   }
   const { code, path } = pending[0];
-  rejectOffer(code, path);
+  throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'),
+    { diagnostics: [{ code, path: stopRepair && path === '/arguments' ? '/hooks' : path }], stopRepair });
 }
+
+function readPairedOffer(input) {
+  // A malformed first pair cannot anchor a retry. Validate the complete wire
+  // object before the flat host sees or snapshots any of it.
+  if (!validatePairedOffer(input)) offerShapeError(validatePairedOffer.errors, true);
+  const { hooks, orderedSequence } = input;
+  const bindings = {}, cases = {};
+  for (const hook of allHooks) {
+    bindings[hook] = hooks[hook] === null ? null : hooks[hook].binding;
+    cases[hook] = hooks[hook] === null ? null : hooks[hook].cases;
+  }
+  return { bindings, cases, orderedSequence };
+}
+
+const pairedPath = path => path.replace(/^\/(bindings|cases)(?:\/(TaskBeforeCreate|TaskCreated|TaskBeforeComplete|TaskCompleted))?(?=\/|$)/,
+  (_path, field, hook) => hook ? `/hooks/${hook}/${field === 'bindings' ? 'binding' : 'cases'}` : '/hooks');
 function namedEntries(entries, key, decode, path) {
   if (new Set(entries.map(entry => entry[key])).size !== entries.length) rejectOffer('DUPLICATE_NAME', path);
   return Object.fromEntries(entries.map((entry, index) => [entry[key], decode(entry, index)]));
@@ -589,6 +621,23 @@ const handlers = {
       proposal: offered,
     } } };
   } },
+};
+const pairedHandlers = {
+  ...handlers,
+  offer_proposal: {
+    ...handlers.offer_proposal,
+    readArguments: readPairedOffer,
+    async run(...args) {
+      try { return await handlers.offer_proposal.run(...args); }
+      catch (error) {
+        if (error instanceof AuthoringError && error.diagnostics) {
+          error.diagnostics = error.diagnostics.map(issue => ({ ...issue, path: pairedPath(issue.path) }));
+          error.repairHint = error.repairHint?.replace(/\/(?:bindings|cases)(?:\/[A-Za-z0-9_/-]+)?/g, pairedPath);
+        }
+        throw error;
+      }
+    },
+  },
 };
 const hash = proposal => digest(json(proposal));
 const sequenceOff = 'This build can read saved ordered Team checks, but cannot offer a new one. No proposal was made and no draft was saved.';
@@ -1195,16 +1244,17 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
               const business = team && issueTeamBusiness && validateBusinessSequence(input?.orderedSequence);
               const firstBusinessOffer = business && !agreedBusiness;
              if (team && issueTeamBusiness && issueTeamSequence) {
-                 if (agreedBusiness) {
-                   const preservesOrdered = agreedBusiness.caseIdRepair
-                     ? agreedBusiness.caseIdRepair === hash([input?.bindings, input?.orderedSequence])
-                     : keepsBusinessLabels(agreedBusiness.labels, input?.orderedSequence);
-                   const repairStopReason = agreedBusiness.labels.some(c => c.actions?.some(a => a.ambiguous))
-                     ? 'ORIGINAL_ACTION_AMBIGUOUS'
-                     : !preservesOrdered ? 'ORDERED_EXAMPLES_NOT_PRESERVED'
-                      : businessHookRepairStop(agreedBusiness.hooks, input?.cases);
-                  if (repairStopReason) return { repairStopReason,
-                    message: 'Daymark could not keep the agreed ordered examples and outcomes through the program repair. Clarify which task or outcome you intend. No proposal was made and no draft was saved.' };
+                  if (agreedBusiness) {
+                    const { labels, hooks, caseIdRepair } = agreedBusiness;
+                    const preservesOrdered = !labels || (caseIdRepair
+                      ? caseIdRepair === hash([input?.bindings, input?.orderedSequence])
+                      : keepsBusinessLabels(labels, input?.orderedSequence));
+                    const repairStopReason = labels?.some(c => c.actions?.some(a => a.ambiguous))
+                      ? 'ORIGINAL_ACTION_AMBIGUOUS'
+                      : !preservesOrdered ? 'ORDERED_EXAMPLES_NOT_PRESERVED'
+                       : businessHookRepairStop(hooks, input?.cases);
+                   if (repairStopReason) return { repairStopReason,
+                     message: `Daymark could not keep the agreed ${labels ? 'ordered examples and outcomes' : 'per-hook inputs and expected outcomes'} through the program repair. Clarify which task or outcome you intend. No proposal was made and no draft was saved.` };
                 }
                const labels = !agreedBusiness && businessRepairLabels(input?.orderedSequence);
                if (labels) agreedBusiness = { labels, hooks: json(input.cases) };
@@ -1401,10 +1451,13 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                   const handoff = team && issueTeamBusiness && completionReadsSaveUpdate(description);
                   if (requiredBusinessSequence && !handoff)
                     return { message: 'The revised proposal drops the dependency between saving and completion. Should Daymark check only the hooks separately? No proposal was made and no draft was saved.' };
-                  if (handoff && !business) {
-                    requiredBusinessSequence = true;
-                    rejectOffer('TEAM_SEQUENCE_REQUIRED', '/orderedSequence',
-                      'Show the same task through the earlier action and its later result. Per-hook examples alone do not check that dependency. Ask before narrowing the rule.');
+                   if (handoff && !business) {
+                     requiredBusinessSequence = true;
+                     // The per-hook cases passed validation even though there is no ordered sequence to preserve.
+                     if (pairedTeamWire) agreedBusiness ??= { hooks: json(input.cases) };
+                     rejectOffer('TEAM_SEQUENCE_REQUIRED', '/orderedSequence',
+                       'Show the same task through the earlier action and its later result. Per-hook examples alone do not check that dependency. Ask before narrowing the rule.'
+                       + (pairedTeamWire ? ' Keep all per-hook inputs and expected outcomes unchanged.' : ''));
                   }
                  if (linked && !createsOwnChild(description[TASK_CREATED]))
                    return { message: 'The completion rule checks this task’s own linked child, but the after-save rule does not create that link. No proposal was made and no draft was saved.' };
@@ -1633,9 +1686,16 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
        inUse: !selected ? null : on ? 'This draft' : team ? 'A saved Team rule'
         : state.selection.revision?.extensionName ?? 'An earlier Personal rule' } };
   }
-   return { definitionId, access, host, instructions: key => instructions + (target(key).scope === 'PERSONAL' ? scenarioInstructions
-      : teamBindingInstructions + (issueTeamSequence ? issueTeamBusiness ? teamBusinessInstructions : teamSequenceInstructions : '')),
-     tools: key => tools(target(key).scope === 'TEAM'), handlers, confirm,
+   return { definitionId, access, host, instructions: key => {
+     const team = target(key).scope === 'TEAM';
+     const guide = instructions + (!team ? scenarioInstructions
+       : teamBindingInstructions + (issueTeamSequence ? issueTeamBusiness ? teamBusinessInstructions : teamSequenceInstructions : ''));
+     return team && pairedTeamWire ? guide
+       .replace('Use null in both bindings and cases for every unused hook.',
+         'In offer_proposal, give each used hook its binding and independent cases together in hooks. Set each unused hook to null.')
+       .replace('Set both bindings and cases to null for every unused hook. ', '') : guide;
+   }, tools: key => tools(target(key).scope === 'TEAM'),
+     handlers: key => pairedTeamWire && target(key).scope === 'TEAM' ? pairedHandlers : handlers, confirm,
     review(actor, key, lease) { return lifecycleView(actor, key, lease).view; },
     async decide(actor, key, lease, command, token, signal) {
       const { action, disable, view, authorize, team, id } = lifecycleView(actor, key, lease);

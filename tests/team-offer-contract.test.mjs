@@ -13,8 +13,11 @@ import { TEAM_BUSINESS_CHECK, TEAM_CORE_BUSINESS_CHECK, issueTeamCoreBusiness } 
 import { COMPLETED_UPDATE_CHECK, CREATED_UPDATE_CHECK, TAG_CHECK, completionCases, sharedHost } from '../src/shared-completion-contract.mjs';
 import { bundleProofMatches, readTaskBundle } from '../src/shared-task-bundle.mjs';
 import { tideGaugeOffer } from './fixtures/team-sequence-issuer.mjs';
+import { studioWire } from './fixtures/shared-task-bundle.mjs';
 
 const created = 'TaskCreated', gate = 'TaskBeforeComplete', completed = 'TaskCompleted';
+const bindingPath = hook => issueTeamCoreBusiness ? `/hooks/${hook}/binding` : `/bindings/${hook}`;
+const casesPath = hook => issueTeamCoreBusiness ? `/hooks/${hook}/cases` : `/cases/${hook}`;
 const loanRequest = "When someone adds an equipment loan task tagged equipment-loan, create a linked task called Return check assigned to Sam. Don't allow the loan task to close until its own Return check is done. When the loan task itself is completed, create a task called Clean and reshelve in the same project. Don't create it when completing the Return check.";
 const compact = rows => {
   const { expect: _expect, ...baseline } = rows[0];
@@ -58,8 +61,8 @@ const mutations = [
 
 function wirePath(path, input) {
   const [, , hook, index, field, ...rest] = path.split('/');
-  const source = input.cases[hook], root = `/cases/${hook}`;
-  if (Array.isArray(source)) return path;
+  const source = input.cases[hook], root = casesPath(hook);
+  if (Array.isArray(source)) return [root, index, field, ...rest].join('/');
   if (field === 'expect') return [`${root}/rows/${index}`, field, ...rest].join('/');
   if (index === '0') return `${root}/baseline/${field}`;
   // Fixture row 1 changes title and tags before its changed time.
@@ -180,7 +183,7 @@ test('Team semantic offers repair inside the accounted host tool on both native 
           assert.match(ordered.properties.actors.description, /2–4 distinct.*admin/);
           assert.match(request.instructions ?? request.system, /actor IDs and new root refs must be unique within each case/);
           const validate = ajv.compile(schema);
-          assert.equal(validate(direct), true, ajv.errorsText(validate.errors));
+           assert.equal(validate(studioWire(request.tools, direct)), true, ajv.errorsText(validate.errors));
           const input = structuredClone(mode === 'direct' || mode === 'retain' ? direct : fixed);
           if (mode === 'retain') {
             input.bindings[completed].domain = { retain: 'saved' };
@@ -217,11 +220,12 @@ test('Team semantic offers repair inside the accounted host tool on both native 
             if (mode === 'case-id-changed-program') input.bindings[created].tag = 'changed-program-control';
             if (mode === 'changed-examples' || mode === 'case-id-changed-outcome') first.actions[0].effect.title = 'Changed effect control';
           }
-          assert.equal(validate(input), true, ajv.errorsText(validate.errors));
+           const wire = studioWire(request.tools, input);
+           assert.equal(validate(wire), true, ajv.errorsText(validate.errors));
           const callId = `semantic-${++calls}`, usage = repair ? { input_tokens: 17, output_tokens: 2 } : { input_tokens: 7, output_tokens: 1 };
           return Response.json(openai
-            ? { status: 'completed', output: [{ type: 'function_call', call_id: callId, name: tool.name, arguments: JSON.stringify(input) }], usage }
-            : { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: callId, name: tool.name, input }], usage });
+             ? { status: 'completed', output: [{ type: 'function_call', call_id: callId, name: tool.name, arguments: JSON.stringify(wire) }], usage }
+             : { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: callId, name: tool.name, input: wire }], usage });
         } catch (error) { failure = error; throw error; }
       } });
     t.after(async () => { await service.close(); await capability.close(); db.close(); });
@@ -255,7 +259,7 @@ test('Team semantic offers repair inside the accounted host tool on both native 
         assert.doesNotMatch(JSON.stringify(feedback), /EXACT|Noncanonical Probe Tag|unknown-reference-control|Return check/);
       } else if (retry) {
         const code = mode === 'compiler' ? 'BINDING_DID_NOT_COMPILE' : 'INVALID_STRUCTURED_BINDING';
-        assert.deepEqual(feedback.diagnostics, [{ code, path: `/bindings/${created}${errors[mode]}` }]);
+         assert.deepEqual(feedback.diagnostics, [{ code, path: `${bindingPath(created)}${errors[mode]}` }]);
         assert.equal(feedback.remainingAttempts, 1);
         assert.equal(feedback.saved, false);
         assert.doesNotMatch(JSON.stringify(feedback), /\/steps|\/return|input\.taskId|Return check|outsider/);
@@ -349,7 +353,7 @@ test('Team offers give exact hook-example feedback and preserve outcomes through
     const config = readAuthoringConfig({ KEIR_AI_PROVIDER: provider, KEIR_AI_MAX_USD: '20',
       KEIR_AI_MODEL: openai ? 'gpt-5.6-terra' : 'claude-haiku-5-5', OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
     let mode, form, original, rejectedInput, calls = 0, compileCalls = 0, failure, feedback, validate;
-    const stringIssue = { code: 'NOMINAL_MISMATCH', path: `/bindings/${created}/steps/2/args/1/value/type`,
+    const stringIssue = { code: 'NOMINAL_MISMATCH', path: `${bindingPath(created)}/steps/2/args/1/value/type`,
       parameter: 'title', expectedType: 'String' };
     const service = createAuthoringService({ db, lifecycle, teamCapability: capability, config,
       sharedCompletionCompiler: { compile(...args) { compileCalls++; return compiler.compile(...args); } },
@@ -396,12 +400,13 @@ test('Team offers give exact hook-example feedback and preserve outcomes through
           if (!repair) rejectedInput = input;
           assert.equal(tool.strict, true);
           validate ??= new Ajv().compile(tool.parameters ?? tool.input_schema);
-          assert.equal(validate(input), true, JSON.stringify(validate.errors));
+           const wire = studioWire(request.tools, input);
+           assert.equal(validate(wire), true, JSON.stringify(validate.errors));
           const call = `audit-${++calls}`;
           return Response.json(openai
-            ? { status: 'completed', output: [{ type: 'function_call', call_id: call, name: tool.name, arguments: JSON.stringify(input) }],
+             ? { status: 'completed', output: [{ type: 'function_call', call_id: call, name: tool.name, arguments: JSON.stringify(wire) }],
               usage: { input_tokens: 10, output_tokens: 10 } }
-            : { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: call, name: tool.name, input }],
+             : { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: call, name: tool.name, input: wire }],
               usage: { input_tokens: 10, output_tokens: 10 } });
         } catch (error) { failure = error; throw error; }
       } });
@@ -467,7 +472,7 @@ test('Team offers give exact hook-example feedback and preserve outcomes through
       const result = await send();
       assert.equal(calls - before, mode ? 2 : 1);
       if (mode === 'program') {
-        assert.deepEqual(feedback.diagnostics, [{ code: 'DATAFLOW_UNAVAILABLE', path: `/bindings/${created}/return/0/value/cel` }]);
+         assert.deepEqual(feedback.diagnostics, [{ code: 'DATAFLOW_UNAVAILABLE', path: `${bindingPath(created)}/return/0/value/cel` }]);
         assert.equal(feedback.remainingAttempts, 1);
         assert.match(feedback.next, /same Boolean let.*NO_OP/);
         assert.deepEqual(rejectedInput.orderedSequence, original.orderedSequence);

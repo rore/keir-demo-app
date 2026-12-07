@@ -29,6 +29,14 @@ export function studioOffer({ bindings, cases }) {
   };
 }
 
+export function studioWire(tools, offer) {
+  const tool = tools?.find(item => item.name === 'offer_proposal');
+  if (!(tool?.parameters ?? tool?.input_schema)?.properties?.hooks) return offer;
+  const { bindings, cases, orderedSequence = null } = offer;
+  return { hooks: Object.fromEntries(Object.entries(bindings).map(([hook, binding]) =>
+    [hook, binding === null && cases[hook] === null ? null : { binding, cases: cases[hook] }])), orderedSequence };
+}
+
 export const fieldGateRequest = 'Keep high-priority tasks open until they have notes.';
 export const scenarioFollowUp = 'Prepare the relay handover';
 export function personalCompletionScenarios(model, mode) {

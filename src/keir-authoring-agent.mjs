@@ -58,9 +58,11 @@ function handles(value) {
   return { revisionId: value.revisionId, draftVersion: value.draftVersion, suiteDigest: value.suiteDigest };
 }
 const same = (left, right) => left.revisionId === right.revisionId && left.draftVersion === right.draftVersion && left.suiteDigest === right.suiteDigest;
-function argumentsFor(call, tools) {
+function argumentsFor(call, tools, readArguments) {
   const schema = tools.find(item => item.name === call.name)?.parameters;
-  if (!schema || !object(call.arguments) || Object.keys(call.arguments).length !== schema.required.length
+  if (!schema) fail('INVALID_TOOL_ARGUMENTS');
+  if (readArguments) return readArguments(call.arguments);
+  if (!object(call.arguments) || Object.keys(call.arguments).length !== schema.required.length
       || !schema.required.every(key => {
         const field = schema.properties[key], value = call.arguments[key];
         return Object.hasOwn(call.arguments, key) && (field.type === 'integer' ? integer(value)
@@ -276,8 +278,8 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
       let output, event, outcome = 'SUCCESS';
       try {
         check();
-        const args = argumentsFor(call, tools);
         const hostTool = Object.hasOwn(hostTools, call.name) ? hostTools[call.name] : null;
+        const args = argumentsFor(call, tools, hostTool?.readArguments);
         if (call.name === 'discover_catalog') { output = await wait(() => host.discover()); await currentDraft(); }
         else if (call.name === 'ask_clarification') {
           const question = boundedText(args.question, 2048);
@@ -320,7 +322,7 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
         if (!(error instanceof AuthoringError) || error.code !== 'INVALID_TOOL_ARGUMENTS') throw error;
         const offer = Object.hasOwn(hostTools, call.name) ? hostTools[call.name] : null;
         const offerCode = offer?.invalidOfferCode;
-        const remaining = offerCode && !repairOffer ? 1 : 0;
+        const remaining = offerCode && !repairOffer && !error.stopRepair ? 1 : 0;
         const issues = offerCode && diagnostics(error.diagnostics ?? [{ code: 'INVALID_TOOL_ARGUMENTS', path: '/arguments' }]);
         const next = remaining && typeof error.repairHint === 'string' && error.repairHint.isWellFormed()
           && Buffer.byteLength(error.repairHint) <= 4096 && error.repairHint;

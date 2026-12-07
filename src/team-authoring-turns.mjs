@@ -199,7 +199,8 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
     ctx.promise = (async () => {
       try {
         const result = await runAuthoringTurn({ provider: { ...native, complete: value => track(() => native.complete(value)) },
-          host: scoped, tools: shared ? shared.tools(projectId) : teamConversationTools, hostTools: shared?.handlers ?? teamConversationHandlers, context, state,
+           host: scoped, tools: shared ? shared.tools(projectId) : teamConversationTools,
+           hostTools: shared ? shared.handlers(projectId) : teamConversationHandlers, context, state,
            instructions, discoverBeforeReply: true, transcript,
            input: { id: input.operationId, expectedVersion: input.expectedVersion, text: input.text }, signal: controller.signal });
         await Promise.allSettled([...ctx.tracked]);
