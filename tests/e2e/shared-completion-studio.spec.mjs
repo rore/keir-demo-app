@@ -73,6 +73,7 @@ const replacementSuffix = ' against the warehouse handover ledger before the fin
 const scenarioDueRevision = 'Keep everything else and make the follow-up due exactly 24 hours after completion.';
 const priorityParityTitle = 'Review the packing slip';
 const contextRequest = 'Check context from my exact reference.';
+const hookCasesPath = (scope, hook) => scope === 'TEAM' ? `/hooks/${hook}/cases` : `/cases/${hook}`;
 async function fixture({ lost = false, loseWrite = false, dueMismatch = false, intake = false, providerOff = false,
   businessOffer, db = openData(':memory:'), appFactory = createApp } = {}) {
   const team = taskService(db).createProject('maya', { name: 'Fulfillment Team', mode: 'TEAM' });
@@ -1758,7 +1759,7 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: two priority arms qual
       const count = host.repairs.length;
       await send(page, `${priorityParityRequest} arms ${mode}`);
       await expect.poll(() => host.repairs.length, { timeout: 12_000 }).toBe(count + 1);
-      expect(host.repairs.at(-1).diagnostics).toEqual([{ code: 'OR_WITNESSES_REQUIRED', path: '/cases/TaskCompleted' }]);
+      expect(host.repairs.at(-1).diagnostics).toEqual([{ code: 'OR_WITNESSES_REQUIRED', path: hookCasesPath(scope, 'TaskCompleted') }]);
       await expect(page.getByRole('group', { name: 'Current request' }).getByRole('status')).toBeEmpty();
       await expect(proposal).toHaveCount(0);
     }
@@ -1805,7 +1806,8 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: after-save priority is
     const count = host.repairs.length, before = pins();
     await sendRule(mode);
     await expect.poll(() => host.repairs.length, { timeout: terminalTimeout }).toBe(count + 1);
-    expect(host.repairs.at(-1).diagnostics).toEqual([{ code, path: `/${code === 'UNSUPPORTED_DESCRIPTION' ? 'bindings' : 'cases'}/${hook}` }]);
+    const path = code === 'UNSUPPORTED_DESCRIPTION' ? `/bindings/${hook}` : hookCasesPath(scope, hook);
+    expect(host.repairs.at(-1).diagnostics).toEqual([{ code, path }]);
     await expect(page.getByRole('group', { name: 'Current request' }).getByRole('status')).toBeEmpty({ timeout: terminalTimeout });
     await expect(proposal).toHaveCount(0);
     expect(pins()).toEqual(before);
@@ -1906,7 +1908,7 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: repeated priority memb
     for (const mode of ['direct', 'explicit']) {
       await send(page, `${priorityParityRequest} arms repeated ${mode}`);
       await expect.poll(() => host.repairs.length, { timeout: 12_000 }).toBe(mode === 'direct' ? 1 : 2);
-      expect(host.repairs.at(-1).diagnostics).toEqual([{ code: 'OR_WITNESSES_REQUIRED', path: '/cases/TaskCompleted' }]);
+      expect(host.repairs.at(-1).diagnostics).toEqual([{ code: 'OR_WITNESSES_REQUIRED', path: hookCasesPath(scope, 'TaskCompleted') }]);
       await expect(page.getByRole('group', { name: 'Current request' }).getByRole('status')).toBeEmpty();
       await expect(proposal).toHaveCount(0);
     }
@@ -1936,7 +1938,7 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: completion priority in
     await enter(page, host, scope);
     await send(page, `${priorityParityRequest} missing high witness`);
     await expect(page.getByText(/Daymark couldn’t prepare a proposal/)).toBeVisible({ timeout: 12_000 });
-    expect(host.repairs.at(-1).diagnostics).toEqual([{ code: 'OR_WITNESSES_REQUIRED', path: '/cases/TaskCompleted' }]);
+    expect(host.repairs.at(-1).diagnostics).toEqual([{ code: 'OR_WITNESSES_REQUIRED', path: hookCasesPath(scope, 'TaskCompleted') }]);
     await send(page, `${priorityParityRequest} wrong low only`);
     await proposal.getByRole('button', { name: 'Confirm and check' }).click();
     await expect(saved.getByText('These examples do not qualify the draft for approval.', { exact: true })).toBeVisible();
@@ -2073,7 +2075,7 @@ test(`${scope} ${width}: grouped before-save lookup checks exact observed facts`
 
     await send(page, `${pausedRequest} wrong AND`);
     await expect(page.getByText(/Daymark couldn’t prepare a proposal/)).toBeVisible();
-    expect(host.repairs.at(-1).diagnostics).toEqual([{ code: 'BEFORE_SAVE_WITNESSES_REQUIRED', path: '/cases/TaskBeforeCreate' }]);
+    expect(host.repairs.at(-1).diagnostics).toEqual([{ code: 'BEFORE_SAVE_WITNESSES_REQUIRED', path: hookCasesPath(scope, 'TaskBeforeCreate') }]);
     await expect(proposal).toHaveCount(0);
     await send(page, pausedRequest);
     const grouping = /Priority: high or An open task has the exact title “Receiving paused” in this project/;
@@ -2195,7 +2197,7 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: catalog opposite Boole
     for (const mode of ['missing due-date witness', 'wrong decision']) {
       await send(page, `${pairedFieldsRequest} ${mode}`);
       await expect.poll(() => host.repairs.length).toBe(mode === 'wrong decision' ? 2 : 1);
-      expect(host.repairs.at(-1).diagnostics).toEqual([{ code: 'BEFORE_SAVE_WITNESSES_REQUIRED', path: '/cases/TaskBeforeCreate' }]);
+      expect(host.repairs.at(-1).diagnostics).toEqual([{ code: 'BEFORE_SAVE_WITNESSES_REQUIRED', path: hookCasesPath(scope, 'TaskBeforeCreate') }]);
       await expect(proposal).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
       await expect(page.getByRole('group', { name: 'Current request' }).getByRole('status')).toBeEmpty();
@@ -2400,7 +2402,7 @@ for (const [scope, mode, code] of [
     if (code) {
       await expect(page.getByText(/Daymark couldn’t prepare a proposal/)).toBeVisible();
       const hook = mode.includes('guard') ? 'TaskBeforeCreate' : 'TaskCompleted';
-      expect(host.repairs.map(repair => repair.diagnostics)).toEqual([[{ code, path: `/cases/${hook}` }]]);
+      expect(host.repairs.map(repair => repair.diagnostics)).toEqual([[{ code, path: hookCasesPath(scope, hook) }]]);
       await expect(proposal).toHaveCount(0);
       await expect(saved).toHaveCount(0);
     } else {
@@ -2491,7 +2493,7 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: due presence shows sou
   }
   try {
     await enter(page, host, scope);
-    const diagnostic = { code: 'TRIGGER_DUE_WITNESSES_REQUIRED', path: '/cases/TaskCreated' };
+    const diagnostic = { code: 'TRIGGER_DUE_WITNESSES_REQUIRED', path: hookCasesPath(scope, 'TaskCreated') };
     const message = 'The examples don’t show when a due date changes what the rule does.';
     await reject(`${duePresenceRequest} missing witness`, diagnostic, message);
     await expect(saved).toHaveCount(0);
@@ -2574,7 +2576,7 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: due presence shows sou
     for (const [i, stage] of stages.entries()) await expect(dueCopy(saved, stage)).toHaveText(proposed[i]);
     await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeVisible();
     expect(proofs()).toEqual(readerProofs);
-    await reject(duePresenceRequest, { code: 'TRIGGER_DUE_CHECK_UNAVAILABLE', path: '/bindings/TaskCreated' },
+    await reject(duePresenceRequest, { code: 'TRIGGER_DUE_CHECK_UNAVAILABLE', path: team ? '/hooks/TaskCreated/binding' : '/bindings/TaskCreated' },
       'Daymark can’t verify this due-date condition for the requested rule.');
     const requests = host.requests.length;
     if (team) {
@@ -3704,7 +3706,7 @@ test(`grouped OR cannot be approved with ${suffix}`, async ({ page }) => {
       await expect(proposal).toHaveCount(0);
       await expect(page.getByRole('region', { name: 'Saved draft' })).toHaveCount(0);
       expect(host.requests).toHaveLength(1);
-      expect(host.repairs.map(repair => repair.diagnostics)).toEqual([[{ code: 'OR_WITNESSES_REQUIRED', path: '/cases/TaskCompleted' }]]);
+      expect(host.repairs.map(repair => repair.diagnostics)).toEqual([[{ code: 'OR_WITNESSES_REQUIRED', path: '/hooks/TaskCompleted/cases' }]]);
       expect(host.writes()).toBe(0);
       return;
     }
