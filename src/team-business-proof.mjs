@@ -8,7 +8,7 @@ import { normalizeTaskTags, normalizeWorkflowTitle, parseWorkflowTagsText } from
 
 export const TEAM_BUSINESS_CHECK = 'daymark.shared-task-bundle-check/11';
 export const TEAM_CORE_BUSINESS_CHECK = 'daymark.shared-task-bundle-check/12';
-export const issueTeamCoreBusiness = true;
+export const issueTeamCoreBusiness = false;
 export const teamBusinessCheck = harness => harness === TEAM_BUSINESS_CHECK || harness === TEAM_CORE_BUSINESS_CHECK;
 const rootRef = ref => ref.replace(/\.(?:child|followup)$/, '');
 const equals = (a, b) => json(a) === json(b);
