@@ -367,6 +367,146 @@ test('Team semantic offers repair inside the accounted host tool on both native 
   });
 });
 
+for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'compact']) {
+  const openai = provider === 'openai';
+  const compactRows = form === 'compact';
+  const controls = form === (openai ? 'full' : 'compact') ? [
+    ['binding drift', offer => { offer.bindings[created].name = 'rejected-only-witness-binding'; }],
+    ['ordered drift', offer => { offer.orderedSequence[0].name = 'rejected-only-witness-order'; }],
+    ['other-hook drift', offer => { offer.cases[created][0].title = 'rejected-only-witness-title'; }],
+    ['prior-row drift', offer => { offer.cases[gate][0].hasNotes = true; }],
+    ['prior-row reorder', offer => { const rows = offer.cases[gate]; [rows[1], rows[2]] = [rows[2], rows[1]]; }],
+    ['extra row', offer => { offer.cases[gate].push(structuredClone(offer.cases[gate].at(-1))); }],
+    ['no append', offer => { offer.cases[gate].pop(); }],
+    ['non-witness', offer => { offer.cases[gate].at(-1).title = 'rejected-only-witness-nonmatch'; }],
+    ['unrelated first', () => {}],
+    ['wrong expectation', offer => {
+      offer.cases[gate].at(-1).linkedStatus = 'COMPLETED';
+      offer.cases[gate].at(-1).expect = offer.cases[gate][0].expect;
+    }],
+  ] : [];
+  for (const [mode, mutate] of [['exact witness append', () => {}], ...controls])
+    test(`${mode} through strict ${provider} ${form}`, { skip: !issueTeamCoreBusiness }, async t => {
+      const db = openData(':memory:'), compiler = createCompiler(), lifecycle = createLifecycle(db, { compiler });
+      const capability = createTeamCapability(db, { compiler });
+      const { id } = taskService(db).createProject('maya', { mode: 'TEAM', name: 'Offline equipment desk' });
+      for (const userId of ['leo', 'sam']) teamProjectService(db).addMember('maya', id, { userId });
+      const target = `TEAM:${id}`, lease = { sessionId: 'witness-append', current: () => true };
+      const config = readAuthoringConfig({ KEIR_AI_PROVIDER: provider, KEIR_AI_MAX_USD: '20',
+        KEIR_AI_MODEL: openai ? 'gpt-5.6-terra' : 'claude-haiku-5-5', OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
+      const protectedTables = ['tasks', 'task_events', ...teamTables.filter(table => !['team_drafts', 'team_evidence', 'team_revisions'].includes(table)),
+        'shared_completion_events', 'shared_created_updates'];
+      const snapshot = tables => tables.map(table => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+      const before = snapshot(protectedTables), drafts = ['team_drafts', 'team_evidence', 'team_revisions'];
+      const beforeDraft = snapshot(drafts);
+      const witnessCode = 'LINKED_SOURCE_WITNESS_REQUIRED';
+      const firstCode = mode === 'unrelated first' ? 'INVALID_STRUCTURED_BINDING' : witnessCode;
+      let calls = 0, compiles = 0, first, sent, feedback, validate, failure;
+      const service = createAuthoringService({ db, lifecycle, teamCapability: capability, config,
+        sharedCompletionCompiler: { compile(...args) { compiles++; return compiler.compile(...args); } },
+        async fetchImpl(_, { body }) {
+          try {
+            const request = JSON.parse(body), last = (request.input ?? request.messages).at(-1);
+            const part = openai ? last : last.content[0], repair = ++calls === 2;
+            assert.ok(calls <= 2);
+            if (repair) {
+              assert.equal(part.type, openai ? 'function_call_output' : 'tool_result');
+              assert.deepEqual(request.tools.map(tool => tool.name), ['offer_proposal']);
+              feedback = JSON.parse(openai ? part.output : part.content);
+              assert.equal(feedback.remainingAttempts, 1);
+              assert.equal(feedback.diagnostics[0].code, firstCode);
+              assert.doesNotMatch(JSON.stringify(feedback), /Equipment loan|Return check|equipment-loan|rejected-only/);
+            } else {
+              const { currentContext } = JSON.parse(openai ? part.content : part.text);
+              first = equipmentOffer(id, currentContext);
+              for (const row of first.cases[created]) if (row.expect) Object.assign(row.expect, { notes: '', dueAt: null });
+              first.cases[gate][2].expect = structuredClone(first.cases[gate][0].expect);
+              for (const { actions } of first.orderedSequence) if (actions[0].effect.kind === 'create')
+                Object.assign(actions[0].effect, { notes: '', dueAt: null });
+              const semanticBinding = hook => ({ name: first.bindings[hook].name,
+                domain: first.bindings[hook].domain, tag: 'equipment-loan' });
+              const project = { name: 'projectId', value: { ref: 'sourceProjectId' } };
+              first.bindings = { TaskBeforeCreate: null,
+                [created]: { ...semanticBinding(created), action: 'tasks.create', args: [project,
+                  { name: 'title', value: { literal: 'Return check' } }, { name: 'parentTaskId', value: { ref: 'triggerTaskId' } },
+                  { name: 'assigneeId', value: { literal: 'sam' } }] },
+                [gate]: { ...semanticBinding(gate), comparison: 'ne', status: 'COMPLETED', denial: first.cases[gate][0].expect.message },
+                [completed]: { ...semanticBinding(completed), action: 'tasks.create', args: [project,
+                  { name: 'title', value: { literal: 'Clean and reshelve' } }] },
+              };
+            }
+            const offer = structuredClone(first);
+            if (repair) {
+              offer.cases[gate].push({ ...offer.cases[gate][0], tags: [], expect: { decision: 'ALLOW', message: '' } });
+              mutate(offer);
+              sent = structuredClone(offer);
+            } else if (mode === 'unrelated first') offer.bindings[created].args.push(offer.bindings[created].args[0]);
+            if (compactRows) for (const hook of [created, gate, completed]) offer.cases[hook] = compact(offer.cases[hook]);
+            const tool = request.tools.find(item => item.name === 'offer_proposal');
+            assert.equal(tool.strict, true);
+            validate ??= new Ajv().compile(tool.parameters ?? tool.input_schema);
+            const wire = studioWire(request.tools, offer);
+            assert.ok(validate(wire), JSON.stringify(validate.errors));
+            const usage = { input_tokens: 10, output_tokens: 10 }, call = `append-${calls}`;
+            return Response.json(openai
+              ? { status: 'completed', output: [{ type: 'function_call', call_id: call, name: tool.name, arguments: JSON.stringify(wire) }], usage }
+              : { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: call, name: tool.name, input: wire }], usage });
+          } catch (cause) { failure = cause; throw cause; }
+        },
+      });
+      t.after(async () => { await service.close(); await capability.close(); db.close(); });
+      const api = service.sharedCompletion;
+      const { conversation: start } = await api.turn('maya', target, { operationId: randomUUID(), text: loanRequest,
+        expectedVersion: 0, expectedDraftVersion: 0 }, lease, { discussionId: 'new' });
+      const { conversation } = await api.wait('maya', target, lease, start.id);
+      if (failure) throw failure;
+      assert.equal(calls, 2);
+      assert.deepEqual(snapshot(protectedTables), before);
+      assert.deepEqual(snapshot(drafts), beforeDraft);
+      const journal = db.prepare('SELECT kind,outcome FROM authoring_dispatches WHERE run_id=? ORDER BY ordinal').all(conversation.runId);
+      assert.deepEqual(journal.map(row => [row.kind, row.outcome]), [
+        ['provider', 'SUCCESS'], ['tool', 'REJECTED'], ['provider', 'SUCCESS'], ['tool', mode === 'non-witness' ? 'REJECTED' : 'SUCCESS'],
+      ]);
+      const { state, view } = db.prepare('SELECT state,view FROM authoring_conversations WHERE id=?').get(conversation.id);
+      if (mode === 'non-witness') {
+        assert.equal(conversation.status, 'BLOCKED');
+        assert.equal(conversation.offer, null);
+        assert.equal(JSON.parse(state).offerDiagnostic.code, witnessCode);
+        assert.equal(compiles, 6);
+      } else if (mode === 'exact witness append' || mode === 'wrong expectation') {
+        assert.equal(conversation.canConfirm, true, JSON.parse(state).repairStop?.reason);
+        assert.match(feedback.next, /Append exactly one/);
+        assert.deepEqual(sent.bindings, first.bindings);
+        assert.deepEqual(sent.orderedSequence, first.orderedSequence);
+        assert.deepEqual(sent.cases[gate].slice(0, -1), first.cases[gate]);
+        const { conversation: checked } = await api.confirm('maya', target, { runId: conversation.runId,
+          expectedVersion: conversation.version, offerDigest: conversation.offer.digest }, lease, undefined, conversation.id);
+        const { eligible, revisionId, evidenceId, status } = checked.confirmation;
+        const expectedPass = mode === 'exact witness append';
+        assert.equal(eligible, expectedPass);
+        assert.equal(status, expectedPass ? 'CHECKED' : 'CHECK_FAILED');
+        const { report } = capability.evidence('maya', id, evidenceId);
+        const { manifest, sourceBundle } = capability.source('maya', id, revisionId);
+        assert.equal(manifest.harness, TEAM_CORE_BUSINESS_CHECK);
+        assert.equal(report.harness, TEAM_CORE_BUSINESS_CHECK);
+        assert.deepEqual(sourceBundle.cases[gate], sent.cases[gate].map((row, i) => ({ ...row, id: `example-${i + 1}` })));
+        assert.equal(report.reports[gate].passed, expectedPass);
+        assert.ok(report.miniApp.cases.every(row => row.verdict.status === 'PASS'));
+        assert.deepEqual(api.review('maya', target, lease).orderedExamples, conversation.offer.orderedExamples);
+        assert.deepEqual(snapshot(protectedTables), before);
+        assert.equal(calls, 2);
+      } else {
+        assert.equal(conversation.status, 'AWAITING_USER');
+        assert.equal(conversation.offer, null);
+        assert.deepEqual(JSON.parse(state).repairStop, { reason: 'HOOK_EXAMPLES_DIFFERED', firstRejectionCode: firstCode });
+        assert.equal(compiles, mode === 'unrelated first' ? 0 : 3);
+      }
+      const transcript = db.prepare('SELECT payload FROM authoring_messages WHERE conversation_id=?').all(conversation.id);
+      assert.doesNotMatch(state + view + JSON.stringify(transcript), /rejected-only-witness|remainingAttempts|witnessAppend/);
+      assert.equal(service.allowance().heldMicros, 0);
+    });
+}
+
 test('Team offers give exact hook-example feedback and preserve outcomes through repair on both adapters', async t => {
   const db = openData(':memory:'), compiler = createCompiler(), lifecycle = createLifecycle(db, { compiler });
   const capability = createTeamCapability(db, { compiler });

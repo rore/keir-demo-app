@@ -408,14 +408,14 @@ function hookExampleWirePath(error, cases) {
   return Object.hasOwn(source.baseline, field) ? `${root}/baseline/${field}` : rowPath;
 }
 
-function checkLinkedSourceExamples(gate, cases) {
-  if (!gate?.linked) return;
+function hasLinkedSourceExamples(gate, cases) {
+  if (!gate?.linked) return true;
   const leaves = node => 'op' in node ? node.children.flatMap(leaves) : [node];
   const source = leaves(gate.when).filter(({ field }) => field !== 'linkedStatus' && field !== 'projectId');
   const matches = (facts, { field, value }) => field === 'tag' ? facts.tags.includes(value) : facts[field] === value;
   // Confirm checks the expected decisions against the real program. At offer
   // time, require a pair that isolates a source predicate at the same link state.
-  const paired = source.some(({ field, value }) => {
+  return !source.length || source.some(({ field, value }) => {
     const groups = new Map();
     const otherPredicates = source.filter(part => part.field === field && part.value !== value);
     for (const { id, expect, ...facts } of cases) {
@@ -429,7 +429,6 @@ function checkLinkedSourceExamples(gate, cases) {
     }
     return false;
   });
-  if (source.length && !paired) rejectOffer('LINKED_SOURCE_WITNESS_REQUIRED', `/cases/${BEFORE_COMPLETE}`);
 }
 
 // Issuance switches do not disable saved revisions or existing offers.
@@ -660,6 +659,13 @@ const pairedHandlers = {
   },
 };
 const hash = proposal => digest(json(proposal));
+function withoutLastGateExample(input) {
+  const gate = input.cases[BEFORE_COMPLETE];
+  const rows = Array.isArray(gate) ? gate : gate?.rows;
+  if (!rows?.length) return null;
+  const prefix = rows.slice(0, -1);
+  return { ...input, cases: { ...input.cases, [BEFORE_COMPLETE]: gate === rows ? prefix : { ...gate, rows: prefix } } };
+}
 const sequenceOff = 'This build can read saved ordered Team checks, but cannot offer a new one. No proposal was made and no draft was saved.';
 const invalidSequence = 'Daymark could not verify these ordered examples. Use current teammates and include a task that stays open until its own linked child is completed. No proposal was made and no draft was saved.';
 function normalizeOfferedSequence(cases, members) {
@@ -1115,7 +1121,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
   function host(actor, key, authorize, prior, includeTaskNotes = false, fresh = false) {
     const { scope, id } = target(key), team = scope === 'TEAM';
     const knownIds = { ProjectId: new Set(), UserId: new Set(), TaskId: new Set() };
-    let modelCatalog, agreedScenarios, agreedSequence, agreedBusiness, requiredBusinessSequence;
+    let modelCatalog, agreedScenarios, agreedSequence, agreedBusiness, requiredBusinessSequence, witnessAppend;
+    let seenOffer = false;
     function authoringModels() {
       const describe = definition => ({ ...JSON.parse(definition.dcmBytes), fingerprint: definition.pins.modelDigest });
       const model = harness => describe(sharedHost(scope, harness));
@@ -1254,7 +1261,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
            currentDraft: readDraft(), ...(team && { members: members.map(({ id, name, role }) => ({ id, name, ...(issueTeamSequence && { role }) })) }) };
       },
          async offer(input, signal) {
-            const originalInput = input;
+             const originalInput = input;
+             const firstOffer = !seenOffer;
+             seenOffer = true;
             if (team && !issueTeamSequence && Object.hasOwn(input ?? {}, 'orderedSequence')) return { message: sequenceOff };
            const scenarios = input?.cases?.[TASK_HOOK];
            if (agreedScenarios && json(scenarios) !== agreedScenarios)
@@ -1272,7 +1281,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                     const repairStopReason = labels?.some(c => c.actions?.some(a => a.ambiguous))
                       ? 'ORIGINAL_ACTION_AMBIGUOUS'
                       : !preservesOrdered ? 'ORDERED_EXAMPLES_NOT_PRESERVED'
-                       : businessHookRepairStop(hooks, input?.cases);
+                        : witnessAppend
+                          ? (hash(withoutLastGateExample(input)) === witnessAppend ? null : 'HOOK_EXAMPLES_DIFFERED')
+                          : businessHookRepairStop(hooks, input?.cases);
                    if (repairStopReason) return { repairStopReason,
                      message: `Daymark could not keep the agreed ${labels ? 'ordered examples and outcomes' : 'per-hook inputs and expected outcomes'} through the program repair. Clarify which task or outcome you intend. No proposal was made and no draft was saved.` };
                 }
@@ -1292,8 +1303,12 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
             if (agreedSequence && json([sequenceCases, input?.cases]) !== agreedSequence)
               return { message: 'Daymark could not keep the agreed ordered examples and outcomes through the program repair. No proposal was made and no draft was saved.' };
              if (sequenceCases && !business) agreedSequence = json([sequenceCases, input.cases]);
-             const validate = validateOffer[scope];
-             if (!validate(input)) offerShapeError(validate.errors);
+              const validate = validateOffer[scope];
+              if (!validate(input)) offerShapeError(validate.errors);
+              const labels = agreedBusiness?.labels;
+              const originalDigest = fresh && pairedTeamWire && firstOffer && firstBusinessOffer && labels
+                && labels.every(c => c.actions && c.actions.every(a => !a.ambiguous))
+                && keepsBusinessLabels(labels, originalInput.orderedSequence) ? hash(originalInput) : null;
             const generated = team ? allHooks.filter(hook => input.bindings[hook] && !Object.hasOwn(input.bindings[hook], 'steps')) : [];
             if (generated.length) {
               authorize();
@@ -1510,7 +1525,13 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                   if (!orderedSequence) return { message: invalidSequence };
                   qualification = TEAM_SEQUENCE_CHECK;
                 } else if (sequenceCases) return { message: 'These ordered examples need a rule that checks a child created and linked by the after-save rule. No proposal was made and no draft was saved.' };
-               checkLinkedSourceExamples(description[BEFORE_COMPLETE]?.gate, bundle.cases[BEFORE_COMPLETE]);
+                if (!hasLinkedSourceExamples(description[BEFORE_COMPLETE]?.gate, bundle.cases[BEFORE_COMPLETE])) {
+                  // Only this actual first rejection can authorize an append to the fixed examples.
+                  if (orderedSequence && qualification === TEAM_CORE_BUSINESS_CHECK && originalDigest) witnessAppend = originalDigest;
+                  rejectOffer('LINKED_SOURCE_WITNESS_REQUIRED', `/cases/${BEFORE_COMPLETE}`, witnessAppend && firstOffer
+                    ? 'Append exactly one final example to /cases/TaskBeforeComplete that isolates a source condition at the same linked state and changes the expected decision. Keep every original input, expectation, binding and ordered step unchanged. Retry offer_proposal once.'
+                    : undefined);
+                }
              const behavior = presentation(actor, key, description, bundle.cases, format);
            if (!behavior) return unavailable;
            const cases = Object.fromEntries(Object.keys(args.bindings).map(hook => [hook, bundle.cases[hook] ?? null]));
