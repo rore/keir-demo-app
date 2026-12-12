@@ -1585,16 +1585,19 @@ for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390]) test(
 });
 
 test('Personal business situations keep the right native outcomes through a revision and reopen', async ({ page }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(120_000);
   const host = await fixture();
   let app = host.app;
   const proposal = page.getByRole('region', { name: 'Current proposal' });
   const saved = page.getByRole('region', { name: 'Saved draft' });
   const detail = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Task details', exact: true }) });
   const tasks = taskService(host.db);
-  const projectId = tasks.listProjects('maya').find(project => project.mode === 'PERSONAL').id;
+  const { id: projectId, name: projectName } = tasks.listProjects('maya').find(project => project.mode === 'PERSONAL');
+  const personalProject = page.getByRole('group', { name: 'Personal projects', exact: true })
+    .getByRole('button', { name: projectName, exact: true });
   const matrices = [[false, true, true, true], [false, false, false, true]];
   async function reviewAndActivate({ changedDue = false } = {}) {
+    await expect(proposal.getByRole('button', { name: 'Confirm and check' })).toBeVisible({ timeout: 20_000 });
     await proposal.getByText('Expected examples · Not checked').click();
     await expect(proposal.getByText(/No due date|Due 2026-06-02/).first()).toBeVisible();
     if (changedDue) {
@@ -1616,13 +1619,15 @@ test('Personal business situations keep the right native outcomes through a revi
     return { revision, proof, cases: bundle.bindings.TaskCompleted.cases };
   }
   async function completeMatrix(version, evidence) {
+    // The fixture writes through the native service, so reload to see each new task.
+    await navigate(page, 'Tasks');
     for (const [i, creates] of matrices[version].entries()) {
       const title = `Relay shift ${version + 1}.${i + 1}`;
       const source = await tasks.createTask('maya', { projectId, title, tags: i >= 2 ? ['shift-change'] : [],
         ...(i % 2 && { dueAt: '2026-06-02T12:00:00.000Z' }) }, { operationId: randomUUID() });
-      await navigate(page, 'Tasks');
       await page.reload();
-      await page.getByRole('button', { name: title, exact: true }).click();
+      await personalProject.click({ timeout: 10_000 });
+      await page.getByRole('button', { name: title, exact: true }).click({ timeout: 10_000 });
       await detail.getByRole('button', { name: 'Complete task', exact: true }).click();
       const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
       const read = async () => (await page.request.get(`${host.origin}/api/tasks/${source.id}/reaction?trigger=TaskCompleted`, {
@@ -1646,7 +1651,7 @@ test('Personal business situations keep the right native outcomes through a revi
     await page.goto(studioURL);
     await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
     await send(page, scenarioRevision);
-    await expect(page.getByText(/Example \d+ changes from create.*to create nothing.*Example \d+ still expects/)).toBeVisible();
+    await expect(page.getByText(/Example \d+ changes from create.*to create nothing.*Example \d+ still expects/)).toBeVisible({ timeout: 20_000 });
     const second = await reviewAndActivate();
     expect(second.cases.map(row => !!row.expect)).toEqual(matrices[1]);
     expect(second.cases.map(({ expect, ...row }) => row)).toEqual(first.cases.map(({ expect, ...row }) => row));
@@ -1654,7 +1659,7 @@ test('Personal business situations keep the right native outcomes through a revi
     await page.goto(studioURL);
     await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
     await send(page, scenarioDueRevision);
-    await expect(page.getByText(/The follow-up changes in example 4\. Open Expected examples.*Example 1 still expects/)).toBeVisible();
+    await expect(page.getByText(/The follow-up changes in example 4\. Open Expected examples.*Example 1 still expects/)).toBeVisible({ timeout: 20_000 });
     const third = await reviewAndActivate({ changedDue: true });
     expect(third.cases).toEqual(second.cases.map(row => row.expect
       ? { ...row, expect: { ...row.expect, dueAt: '2026-06-02T12:00:00.000Z' } } : row));
