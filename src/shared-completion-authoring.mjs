@@ -855,7 +855,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       ...(ownedLabel && { destination: ownedLabel(project), notes, tags, priority }),
       ...(project === SAME_PROJECT && { project, notes, tags, priority }) };
   }
-  function presentation(actor, key, description, cases = [], harness) {
+  const teamBusinessFormat = harness => harness === COMPOSED_MANIFEST || harness === TEAM_GATE_MANIFEST;
+  // Only callers with a validated ordered plan supply the /12 qualification.
+  function presentation(actor, key, description, cases = [], harness, qualification) {
     if (isTaskBundle(harness)) {
       const hooks = allHooks.filter(hook => Object.hasOwn(description, hook));
       const stages = hooks.map(hook => {
@@ -869,7 +871,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
           : rule.completedUpdate ? COMPLETED_UPDATE_CHECK : harnessFor(hook);
         return presentation(actor, key, rule, cases[hook], check);
       });
-      if (!stages.every(Boolean) || Buffer.byteLength(json(stages)) > 24000) return null;
+      const limit = qualification === TEAM_CORE_BUSINESS_CHECK && teamBusinessFormat(harness)
+        && target(key).scope === 'TEAM' ? 32000 : 24000;
+      if (!stages.every(Boolean) || Buffer.byteLength(json(stages)) > limit) return null;
       if (stages[0]?.guard && hooks.length > 1) stages[0].guard.bundle = true;
       return { stages, ...([COMPOSED_MANIFEST, TEAM_GATE_MANIFEST].includes(harness) && { stageHooks: hooks }) };
     }
@@ -1004,17 +1008,24 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     }
     return Buffer.byteLength(json(value)) <= 16384 ? value : null;
   }
+  function orderedOfferPlan(key, proposal) {
+    if (proposal.target !== key || target(key).scope !== 'TEAM' || !proposal.offer?.bindings) return null;
+    if (teamBusinessCheck(proposal.qualification)) return teamBusinessFormat(proposal.harness)
+      ? readTeamBusinessPlan(proposal.orderedSequence, proposal.offer.bindings, proposal.description?.[BEFORE_COMPLETE]?.gate?.linked) : null;
+    return proposal.harness === TEAM_GATE_MANIFEST && proposal.qualification === TEAM_SEQUENCE_CHECK
+      ? readTeamSequencePlan(proposal.orderedSequence, proposal.offer.bindings) : null;
+  }
+  const offerPresentation = (actor, key, proposal, plan) =>
+    presentation(actor, key, proposal.description, proposal.offer?.cases, proposal.harness, plan ? proposal.qualification : undefined);
+  const savedPresentation = (actor, key, saved) =>
+    presentation(actor, key, saved.description, saved.cases, saved.harness, saved.bundle?.manifest.harness);
   function currentOffer(actor, key, proposal) {
     if (!proposal) return null;
     const ordered = orderedTeamCheck(proposal.qualification);
-    if (Object.hasOwn(proposal, 'orderedSequence') !== ordered
-        || ordered && (target(key).scope !== 'TEAM' || (teamBusinessCheck(proposal.qualification)
-          ? ![COMPOSED_MANIFEST, TEAM_GATE_MANIFEST].includes(proposal.harness) : proposal.harness !== TEAM_GATE_MANIFEST)
-          || !proposal.offer?.bindings || !(teamBusinessCheck(proposal.qualification)
-            ? readTeamBusinessPlan(proposal.orderedSequence, proposal.offer.bindings, proposal.description?.[BEFORE_COMPLETE]?.gate?.linked)
-            : readTeamSequencePlan(proposal.orderedSequence, proposal.offer.bindings)))) return null;
+    const plan = ordered ? orderedOfferPlan(key, proposal) : null;
+    if (Object.hasOwn(proposal, 'orderedSequence') !== ordered || ordered && !plan) return null;
     const behavior = ([TAG_CHECK, GUARD_CHECK].includes(proposal?.harness) || isTaskBundle(proposal?.harness)) &&
-      presentation(actor, key, proposal.description, proposal.offer?.cases, proposal.harness);
+      offerPresentation(actor, key, proposal, plan);
     return behavior && hash(behavior) === proposal.presentationDigest ? behavior : null;
   }
   function orderedExamples(actor, key, plan) {
@@ -1115,7 +1126,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const state = team ? teamCapability.state(actor, id, authorize) : lifecycle.state(actor, id);
     if (!checkedDraft(state, team)) return null;
     const saved = revision(actor, key, state, authorize);
-    return saved && presentation(actor, key, saved.description, saved.cases, saved.harness) ? saved : null;
+    return saved && savedPresentation(actor, key, saved) ? saved : null;
   }
   const guardGeneration = actor => db.prepare('SELECT generation FROM extension_selections WHERE owner_id=? AND hook_id=?').get(actor, BEFORE_CREATE)?.generation;
   function host(actor, key, authorize, prior, includeTaskNotes = false, fresh = false) {
@@ -1200,7 +1211,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       inspectRevision(itemId, version, proof) {
         if (!version || version.pins?.format !== SHARED_MANIFEST && !isTaskBundle(version.pins?.format)) return;
         const itemKey = `PERSONAL:${itemId}`, saved = revision(actor, itemKey, { draft: version }, authorize);
-        const behavior = saved && presentation(actor, itemKey, saved.description, saved.cases, saved.harness);
+        const behavior = saved && savedPresentation(actor, itemKey, saved);
         if (!behavior) return { behavior: { coverage: 'unavailable', reason: 'IDENTITY_UNAVAILABLE' } };
         if (!proof) return { behavior };
         const summary = (binding, report) => completionReportBound(binding, version.id, report)
@@ -1245,18 +1256,23 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                 && offerSequenceContext(plan, members);
              return sequence ? { ...behavior, orderedSequence: sequence } : { ...behavior, orderedSequenceUnavailable: true };
            };
-           const currentRule = saved && scopedRule(presentation(actor, key, saved.description, saved.cases, saved.harness), saved.bundle?.sequence);
+           const currentRule = saved && scopedRule(savedPresentation(actor, key, saved), saved.bundle?.sequence);
+           const priorPlan = previous?.target === key && orderedTeamCheck(previous.qualification) && orderedOfferPlan(key, previous);
+           const priorOffer = previous?.target === key && scopedRule(offerPresentation(actor, key, previous, priorPlan), priorPlan);
+           const sameRuleContent = priorPlan && previous.qualification === TEAM_CORE_BUSINESS_CHECK
+             && saved?.bundle?.manifest.harness === TEAM_CORE_BUSINESS_CHECK
+             && priorOffer?.orderedSequence && currentRule?.orderedSequence
+             && json(priorOffer) === json(currentRule);
           const references = currentRule && checkedDraft(state, team) ? savedActionReferences(actor, key, saved) : null;
            const projectPage = rememberProjects(team ? { projects: [state.project] } : projects(actor));
         return { ...authoringModels(),
            ...(includeTaskNotes && !team && { taskNoteExcerptsEnabledForThisMessage: true }),
            beforeCreateProjects: projectPage.projects,
            ...(!team && { beforeCreateProjectsNext: projectPage.next }),
-           ...(previous?.target === key && { priorOffer: scopedRule(presentation(actor, key, previous.description, previous.offer?.cases, previous.harness),
-             orderedTeamCheck(previous.qualification) && previous.offer?.bindings
-               && (teamBusinessCheck(previous.qualification)
-                 ? readTeamBusinessPlan(previous.orderedSequence, previous.offer.bindings, previous.description?.[BEFORE_COMPLETE]?.gate?.linked)
-                 : readTeamSequencePlan(previous.orderedSequence, previous.offer.bindings))) }),
+           ...(previous?.target === key && { priorOffer: sameRuleContent ? {
+             samePresentedContentAs: 'currentRule',
+             meaning: 'Use currentRule for the prior offer’s behavior and examples only. The prior offer and saved rule have separate identity, approval and authority.',
+           } : priorOffer }),
              currentRule, ...(state.draft && (references === null || references.length > 0) && { savedActionReferences: references }),
            currentDraft: readDraft(), ...(team && { members: members.map(({ id, name, role }) => ({ id, name, ...(issueTeamSequence && { role }) })) }) };
       },
@@ -1532,7 +1548,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                     ? 'Append exactly one final example to /cases/TaskBeforeComplete that isolates a source condition at the same linked state and changes the expected decision. Keep every original input, expectation, binding and ordered step unchanged. Retry offer_proposal once.'
                     : undefined);
                 }
-             const behavior = presentation(actor, key, description, bundle.cases, format);
+             const behavior = presentation(actor, key, description, bundle.cases, format, qualification);
            if (!behavior) return unavailable;
            const cases = Object.fromEntries(Object.keys(args.bindings).map(hook => [hook, bundle.cases[hook] ?? null]));
             const identity = qualification
@@ -1665,7 +1681,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const state = team ? teamCapability.state(actor, id, authorize) : lifecycle.state(actor, id);
     const saved = revision(actor, key, state, authorize), rev = team ? state.draft?.revisionId : state.draft?.id;
     const selected = team ? state.selection.revisionId : state.selection.revision?.id;
-    const behavior = saved && presentation(actor, key, saved.description, saved.cases, saved.harness);
+    const behavior = saved && savedPresentation(actor, key, saved);
     const proof = behavior && state.evidence?.revisionId === rev && state.evidence.id;
     let checked = null;
     if (proof) {
@@ -1697,7 +1713,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const token = action ? hash({ actor, key, session: lease.sessionId, ...action }) : null;
     const picked = team && state.selected?.revisionId === selected ? state.selected : null;
     const selectedRule = picked?.manifest?.format && (on ? saved : revision(actor, key, { draft: picked }, authorize));
-    const selectedBehavior = selectedRule && (on ? behavior : presentation(actor, key, selectedRule.description, selectedRule.cases, selectedRule.harness));
+    const selectedBehavior = selectedRule && (on ? behavior : savedPresentation(actor, key, selectedRule));
     const activeTeam = !team ? null : !state.selection.available || selected && !selectedBehavior && (!picked || picked.manifest?.format)
       ? { status: 'unavailable', generation: state.selection.generation }
       : !selected ? { status: 'off', generation: state.selection.generation }
@@ -1711,7 +1727,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       ? { revisionId: selected, generation: state.selection.generation } : null;
     const disableToken = disable ? hash({ actor, key, session: lease.sessionId, disable }) : null;
     const earlierPersonal = disable && !on && revision(actor, key, { draft: state.selection.revision }, authorize);
-    const earlierPersonalBehavior = earlierPersonal && presentation(actor, key, earlierPersonal.description, earlierPersonal.cases, earlierPersonal.harness);
+    const earlierPersonalBehavior = earlierPersonal && savedPresentation(actor, key, earlierPersonal);
     // Draft numbers come from the confirmation receipt, never from revision order.
     const earlierPersonalVersion = earlierPersonalBehavior && db.prepare(`SELECT json_extract(m.payload,'$.receipt.draftVersion') AS version
       FROM authoring_messages m JOIN authoring_conversations c ON c.id=m.conversation_id AND c.owner_id=m.owner_id
@@ -1768,7 +1784,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       return { ...view, confirmation: result, code: 'RUN_INTERRUPTED' };
     },
     message(actor, key, { id, role, text, offer, receipt }) {
-      return { id, role, text, ...(offer && { offer: presentation(actor, key, offer.description, offer.offer?.cases, offer.harness) }),
+      const plan = offer?.qualification === TEAM_CORE_BUSINESS_CHECK && orderedOfferPlan(key, offer);
+      return { id, role, text, ...(offer && { offer: offerPresentation(actor, key, offer, plan) }),
         ...(receipt && { receipt }) };
     },
     readView(actor, key, lease, proposal, view, row) {

@@ -6,6 +6,7 @@ import { readAuthoringConfig } from '../src/authoring-config.mjs';
 import { createAuthoringService } from '../src/authoring-service.mjs';
 import { createCompiler } from '../src/compiler.mjs';
 import { openData, taskService } from '../src/data.mjs';
+import { digest, json } from '../src/extension-catalog.mjs';
 import { createLifecycle } from '../src/extension-lifecycle.mjs';
 import { teamProjectService, teamTables } from '../src/team-native.mjs';
 import { createTeamCapability } from '../src/team-capability.mjs';
@@ -42,6 +43,26 @@ function equipmentOffer(project, context) {
   offer.bindings[created].steps[1].let.cel = '"equipment-loan" in source.tags';
   offer.bindings[completed].steps[1].let.cel = '"equipment-loan" in task.tags';
   for (const [index, c] of offer.orderedSequence.entries()) c.actions[0].tags = index === 1 ? ['equipment-loans'] : ['equipment-loan'];
+  return offer;
+}
+
+function semanticLoanOffer(projectId, context) {
+  const offer = equipmentOffer(projectId, context);
+  for (const row of offer.cases[created]) if (row.expect) Object.assign(row.expect, { notes: '', dueAt: null });
+  const [open, , missing] = offer.cases[gate];
+  missing.expect = structuredClone(open.expect);
+  for (const { actions } of offer.orderedSequence) if (actions[0].effect.kind === 'create')
+    Object.assign(actions[0].effect, { notes: '', dueAt: null });
+  const binding = hook => ({ name: offer.bindings[hook].name, domain: offer.bindings[hook].domain, tag: 'equipment-loan' });
+  const project = { name: 'projectId', value: { ref: 'sourceProjectId' } };
+  offer.bindings = { TaskBeforeCreate: null,
+    [created]: { ...binding(created), action: 'tasks.create', args: [project,
+      { name: 'title', value: { literal: 'Return check' } }, { name: 'parentTaskId', value: { ref: 'triggerTaskId' } },
+      { name: 'assigneeId', value: { literal: 'sam' } }] },
+    [gate]: { ...binding(gate), comparison: 'ne', status: 'COMPLETED', denial: open.expect.message },
+    [completed]: { ...binding(completed), action: 'tasks.create', args: [project,
+      { name: 'title', value: { literal: 'Clean and reshelve' } }] },
+  };
   return offer;
 }
 
@@ -418,22 +439,7 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
               assert.doesNotMatch(JSON.stringify(feedback), /Equipment loan|Return check|equipment-loan|rejected-only/);
             } else {
               const { currentContext } = JSON.parse(openai ? part.content : part.text);
-              first = equipmentOffer(id, currentContext);
-              for (const row of first.cases[created]) if (row.expect) Object.assign(row.expect, { notes: '', dueAt: null });
-              first.cases[gate][2].expect = structuredClone(first.cases[gate][0].expect);
-              for (const { actions } of first.orderedSequence) if (actions[0].effect.kind === 'create')
-                Object.assign(actions[0].effect, { notes: '', dueAt: null });
-              const semanticBinding = hook => ({ name: first.bindings[hook].name,
-                domain: first.bindings[hook].domain, tag: 'equipment-loan' });
-              const project = { name: 'projectId', value: { ref: 'sourceProjectId' } };
-              first.bindings = { TaskBeforeCreate: null,
-                [created]: { ...semanticBinding(created), action: 'tasks.create', args: [project,
-                  { name: 'title', value: { literal: 'Return check' } }, { name: 'parentTaskId', value: { ref: 'triggerTaskId' } },
-                  { name: 'assigneeId', value: { literal: 'sam' } }] },
-                [gate]: { ...semanticBinding(gate), comparison: 'ne', status: 'COMPLETED', denial: first.cases[gate][0].expect.message },
-                [completed]: { ...semanticBinding(completed), action: 'tasks.create', args: [project,
-                  { name: 'title', value: { literal: 'Clean and reshelve' } }] },
-              };
+              first = semanticLoanOffer(id, currentContext);
             }
             const offer = structuredClone(first);
             if (repair) {
@@ -506,6 +512,219 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
       assert.equal(service.allowance().heldMicros, 0);
     });
 }
+
+test('Team /12 presentation budget preserves the complete first Send and saved evidence', { skip: !issueTeamCoreBusiness }, async t => {
+  const bytes = value => Buffer.byteLength(JSON.stringify(value));
+  const db = openData(':memory:'), compiler = createCompiler(), lifecycle = createLifecycle(db, { compiler });
+  const capability = createTeamCapability(db, { compiler });
+  const { id } = taskService(db).createProject('maya', { mode: 'TEAM', name: 'Equipment loan qualification for the shared research workspace' });
+  for (const userId of ['sam', 'leo']) teamProjectService(db).addMember('maya', id, { userId });
+  const target = `TEAM:${id}`, lease = { sessionId: 'presentation-budget', current: () => true };
+  const config = readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra', KEIR_AI_MAX_USD: '20', OPENAI_API_KEY: 'offline' });
+  const metrics = {};
+  let size, fixture, calls = 0, mode = 'fresh', failure, fullCurrent, fullPrior;
+  const service = createAuthoringService({ db, lifecycle, teamCapability: capability, config,
+    sharedCompletionCompiler: compiler, fetchImpl: scripted });
+  async function scripted(_, { body }) {
+    try {
+      const request = JSON.parse(body), last = request.input.at(-1);
+      assert.notEqual(last.type, 'function_call_output');
+      const { currentContext, renewedContext } = JSON.parse(last.content);
+      const context = currentContext ?? renewedContext?.currentContext;
+      assert.ok(context);
+      const usage = { input_tokens: 10, output_tokens: 10 };
+      const call = `presentation-${++calls}`;
+      if (mode !== 'fresh') {
+        const { priorOffer, currentRule } = context;
+        const { orderedSequence, ...behavior } = currentRule;
+        assert.ok(orderedSequence.length > 0);
+        assert.deepEqual(behavior, fullCurrent);
+        if (mode === 'distinct') {
+          const { orderedSequence: priorSequence, ...priorBehavior } = priorOffer;
+          assert.deepEqual(priorBehavior, fullPrior);
+          assert.equal(priorSequence.length, orderedSequence.length);
+          assert.notDeepEqual(priorSequence, orderedSequence);
+          metrics.distinctRequest = Buffer.byteLength(body);
+          return Response.json({ status: 'completed', output: [{ type: 'message', role: 'assistant',
+            content: [{ type: 'output_text', text: 'Ready.' }] }], usage });
+        }
+        assert.equal(mode, 'revision');
+        assert.equal(priorOffer.samePresentedContentAs, 'currentRule');
+        assert.match(priorOffer.meaning, /separate identity, approval and authority/);
+        if (!renewedContext) {
+          metrics.revisionContext = bytes(context);
+          metrics.revisionRequest = Buffer.byteLength(body);
+          // The opaque continuation forces native preflight to renew discovery.
+          return Response.json({ status: 'completed', output: [
+            { type: 'reasoning', encrypted_content: 'x'.repeat(48000) },
+            { type: 'function_call', call_id: call, name: 'discover_catalog', arguments: '{}' },
+          ], usage });
+        }
+        assert.equal(renewedContext.lastTool.name, 'discover_catalog');
+        metrics.renewedContext = bytes(context);
+        metrics.renewedRequest = Buffer.byteLength(body);
+        const title = 'Clean and return to storage';
+        fixture.bindings[completed].args.find(arg => arg.name === 'title').value.literal = title;
+        for (const row of fixture.cases[completed]) if (row.expect) row.expect.title = title;
+        for (const { actions } of fixture.orderedSequence) for (const { effect } of actions)
+          if (effect.title === 'Clean and reshelve') effect.title = title;
+      } else {
+        fixture = semanticLoanOffer(id, context);
+        fixture.cases[gate].push({ ...fixture.cases[gate][0], tags: [], expect: { decision: 'ALLOW', message: '' } });
+        const variant = (seed, i) => ({ ...seed, title: `Equipment ${i}: ${'research lab shelf record '.repeat(4).trimEnd()}`,
+          tags: [seed.tags[0], ...Array.from({ length: 7 }, (_, j) => `shelf-${j}-equipment-catalog-${i}`)] });
+        for (const hook of [created, completed]) for (let i = 1; i <= size; i++)
+          fixture.cases[hook].push(variant(fixture.cases[hook][i % 2], i));
+        if (size > 18) fixture.cases[gate].push(variant(fixture.cases[gate][0], 1));
+      }
+      const tool = request.tools.find(item => item.name === 'offer_proposal');
+      const wire = studioWire(request.tools, fixture), ajv = new Ajv(), valid = ajv.compile(tool.parameters);
+      assert.equal(tool.strict, true);
+      assert.ok(valid(wire), ajv.errorsText(valid.errors));
+      return Response.json({ status: 'completed', output: [{ type: 'function_call', call_id: call,
+        name: tool.name, arguments: JSON.stringify(wire) }], usage });
+    } catch (error) { failure = error; throw error; }
+  }
+  t.after(async () => { await service.close(); await capability.close(); db.close(); });
+  const api = service.sharedCompletion;
+  async function send(expectedDraftVersion) {
+    const count = calls;
+    const { conversation: start } = await api.turn('maya', target, { operationId: randomUUID(), text: loanRequest,
+      expectedVersion: 0, expectedDraftVersion }, lease, { discussionId: 'new' });
+    const result = await api.wait('maya', target, lease, start.id);
+    if (failure) throw failure;
+    assert.equal(calls - count, 1);
+    return result;
+  }
+  const storedOffer = id => db.prepare(`SELECT sequence,payload FROM authoring_messages
+    WHERE conversation_id=? AND json_type(payload,'$.offer')='object'`).get(id);
+  const studioBytes = snapshot => bytes({ ...snapshot, review: api.review('maya', target, lease),
+    ...service.team.savedWork('maya', id, lease) });
+
+  size = 0;
+  const { conversation: small } = await send(0);
+  assert.equal(small.canConfirm, true);
+  const smallRow = storedOffer(small.id);
+  const smallPayload = JSON.parse(smallRow.payload);
+  const { offer: smallOffer } = smallPayload;
+  const smallView = small.messages.find(message => message.offer).offer;
+  assert.ok(bytes(smallView.stages) < 24000);
+  assert.equal(smallOffer.presentationDigest, digest(json(smallView)));
+  assert.equal(small.offer.digest, digest(json(smallOffer)));
+
+  size = 22;
+  const { conversation: oversized } = await send(0);
+  assert.equal(oversized.status, 'AWAITING_USER');
+  assert.equal(oversized.code, null);
+  assert.equal(oversized.offer, null);
+  assert.equal(oversized.canConfirm, false);
+  assert.equal(JSON.parse(storedOffer(oversized.id).payload).offer.description, null);
+  assert.equal(capability.state('maya', id).draftVersion, 0);
+
+  size = 18;
+  const pending = await send(0), { conversation } = pending;
+  assert.equal(conversation.canConfirm, true);
+  const row = storedOffer(conversation.id), payload = JSON.parse(row.payload);
+  const posted = conversation.messages.find(message => message.offer).offer;
+  metrics.cases = bytes(payload.offer.offer.cases);
+  metrics.presentation = bytes(posted.stages);
+  assert.ok(metrics.cases <= 32000 && metrics.presentation > 24000 && metrics.presentation <= 32000);
+  assert.equal(payload.offer.presentationDigest, digest(json(posted)));
+  assert.equal(conversation.offer.digest, digest(json(payload.offer)));
+  const event = { result: { status: 'AWAITING_USER' }, terminal: { status: 'AWAITING_USER', message: payload.text, proposal: payload.offer } };
+  metrics.agentEvent = bytes(event);
+  metrics.pendingStudio = studioBytes(pending);
+  assert.ok(metrics.agentEvent < 131072 && metrics.pendingStudio < 262144);
+  const confirmation = { runId: conversation.runId, expectedVersion: conversation.version, offerDigest: conversation.offer.digest };
+  const { conversation: checked } = await api.confirm('maya', target, confirmation, lease, undefined, conversation.id);
+  const { report } = capability.evidence('maya', id, checked.confirmation.evidenceId);
+  assert.equal(checked.confirmation.status, 'CHECKED', JSON.stringify({
+    hooks: Object.fromEntries(Object.entries(report.reports).map(([hook, result]) =>
+      [hook, { passed: result.passed, verdicts: result.checks.map(({ branch, classification }) => [branch, classification]) }])),
+    ordered: report.sequence.passed,
+  }));
+  assert.equal(checked.confirmation.eligible, true);
+  const saved = capability.source('maya', id, checked.confirmation.revisionId);
+  assert.equal(saved.manifest.harness, TEAM_CORE_BUSINESS_CHECK);
+  for (const hook of [created, gate, completed])
+    assert.deepEqual(saved.sourceBundle.cases[hook], fixture.cases[hook].map((item, i) => ({ ...item, id: `example-${i + 1}` })));
+  const reopened = api.read('maya', target, lease, conversation.id), review = api.review('maya', target, lease);
+  assert.equal(review.eligible, true);
+  assert.equal(review.on, false);
+  assert.deepEqual(review.behavior, posted);
+  assert.deepEqual(review.orderedExamples, conversation.offer.orderedExamples);
+  assert.deepEqual(reopened.conversation.messages.find(message => message.offer).offer, posted);
+  assert.equal(reopened.conversation.confirmation.eligible, true);
+  const page = api.older('maya', target, reopened.conversation.messages.at(-1).sequence, lease, conversation.id);
+  assert.deepEqual(page.messages.find(message => message.offer).offer, posted);
+  metrics.historyPage = bytes(page);
+  metrics.savedStudio = studioBytes(reopened);
+  assert.ok(metrics.historyPage < 65536 && metrics.savedStudio < 262144);
+
+  const writeMessage = db.prepare('UPDATE authoring_messages SET payload=? WHERE conversation_id=? AND sequence=?');
+  for (const changed of [{ qualification: TEAM_BUSINESS_CHECK }, { orderedSequence: null }, { target: 'TEAM:unrelated' }]) {
+    writeMessage.run(JSON.stringify({ ...payload, offer: { ...payload.offer, ...changed } }), conversation.id, row.sequence);
+    const invalid = api.read('maya', target, lease, conversation.id).conversation;
+    assert.ok(!invalid.messages.some(message => message.offer));
+  }
+  writeMessage.run(row.payload, conversation.id, row.sequence);
+  writeMessage.run(JSON.stringify({ ...smallPayload, offer: { ...smallOffer, qualification: TEAM_BUSINESS_CHECK } }), small.id, smallRow.sequence);
+  assert.deepEqual(api.read('maya', target, lease, small.id).conversation.messages.find(message => message.offer).offer, smallView);
+  writeMessage.run(smallRow.payload, small.id, smallRow.sequence);
+  async function continueDiscussion(discussion, draftVersion, text) {
+    const sent = await api.turn('maya', target, { operationId: randomUUID(), text, expectedVersion: discussion.version,
+      expectedDraftVersion: draftVersion }, lease, { discussionId: discussion.id });
+    const { conversation: result } = await api.wait('maya', target, lease, sent.conversation.id);
+    if (failure) throw failure;
+    return result;
+  }
+  fullCurrent = posted;
+  mode = 'revision';
+  const revised = await continueDiscussion(checked, 1, 'Change the cleanup task title to Clean and return to storage.');
+  assert.equal(revised.canConfirm, true, JSON.stringify({ code: revised.code, metrics }));
+  assert.equal(calls, 5);
+  assert.ok(metrics.revisionRequest < 131072 && metrics.renewedRequest < 131072);
+  const revisedOffer = { runId: revised.runId, expectedVersion: revised.version, offerDigest: revised.offer.digest };
+  const { conversation: checkedRevision } = await api.confirm('maya', target, revisedOffer, lease, undefined, revised.id);
+  assert.equal(checkedRevision.confirmation.status, 'CHECKED');
+  assert.equal(checkedRevision.confirmation.eligible, true);
+  const { sourceBundle } = capability.source('maya', id, checkedRevision.confirmation.revisionId);
+  for (const hook of [created, gate, completed])
+    assert.deepEqual(sourceBundle.cases[hook], fixture.cases[hook].map((item, i) => ({ ...item, id: `example-${i + 1}` })));
+  assert.deepEqual(sourceBundle.cases[created], saved.sourceBundle.cases[created]);
+  assert.deepEqual(sourceBundle.cases[gate], saved.sourceBundle.cases[gate]);
+  const expectedOrder = structuredClone(saved.sourceBundle.orderedSequence);
+  for (const { actions } of expectedOrder.cases) for (const { effect } of actions)
+    if (effect.title === 'Clean and reshelve') effect.title = 'Clean and return to storage';
+  assert.deepEqual(sourceBundle.orderedSequence, expectedOrder);
+  const updatedReview = api.review('maya', target, lease);
+  assert.deepEqual(updatedReview.orderedExamples, revised.offer.orderedExamples);
+  assert.notDeepEqual(updatedReview.orderedExamples, review.orderedExamples);
+  assert.deepEqual(api.read('maya', target, lease, revised.id).conversation.messages.filter(message => message.offer).at(-1).offer,
+    updatedReview.behavior);
+  fullCurrent = updatedReview.behavior;
+  fullPrior = smallView;
+  mode = 'distinct';
+  // The small pending offer belongs to a different discussion in the same Team.
+  const distinct = await continueDiscussion(small, 2, 'Read the prior and current rules.');
+  assert.equal(distinct.status, 'IDLE');
+  assert.ok(metrics.distinctRequest < 131072);
+  mode = 'oversized distinct';
+  // Restore the earlier complete offer in the isolated store against the new saved rule.
+  const newest = db.prepare(`SELECT sequence FROM authoring_messages WHERE conversation_id=?
+    AND json_type(payload,'$.offer')='object' ORDER BY sequence DESC LIMIT 1`).get(revised.id);
+  writeMessage.run(JSON.stringify({ ...payload, offer: payload.offer }), revised.id, newest.sequence);
+  const blocked = await continueDiscussion(checkedRevision, 2, 'Read both large rules.');
+  assert.equal(blocked.status, 'BLOCKED');
+  assert.equal(blocked.code, 'CONTEXT_LIMIT');
+  assert.equal(blocked.offer, null);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM authoring_dispatches WHERE run_id=?').get(blocked.runId).n, 0);
+  assert.equal(calls, 6);
+  assert.equal(capability.state('maya', id).draftVersion, 2);
+  assert.equal(capability.state('maya', id).selection.revisionId, null);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM tasks WHERE project_id=?').get(id).n, 0);
+  t.diagnostic(JSON.stringify(metrics));
+});
 
 test('Team offers give exact hook-example feedback and preserve outcomes through repair on both adapters', async t => {
   const db = openData(':memory:'), compiler = createCompiler(), lifecycle = createLifecycle(db, { compiler });
