@@ -774,7 +774,14 @@ test(`fresh ${business ? 'business' : 'ordered'} Team issuer through strict ${pr
             assert.equal(currentContext.priorOffer, undefined);
             input.orderedSequence.splice(0, 2, ...currentContext.currentRule.orderedSequence.slice(0, 2));
           }
-          if (mode === 'foreign') assert.deepEqual(currentContext.priorOffer.orderedSequence, revised.orderedSequence);
+           if (mode === 'foreign') {
+             const { priorOffer, currentRule } = currentContext;
+             if (paired) {
+               assert.equal(priorOffer.samePresentedContentAs, 'currentRule');
+               assert.match(priorOffer.meaning, /separate identity, approval and authority/);
+               assert.deepEqual(currentRule.orderedSequence, revised.orderedSequence);
+             } else assert.deepEqual(priorOffer.orderedSequence, revised.orderedSequence);
+           }
         }
         if (business && (mode === 'original' || mode === 'revision' || mode.startsWith('nominal-'))) {
           const binding = input.bindings.TaskCreated;
