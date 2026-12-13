@@ -14,6 +14,7 @@ import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { completionProofMatches } from '../../src/shared-completion-contract.mjs';
 import { bundleDescriptionOptions, bundleProofMatches, CATALOG_CHECK, COMPOSED_MANIFEST, GROUPED_GUARD_LOOKUP_CHECK, PRIORITY_INEQUALITY_CHECK, AFTER_SAVE_PRIORITY_CHECK, TRIGGER_DUE_CHECK, readTaskBundle } from '../../src/shared-task-bundle.mjs';
 import { openData, taskService } from '../../src/data.mjs';
+import { issueTeamCoreBusiness } from '../../src/team-business-proof.mjs';
 import { teamProjectService } from '../../src/team-native.mjs';
 import { installTeamRevision } from '../../src/team-runtime.mjs';
 import { seedTaskEffectBinding } from '../fixtures/task-effect-schema.mjs';
@@ -73,7 +74,7 @@ const replacementSuffix = ' against the warehouse handover ledger before the fin
 const scenarioDueRevision = 'Keep everything else and make the follow-up due exactly 24 hours after completion.';
 const priorityParityTitle = 'Review the packing slip';
 const contextRequest = 'Check context from my exact reference.';
-const hookCasesPath = (scope, hook) => scope === 'TEAM' ? `/hooks/${hook}/cases` : `/cases/${hook}`;
+const hookCasesPath = (scope, hook) => scope === 'TEAM' && issueTeamCoreBusiness ? `/hooks/${hook}/cases` : `/cases/${hook}`;
 async function fixture({ lost = false, loseWrite = false, dueMismatch = false, intake = false, providerOff = false,
   businessOffer, db = openData(':memory:'), appFactory = createApp } = {}) {
   const team = taskService(db).createProject('maya', { name: 'Fulfillment Team', mode: 'TEAM' });
@@ -2581,7 +2582,8 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: due presence shows sou
     for (const [i, stage] of stages.entries()) await expect(dueCopy(saved, stage)).toHaveText(proposed[i]);
     await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeVisible();
     expect(proofs()).toEqual(readerProofs);
-    await reject(duePresenceRequest, { code: 'TRIGGER_DUE_CHECK_UNAVAILABLE', path: team ? '/hooks/TaskCreated/binding' : '/bindings/TaskCreated' },
+    await reject(duePresenceRequest, { code: 'TRIGGER_DUE_CHECK_UNAVAILABLE',
+      path: team && issueTeamCoreBusiness ? '/hooks/TaskCreated/binding' : '/bindings/TaskCreated' },
       'Daymark can’t verify this due-date condition for the requested rule.');
     const requests = host.requests.length;
     if (team) {
@@ -3711,7 +3713,7 @@ test(`grouped OR cannot be approved with ${suffix}`, async ({ page }) => {
       await expect(proposal).toHaveCount(0);
       await expect(page.getByRole('region', { name: 'Saved draft' })).toHaveCount(0);
       expect(host.requests).toHaveLength(1);
-      expect(host.repairs.map(repair => repair.diagnostics)).toEqual([[{ code: 'OR_WITNESSES_REQUIRED', path: '/hooks/TaskCompleted/cases' }]]);
+      expect(host.repairs.map(repair => repair.diagnostics)).toEqual([[{ code: 'OR_WITNESSES_REQUIRED', path: hookCasesPath('TEAM', 'TaskCompleted') }]]);
       expect(host.writes()).toBe(0);
       return;
     }
