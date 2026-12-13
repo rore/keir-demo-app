@@ -12,6 +12,7 @@ import { createLifecycle, sharedStudioCreationHash } from '../src/extension-life
 import { sharedCompletionDefinition } from '../src/extension-catalog.mjs';
 import { materializePersonalCompletion } from '../src/personal-completion-scenarios.mjs';
 import { createSharedCompletion } from '../src/shared-completion.mjs';
+import { issueTeamCoreBusiness } from '../src/team-business-proof.mjs';
 import { createTeamCapability } from '../src/team-capability.mjs';
 import { teamProjectService } from '../src/team-native.mjs';
 import { createTeamRuntime } from '../src/team-runtime.mjs';
@@ -333,7 +334,7 @@ for (const [scope, provider, hook] of [['PERSONAL', 'openai', 'TaskCompleted'], 
     const target = `${scope}:${team ? projectId : extensionId}`;
     const config = readAuthoringConfig({ KEIR_AI_PROVIDER: provider, KEIR_AI_MAX_USD: '10',
       KEIR_AI_MODEL: team ? 'claude-haiku-5-5' : 'gpt-5.6-terra', OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
-     const bindingPath = team ? `/hooks/${hook}/binding` : `/bindings/${hook}`;
+     const bindingPath = team && issueTeamCoreBusiness ? `/hooks/${hook}/binding` : `/bindings/${hook}`;
      const path = `${bindingPath}/steps`;
     const issue = team ? { code: 'DATAFLOW_UNAVAILABLE', path: `${path}/1/let/cel` }
       : { code: 'NOMINAL_MISMATCH', path: `${path}/2/args/1/value/cel` };
@@ -1292,7 +1293,8 @@ test('Shared Studio sends the same title matching limits to both scopes and save
 
 for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: repairs OR witnesses or a safe compiler diagnostic before offering`, async t => {
   const hook = scope === 'TEAM' ? 'TaskCreated' : 'TaskCompleted';
-   const issue = scope === 'TEAM' ? { code: 'CAPABILITY_UNKNOWN', path: '/hooks/TaskCreated/binding/steps/0/call' }
+   const bindingPath = issueTeamCoreBusiness ? `/hooks/${hook}/binding` : `/bindings/${hook}`;
+   const issue = scope === 'TEAM' ? { code: 'CAPABILITY_UNKNOWN', path: `${bindingPath}/steps/0/call` }
     : { code: 'OR_WITNESSES_REQUIRED', path: '/cases/TaskCompleted' };
   let correct, wrong = false;
   const f = setup(t, scope, ({ input, instructions, toolResult, tools }) => {
@@ -1317,6 +1319,7 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: repairs OR witnesses o
         TaskCreated: ctx.createdModel, TaskCompleted: ctx.model }, true);
       created.bindings.TaskBeforeComplete = created.cases.TaskBeforeComplete = null;
       correct = studioOffer(created);
+      correct.orderedSequence = null;
       const invalid = structuredClone(correct);
       invalid.bindings[hook].steps[0].call = 'tasks.privateUnknown';
       return reply(invalid);
