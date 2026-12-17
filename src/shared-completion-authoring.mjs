@@ -265,8 +265,8 @@ const witnessRow = (name, schema) => ({
 const gateDefs = teamOfferSchema.$defs;
 const fullWitnessRow = witnessRow('full', inlineSchema(gateDefs['gate-case'], gateDefs));
 const compactWitnessRow = witnessRow('compact', inlineSchema(gateDefs['gate-comparison'].properties.rows.items, gateDefs));
-const semanticWitnessRow = witnessRow('anchored tag contrast', object({
-  from: describe({ type: 'integer' }, 'One-based index of an original gate example.'),
+const semanticWitnessRow = anchors => witnessRow('anchored tag contrast', object({
+  from: describe(enumOf(...anchors), 'One-based index of an original gate example where the linked-status condition holds.'),
   present: describe({ type: 'boolean' }, 'Whether the declared gate tag is present in the new example. Choose the opposite of the anchor.'),
   expect: gateDefs['decision-expect'],
 }));
@@ -280,6 +280,10 @@ const validateTeamHookCases = validateTool(teamOfferSchema, true);
 const validateSituations = ajv.compile(personalScenarios);
 const validateOrderedSequence = ajv.compile(orderedSequenceSchema);
 const validateBusinessSequence = ajv.compile(businessSequenceSchema);
+const orderedSequenceRepairTool = tool('offer_proposal',
+  'Supply only independent ordered examples for the unchanged rule, with explicit expected outcomes and effects.',
+  { orderedSequence: describe(businessSequenceSchema, 'Give 1–4 ordered cases showing the same task through save and completion.') });
+const validateOrderedSequenceRepair = validateTool(orderedSequenceRepairTool.parameters);
 const repairFields = properties => Object.entries(properties).map(([key, schema]) => [key, ajv.compile(schema)]);
 const businessActionFields = new Map(businessSequenceSchema.items.properties.actions.items.anyOf
   .map(({ properties: { effect, ref, expect, ...fields } }) => [fields.op.enum[0],
@@ -792,6 +796,22 @@ const pairedHandlers = {
   },
 };
 const hash = proposal => digest(json(proposal));
+function pairedWire({ bindings, cases, orderedSequence }) {
+  return { hooks: Object.fromEntries(allHooks.map(hook => [hook, bindings[hook] === null ? null
+    : { binding: bindings[hook], cases: cases[hook] }])), orderedSequence };
+}
+function orderedSequenceRetry(original) {
+  const frozen = JSON.stringify(pairedWire(original));
+  return {
+    tool: orderedSequenceRepairTool,
+    expand(addition) {
+      if (!validateOrderedSequenceRepair(addition)) offerShapeError(validateOrderedSequenceRepair.errors);
+      const wire = JSON.parse(frozen);
+      wire.orderedSequence = addition.orderedSequence;
+      return wire;
+    },
+  };
+}
 function withoutLastGateExample(input) {
   const gate = input.cases[BEFORE_COMPLETE];
   const rows = Array.isArray(gate) ? gate : gate?.rows;
@@ -799,10 +819,23 @@ function withoutLastGateExample(input) {
   const prefix = rows.slice(0, -1);
   return { ...input, cases: { ...input.cases, [BEFORE_COMPLETE]: gate === rows ? prefix : { ...gate, rows: prefix } } };
 }
-function witnessRowRetry(input, originalDigest, tag) {
+function witnessRowRetry(input, originalDigest, binding, cases) {
+  const semantic = Object.hasOwn(binding, 'comparison');
+  const tag = semantic ? binding.tag : undefined;
+  let row;
+  if (semantic) {
+    // Compiled cases preserve the authored row order and include compact deltas.
+    if (cases.length >= 8) return;
+    const anchors = cases.flatMap(({ tags, linkedStatus }, index) => {
+      const active = linkedStatus !== null && ((linkedStatus === binding.status) === (binding.comparison === 'eq'));
+      return active && (tags.includes(tag) || tags.length < 8) ? [index + 1] : [];
+    });
+    if (!anchors.length) return;
+    row = semanticWitnessRow(anchors);
+  }
   const frozen = JSON.stringify(input);
   const full = Array.isArray(input.cases[BEFORE_COMPLETE]);
-  const row = tag ? semanticWitnessRow : full ? fullWitnessRow : compactWitnessRow;
+  row ??= full ? fullWitnessRow : compactWitnessRow;
   return {
     tool: row.tool,
     expand(addition) {
@@ -814,7 +847,6 @@ function witnessRowRetry(input, originalDigest, tag) {
       if (tag) {
         const { from, present, expect } = addition;
         const anchor = rows[from - 1];
-        if (!anchor) rejectOffer('INVALID_HOOK_EXAMPLES', '/hooks/TaskBeforeComplete/cases');
         const tags = full ? anchor.tags : anchor.changes.find(change => change.field === 'tags')?.value ?? gate.baseline.tags;
         if (tags.includes(tag) === present) rejectOffer('INVALID_HOOK_EXAMPLES', '/hooks/TaskBeforeComplete/cases');
         const next = present ? [...tags, tag] : tags.filter(value => value !== tag);
@@ -824,8 +856,7 @@ function witnessRowRetry(input, originalDigest, tag) {
       }
       rows.push(addition);
       // The normal paired reader and host still validate the entire offer and its prefix.
-      return { hooks: Object.fromEntries(allHooks.map(hook => [hook, original.bindings[hook] === null ? null
-        : { binding: original.bindings[hook], cases: original.cases[hook] }])), orderedSequence: original.orderedSequence };
+      return pairedWire(original);
     },
   };
 }
@@ -1367,6 +1398,14 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       return { revisionId: state.draft?.[team ? 'revisionId' : 'id'] ?? null, draftVersion: state.draftVersion,
         suiteDigest: (team ? state.draft?.manifest.caseDigest : state.suiteDigest) ?? null, generation: state.selection.generation };
     };
+    function hasConfirmedTeamBase() {
+      const receipt = prior && JSON.parse(prior.view).confirmation;
+      if (receipt?.status !== 'CHECKED' || receipt.eligible !== true) return false;
+      const state = current();
+      return checkedDraft(state, true) && state.draft.manifest.harness === TEAM_CORE_BUSINESS_CHECK
+        && receipt.revisionId === state.draft.revisionId && receipt.draftVersion === state.draftVersion
+        && receipt.evidenceId === state.evidence?.id;
+    }
     const readDraft = () => {
       const { generation, ...draft } = base();
       return draft;
@@ -1493,9 +1532,10 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
               const validate = validateOffer[scope];
               if (!validate(input)) offerShapeError(validate.errors);
               const labels = agreedBusiness?.labels;
-              const originalDigest = fresh && pairedTeamWire && firstOffer && firstBusinessOffer && labels
-                && labels.every(c => c.actions && c.actions.every(a => !a.ambiguous))
-                && keepsBusinessLabels(labels, originalInput.orderedSequence) ? hash(originalInput) : null;
+               const fixedBusinessOffer = pairedTeamWire && firstOffer && firstBusinessOffer && labels
+                 && labels.every(c => c.actions && c.actions.every(a => !a.ambiguous))
+                 && keepsBusinessLabels(labels, originalInput.orderedSequence);
+               const originalDigest = fresh && fixedBusinessOffer ? hash(originalInput) : null;
             const generated = team ? allHooks.filter(hook => input.bindings[hook] && !Object.hasOwn(input.bindings[hook], 'steps')) : [];
             if (generated.length) {
               authorize();
@@ -1677,11 +1717,13 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                     return { message: 'The revised proposal drops the dependency between saving and completion. Should Daymark check only the hooks separately? No proposal was made and no draft was saved.' };
                    if (handoff && !business) {
                      requiredBusinessSequence = true;
-                     // The per-hook cases passed validation even though there is no ordered sequence to preserve.
-                     if (pairedTeamWire) agreedBusiness ??= { hooks: json(input.cases) };
-                     rejectOffer('TEAM_SEQUENCE_REQUIRED', '/orderedSequence',
-                       'Show the same task through the earlier action and its later result. Per-hook examples alone do not check that dependency. Ask before narrowing the rule.'
-                       + (pairedTeamWire ? ' Keep all per-hook inputs and expected outcomes unchanged.' : ''));
+                      // The per-hook cases passed validation even though there is no ordered sequence to preserve.
+                      if (pairedTeamWire) agreedBusiness ??= { hooks: json(input.cases) };
+                      const retry = fresh && firstPairedEventOfferWithoutSequence && orderedSequenceRetry(originalInput);
+                      rejectOffer('TEAM_SEQUENCE_REQUIRED', '/orderedSequence',
+                        'Show the same task through the earlier action and its later result. Per-hook examples alone do not check that dependency. Ask before narrowing the rule.'
+                        + (retry ? ' Return only orderedSequence with independent expected outcomes and effects for the unchanged rule.'
+                          : pairedTeamWire ? ' Keep all per-hook inputs and expected outcomes unchanged.' : ''), undefined, retry);
                   }
                    if (linked && !createsOwnChild(description[TASK_CREATED])) {
                      const producer = originalInput.bindings[TASK_CREATED];
@@ -1747,9 +1789,14 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                      rejectImmutableExpectation(hook, index, 'assigneeId', input.cases);
                   }
                 }
-                const witnessFeedback = orderedSequence && qualification === TEAM_CORE_BUSINESS_CHECK && originalDigest ? [] : undefined;
-                if (!hasLinkedSourceExamples(description[BEFORE_COMPLETE]?.gate, bundle.cases[BEFORE_COMPLETE], witnessFeedback)) {
-                  if (witnessFeedback) {
+                 const gate = originalInput.bindings[BEFORE_COMPLETE];
+                 const semantic = gate && Object.hasOwn(gate, 'comparison');
+                 const revisionWitness = !fresh && fixedBusinessOffer && semantic;
+                 const witnessFeedback = orderedSequence && qualification === TEAM_CORE_BUSINESS_CHECK && (originalDigest || revisionWitness)
+                   ? [] : undefined;
+                 if (!hasLinkedSourceExamples(description[BEFORE_COMPLETE]?.gate, bundle.cases[BEFORE_COMPLETE], witnessFeedback)) {
+                   const witnessDigest = witnessFeedback && (originalDigest || (hasConfirmedTeamBase() && hash(originalInput)));
+                   if (witnessDigest) {
                     for (const hook of [TASK_CREATED, TASK_HOOK]) {
                       if (description[hook]?.action?.capability !== 'tasks.create') continue;
                       const index = bundle.cases[hook].findIndex(({ expect }) => sourceExpectation(expect) === 'sourceAfter');
@@ -1757,13 +1804,16 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                     }
                   }
                   // Only this actual first rejection can authorize an append to the fixed examples.
-                   const gate = originalInput.bindings[BEFORE_COMPLETE];
-                   const tag = gate && Object.hasOwn(gate, 'comparison') ? gate.tag : undefined;
-                   const retry = witnessFeedback && witnessRowRetry(originalInput, originalDigest, tag);
-                   if (retry) witnessAppend = originalDigest;
+                    const retry = witnessDigest && witnessRowRetry(originalInput, witnessDigest, gate, bundle.cases[BEFORE_COMPLETE]);
+                    if (witnessDigest && semantic && !retry) {
+                      throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), {
+                        diagnostics: [{ code: 'LINKED_SOURCE_WITNESS_REQUIRED', path: `/cases/${BEFORE_COMPLETE}` }], stopRepair: true,
+                      });
+                    }
+                   if (retry) witnessAppend = witnessDigest;
                    rejectOffer('LINKED_SOURCE_WITNESS_REQUIRED', `/cases/${BEFORE_COMPLETE}`, retry
-                     ? (tag
-                         ? 'Append exactly one final example to /cases/TaskBeforeComplete. Choose an original example where changing only the declared gate tag would change the decision. Return its one-based index (from), the opposite tag membership (present), and the new example’s independent decision and exact message (expect). Retry offer_proposal once.'
+                     ? (semantic
+                         ? 'Append exactly one final example to /cases/TaskBeforeComplete. Choose from the offered one-based indices (from). Return the opposite tag membership (present) and the new example’s independent decision and exact message (expect). Retry offer_proposal once.'
                          : 'Append exactly one final example to /cases/TaskBeforeComplete. Choose an original example where changing one source condition alone would change the decision under the agreed rule. Keep linkedStatus and every other fact the same. Give the new example the decision and exact message required by that rule. Return only the new row in the original encoding. Retry offer_proposal once.') + (witnessFeedback[0] ?? '')
                     : undefined, undefined, retry);
                 }

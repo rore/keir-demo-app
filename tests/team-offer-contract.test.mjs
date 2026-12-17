@@ -423,14 +423,12 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
     ['prior-row reorder', offer => { const rows = offer.cases[gate]; [rows[1], rows[2]] = [rows[2], rows[1]]; }],
     ['extra row', offer => { offer.cases[gate].push(structuredClone(offer.cases[gate].at(-1))); }],
     ['no append', offer => { offer.cases[gate].pop(); }],
-    ['non-witness', offer => { offer.cases[gate].at(-1).title = 'rejected-only-witness-nonmatch'; }],
+    ['inactive anchor', () => {}],
+    ['same decision', () => {}],
     ['invalid anchor', () => {}],
     ['unchanged membership', () => {}],
     ['unrelated first', () => {}],
-    ['wrong expectation', offer => {
-      offer.cases[gate].at(-1).linkedStatus = 'COMPLETED';
-      offer.cases[gate].at(-1).expect = offer.cases[gate][0].expect;
-    }],
+    ['wrong expectation', offer => { offer.cases[gate].at(-1).expect = { decision: 'DENY', message: 'Wrong denial message' }; }],
   ] : [];
   const nonmemberHook = openai && form === 'full' ? created : !openai && compactRows ? completed : null;
   const nonmember = nonmemberHook ? [['terminal expected-assignee refusal', () => {}, nonmemberHook]] : [];
@@ -441,14 +439,17 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
     ['first gate contrast', () => {}], ['rejected gate contrast', () => {}],
     ...(openai ? [['source gate first offer', () => {}], ['wrong gate contrast expectation', () => {}]] : []),
   ] : [];
-  const additionControls = !openai && compactRows ? [['add witness tag', () => {}], ['ninth witness tag', () => {}]] : [];
+  const additionControls = !openai && compactRows ? [
+    ['add witness tag', () => {}], ['ninth witness tag', () => {}], ['equals predicate', () => {}],
+    ['no viable anchor', () => {}], ['no room for witness', () => {}],
+  ] : [];
   for (const [mode, mutate, invalidAssigneeHook] of [['exact witness append', () => {}], ...nearPair, ...controls, ...nonmember, ...incompatible, ...opening, ...additionControls])
     test(`${mode} through strict ${provider} ${form}`, { skip: !issueTeamCoreBusiness }, async t => {
-      const db = openData(':memory:'), compiler = createCompiler(), lifecycle = createLifecycle(db, { compiler });
+       const db = openData(':memory:'), compiler = createCompiler();
       const capability = createTeamCapability(db, { compiler });
       const { id } = taskService(db).createProject('maya', { mode: 'TEAM', name: 'Offline equipment desk' });
       for (const userId of ['leo', 'sam']) teamProjectService(db).addMember('maya', id, { userId });
-      const target = `TEAM:${id}`, lease = { sessionId: 'witness-append', current: () => true };
+       const target = `TEAM:${id}`, origin = 'http://127.0.0.1:4317', path = `/api/shared-studio/${encodeURIComponent(target)}`;
       const config = readAuthoringConfig({ KEIR_AI_PROVIDER: provider, KEIR_AI_MAX_USD: '20',
         KEIR_AI_MODEL: openai ? 'gpt-5.6-terra' : 'claude-haiku-5-5', OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
       const protectedTables = ['tasks', 'task_events', ...teamTables.filter(table => !['team_drafts', 'team_evidence', 'team_revisions'].includes(table)),
@@ -464,27 +465,29 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
       const firstPositive = mode === 'first gate contrast' || mode === 'wrong gate contrast expectation' || mode === 'source gate first offer';
       const structural = mode === 'rejected gate contrast';
       const sourceGate = confounded || mode === 'source gate first offer';
-       const addTag = mode === 'add witness tag' || mode === 'ninth witness tag';
-       const overTagLimit = mode === 'ninth witness tag';
+       const addTag = ['add witness tag', 'ninth witness tag', 'wrong expectation'].includes(mode);
        const validAppend = mode === 'exact witness append' || mode === 'add witness tag' || confounded;
-       const invalidAnchor = mode === 'invalid anchor' || mode === 'unchanged membership';
-       const rowReply = validAppend || mode === 'wrong expectation' || mode === 'non-witness' || invalidAnchor || overTagLimit;
-      const injected = !rowReply && !terminalRefusal && !firstPositive && !structural && mode !== 'unrelated first';
+       const excludedAnchor = ['invalid anchor', 'inactive anchor', 'ninth witness tag'].includes(mode);
+       const invalidRetry = excludedAnchor || mode === 'unchanged membership';
+       const noRetry = ['no viable anchor', 'no room for witness'].includes(mode);
+       const sameDecision = mode === 'same decision' || mode === 'equals predicate';
+       const rowReply = validAppend || addTag || sameDecision || invalidRetry;
+       const injected = !rowReply && !noRetry && !terminalRefusal && !firstPositive && !structural && mode !== 'unrelated first';
       const hint = 'Examples 1 and 4 (one-based) have the same link state and different expected decisions. The tags condition changes, but other facts change too.';
       const stock = sharedCompletionAuthoring({}), stockProposal = stock.tools(target).find(item => item.name === 'offer_proposal');
       const stockTool = openai ? { type: 'function', name: stockProposal.name, description: stockProposal.description,
         parameters: stockProposal.parameters, strict: true } : { name: stockProposal.name, description: stockProposal.description,
         input_schema: stockProposal.parameters, strict: true };
       let calls = 0, compiles = 0, first, sent, feedback, firstWire, failure, contrastAnchor = 0, contrastIndex;
-      const service = createAuthoringService({ db, lifecycle, teamCapability: capability, config,
-        sharedCompletionCompiler: { compile(...args) { compiles++; return compiler.compile(...args); } },
+       const app = await createApp({ db, origin, compiler: { compile(...args) { compiles++; return compiler.compile(...args); } },
+         authoring: { config,
         async fetchImpl(_, { body }) {
           try {
             const request = JSON.parse(body), last = (request.input ?? request.messages).at(-1);
             const part = openai ? last : last.content[0], repair = ++calls === 2;
             assert.ok(calls <= 2);
             if (repair) {
-              assert.ok(!terminalRefusal && !firstPositive && !structural, 'This control must settle on the first dispatch.');
+              assert.ok(!terminalRefusal && !firstPositive && !structural && !noRetry, 'This control must settle on the first dispatch.');
               assert.equal(part.type, openai ? 'function_call_output' : 'tool_result');
               assert.deepEqual(request.tools.map(tool => tool.name), ['offer_proposal']);
               feedback = JSON.parse(openai ? part.output : part.content);
@@ -499,6 +502,10 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
             } else {
                const { currentContext } = JSON.parse(openai ? part.content : part.text);
                first = semanticLoanOffer(id, currentContext);
+               if (mode === 'equals predicate') {
+                 Object.assign(first.bindings[gate], { comparison: 'eq', status: 'OPEN' });
+                 first.cases[gate][2].expect = { decision: 'ALLOW', message: '' };
+               }
                if (mode === 'exact witness append') {
                  for (const row of first.cases[gate]) row.tags = ['lab', 'equipment-loan', 'north'];
                }
@@ -530,9 +537,16 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
                 }
                } else if (invalidAssigneeHook !== completed && !structural) {
                  // A well-shaped but ineffective contrast still needs the real witness repair.
-                 first.cases[gate].push(structuredClone(first.cases[gate][0]));
-                 if (addTag) first.cases[gate].push({ ...first.cases[gate][0], title: 'Independent open task',
-                   tags: [...'abcdefgh'.slice(overTagLimit ? 0 : 1)], expect: { decision: 'ALLOW', message: '' } });
+                  first.cases[gate].push(structuredClone(first.cases[gate][0]));
+                  if (addTag) first.cases[gate].push({ ...first.cases[gate][0], title: 'Independent open task',
+                    tags: [...'abcdefgh'.slice(mode === 'ninth witness tag' ? 0 : 1)], expect: { decision: 'ALLOW', message: '' } });
+                  if (mode === 'no viable anchor') {
+                    for (const row of first.cases[gate]) {
+                      row.tags = [...'abcdefgh'];
+                      row.expect = { decision: 'ALLOW', message: '' };
+                    }
+                  }
+                  if (mode === 'no room for witness') first.cases[gate].push(...structuredClone(first.cases[gate]));
                }
             }
              const offer = structuredClone(first);
@@ -540,7 +554,8 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
                const anchor = addTag ? offer.cases[gate].at(-1) : offer.cases[gate][0];
                offer.cases[gate].push(addTag
                  ? { ...anchor, tags: [...anchor.tags, 'equipment-loan'], expect: offer.cases[gate][0].expect }
-                 : { ...anchor, tags: anchor.tags.filter(tag => tag !== 'equipment-loan'), expect: { decision: 'ALLOW', message: '' } });
+                  : { ...anchor, tags: anchor.tags.filter(tag => tag !== 'equipment-loan'),
+                    expect: sameDecision ? anchor.expect : { decision: 'ALLOW', message: '' } });
             }
             if (repair) {
               mutate(offer);
@@ -563,7 +578,7 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
              const row = (compactRows ? rows.rows : rows).at(-1);
              const narrowed = repair && mode !== 'unrelated first';
              const retryRow = sourceGate ? row : {
-               from: addTag || mode === 'invalid anchor' ? 5 : ['non-witness', 'wrong expectation'].includes(mode) ? 2 : 1,
+                from: addTag || mode === 'invalid anchor' ? 5 : mode === 'inactive anchor' ? 2 : 1,
                present: addTag || mode === 'unchanged membership', expect: row.expect,
              };
              const wire = !repair ? firstWire : !narrowed ? fullWire : injected
@@ -591,6 +606,8 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
             if (narrowed) {
               assert.equal(schema.additionalProperties, false);
                assert.deepEqual(Object.keys(schema.properties).sort(), Object.keys(retryRow).sort());
+               if (!sourceGate) assert.deepEqual(schema.properties.from.enum, mode === 'equals predicate' ? [1, 4]
+                 : addTag && mode !== 'ninth witness tag' ? [1, 3, 4, 5] : [1, 3, 4]);
               assert.equal(validate(fullWire), false);
               assert.equal(part[openai ? 'call_id' : 'tool_use_id'], 'append-1');
               const originalCall = openai ? request.input.at(-2) : request.messages.at(-2).content[0];
@@ -598,7 +615,7 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
               assert.deepEqual(openai ? JSON.parse(originalCall.arguments) : originalCall.input, firstWire);
             } else if (repair) assert.deepEqual(tool, stockTool);
             if (structural && !openai) wire.hooks[gate].cases.contrast.title = 'rejected-only-witness-override';
-            assert.equal(validate(wire), !(structural || narrowed && injected), JSON.stringify(validate.errors));
+             assert.equal(validate(wire), !(structural || narrowed && (injected || excludedAnchor)), JSON.stringify(validate.errors));
             if (mode === 'first gate contrast') {
               assert.equal(validate(fullWire), false);
               const read = stock.firstOffer(target).readArguments;
@@ -624,21 +641,39 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
               : { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: call, name: tool.name, input: wire }], usage });
           } catch (cause) { failure = cause; throw cause; }
         },
-      });
-      t.after(async () => { await service.close(); await capability.close(); db.close(); });
-      const api = service.sharedCompletion;
-      const { conversation: start } = await api.turn('maya', target, { operationId: randomUUID(), text: loanRequest,
-        expectedVersion: 0, expectedDraftVersion: 0 }, lease, { discussionId: 'new' });
-      const { conversation } = await api.wait('maya', target, lease, start.id);
+       } });
+       t.after(async () => { await app.close(); await capability.close(); db.close(); });
+       let cookie, token;
+       async function request(method, url, payload) {
+         const response = await app.inject({ method, url, headers: { host: new URL(origin).host, origin,
+           ...(cookie && { cookie }), ...(token && { 'x-session-context': token }) }, payload });
+         assert.equal(response.statusCode, 200, `${method} ${url.split('?')[0]}`);
+         if (method === 'POST' && url === '/api/session') cookie = response.headers['set-cookie'].split(';')[0];
+         return response.json();
+       }
+       token = (await request('GET', '/api/session')).contextToken;
+       token = (await request('POST', '/api/session', { userId: 'maya' })).contextToken;
+       const blank = await request('GET', path + '?discussion=new');
+       assert.equal(blank.conversation, null);
+       assert.equal(blank.review.draftVersion, 0);
+       const { conversation: start } = await request('POST', path + '/turn?discussion=new', { operationId: randomUUID(), text: loanRequest,
+         expectedVersion: 0, expectedDraftVersion: 0 });
+       const read = () => request('GET', path + '?discussion=' + start.id);
+       let { conversation } = await read();
+       const deadline = Date.now() + 15000;
+       while (conversation.status === 'RUNNING' && Date.now() < deadline) {
+         await delay(25);
+         ({ conversation } = await read());
+       }
       if (failure) throw failure;
-      assert.equal(calls, terminalRefusal || firstPositive || structural ? 1 : 2);
+       assert.equal(calls, terminalRefusal || firstPositive || structural || noRetry ? 1 : 2);
       assert.deepEqual(snapshot(protectedTables), before);
       assert.deepEqual(snapshot(drafts), beforeDraft);
       const journal = db.prepare('SELECT kind,outcome FROM authoring_dispatches WHERE run_id=? ORDER BY ordinal').all(conversation.runId);
       assert.deepEqual(journal.map(row => [row.kind, row.outcome]), [
         ['provider', 'SUCCESS'], ['tool', firstPositive ? 'SUCCESS' : 'REJECTED'],
-         ...(terminalRefusal || firstPositive || structural ? [] : [['provider', 'SUCCESS'], ['tool',
-           mode === 'non-witness' || injected || invalidAnchor || overTagLimit ? 'REJECTED' : 'SUCCESS']]),
+          ...(terminalRefusal || firstPositive || structural || noRetry ? [] : [['provider', 'SUCCESS'], ['tool',
+            sameDecision || injected || invalidRetry ? 'REJECTED' : 'SUCCESS']]),
       ]);
       const { state, view } = db.prepare('SELECT state,view FROM authoring_conversations WHERE id=?').get(conversation.id);
       if (terminalRefusal) {
@@ -651,14 +686,14 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
         const [hook, field] = incompatibleExpectation ? [created, 'sourceAfter'] : [invalidAssigneeHook, 'assigneeId'];
         assert.deepEqual(JSON.parse(state).offerDiagnostic, { code: 'INVALID_HOOK_EXAMPLES',
           path: `/hooks/${hook}/cases/${compactRows ? 'rows/' : ''}0/expect/${field}` });
-        assert.deepEqual(api.read('maya', target, lease, conversation.id).conversation, conversation);
+         assert.deepEqual((await read()).conversation, conversation);
         assert.equal(compiles, 3);
       } else if (structural) {
         assert.equal(conversation.code, 'SHARED_OFFER_INVALID');
         assert.equal(conversation.offer, null);
         assert.equal(conversation.canConfirm, false);
         assert.equal(compiles, 0);
-       } else if (injected || invalidAnchor) {
+        } else if (injected || invalidRetry) {
         assert.equal(conversation.status, 'BLOCKED');
         assert.equal(conversation.code, 'SHARED_OFFER_INVALID');
         assert.equal(conversation.offer, null);
@@ -666,15 +701,11 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
         assert.deepEqual(JSON.parse(view), { code: 'SHARED_OFFER_INVALID' });
         assert.deepEqual(JSON.parse(state).offerDiagnostic, { code: 'INVALID_HOOK_EXAMPLES', path: casesPath(gate) });
         assert.equal(compiles, 3);
-       } else if (overTagLimit) {
-         assert.equal(conversation.status, 'BLOCKED');
-         assert.equal(conversation.canConfirm, false);
-         assert.equal(JSON.parse(state).offerDiagnostic.code, 'INVALID_HOOK_EXAMPLES');
-       } else if (mode === 'non-witness') {
+        } else if (noRetry || sameDecision) {
         assert.equal(conversation.status, 'BLOCKED');
         assert.equal(conversation.offer, null);
         assert.equal(JSON.parse(state).offerDiagnostic.code, witnessCode);
-        assert.equal(compiles, 6);
+         assert.equal(compiles, noRetry ? 3 : 6);
       } else if (validAppend || mode === 'wrong expectation' || firstPositive) {
         assert.equal(conversation.canConfirm, true, JSON.parse(state).repairStop?.reason);
         if (firstPositive) sent = first;
@@ -682,8 +713,8 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
         assert.deepEqual(sent.bindings, first.bindings);
         assert.deepEqual(sent.orderedSequence, first.orderedSequence);
         if (!firstPositive) assert.deepEqual(sent.cases[gate].slice(0, -1), first.cases[gate]);
-        const { conversation: checked } = await api.confirm('maya', target, { runId: conversation.runId,
-          expectedVersion: conversation.version, offerDigest: conversation.offer.digest }, lease, undefined, conversation.id);
+         const { conversation: checked } = await request('POST', path + '/confirm?discussion=' + conversation.id, { runId: conversation.runId,
+           expectedVersion: conversation.version, offerDigest: conversation.offer.digest });
         const { eligible, revisionId, evidenceId, status } = checked.confirmation;
         const expectedPass = mode !== 'wrong expectation' && mode !== 'wrong gate contrast expectation';
         assert.equal(eligible, expectedPass);
@@ -704,7 +735,10 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
         assert.equal(bundleProofMatches(bundle, revisionId, report), expectedPass);
         assert.equal(report.reports[gate].passed, expectedPass);
         assert.ok(report.miniApp.cases.every(row => row.verdict.status === 'PASS'));
-        assert.deepEqual(api.review('maya', target, lease).orderedExamples, conversation.offer.orderedExamples);
+         const reopened = await read();
+         assert.equal(reopened.review.on, false);
+         assert.deepEqual(reopened.review.orderedExamples, conversation.offer.orderedExamples);
+         assert.deepEqual(reopened.conversation.confirmation, checked.confirmation);
          if (mode === 'first gate contrast' || mode === 'exact witness append') {
           const create = (ref, tag) => ({ op: 'create', actor: 'member', ref, title: 'Independent loan', tags: [tag],
             priority: 'low', notes: '', dueAt: null });
@@ -729,7 +763,6 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
         if (confounded) {
           assert.equal(report.reports[gate].checks.length, 5);
           assert.equal(report.sequence.passed, true);
-          assert.deepEqual(api.read('maya', target, lease, conversation.id).conversation.confirmation, checked.confirmation);
         }
         assert.deepEqual(snapshot(protectedTables), before);
         assert.equal(calls, firstPositive ? 1 : 2);
@@ -743,9 +776,159 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
       assert.doesNotMatch(state + view + JSON.stringify(transcript),
         /rejected-only-witness|remainingAttempts|witnessAppend|one-based|other facts change too|Return only the new row|"contrast"\s*:/);
       if (incompatibleExpectation) assert.doesNotMatch(state + view + JSON.stringify(transcript), /"sourceAfter"\s*:/);
-      assert.equal(service.allowance().heldMicros, 0);
+       const { allowance } = await request('GET', '/api/authoring/setup');
+       assert.equal(allowance.heldMicros, 0);
     });
 }
+
+test('Team /12 same-discussion revision repairs only its linked witness', { skip: !issueTeamCoreBusiness }, async t => {
+  const db = openData(':memory:'), compiler = createCompiler(), capability = createTeamCapability(db, { compiler });
+  const { id } = taskService(db).createProject('maya', { mode: 'TEAM', name: 'Offline equipment desk' });
+  for (const userId of ['sam', 'leo']) teamProjectService(db).addMember('maya', id, { userId });
+  const origin = 'http://127.0.0.1:4317', target = `TEAM:${id}`, path = `/api/shared-studio/${encodeURIComponent(target)}`;
+  const config = readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
+    KEIR_AI_MAX_USD: '3.096576', OPENAI_API_KEY: 'offline' });
+  const title = 'Clean and stow', renamed = value => JSON.parse(JSON.stringify(value).replaceAll('Clean and reshelve', title));
+  let original, revised, revisionWire, calls = 0, failure;
+  const witness = { from: 1, present: false, expect: { decision: 'ALLOW', message: '' } };
+  const app = await createApp({ db, origin, compiler, authoring: { config, async fetchImpl(_, { body }) {
+    try {
+      const request = JSON.parse(body), last = request.input.at(-1);
+      const tool = request.tools.find(item => item.name === 'offer_proposal');
+      assert.equal(tool.strict, true);
+      let args;
+      if (++calls === 1 || calls === 4) {
+        const { currentContext } = JSON.parse(last.content);
+        original = semanticLoanOffer(id, currentContext);
+        original.cases[gate].push({ ...original.cases[gate][0], tags: [], expect: witness.expect });
+        args = firstGateWire(request.tools, original);
+      } else if (calls === 2 || calls === 5) {
+        const { currentContext } = JSON.parse(last.content);
+        assert.equal(currentContext.currentDraft.draftVersion, calls === 2 ? 1 : 2);
+        assert.deepEqual(tool.parameters, sharedCompletionAuthoring({}).tools(target).find(item => item.name === tool.name).parameters);
+        revised = renamed(original);
+        revised.cases[gate].pop();
+        const cases = { ...revised.cases, [gate]: compact(revised.cases[gate]) };
+        revisionWire = args = studioWire(request.tools, { ...revised, cases });
+      } else {
+        assert.ok(calls === 3 || calls === 6);
+        assert.deepEqual(request.tools.map(item => item.name), ['offer_proposal']);
+        assert.equal(last.call_id, `revision-${calls - 1}`);
+        assert.deepEqual(JSON.parse(request.input.at(-2).arguments), revisionWire);
+        const feedback = JSON.parse(last.output);
+        assert.deepEqual(feedback.diagnostics, [{ code: 'LINKED_SOURCE_WITNESS_REQUIRED', path: casesPath(gate) }]);
+        assert.equal(feedback.remainingAttempts, 1);
+        if (calls === 6) {
+          assert.deepEqual(tool.parameters.required, ['hooks', 'orderedSequence']);
+          return Response.json({ status: 'completed', usage: { input_tokens: 10, output_tokens: 10 }, output: [] });
+        }
+        assert.deepEqual(tool.parameters.required, ['from', 'present', 'expect']);
+        assert.deepEqual(tool.parameters.properties.from.enum, [1, 3]);
+        args = witness;
+      }
+      const validate = new Ajv().compile(tool.parameters);
+      assert.ok(validate(args), JSON.stringify(validate.errors));
+      return Response.json({ status: 'completed', usage: { input_tokens: 10, output_tokens: 10 },
+        output: [{ type: 'function_call', call_id: `revision-${calls}`, name: tool.name, arguments: JSON.stringify(args) }] });
+    } catch (error) { failure = error; throw error; }
+  } } });
+  t.after(async () => { await app.close(); await capability.close(); db.close(); });
+  let cookie, token;
+  async function request(method, url, payload) {
+    const response = await app.inject({ method, url, headers: { host: new URL(origin).host, origin,
+      ...(cookie && { cookie }), ...(token && { 'x-session-context': token }) }, payload });
+    assert.equal(response.statusCode, 200, `${method} ${url}`);
+    if (method === 'POST' && url === '/api/session') cookie = response.headers['set-cookie'].split(';')[0];
+    return response.json();
+  }
+  token = (await request('GET', '/api/session')).contextToken;
+  token = (await request('POST', '/api/session', { userId: 'maya' })).contextToken;
+  const read = discussion => request('GET', `${path}?discussion=${discussion}`);
+  async function turn(discussion, expectedVersion, expectedDraftVersion, text) {
+    let { conversation } = await request('POST', `${path}/turn?discussion=${discussion}`,
+      { operationId: randomUUID(), expectedVersion, expectedDraftVersion, text });
+    const deadline = Date.now() + 15000;
+    while (conversation.status === 'RUNNING' && Date.now() < deadline) {
+      await delay(25);
+      ({ conversation } = await read(conversation.id));
+    }
+    if (failure) throw failure;
+    return conversation;
+  }
+  const confirm = ({ id, runId, version, offer }) => request('POST', `${path}/confirm?discussion=${id}`,
+    { runId, expectedVersion: version, offerDigest: offer.digest });
+  const tables = ['team_revisions', 'team_evidence', 'team_drafts'];
+  const snapshot = names => names.map(table => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+  const protectedTables = ['tasks', 'task_events', ...teamTables.filter(table => !tables.includes(table))];
+  const protectedBefore = snapshot(protectedTables);
+  const empty = snapshot(tables);
+  assert.equal((await read('new')).conversation, null);
+  const v1 = await turn('new', 0, 0, loanRequest);
+  assert.equal(v1.canConfirm, true);
+  assert.deepEqual(snapshot(tables), empty);
+  const { conversation: checkedV1 } = await confirm(v1);
+  const oldReceipt = checkedV1.confirmation;
+  assert.equal(oldReceipt.eligible, true);
+  assert.equal(oldReceipt.draftVersion, 1);
+  const old = capability.source('maya', id, oldReceipt.revisionId);
+  const oldProof = capability.evidence('maya', id, oldReceipt.evidenceId);
+  assert.equal(old.manifest.harness, TEAM_CORE_BUSINESS_CHECK);
+  const before = snapshot(tables);
+  const v2 = await turn(v1.id, checkedV1.version, 1, `Change the cleanup task title to ${title}.`);
+  assert.equal(v2.id, v1.id);
+  assert.equal(v2.canConfirm, true);
+  assert.deepEqual(snapshot(tables), before);
+  const dispatches = db.prepare('SELECT kind,outcome FROM authoring_dispatches WHERE run_id=? ORDER BY ordinal').all(v2.runId);
+  assert.deepEqual(dispatches.map(({ kind, outcome }) => [kind, outcome]), [
+    ['provider', 'SUCCESS'], ['tool', 'REJECTED'], ['provider', 'SUCCESS'], ['tool', 'SUCCESS'],
+  ]);
+  const { conversation: checkedV2 } = await confirm(v2);
+  const receipt = checkedV2.confirmation;
+  assert.equal(receipt.status, 'CHECKED');
+  assert.equal(receipt.eligible, true);
+  assert.equal(receipt.draftVersion, 2);
+  assert.deepEqual(capability.source('maya', id, oldReceipt.revisionId), old);
+  assert.deepEqual(capability.evidence('maya', id, oldReceipt.evidenceId), oldProof);
+  const { manifest, sourceBundle, artifacts } = capability.source('maya', id, receipt.revisionId);
+  assert.equal(manifest.harness, TEAM_CORE_BUSINESS_CHECK);
+  assert.deepEqual(sourceBundle, renamed(old.sourceBundle));
+  assert.equal(sourceBundle.cases[gate].length, 4);
+  const bytes = Object.fromEntries(Object.keys(sourceBundle.sources).map(hook => [hook, Buffer.from(artifacts[manifest.hooks[hook].artifactDigest])]));
+  const bundle = readTaskBundle('TEAM', id, sourceBundle.sources, bytes, sourceBundle.cases, manifest, undefined, undefined, sourceBundle.orderedSequence);
+  const { report } = capability.evidence('maya', id, receipt.evidenceId);
+  assert.ok(bundleProofMatches(bundle, receipt.revisionId, report));
+  assert.ok(report.sequence.passed && report.miniApp.cases.every(({ verdict }) => verdict.status === 'PASS'));
+  const now = () => Math.floor(performance.now()), expires = now() + 15000;
+  const lease = { now, remaining: () => expires - now(), signal: AbortSignal.timeout(15000) };
+  const create = (ref, tag) => ({ op: 'create', actor: 'member', ref, title: 'Independent loan', tags: [tag], priority: 'low', notes: '', dueAt: null });
+  const complete = (ref, actor = 'admin') => ({ op: 'complete', actor, ref });
+  const observed = await observeNativeTeamBusinessCase(bundle, receipt.revisionId, { id: 'independent', actors: [
+    { id: 'member', userId: 'sam', role: 'MEMBER' }, { id: 'admin', userId: 'maya', role: 'ADMIN' },
+  ], actions: [
+    create('match', 'equipment-loan'), complete('match.child', 'member'), complete('match'),
+    create('miss', 'equipment-loans'), complete('miss'),
+  ] }, () => lease.signal.throwIfAborted(), lease);
+  assert.deepEqual(observed.map(({ human, effect }) => [human.statusCode, effect.kind, effect.title]), [
+    [201, 'create', 'Return check'], [200, 'none', undefined], [200, 'create', title],
+    [201, 'none', undefined], [200, 'none', undefined],
+  ]);
+  const reopened = await read(v1.id);
+  assert.deepEqual(reopened.conversation.confirmation, receipt);
+  assert.deepEqual(reopened.review.orderedExamples, v2.offer.orderedExamples);
+  assert.equal(reopened.review.on, false);
+  assert.deepEqual(snapshot(protectedTables), protectedBefore);
+  const saved = snapshot(tables);
+  const unrelated = await turn('new', 0, 2, loanRequest);
+  assert.notEqual(unrelated.id, v1.id);
+  assert.equal(unrelated.canConfirm, true);
+  const stopped = await turn(unrelated.id, unrelated.version, 2, `Change the cleanup task title to ${title}.`);
+  assert.equal(stopped.code, 'SHARED_OFFER_INVALID');
+  assert.equal(stopped.offer, null);
+  assert.equal(stopped.canConfirm, false);
+  assert.deepEqual(snapshot(tables), saved);
+  assert.deepEqual(snapshot(protectedTables), protectedBefore);
+  assert.equal(calls, 6);
+});
 
 for (const provider of ['openai', 'anthropic'])
 test(`Team /12 semantic event conjunction through strict ${provider}`, { skip: !issueTeamCoreBusiness }, async t => {
@@ -773,7 +956,7 @@ test(`Team /12 semantic event conjunction through strict ${provider}`, { skip: !
   };
   const stock = sharedCompletionAuthoring({});
   const stockProposal = stock.tools(target).find(item => item.name === 'offer_proposal');
-  let calls, invalid, expected, failure, compiles = 0;
+  let calls, invalid, repairMode, firstWire, expected, failure, compiles = 0;
   const service = createAuthoringService({ db, lifecycle, teamCapability: capability, config,
     sharedCompletionCompiler: { compile(...args) { compiles++; return compiler.compile(...args); } },
     async fetchImpl(_, { body }) {
@@ -782,14 +965,39 @@ test(`Team /12 semantic event conjunction through strict ${provider}`, { skip: !
         const tool = request.tools.find(item => item.name === 'offer_proposal');
         assert.equal(tool.strict, true);
         const usage = { input_tokens: 10, output_tokens: 10 };
+        const reply = wire => Response.json(openai
+          ? { status: 'completed', usage, output: [{ type: 'function_call', call_id: `conjunction-${calls}`, name: tool.name, arguments: JSON.stringify(wire) }] }
+          : { stop_reason: 'tool_use', usage, content: [{ type: 'tool_use', id: `conjunction-${calls}`, name: tool.name, input: wire }] });
         if (++calls === 2) {
-          assert.ok(invalid);
           assert.equal(last.type, openai ? 'function_call_output' : 'tool_result');
           assert.deepEqual(request.tools.map(item => item.name), ['offer_proposal']);
-          assert.deepEqual(tool.parameters ?? tool.input_schema, stockProposal.parameters);
-          assert.equal(tool.description, stockProposal.description);
+          const schema = tool.parameters ?? tool.input_schema;
           const feedback = JSON.parse(openai ? last.output : last.content);
           assert.equal(feedback.remainingAttempts, 1);
+          if (repairMode) {
+            assert.equal(compiles, 2);
+            assert.equal(feedback.saved, false);
+            assert.deepEqual(feedback.diagnostics, [{ code: 'TEAM_SEQUENCE_REQUIRED', path: '/orderedSequence' }]);
+            assert.match(feedback.next, /Return only orderedSequence/);
+            const earlier = openai ? request.input.at(-2) : request.messages.at(-2).content[0];
+            assert.deepEqual(openai ? JSON.parse(earlier.arguments) : earlier.input, firstWire);
+            assert.equal(openai ? last.call_id : last.tool_use_id, 'conjunction-1');
+            assert.deepEqual(schema.required, ['orderedSequence']);
+            assert.deepEqual(Object.keys(schema.properties), ['orderedSequence']);
+            assert.equal(schema.additionalProperties, false);
+            const valid = { orderedSequence: expected.orderedSequence };
+            const changedHooks = structuredClone(firstWire.hooks);
+            changedHooks[completed].binding.tag = 'ready';
+            const candidates = { exact: valid, missing: {}, null: { orderedSequence: null },
+              empty: { orderedSequence: [] }, injected: { ...valid, hooks: changedHooks } };
+            const validate = new Ajv().compile(schema);
+            assert.ok(validate(valid));
+            for (const mode of ['missing', 'null', 'injected']) assert.equal(validate(candidates[mode]), false);
+            return reply(candidates[repairMode]);
+          }
+          assert.ok(invalid);
+          assert.deepEqual(schema, stockProposal.parameters);
+          assert.equal(tool.description, stockProposal.description);
           assert.deepEqual(feedback.diagnostics, [{ code: 'INVALID_STRUCTURED_BINDING', path: `${bindingPath(completed)}/tag` }]);
           return Response.json(openai ? { status: 'completed', usage, output: [] }
             : { stop_reason: 'end_turn', usage, content: [] });
@@ -825,14 +1033,13 @@ test(`Team /12 semantic event conjunction through strict ${provider}`, { skip: !
         const semantic = { ...offer, bindings: { ...offer.bindings,
           [created]: compactBinding(offer.bindings[created], 'intake'),
           [completed]: compactBinding(offer.bindings[completed], invalid ?? tags) } };
-        const wire = studioWire(request.tools, semantic);
+        if (repairMode && !openai) semantic.cases = { ...offer.cases, [created]: compact(offer.cases[created]), [completed]: compact(offer.cases[completed]) };
+        const wire = firstWire = studioWire(request.tools, repairMode ? { ...semantic, orderedSequence: null } : semantic);
         assert.ok(validate(wire), JSON.stringify(validate.errors));
         const malformed = structuredClone(wire);
         malformed.hooks[completed].binding.tag = ['intake', { tag: 'ready' }];
         assert.equal(validate(malformed), false);
-        return Response.json(openai
-          ? { status: 'completed', usage, output: [{ type: 'function_call', call_id: 'conjunction', name: tool.name, arguments: JSON.stringify(wire) }] }
-          : { stop_reason: 'tool_use', usage, content: [{ type: 'tool_use', id: 'conjunction', name: tool.name, input: wire }] });
+        return reply(wire);
       } catch (error) { failure = error; throw error; }
     },
   });
@@ -840,8 +1047,8 @@ test(`Team /12 semantic event conjunction through strict ${provider}`, { skip: !
   const api = service.sharedCompletion;
   const ledger = runId => db.prepare('SELECT kind,outcome FROM authoring_dispatches WHERE run_id=? ORDER BY ordinal')
     .all(runId).map(({ kind, outcome }) => [kind, outcome]);
-  async function send(invalidTags) {
-    invalid = invalidTags; calls = 0;
+  async function send(invalidTags, mode) {
+    invalid = invalidTags; repairMode = mode; calls = 0; compiles = 0;
     const { conversation: start } = await api.turn('maya', target, { operationId: randomUUID(), text,
       expectedVersion: 0, expectedDraftVersion: 0 }, lease, { discussionId: 'new' });
     const { conversation } = await api.wait('maya', target, lease, start.id);
@@ -859,12 +1066,34 @@ test(`Team /12 semantic event conjunction through strict ${provider}`, { skip: !
     assert.equal(stopped.offer, null);
     assert.deepEqual(ledger(stopped.runId), [['provider', 'SUCCESS'], ['tool', 'REJECTED'], ['provider', 'SUCCESS']]);
   }
-  const conversation = await send();
+  const readProposal = conversation => JSON.parse(db.prepare('SELECT view FROM authoring_conversations WHERE id=?').get(conversation.id).view).proposal;
+  const direct = await send();
   assert.equal(calls, 1);
   assert.equal(compiles, 2);
+  assert.equal(direct.canConfirm, true);
+  assert.deepEqual(ledger(direct.runId), [['provider', 'SUCCESS'], ['tool', 'SUCCESS']]);
+  const original = readProposal(direct);
+  for (const [mode, code] of [['missing', 'REQUIRED_FIELD'], ['null', 'WRONG_FIELD_TYPE'],
+    ['empty', 'TEAM_EXAMPLE_SEQUENCE_INVALID'], ['injected', 'UNEXPECTED_FIELD']]) {
+    const stopped = await send(undefined, mode);
+    assert.equal(calls, 2);
+    assert.equal(compiles, mode === 'empty' ? 4 : 2);
+    assert.equal(stopped.code, 'SHARED_OFFER_INVALID');
+    assert.equal(stopped.canConfirm, false);
+    assert.equal(stopped.offer, null);
+    assert.deepEqual(ledger(stopped.runId), [['provider', 'SUCCESS'], ['tool', 'REJECTED'], ['provider', 'SUCCESS'], ['tool', 'REJECTED']]);
+    const { state } = db.prepare('SELECT state FROM authoring_conversations WHERE id=?').get(stopped.id);
+    assert.equal(JSON.parse(state).offerDiagnostic.code, code);
+  }
+  const conversation = await send(undefined, 'exact');
+  assert.equal(calls, 2);
+  assert.equal(compiles, 4);
   assert.equal(conversation.canConfirm, true);
-  assert.deepEqual(ledger(conversation.runId), [['provider', 'SUCCESS'], ['tool', 'SUCCESS']]);
-  const offer = JSON.parse(db.prepare('SELECT view FROM authoring_conversations WHERE id=?').get(conversation.id).view).proposal;
+  assert.deepEqual(ledger(conversation.runId), [['provider', 'SUCCESS'], ['tool', 'REJECTED'], ['provider', 'SUCCESS'], ['tool', 'SUCCESS']]);
+  const offer = readProposal(conversation);
+  assert.deepEqual(offer.offer, original.offer);
+  assert.deepEqual(offer.orderedSequence, original.orderedSequence);
+  assert.equal(offer.artifactDigest, original.artifactDigest);
   const { conversation: checked } = await api.confirm('maya', target, { runId: conversation.runId,
     expectedVersion: conversation.version, offerDigest: conversation.offer.digest }, lease, undefined, conversation.id);
   const { status, eligible, revisionId, evidenceId } = checked.confirmation;
@@ -882,6 +1111,20 @@ test(`Team /12 semantic event conjunction through strict ${provider}`, { skip: !
   assert.equal(offer.artifactDigest, bundle.executableIdentity);
   assert.ok(bundleProofMatches(bundle, revisionId, report));
   assert.ok(report.sequence.passed && report.miniApp.cases.every(({ verdict }) => verdict.status === 'PASS'));
+  const now = () => Math.floor(performance.now()), expires = now() + 15000;
+  const proofLease = { now, remaining: () => expires - now(), signal: AbortSignal.timeout(15000) };
+  const observed = await observeNativeTeamBusinessCase(bundle, revisionId, { id: 'independent-intake', actors: [
+    { id: 'member', userId: 'sam', role: 'MEMBER' }, { id: 'admin', userId: 'maya', role: 'ADMIN' },
+  ], actions: [
+    { op: 'create', actor: 'member', ref: 'record', title: 'Independent intake', tags: ['intake'], priority: 'low', notes: '', dueAt },
+    { op: 'complete', actor: 'admin', ref: 'record' },
+  ] }, () => proofLease.signal.throwIfAborted(), proofLease);
+  assert.deepEqual(observed.map(({ human, effect }) => [human.statusCode, effect]), [
+    [201, { kind: 'update', fields: { priority: 'high', dueAt: null, tags } }],
+    [200, { kind: 'create', title: 'Archive receipt', notes: 'Keep the intake record.', tags: [], priority: 'normal',
+      dueAt: null, linked: false, assigneeId: null }],
+  ]);
+  assert.equal(observed[0].receipt.result.value.id, observed[1].target);
   const binding = bundle.bindings[completed], [same] = binding.cases;
   const independent = await checkSharedCompletion({ ...binding, cases: [
     { ...same, id: 'same-intake-ready' },

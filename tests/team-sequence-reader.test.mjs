@@ -559,8 +559,9 @@ test('private Team checker derives effects from human actions and native capture
        if (mode === 'independent' || mode === 'narrow' && toolResult)
          input.bindings.TaskCompleted.steps[1].let.cel = '"reviewed" in source.tags';
        if (mode === 'independent') input.cases.TaskCompleted[0].tags = ['reviewed'];
-      return { text: '', usage: { inputTokens: 4, outputTokens: 4 }, estimatedMicros: 2, calls: [{ id: toolResult ? 'marker-repair' : 'marker-offer',
-         name: 'offer_proposal', arguments: studioWire(tools, input) }] };
+       return { text: '', continuation: {}, usage: { inputTokens: 4, outputTokens: 4 }, estimatedMicros: 2,
+         calls: [{ id: toolResult ? 'marker-repair' : 'marker-offer', name: 'offer_proposal',
+           arguments: toolResult && mode === 'missing-sequence' ? { orderedSequence: null } : studioWire(tools, input) }] };
     } }) });
   t.after(async () => { await service.close(); await runtime.close(); await capability.close(); db.close(); });
   const api = service.sharedCompletion, lease = { sessionId: 'intake-review', current: () => true };
@@ -572,16 +573,17 @@ test('private Team checker derives effects from human actions and native capture
   }
   assert.equal((await sendMarker('missing-sequence')).canConfirm, false);
   assert.deepEqual(diagnostic, { code: 'TEAM_SEQUENCE_REQUIRED', path: '/orderedSequence' });
-  const narrowed = await sendMarker('narrow');
-  assert.equal(narrowed.canConfirm, false);
-  assert.match(narrowed.messages.at(-1).text, /only the hooks separately/);
+   const narrowed = await sendMarker('narrow');
+   assert.equal(narrowed.canConfirm, false);
+   assert.equal(narrowed.offer, null);
+   assert.equal(narrowed.code, 'SHARED_OFFER_INVALID');
   const independent = await sendMarker('independent');
   assert.equal(independent.canConfirm, true);
   assert.equal(independent.offer.orderedExamples, undefined);
   t.diagnostic('Missing sequence and silent narrowing rejected; independent hooks still offer per-hook checks.');
   const snapshot = () => ['tasks', ...teamTables, 'shared_completion_events']
     .map(table => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
-  for (const provider of ['openai', 'anthropic']) await t.test(`missing sequence repair through strict ${provider}`,
+  for (const provider of ['openai', 'anthropic']) await t.test(`compiler and sequence repair through strict ${provider}`,
     { skip: !issueTeamCoreBusiness }, async t => {
       const openai = provider === 'openai';
       const config = readAuthoringConfig({ KEIR_AI_PROVIDER: provider, KEIR_AI_MAX_USD: '20',
@@ -595,15 +597,14 @@ test('private Team checker derives effects from human actions and native capture
             const wire = JSON.parse(body), last = (wire.input ?? wire.messages).at(-1);
             const part = openai ? last : last.content[0];
             const retry = ['function_call_output', 'tool_result'].includes(part.type);
-             const compilerRepair = variant.startsWith('compiler-');
-             const change = variant.replace(/^compiler-/, '');
+             const change = variant;
              const independent = change === 'independent';
              const input = { ...studioOffer(offers), orderedSequence: retry && !independent && change !== 'missing' ? examples : null };
              if (independent) {
                input.bindings.TaskCompleted.steps[1].let.cel = '"reviewed" in source.tags';
                input.cases.TaskCompleted[0].tags = ['reviewed'];
              }
-             if (compilerRepair && !retry) {
+             if (!retry) {
                const title = input.bindings.TaskCompleted.steps.flatMap(step => step.args ?? []).find(arg => arg.name === 'title');
                title.value.type = 'String';
              }
@@ -611,12 +612,8 @@ test('private Team checker derives effects from human actions and native capture
                firstCompiles = compiles;
                assert.deepEqual(wire.tools.map(({ name }) => name), ['offer_proposal']);
                const feedback = JSON.parse(openai ? part.output : part.content);
-               if (compilerRepair) {
-                 assert.equal(feedback.diagnostics[0].code, 'NOMINAL_MISMATCH');
-                 assert.match(feedback.next, /If completion depends on the save, include orderedSequence in this same correction showing the same task through save and completion\. Keep independent hooks at null\. Preserve the rule and all per-hook inputs and expected outcomes\./);
-               } else {
-                 assert.deepEqual(feedback.diagnostics, [{ code: 'TEAM_SEQUENCE_REQUIRED', path: '/orderedSequence' }]);
-               }
+                assert.equal(feedback.diagnostics[0].code, 'NOMINAL_MISMATCH');
+                assert.match(feedback.next, /If completion depends on the save, include orderedSequence in this same correction showing the same task through save and completion\. Keep independent hooks at null\. Preserve the rule and all per-hook inputs and expected outcomes\./);
                assert.equal(feedback.remainingAttempts, 1);
                const cases = input.cases.TaskCompleted;
                if (change === 'input') cases[0].title = marker;
@@ -640,8 +637,7 @@ test('private Team checker derives effects from human actions and native capture
         } });
       t.after(() => strict.close());
       const api = strict.sharedCompletion;
-       for (variant of ['input', 'expectation', 'equivalent', 'compiler-input', 'compiler-expectation',
-         'compiler-equivalent', 'compiler-missing', 'compiler-independent']) {
+       for (variant of ['input', 'expectation', 'equivalent', 'missing', 'independent']) {
         const before = snapshot(), used = calls;
         const { conversation: sent } = await api.turn('maya', target, { operationId: randomUUID(),
           text: 'Check the intake and follow-up rules.', expectedVersion: 0,
@@ -651,24 +647,23 @@ test('private Team checker derives effects from human actions and native capture
         assert.equal(calls - used, 2, variant);
         assert.deepEqual(snapshot(), before, variant);
         const { state, view } = db.prepare('SELECT state,view FROM authoring_conversations WHERE id=?').get(sent.id);
-         if (variant === 'compiler-missing') {
+         if (variant === 'missing') {
            assert.equal(conversation.status, 'BLOCKED');
            assert.equal(conversation.offer, null);
            assert.deepEqual(JSON.parse(state).offerDiagnostic, { code: 'TEAM_SEQUENCE_REQUIRED', path: '/orderedSequence' });
            continue;
          }
-         if (variant === 'compiler-independent') {
+         if (variant === 'independent') {
            assert.equal(conversation.canConfirm, true);
            assert.equal(conversation.offer.orderedExamples, undefined);
            continue;
          }
-         if (!variant.endsWith('equivalent')) {
+         if (variant !== 'equivalent') {
            assert.equal(conversation.status, 'AWAITING_USER', variant);
            assert.equal(conversation.canConfirm, false, variant);
            assert.equal(conversation.offer, null, variant);
            assert.equal(compiles, firstCompiles, variant);
-           assert.deepEqual(JSON.parse(state).repairStop, { reason: 'HOOK_EXAMPLES_DIFFERED',
-             firstRejectionCode: variant.startsWith('compiler-') ? 'NOMINAL_MISMATCH' : 'TEAM_SEQUENCE_REQUIRED' });
+            assert.deepEqual(JSON.parse(state).repairStop, { reason: 'HOOK_EXAMPLES_DIFFERED', firstRejectionCode: 'NOMINAL_MISMATCH' });
           const messages = db.prepare('SELECT payload FROM authoring_messages WHERE conversation_id=?').all(sent.id);
           assert.doesNotMatch(state + view + json(messages), /Changed case only/);
           continue;
@@ -683,7 +678,7 @@ test('private Team checker derives effects from human actions and native capture
         assert.equal(capability.evidence('maya', liveProject, evidenceId).report.harness, TEAM_CORE_BUSINESS_CHECK);
         assert.equal(capability.state('maya', liveProject).selection.revisionId, null);
       }
-      t.diagnostic('One retry adds the sequence with equivalent full-to-compact cases; valid-wire input or expectation drift leaves no proposal or domain writes.');
+      t.diagnostic('One retry fixes compilation and adds the sequence with equivalent cases; changes to per-hook inputs or expectations leave no proposal or domain writes.');
     });
   const pending = await sendMarker('combined');
   assert.equal(pending.canConfirm, true, JSON.stringify(pending.messages.at(-1)));
