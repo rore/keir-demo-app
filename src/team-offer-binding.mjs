@@ -26,8 +26,13 @@ export function lowerTeamOfferBinding(hook, binding, model, currentMember, rejec
   const { name, domain, tag } = binding;
   if (!model) reject('/domain', 'Select the exact discovered model for this hook.');
   if (!/^[a-z][a-z0-9-]{0,63}$/.test(name)) reject('/name', 'Use a lowercase program name starting with a letter.');
-  if (!canonical(normalizeTaskTag, tag)) reject('/tag', 'Use one exact canonical tag.');
-  const tagged = source => `${JSON.stringify(tag)} in ${source}.tags`;
+  const tags = Array.isArray(tag) ? tag : [tag];
+  if (Array.isArray(tag)) {
+    if (hook === BEFORE_COMPLETE || tags.length !== 2 || tags[0] === tags[1]
+        || !tags.every(value => canonical(normalizeTaskTag, value)))
+      reject('/tag', 'Use two distinct canonical tags for an event.');
+  } else if (!canonical(normalizeTaskTag, tag)) reject('/tag', 'Use one exact canonical tag.');
+  const tagged = source => tags.map(value => `${JSON.stringify(value)} in ${source}.tags`).join(' && ');
   if (hook === BEFORE_COMPLETE) {
     const lookup = permitted(model, hook, 'tasks.linkedTask', 'READ');
     if (!lookup) reject('/domain', 'Select a model with the own-child lookup for this hook.');

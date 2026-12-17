@@ -7,7 +7,7 @@ import { discoverProjectsHandler, discoverProjectsTool, personalContextHandlers,
 import { createAuthoringContext } from './authoring-context.mjs';
 import { AUTHORING_TOOLS, string, tool } from './keir-authoring-agent.mjs';
 import { AuthoringError } from './authoring-provider.mjs';
-import { completionReportBound, decisiveExamples, readCompletionManifest,
+import { completionReportBound, decisiveExamples, hasMatchedLinkedStates, readCompletionManifest,
   SAME_PROJECT, SHARED_CHECK, TAG_CHECK, CREATED_CHECK, CREATED_UPDATE_CHECK, COMPLETED_UPDATE_CHECK, GUARD_CHECK, COMPLETION_GATE_CHECK, OWNED_CREATED_CHECK, OWNED_COMPLETED_CHECK,
   OWNED_CREATED_UPDATE_CHECK, OWNED_COMPLETED_UPDATE_CHECK,
   EXACT_CREATED_CHECK, EXACT_COMPLETED_CHECK, OWNED_GUARD_CHECK,
@@ -104,11 +104,12 @@ const businessSequenceSchema = describe(examples(object({
       notes: describe(string, 'Well-formed notes, at most 4,000 characters.'),
       dueAt: describe(nullable(string), 'Use YYYY-MM-DDTHH:mm:ss.sssZ or null.'), occurredAt: describe(nullable(string), 'Use YYYY-MM-DDTHH:mm:ss.sssZ or null.'),
       expect: object({ result: enumOf('saved', 'denied'), message: exampleMessage }), effect: businessEffect }),
-    object({ op: enumOf('complete'), actor: describe(string, 'An actor ID from this case.'),
+    object({ op: enumOf('complete'), actor: describe(string,
+      'Use an actor ID from this case. For the task named by ref, a project admin is authorized, as is its assignee if assigned or its creator if unassigned. Use an authorized actor for completed or denied. Use permission-refused only for an actor who lacks access to complete that task.'),
       ref: describe(string, 'An earlier saved root or its generated .child or .followup.'),
       expect: object({ result: enumOf('completed', 'denied', 'permission-refused'), message: exampleMessage }), effect: businessEffect }),
   ] }), 'Use 1–24 human actions in order, with at most 24 total actions after Daymark adds event work.'),
-})), 'Use 1–4 ordered cases, or null for independent hook checks.');
+})), 'On the first offer, give 1–4 ordered cases if completion reads a field changed on save or depends on its own linked child. Use null only for independent hooks.');
 const inputFacts = {
   ...decisionFields, ...ownedFields, openTitles: decisionCase.properties.openTitles,
   openProjects: ownedCase.properties.openProjects, referenceTasks, linkedStatus: gateCase.properties.linkedStatus,
@@ -134,27 +135,32 @@ const personalScenarios = object({ situations: examples(object({
 })) });
 const taskSelectionTool = tool('find_personal_tasks', 'Find exact task IDs within one owned Personal project; no notes. Use the exact nextAfter cursor.',
    { projectId: string, query: string, after: string });
-const value = { anyOf: [
-  object({ cel: string }),
-  object({ literal: { type: 'string' }, type: nullable(string) }),
-  object({ literal: { type: 'boolean' }, type: { type: 'null' } }),
-] };
+const expression = object({ cel: string });
+const literalType = nullable(string);
+const stringLiteral = type => object({ literal: string, type });
+const booleanLiteral = object({ literal: { type: 'boolean' }, type: { type: 'null' } });
+const value = { anyOf: [expression, stringLiteral(literalType), booleanLiteral] };
 const fields = examples(object({ name: string, value }));
 const retain = object({ retain: { type: 'string', enum: ['saved'] } });
-const callArguments = examples(object({ name: string, value: { anyOf: [...value.anyOf, retain] } }));
+const callArguments = type => examples(object({ name: string,
+  value: { anyOf: [expression, stringLiteral(type), booleanLiteral, retain] } }));
 const domainPin = object({ id: string, version: string, fingerprint: string });
-const program = object({
-  name: { ...string, description: 'Lowercase program name, using letters, digits and hyphens. Start with a letter.' },
+const programName = describe(string, 'Technical program ID, not task title. 1-64 ASCII chars: ^[a-z][a-z0-9-]{0,63}$');
+const sourceProgram = (argumentLiteralType = literalType) => object({
+  name: programName,
    domain: { anyOf: [domainPin, retain] },
   steps: examples({ anyOf: [
     object({ id: string, let: value }),
-    object({ id: string, call: string, args: callArguments, when: nullable(string),
+    object({ id: string, call: string, args: callArguments(argumentLiteralType), when: nullable(string),
       onError: examples(object({ code: string, return: fields })) }),
   ] }),
   return: fields,
 });
-const descriptor = { name: string, domain: domainPin, tag: string };
-const eventBinding = object({ ...descriptor, action: enumOf('tasks.create', 'tasks.update'),
+const program = sourceProgram();
+const descriptor = { name: programName, domain: domainPin, tag: string };
+const eventBinding = object({ ...descriptor,
+  tag: { anyOf: [string, examples(string)], description: 'One exact tag or two distinct canonical tags that must both be present.' },
+  action: enumOf('tasks.create', 'tasks.update'),
   args: examples(object({ name: string, value: { anyOf: [
     object({ literal: string }), object({ literal: { type: 'boolean' } }),
     object({ ref: enumOf('triggerTaskId', 'sourceProjectId') }),
@@ -205,33 +211,62 @@ const offerTool = team => {
   return { ...proposal, parameters: { ...proposal.parameters, $defs } };
 };
 const teamOfferTool = offerTool(true);
-function pairedOfferTool() {
+function pairedOfferTool(first = false) {
   const { properties: { bindings, cases, orderedSequence }, $defs } = teamOfferTool.parameters;
   const nonNull = ({ anyOf }) => ({ anyOf: anyOf.filter(option => option.type !== 'null') });
   const hooks = object(Object.fromEntries(Object.entries(bindings.properties).map(([hook, binding]) =>
     [hook, nullable(object({ binding: nonNull(binding), cases: nonNull(cases.properties[hook]) }))])));
+  if (first) {
+    const contrast = object({
+      from: describe({ type: 'integer' }, 'One-based index of an earlier row in before. Copies only its non-tag inputs.'),
+      tags: describe($defs['fact-tags'], 'Complete replacement tags. Change whether the gate tag is present.'),
+      expect: schemaRef('decision-expect'),
+    });
+    const fullRows = examples(schemaRef('gate-case'));
+    const { baseline, rows } = $defs['gate-comparison'].properties;
+    hooks.properties[BEFORE_COMPLETE] = { anyOf: [
+      object({ binding: schemaRef('program'), cases: nonNull(cases.properties[BEFORE_COMPLETE]) }),
+      object({ binding: schemaRef('linked-binding'), cases: { anyOf: [
+        object({ before: fullRows, contrast, after: fullRows }),
+        object({ baseline, before: rows, contrast, after: rows }),
+      ] } }),
+      { type: 'null' },
+    ] };
+  }
   const offer = tool('offer_proposal',
-    'For each hook, give a binding and independent cases together, or set that hook to null. Use full cases or a baseline with input changes and an explicit expectation per row. This does not save, approve or turn it on.',
+    'For each hook, give a binding and independent cases together, or set that hook to null. Use full cases or a baseline with input changes and an explicit expectation per row. This does not save, approve or turn it on.'
+      + (first ? ' For a semantic linked gate only, place the authored tag contrast between the before and after rows. Keep all other cases in order, including the matched three-state examples.' : ''),
     { hooks, orderedSequence });
-  return { ...offer, parameters: { ...offer.parameters, $defs } };
+  const argumentLiteralType = describe(literalType, 'Always include type. Use null for plain String or a direct member of the declared enum. For a fixed nominal ID, use its declared type and the exact authorized ID. For typed numbers supported by the selected model, use the declared numeric type and canonical string literal.');
+  return { ...offer, parameters: { ...offer.parameters, $defs: { ...$defs, program: sourceProgram(argumentLiteralType) } } };
 }
 const pairedProposal = pairedTeamWire && pairedOfferTool();
+const firstPairedProposal = pairedTeamWire && pairedOfferTool(true);
 const tools = team => [AUTHORING_TOOLS.find(item => item.name === 'ask_clarification'),
   ...(team ? [] : [discoverProjectsTool, taskSelectionTool, ...personalContextTools]),
   team ? (pairedProposal || teamOfferTool) : offerTool(false)];
 const ajv = new Ajv({ ownProperties: true, allErrors: true });
-// Inline the wire's local refs for Ajv so repair diagnostics retain each anyOf branch's path.
+// Inline local refs so repair diagnostics retain each anyOf branch's path.
+function inlineSchema(node, defs) {
+  const inline = child => inlineSchema(child, defs);
+  if (Array.isArray(node)) return node.map(inline);
+  if (node?.$ref) return inline(defs[node.$ref.slice('#/$defs/'.length)]);
+  if (node && typeof node === 'object') return Object.fromEntries(Object.entries(node).map(([key, value]) => [key, inline(value)]));
+  return node;
+}
 function validateTool({ $defs, ...schema }, casesOnly = false) {
-  function inline(node) {
-    if (Array.isArray(node)) return node.map(inline);
-    if (node?.$ref) return inline($defs[node.$ref.slice('#/$defs/'.length)]);
-    if (node && typeof node === 'object') return Object.fromEntries(Object.entries(node).map(([key, value]) => [key, inline(value)]));
-    return node;
-  }
-  return ajv.compile(inline(casesOnly ? schema.properties.cases : schema));
+  return ajv.compile(inlineSchema(casesOnly ? schema.properties.cases : schema, $defs));
 }
 const teamOfferSchema = teamOfferTool.parameters;
+const witnessRow = (name, schema) => ({
+  tool: tool('offer_proposal', `Supply only one new TaskBeforeComplete ${name} example with its independent expectation.`, schema.properties),
+  validate: ajv.compile(schema),
+});
+const gateDefs = teamOfferSchema.$defs;
+const fullWitnessRow = witnessRow('full', inlineSchema(gateDefs['gate-case'], gateDefs));
+const compactWitnessRow = witnessRow('compact', inlineSchema(gateDefs['gate-comparison'].properties.rows.items, gateDefs));
 const validatePairedOffer = pairedProposal && validateTool(pairedProposal.parameters);
+const validateFirstPairedOffer = firstPairedProposal && validateTool(firstPairedProposal.parameters);
 const validateOffer = {
   PERSONAL: validateTool(offerTool(false).parameters),
   TEAM: validateTool(teamOfferSchema),
@@ -248,8 +283,10 @@ const businessEffectFields = new Map(businessEffect.anyOf
   .map(({ properties }) => [properties.kind.enum[0], repairFields(properties)]));
 const businessUpdateFields = repairFields(businessUpdateField.properties);
 class ScenarioQuestion extends Error {}
-function rejectOffer(code, path, repairHint, slot) {
-  throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), { diagnostics: [{ code, path, ...slot }], repairHint });
+function rejectOffer(code, path, repairHint, slot, retry) {
+  throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), {
+    diagnostics: [{ code, path, ...slot }], repairHint, ...(retry && { retry }),
+  });
 }
 function offerShapeError(errors, stopRepair = false) {
   // Ajv reports a failed anyOf after its branches. Prefer the closest branch,
@@ -301,6 +338,26 @@ function readPairedOffer(input) {
     cases[hook] = hooks[hook] === null ? null : hooks[hook].cases;
   }
   return { bindings, cases, orderedSequence };
+}
+
+function readFirstPairedOffer(input) {
+  if (!validateFirstPairedOffer(input)) offerShapeError(validateFirstPairedOffer.errors, true);
+  const gate = input.hooks[BEFORE_COMPLETE];
+  if (!gate?.cases.contrast) return readPairedOffer(input);
+  const { baseline, before, contrast: { from, tags, expect }, after } = gate.cases;
+  if (from < 1 || from > before.length) {
+    throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), {
+      diagnostics: [{ code: 'INVALID_HOOK_EXAMPLES', path: '/hooks/TaskBeforeComplete/cases/contrast/from' }], stopRepair: true,
+    });
+  }
+  const anchor = before[from - 1];
+  const row = baseline ? {
+    changes: [...anchor.changes.filter(change => change.field !== 'tags'), { field: 'tags', value: tags }], expect,
+  } : { ...anchor, tags, expect };
+  const rows = [...before, row, ...after];
+  return readPairedOffer({ ...input, hooks: { ...input.hooks,
+    [BEFORE_COMPLETE]: { binding: gate.binding, cases: baseline ? { baseline, rows } : rows },
+  } });
 }
 
 const pairedPath = path => path.replace(/^\/(bindings|cases)(?:\/(TaskBeforeCreate|TaskCreated|TaskBeforeComplete|TaskCompleted))?(?=\/|$)/,
@@ -408,7 +465,16 @@ function hookExampleWirePath(error, cases) {
   return Object.hasOwn(source.baseline, field) ? `${root}/baseline/${field}` : rowPath;
 }
 
-function hasLinkedSourceExamples(gate, cases) {
+function rejectImmutableExpectation(hook, index, field, cases) {
+  const path = hookExampleWirePath({
+    examplePath: `/cases/${hook}/${index}`, caseField: `/${index}/expect/${field}`,
+  }, cases);
+  throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), {
+    diagnostics: [{ code: 'INVALID_HOOK_EXAMPLES', path }], stopRepair: true,
+  });
+}
+
+function hasLinkedSourceExamples(gate, cases, feedback) {
   if (!gate?.linked) return true;
   const leaves = node => 'op' in node ? node.children.flatMap(leaves) : [node];
   const source = leaves(gate.when).filter(({ field }) => field !== 'linkedStatus' && field !== 'projectId');
@@ -418,7 +484,10 @@ function hasLinkedSourceExamples(gate, cases) {
   return !source.length || source.some(({ field, value }) => {
     const groups = new Map();
     const otherPredicates = source.filter(part => part.field === field && part.value !== value);
-    for (const { id, expect, ...facts } of cases) {
+    const fieldLabel = field === 'tag' ? 'tags'
+      : ['title', 'priority', 'hasNotes', 'hasDueDate'].includes(field) && field;
+    const seen = [];
+    for (const [index, { id, expect, ...facts }] of cases.entries()) {
       const hit = matches(facts, { field, value });
       const otherMatches = otherPredicates.map(part => matches(facts, part));
       if (field === 'tag') facts.tags = facts.tags.filter(tag => tag !== value);
@@ -426,8 +495,65 @@ function hasLinkedSourceExamples(gate, cases) {
       const other = groups.get(json([facts, otherMatches, !hit]));
       if (other && other !== expect.decision) return true;
       groups.set(json([facts, otherMatches, hit]), expect.decision);
+      if (feedback && !feedback.length && fieldLabel && facts.linkedStatus != null) {
+        const residual = json(facts), peers = json(otherMatches);
+        const near = seen.find(row => row.linkedStatus === facts.linkedStatus && row.decision !== expect.decision
+          && row.hit !== hit && row.peers === peers && row.residual !== residual);
+        if (near) feedback.push(` Examples ${near.index + 1} and ${index + 1} (one-based) have the same link state and different expected decisions. The ${fieldLabel} condition changes, but other facts change too.`);
+        seen.push({ index, linkedStatus: facts.linkedStatus, decision: expect.decision, hit, peers, residual });
+      }
     }
     return false;
+  });
+}
+
+function supportsOwnParentRepair(tag, producer, gate, cases, plan, projectId) {
+  // Only a matching tag and one linked-status comparison can anchor this repair.
+  if (gate.when.op !== 'all' || gate.when.children.length !== 2) return false;
+  const tagIndex = gate.when.children.findIndex(node => node.field === 'tag' && node.value === tag);
+  if (tagIndex < 0) return false;
+  const comparison = gate.when.children[1 - tagIndex];
+  const negated = comparison.op === 'not';
+  const status = negated ? comparison.children[0] : comparison;
+  if (status.field !== 'linkedStatus') return false;
+  const denies = (tags, linkedStatus) => tags.includes(tag) && (linkedStatus === status.value) !== negated;
+  const gateCases = cases[BEFORE_COMPLETE];
+  if (!hasMatchedLinkedStates(gateCases) || !hasLinkedSourceExamples(gate, gateCases)
+      || !gateCases.every(({ projectId: project, tags, linkedStatus, expect }) => {
+        const denied = denies(tags, linkedStatus);
+        return project === projectId && expect.decision === (denied ? 'DENY' : 'ALLOW')
+          && expect.message === (denied ? gate.message : '');
+      })) return false;
+
+  const { title, assigneeId, notes, priority, tags, dueAt } = producer.action.fields;
+  const child = { title: title.value, linked: true, assigneeId: assigneeId?.value ?? null,
+    notes: notes?.value ?? '', priority: priority?.value ?? 'normal', tags: tags?.value ?? [], dueAt: dueAt?.value ?? null };
+  const linked = json({ ...child, project: SAME_PROJECT });
+  const createCases = cases[TASK_CREATED];
+  if (!createCases.some(row => row.expect !== null)
+      || !createCases.every(row => row.projectId === projectId
+        && json(row.expect) === (row.tags.includes(tag) ? linked : 'null'))) return false;
+
+  const effect = json({ kind: 'create', ...child });
+  return plan.cases.every(({ actions }) => {
+    const roots = new Map();
+    for (const row of actions) {
+      if (row.op === 'create') {
+        const creates = row.expect.status === 'open' && row.tags.includes(tag);
+        if (creates ? json(row.effect) !== effect : row.effect.kind !== 'none') return false;
+        if (row.expect.status === 'open') roots.set(row.ref, { tags: row.tags, status: creates ? 'OPEN' : 'MISSING' });
+      } else if (row.expect.statusCode !== 403) {
+        if (row.ref.endsWith('.child') || row.ref.endsWith('.followup')) {
+          if (row.expect.statusCode !== 200) return false;
+          if (row.ref.endsWith('.child')) roots.get(row.ref.slice(0, -6)).status = 'COMPLETED';
+        } else {
+          const root = roots.get(row.ref), denied = denies(root.tags, root.status);
+          if (row.expect.statusCode !== (denied ? 422 : 200) || (row.expect.message ?? '') !== (denied ? gate.message : ''))
+            return false;
+        }
+      }
+    }
+    return true;
   });
 }
 
@@ -450,8 +576,9 @@ and TaskCompleted (model). Use null in both bindings and cases for every unused 
  Prefer compact cases when comparing scenarios: give one synthetic baseline with the hook's full input facts and no expect.
  Give a rows array. Each row has changes (an array of {field,value}) and its own explicit expect, using the same outcome shape as a full case.
  Changes replace whole input fields, including lists. Every row starts from the baseline, never the previous row. Use changes: [] to check
- the unchanged baseline. For example, to test tag OR Low priority, start with no tags and normal priority; give one row with no changes,
- one that changes only tags, and one that changes only priority. Write every expected result from the agreed behavior.
+ the unchanged baseline. Choose a baseline that can serve several comparisons when possible. For each comparison, vary one input at a
+ time and keep unrelated list entries in their original order. If no one baseline fits the comparisons, use separate matched pairs of full
+ rows. Write every expected result from the agreed behavior.
  An array of full cases is also accepted. Both forms use the same limits after expansion.
 Joined rules keep their admitted revision for later events. Generated insertion only uses the originating revision's applicable
  save check and does not start another workflow. A later human completion of a generated Personal task can run the standalone
@@ -610,7 +737,8 @@ const teamBusinessInstructions = `
 const teamBindingInstructions = `
  For Team, prefer a semantic binding when it expresses the exact requested rule:
  - TaskCreated or TaskCompleted: supply name, exact discovered domain, tag, action (tasks.create or tasks.update), and args.
-   Use one exact tag match and list each requested model-bound argument once as {name,value}. Use {literal:value} for a supported
+   Use one exact tag, or an array of two distinct exact tags when both must be present.
+   List each requested model-bound argument once as {name,value}. Use {literal:value} for a supported
    string or Boolean, {ref:"sourceProjectId"} for the triggering task's projectId, and {ref:"triggerTaskId"} for its parentTaskId link.
    Use exact discovered current teammate IDs for assigneeId. Do not supply host-bound arguments or type annotations.
  - TaskBeforeComplete: supply name, exact discovered domain, tag, comparison ("eq" or "ne"), status (OPEN, COMPLETED, or MISSING),
@@ -665,6 +793,24 @@ function withoutLastGateExample(input) {
   if (!rows?.length) return null;
   const prefix = rows.slice(0, -1);
   return { ...input, cases: { ...input.cases, [BEFORE_COMPLETE]: gate === rows ? prefix : { ...gate, rows: prefix } } };
+}
+function witnessRowRetry(input, originalDigest) {
+  const frozen = JSON.stringify(input);
+  const full = Array.isArray(input.cases[BEFORE_COMPLETE]);
+  const row = full ? fullWitnessRow : compactWitnessRow;
+  return {
+    tool: row.tool,
+    expand(addition) {
+      const original = JSON.parse(frozen);
+      if (hash(original) !== originalDigest) throw new AuthoringError('STALE_CONTEXT');
+      if (!row.validate(addition)) rejectOffer('INVALID_HOOK_EXAMPLES', '/hooks/TaskBeforeComplete/cases');
+      const gate = original.cases[BEFORE_COMPLETE];
+      (full ? gate : gate.rows).push(addition);
+      // The normal paired reader and host still validate the entire offer and its prefix.
+      return { hooks: Object.fromEntries(allHooks.map(hook => [hook, original.bindings[hook] === null ? null
+        : { binding: original.bindings[hook], cases: original.cases[hook] }])), orderedSequence: original.orderedSequence };
+    },
+  };
 }
 const sequenceOff = 'This build can read saved ordered Team checks, but cannot offer a new one. No proposal was made and no draft was saved.';
 const invalidSequence = 'Daymark could not verify these ordered examples. Use current teammates and include a task that stays open until its own linked child is completed. No proposal was made and no draft was saved.';
@@ -857,9 +1003,11 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
   }
   const teamBusinessFormat = harness => harness === COMPOSED_MANIFEST || harness === TEAM_GATE_MANIFEST;
   // Only callers with a validated ordered plan supply the /12 qualification.
-  function presentation(actor, key, description, cases = [], harness, qualification) {
+  function presentation(actor, key, description, cases = [], harness, qualification, wideParent = false) {
     if (isTaskBundle(harness)) {
       const hooks = allHooks.filter(hook => Object.hasOwn(description, hook));
+      const wide = qualification === TEAM_CORE_BUSINESS_CHECK && teamBusinessFormat(harness)
+        && target(key).scope === 'TEAM';
       const stages = hooks.map(hook => {
         const rule = description[hook];
         const check = rule.ownedReads ? OWNED_GUARD_CHECK
@@ -869,13 +1017,12 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
           : rule.ownedUpdate ? hook === TASK_CREATED ? OWNED_CREATED_UPDATE_CHECK : OWNED_COMPLETED_UPDATE_CHECK
           : rule.ownedProjects ? hook === TASK_CREATED ? OWNED_CREATED_CHECK : OWNED_COMPLETED_CHECK
           : rule.completedUpdate ? COMPLETED_UPDATE_CHECK : harnessFor(hook);
-        return presentation(actor, key, rule, cases[hook], check);
+        return presentation(actor, key, rule, cases[hook], check, undefined, wide && (hook === TASK_CREATED || hook === TASK_HOOK));
       });
-      const limit = qualification === TEAM_CORE_BUSINESS_CHECK && teamBusinessFormat(harness)
-        && target(key).scope === 'TEAM' ? 32000 : 24000;
-      if (!stages.every(Boolean) || Buffer.byteLength(json(stages)) > limit) return null;
+      if (!stages.every(Boolean) || !wide && Buffer.byteLength(json(stages)) > 24000) return null;
       if (stages[0]?.guard && hooks.length > 1) stages[0].guard.bundle = true;
-      return { stages, ...([COMPOSED_MANIFEST, TEAM_GATE_MANIFEST].includes(harness) && { stageHooks: hooks }) };
+      const behavior = { stages, ...([COMPOSED_MANIFEST, TEAM_GATE_MANIFEST].includes(harness) && { stageHooks: hooks }) };
+      return wide && Buffer.byteLength(json(behavior)) > 32768 ? null : behavior;
     }
     if (description?.coverage !== 'complete') return null;
     const selected = target(key), members = memberNames(actor, selected);
@@ -1006,7 +1153,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     for (const field of ['title', 'due']) if (value[field]?.step) {
       const { step, ...display } = value[field]; value[field] = display;
     }
-    return Buffer.byteLength(json(value)) <= 16384 ? value : null;
+    return wideParent || Buffer.byteLength(json(value)) <= 16384 ? value : null;
   }
   function orderedOfferPlan(key, proposal) {
     if (proposal.target !== key || target(key).scope !== 'TEAM' || !proposal.offer?.bindings) return null;
@@ -1132,7 +1279,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
   function host(actor, key, authorize, prior, includeTaskNotes = false, fresh = false) {
     const { scope, id } = target(key), team = scope === 'TEAM';
     const knownIds = { ProjectId: new Set(), UserId: new Set(), TaskId: new Set() };
-    let modelCatalog, agreedScenarios, agreedSequence, agreedBusiness, requiredBusinessSequence, witnessAppend;
+    let modelCatalog, agreedScenarios, agreedSequence, agreedBusiness, requiredBusinessSequence, witnessAppend, ownParentRepair;
     let seenOffer = false;
     function authoringModels() {
       const describe = definition => ({ ...JSON.parse(definition.dcmBytes), fingerprint: definition.pins.modelDigest });
@@ -1277,9 +1424,11 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
            currentDraft: readDraft(), ...(team && { members: members.map(({ id, name, role }) => ({ id, name, ...(issueTeamSequence && { role }) })) }) };
       },
          async offer(input, signal) {
-             const originalInput = input;
-             const firstOffer = !seenOffer;
-             seenOffer = true;
+              const originalInput = input;
+              const firstOffer = !seenOffer;
+              seenOffer = true;
+              if (ownParentRepair && hash(input) !== ownParentRepair)
+                rejectOffer('OWN_PARENT_LINK_REPAIR_CHANGED', `/bindings/${TASK_CREATED}/args`);
             if (team && !issueTeamSequence && Object.hasOwn(input ?? {}, 'orderedSequence')) return { message: sequenceOff };
            const scenarios = input?.cases?.[TASK_HOOK];
            if (agreedScenarios && json(scenarios) !== agreedScenarios)
@@ -1290,7 +1439,12 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
               const firstBusinessOffer = business && !agreedBusiness;
              if (team && issueTeamBusiness && issueTeamSequence) {
                   if (agreedBusiness) {
-                    const { labels, hooks, caseIdRepair } = agreedBusiness;
+                     const { labels, hooks, caseIdRepair, linkedBindings } = agreedBusiness;
+                     if (linkedBindings) {
+                       if (linkedBindings !== hash(originalInput.bindings))
+                         return { message: 'Daymark could not keep the linked rule unchanged while adding ordered examples. No proposal was made and no draft was saved.' };
+                       if (!business) return { message: invalidSequence };
+                     }
                     const preservesOrdered = !labels || (caseIdRepair
                       ? caseIdRepair === hash([input?.bindings, input?.orderedSequence])
                       : keepsBusinessLabels(labels, input?.orderedSequence));
@@ -1377,6 +1531,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
            const format = args.bindings[BEFORE_COMPLETE] !== null ? TEAM_GATE_MANIFEST : COMPOSED_MANIFEST;
           const captured = base(), live = team ? null : lifecycle.bundleSelection(actor);
            const hooks = allHooks.filter(hook => args.bindings[hook] !== null);
+           const firstPairedEventOfferWithoutSequence = firstOffer && team && pairedTeamWire
+             && originalInput.orderedSequence === null && hooks.includes(TASK_CREATED) && hooks.includes(TASK_HOOK);
            if (buildCases && (hooks.length !== 1 || hooks[0] !== TASK_HOOK))
              return { message: 'Daymark can build these situations only for one Personal completion follow-up. No proposal was made and no draft was saved.' };
          const selections = live && Object.fromEntries(hooks.map(hook => [hook, live[hook]]));
@@ -1409,7 +1565,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
               });
                const bundle = await compileTaskBundle(compiler, scope, subject, args, check, signal, format, undefined,
                   { wireBindings: Object.fromEntries(allHooks.filter(hook => !generated.includes(hook)).map(hook => [hook, input.bindings[hook]])),
-                    plainStringFeedback: business && issueTeamSequence && !retained }, materialize);
+                    plainStringFeedback: (business || firstPairedEventOfferWithoutSequence) && issueTeamSequence && !retained }, materialize);
              const description = Object.fromEntries(hooks.map(hook => {
               const { artifact, host } = bundle.bindings[hook];
                return [hook, scenarioRule ?? taskRuleDescription(JSON.parse(artifact), host, options)];
@@ -1510,9 +1666,31 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                        'Show the same task through the earlier action and its later result. Per-hook examples alone do not check that dependency. Ask before narrowing the rule.'
                        + (pairedTeamWire ? ' Keep all per-hook inputs and expected outcomes unchanged.' : ''));
                   }
-                 if (linked && !createsOwnChild(description[TASK_CREATED]))
-                   return { message: 'The completion rule checks this task’s own linked child, but the after-save rule does not create that link. No proposal was made and no draft was saved.' };
-                 if (business) {
+                   if (linked && !createsOwnChild(description[TASK_CREATED])) {
+                     const producer = originalInput.bindings[TASK_CREATED];
+                     if (originalDigest && captured.draftVersion === 0 && producer?.action === 'tasks.create'
+                         && !producer.args.some(({ name }) => name === 'parentTaskId')) {
+                       const plan = readTeamBusinessPlan({ hookCheck: qualification ?? bundle.manifest.harness, cases: sequenceCases },
+                         bundle.manifest.hooks, true);
+                       if (plan && supportsOwnParentRepair(producer.tag, description[TASK_CREATED], description[BEFORE_COMPLETE].gate,
+                         bundle.cases, plan, id)) {
+                         const replacement = structuredClone(originalInput);
+                         replacement.bindings[TASK_CREATED].args.push({ name: 'parentTaskId', value: { ref: 'triggerTaskId' } });
+                         ownParentRepair = hash(replacement);
+                         rejectOffer('OWN_PARENT_LINK_REQUIRED', `/bindings/${TASK_CREATED}/args`,
+                           'Append only {"name":"parentTaskId","value":{"ref":"triggerTaskId"}} to the TaskCreated arguments. Keep every other binding, input and expected outcome unchanged. Retry offer_proposal once.');
+                       }
+                     }
+                     return { message: 'The completion rule checks this task’s own linked child, but the after-save rule does not create that link. No proposal was made and no draft was saved.' };
+                   }
+                  if (agreedBusiness?.linkedBindings && !linked) return { message: invalidSequence };
+                  if (fresh && firstOffer && pairedTeamWire && linked && originalInput.orderedSequence === null
+                      && hasLinkedSourceExamples(description[BEFORE_COMPLETE].gate, bundle.cases[BEFORE_COMPLETE])) {
+                    agreedBusiness = { hooks: json(originalInput.cases), linkedBindings: hash(originalInput.bindings) };
+                    rejectOffer('TEAM_SEQUENCE_REQUIRED', '/orderedSequence',
+                      'Add independent ordered examples showing the same task stays open until its own linked child is completed. Include the expected outcome of each action and the expected effects of the unchanged rule. Keep every binding, per-hook input and expected outcome unchanged. If that is unclear, stop without offering a different rule.');
+                  }
+                  if (business) {
                    orderedSequence = readTeamBusinessPlan({ hookCheck: qualification ?? bundle.manifest.harness, cases: sequenceCases },
                       bundle.manifest.hooks, linked, (path, caseIdSyntaxIndex) => {
                         const labels = firstBusinessOffer && agreedBusiness?.labels;
@@ -1541,12 +1719,32 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                   if (!orderedSequence) return { message: invalidSequence };
                   qualification = TEAM_SEQUENCE_CHECK;
                 } else if (sequenceCases) return { message: 'These ordered examples need a rule that checks a child created and linked by the after-save rule. No proposal was made and no draft was saved.' };
-                if (!hasLinkedSourceExamples(description[BEFORE_COMPLETE]?.gate, bundle.cases[BEFORE_COMPLETE])) {
+                if (fresh && pairedTeamWire && qualification === TEAM_CORE_BUSINESS_CHECK) {
+                  authorize();
+                  const members = memberNames(actor, { scope, id });
+                  for (const hook of [TASK_CREATED, TASK_HOOK]) {
+                    const index = (bundle.cases[hook] ?? []).findIndex(({ expect }) =>
+                      expect?.assigneeId != null && !members.has(expect.assigneeId));
+                    if (index < 0) continue;
+                     // A repair must preserve independent expectations, including the assignee.
+                     rejectImmutableExpectation(hook, index, 'assigneeId', input.cases);
+                  }
+                }
+                const witnessFeedback = orderedSequence && qualification === TEAM_CORE_BUSINESS_CHECK && originalDigest ? [] : undefined;
+                if (!hasLinkedSourceExamples(description[BEFORE_COMPLETE]?.gate, bundle.cases[BEFORE_COMPLETE], witnessFeedback)) {
+                  if (witnessFeedback) {
+                    for (const hook of [TASK_CREATED, TASK_HOOK]) {
+                      if (description[hook]?.action?.capability !== 'tasks.create') continue;
+                      const index = bundle.cases[hook].findIndex(({ expect }) => sourceExpectation(expect) === 'sourceAfter');
+                      if (index >= 0) rejectImmutableExpectation(hook, index, 'sourceAfter', input.cases);
+                    }
+                  }
                   // Only this actual first rejection can authorize an append to the fixed examples.
-                  if (orderedSequence && qualification === TEAM_CORE_BUSINESS_CHECK && originalDigest) witnessAppend = originalDigest;
-                  rejectOffer('LINKED_SOURCE_WITNESS_REQUIRED', `/cases/${BEFORE_COMPLETE}`, witnessAppend && firstOffer
-                    ? 'Append exactly one final example to /cases/TaskBeforeComplete that isolates a source condition at the same linked state and changes the expected decision. Keep every original input, expectation, binding and ordered step unchanged. Retry offer_proposal once.'
-                    : undefined);
+                  const retry = witnessFeedback && witnessRowRetry(originalInput, originalDigest);
+                  if (retry) witnessAppend = originalDigest;
+                  rejectOffer('LINKED_SOURCE_WITNESS_REQUIRED', `/cases/${BEFORE_COMPLETE}`, retry
+                    ? 'Append exactly one final example to /cases/TaskBeforeComplete. Choose an original example where changing one source condition alone would change the decision under the agreed rule. Keep linkedStatus and every other fact the same. Give the new example the decision and exact message required by that rule. Return only the new row in the original encoding. Retry offer_proposal once.' + (witnessFeedback[0] ?? '')
+                    : undefined, undefined, retry);
                 }
              const behavior = presentation(actor, key, description, bundle.cases, format, qualification);
            if (!behavior) return unavailable;
@@ -1570,17 +1768,24 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                  rejectOffer('INVALID_HOOK_EXAMPLES', error.examplePath);
               }
              if (error.status === 400) throw error;
-              if (error.status === 422 && hooks.includes(error.rejectedHook)) {
-                 if (generated.includes(error.rejectedHook)) rejectOffer('BINDING_DID_NOT_COMPILE', `/bindings/${error.rejectedHook}`,
-                   'Recheck the semantic binding against the discovered model. Retry offer_proposal once only if the agreed behavior and independent examples stay the same.');
+               if (error.status === 422 && hooks.includes(error.rejectedHook)) {
+                  let sequenceHint = '';
+                   if (firstPairedEventOfferWithoutSequence) {
+                    agreedBusiness ??= { hooks: json(originalInput.cases) };
+                    sequenceHint = ' If completion depends on the save, include orderedSequence in this same correction showing the same task through save and completion. Keep independent hooks at null. Preserve the rule and all per-hook inputs and expected outcomes.';
+                  }
+                  if (generated.includes(error.rejectedHook)) rejectOffer('BINDING_DID_NOT_COMPILE', `/bindings/${error.rejectedHook}`,
+                    'Recheck the semantic binding against the discovered model. Retry offer_proposal once only if the agreed behavior and independent examples stay the same.' + sequenceHint);
                 const { code = 'BINDING_DID_NOT_COMPILE', path = '', hint, parameter, expectedType } = error.repairDiagnostic ?? {};
                 const hook = error.rejectedHook;
                 const statusReturn = code === 'DATAFLOW_UNAVAILABLE' && (hook === TASK_CREATED || hook === TASK_HOOK)
                   && /^\/return\/(\d+)\/value\/cel$/.exec(path);
-                const guidance = statusReturn && input.bindings[hook].return[statusReturn[1]]?.name === 'status'
-                  ? eventReportStatus : hint;
-                rejectOffer(code, `/bindings/${error.rejectedHook}${path}`,
-                   expectedType === 'String' ? hint : guidance && `${guidance} Keep the agreed behavior and independent examples, and call this tool once more.`,
+                 const guidance = statusReturn && input.bindings[hook].return[statusReturn[1]]?.name === 'status'
+                   ? eventReportStatus : hint;
+                 const repairHint = expectedType === 'String' ? hint
+                   : guidance && `${guidance} Keep the agreed behavior and independent examples, and call this tool once more.`;
+                 rejectOffer(code, `/bindings/${error.rejectedHook}${path}`,
+                   sequenceHint ? `${repairHint ?? 'Correct only the reported format or field and keep the same agreed behavior.'}${sequenceHint}` : repairHint,
                   parameter && { parameter, expectedType });
              }
             return unavailable;
@@ -1758,7 +1963,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
   If the gate also depends on task facts, put a pair in those same cases that changes one source condition and the expected decision.
   Keep linkedStatus and all other task facts fixed between the two cases. orderedSequence does not replace either per-hook check.`)
        .replace('Set both bindings and cases to null for every unused hook. ', '') : guide;
-   }, tools: key => tools(target(key).scope === 'TEAM'),
+    }, tools: key => tools(target(key).scope === 'TEAM'),
+      firstOffer: key => pairedTeamWire && target(key).scope === 'TEAM'
+        ? { tool: firstPairedProposal, readArguments: readFirstPairedOffer } : undefined,
      handlers: key => pairedTeamWire && target(key).scope === 'TEAM' ? pairedHandlers : handlers, confirm,
     review(actor, key, lease) { return lifecycleView(actor, key, lease).view; },
     async decide(actor, key, lease, command, token, signal) {

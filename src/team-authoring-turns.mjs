@@ -200,6 +200,7 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
       try {
         const result = await runAuthoringTurn({ provider: { ...native, complete: value => track(() => native.complete(value)) },
            host: scoped, tools: shared ? shared.tools(projectId) : teamConversationTools,
+           firstOffer: fresh ? shared?.firstOffer(projectId) : undefined,
            hostTools: shared ? shared.handlers(projectId) : teamConversationHandlers, context, state,
            instructions, discoverBeforeReply: true, transcript,
            input: { id: input.operationId, expectedVersion: input.expectedVersion, text: input.text }, signal: controller.signal });

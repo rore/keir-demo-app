@@ -527,6 +527,52 @@ test('context renewal carries a bounded host repair hint only to the existing re
   assert.equal(f.requests.length, 2);
 });
 
+for (const [mode, code] of Object.entries({
+  missing: 'STALE_CONTEXT', replaced: 'STALE_CONTEXT', unpaired: 'STALE_CONTEXT',
+  oversized: 'CONTEXT_LIMIT', cancelled: 'CANCELLED',
+})) test(`narrowed repair stops on ${mode} continuation without replay`, async () => {
+  const f = fixture([call('offer_proposal', { source: 'Frozen offer.' }), call('offer_proposal', { row: 'New example.' })]);
+  const controller = new AbortController();
+  const initial = tool('offer_proposal', 'Offer a rule.', { source: { type: 'string' } });
+  const narrowed = tool('offer_proposal', 'Supply a row.', { row: { type: 'string' } });
+  const complete = f.provider.complete, checkpoints = [];
+  let hostCalls = 0;
+  f.provider.complete = async request => {
+    const result = await complete(request);
+    if (mode === 'missing') delete result.continuation;
+    if (mode === 'cancelled' && request.toolResult) controller.abort();
+    return result;
+  };
+  f.provider.preflight = request => {
+    if (!request.toolResult) return;
+    assert.deepEqual(request.tools, [narrowed]);
+    assert.ok(request.continuation);
+    if (mode === 'oversized') throw new AuthoringError('CONTEXT_LIMIT');
+  };
+  f.context.checkpoint = state => {
+    const record = state.checkpoint;
+    checkpoints.push({ ...record });
+    if (record.phase !== 'RESULT' || record.kind !== 'tool') return;
+    if (mode === 'replaced') state.continuation = structuredClone(state.continuation);
+    if (mode === 'unpaired') state.pending = { ...state.pending, id: 'another-call' };
+  };
+  const result = await runKeirTurn({ ...f, tools: [initial], signal: controller.signal, discoverBeforeReply: true,
+    hostTools: { offer_proposal: { invalidOfferCode: 'OFFER_INVALID', run() {
+      hostCalls++;
+      throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), {
+        retry: { tool: narrowed, expand() { assert.fail('No row may be admitted'); } },
+      });
+    } } },
+    input: { id: 'initial', text: 'Prepare a rule.', expectedVersion: 0 } });
+  assert.deepEqual(result, { status: mode === 'cancelled' ? 'CANCELLED' : 'BLOCKED', code });
+  assert.equal(hostCalls, 1);
+  assert.equal(f.requests.length, mode === 'cancelled' ? 2 : 1);
+  assert.deepEqual(f.events, ['discover']);
+  assert.equal(checkpoints.filter(record => record.phase === 'DISPATCH' && record.kind === 'tool').length, 1);
+  assert.equal(f.state.continuation, undefined);
+  assert.equal(f.state.pending, undefined);
+});
+
 test('renewed discussion never gains preparation authority from provider calls or read text', async () => {
   const f = fixture([call('discover_catalog'), call('compile_draft', { sourceJson: '{}', expectedDraftVersion: 0 })]);
   const transcript = { messages: [{ role: 'assistant', text: 'Keep the exact independent example: λ😀' }], truncated: false };

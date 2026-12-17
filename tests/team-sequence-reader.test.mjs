@@ -587,27 +587,48 @@ test('private Team checker derives effects from human actions and native capture
       const config = readAuthoringConfig({ KEIR_AI_PROVIDER: provider, KEIR_AI_MAX_USD: '20',
         KEIR_AI_MODEL: openai ? 'gpt-5.6-terra' : 'claude-haiku-5-5', OPENAI_API_KEY: 'offline', ANTHROPIC_API_KEY: 'offline' });
       const marker = 'Changed case only';
-      let variant, calls = 0, failure, validate;
-      const strict = createService({ db, lifecycle, teamCapability: capability, sharedCompletionCompiler: compiler, config,
+       let variant, calls = 0, failure, validate, compiles = 0, firstCompiles;
+       const strict = createService({ db, lifecycle, teamCapability: capability, config,
+        sharedCompletionCompiler: { compile(...args) { compiles++; return compiler.compile(...args); } },
         async fetchImpl(_, { body }) {
           try {
             const wire = JSON.parse(body), last = (wire.input ?? wire.messages).at(-1);
             const part = openai ? last : last.content[0];
             const retry = ['function_call_output', 'tool_result'].includes(part.type);
-            const input = { ...studioOffer(offers), orderedSequence: retry ? examples : null };
-            if (retry) {
-              assert.deepEqual(wire.tools.map(({ name }) => name), ['offer_proposal']);
-              const feedback = JSON.parse(openai ? part.output : part.content);
-              assert.deepEqual(feedback.diagnostics, [{ code: 'TEAM_SEQUENCE_REQUIRED', path: '/orderedSequence' }]);
-              assert.equal(feedback.remainingAttempts, 1);
-              const cases = input.cases.TaskCompleted;
-              if (variant === 'input') cases[0].title = marker;
-              if (variant === 'expectation') cases[0].expect = { ...cases[0].expect, title: marker };
-              input.cases.TaskCompleted = compactCases(cases);
-            }
-            const tool = wire.tools.find(item => item.name === 'offer_proposal');
-            assert.equal(tool.strict, true);
-            validate ??= new Ajv().compile(tool.parameters ?? tool.input_schema);
+             const compilerRepair = variant.startsWith('compiler-');
+             const change = variant.replace(/^compiler-/, '');
+             const independent = change === 'independent';
+             const input = { ...studioOffer(offers), orderedSequence: retry && !independent && change !== 'missing' ? examples : null };
+             if (independent) {
+               input.bindings.TaskCompleted.steps[1].let.cel = '"reviewed" in source.tags';
+               input.cases.TaskCompleted[0].tags = ['reviewed'];
+             }
+             if (compilerRepair && !retry) {
+               const title = input.bindings.TaskCompleted.steps.flatMap(step => step.args ?? []).find(arg => arg.name === 'title');
+               title.value.type = 'String';
+             }
+             if (retry) {
+               firstCompiles = compiles;
+               assert.deepEqual(wire.tools.map(({ name }) => name), ['offer_proposal']);
+               const feedback = JSON.parse(openai ? part.output : part.content);
+               if (compilerRepair) {
+                 assert.equal(feedback.diagnostics[0].code, 'NOMINAL_MISMATCH');
+                 assert.match(feedback.next, /If completion depends on the save, include orderedSequence in this same correction showing the same task through save and completion\. Keep independent hooks at null\. Preserve the rule and all per-hook inputs and expected outcomes\./);
+               } else {
+                 assert.deepEqual(feedback.diagnostics, [{ code: 'TEAM_SEQUENCE_REQUIRED', path: '/orderedSequence' }]);
+               }
+               assert.equal(feedback.remainingAttempts, 1);
+               const cases = input.cases.TaskCompleted;
+               if (change === 'input') cases[0].title = marker;
+               if (change === 'expectation') cases[0].expect = { ...cases[0].expect, title: marker };
+               input.cases.TaskCompleted = compactCases(cases);
+             }
+             const tool = wire.tools.find(item => item.name === 'offer_proposal');
+             assert.equal(tool.strict, true);
+             const schema = tool.parameters ?? tool.input_schema;
+             assert.equal(schema.$defs['business-sequence'].description,
+               'On the first offer, give 1–4 ordered cases if completion reads a field changed on save or depends on its own linked child. Use null only for independent hooks.');
+             validate ??= new Ajv().compile(schema);
             const payload = studioWire(wire.tools, input);
             assert.ok(payload.hooks);
             assert.ok(validate(payload), JSON.stringify(validate.errors));
@@ -619,7 +640,8 @@ test('private Team checker derives effects from human actions and native capture
         } });
       t.after(() => strict.close());
       const api = strict.sharedCompletion;
-      for (variant of ['input', 'expectation', 'equivalent']) {
+       for (variant of ['input', 'expectation', 'equivalent', 'compiler-input', 'compiler-expectation',
+         'compiler-equivalent', 'compiler-missing', 'compiler-independent']) {
         const before = snapshot(), used = calls;
         const { conversation: sent } = await api.turn('maya', target, { operationId: randomUUID(),
           text: 'Check the intake and follow-up rules.', expectedVersion: 0,
@@ -629,11 +651,24 @@ test('private Team checker derives effects from human actions and native capture
         assert.equal(calls - used, 2, variant);
         assert.deepEqual(snapshot(), before, variant);
         const { state, view } = db.prepare('SELECT state,view FROM authoring_conversations WHERE id=?').get(sent.id);
-        if (variant !== 'equivalent') {
-          assert.equal(conversation.status, 'AWAITING_USER', variant);
-          assert.equal(conversation.canConfirm, false, variant);
-          assert.equal(conversation.offer, null, variant);
-          assert.deepEqual(JSON.parse(state).repairStop, { reason: 'HOOK_EXAMPLES_DIFFERED', firstRejectionCode: 'TEAM_SEQUENCE_REQUIRED' });
+         if (variant === 'compiler-missing') {
+           assert.equal(conversation.status, 'BLOCKED');
+           assert.equal(conversation.offer, null);
+           assert.deepEqual(JSON.parse(state).offerDiagnostic, { code: 'TEAM_SEQUENCE_REQUIRED', path: '/orderedSequence' });
+           continue;
+         }
+         if (variant === 'compiler-independent') {
+           assert.equal(conversation.canConfirm, true);
+           assert.equal(conversation.offer.orderedExamples, undefined);
+           continue;
+         }
+         if (!variant.endsWith('equivalent')) {
+           assert.equal(conversation.status, 'AWAITING_USER', variant);
+           assert.equal(conversation.canConfirm, false, variant);
+           assert.equal(conversation.offer, null, variant);
+           assert.equal(compiles, firstCompiles, variant);
+           assert.deepEqual(JSON.parse(state).repairStop, { reason: 'HOOK_EXAMPLES_DIFFERED',
+             firstRejectionCode: variant.startsWith('compiler-') ? 'NOMINAL_MISMATCH' : 'TEAM_SEQUENCE_REQUIRED' });
           const messages = db.prepare('SELECT payload FROM authoring_messages WHERE conversation_id=?').all(sent.id);
           assert.doesNotMatch(state + view + json(messages), /Changed case only/);
           continue;

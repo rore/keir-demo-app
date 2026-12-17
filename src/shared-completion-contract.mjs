@@ -451,6 +451,17 @@ export function decisiveExamples(binding, { conditions, when }, lookupMatches, f
   return decisive;
 }
 
+export function hasMatchedLinkedStates(cases) {
+  if (cases.some(c => c.linkedStatus === null)) return false;
+  const groups = new Map();
+  for (const { id, expect, linkedStatus, ...facts } of cases) {
+    const key = json(facts);
+    if (!groups.has(key)) groups.set(key, new Map());
+    groups.get(key).set(linkedStatus, expect.decision);
+  }
+  return [...groups.values()].some(states => states.size === 3 && new Set(states.values()).size === 2);
+}
+
 export function completionProofMatches(binding, revisionId, report, options) {
   const { write, cases } = binding;
   if (options?.triggerDuePresence && [TASK_CREATED, TASK_HOOK].includes(binding.hook)) {
@@ -543,15 +554,7 @@ export function completionProofMatches(binding, revisionId, report, options) {
     const gate = taskRuleDescription(JSON.parse(binding.artifact), binding.host).gate;
     if (!gate || !completionReportMatches(binding, revisionId, report)
         || new Set(cases.map(c => c.expect.decision)).size !== 2) return false;
-    if (!gate.linked) return cases.every(c => c.linkedStatus === null);
-    if (cases.some(c => c.linkedStatus === null)) return false;
-    const groups = new Map();
-    for (const { id, expect, linkedStatus, ...facts } of cases) {
-      const key = json(facts);
-      if (!groups.has(key)) groups.set(key, new Map());
-      groups.get(key).set(linkedStatus, expect.decision);
-    }
-    return [...groups.values()].some(states => states.size === 3 && new Set(states.values()).size === 2);
+    return gate.linked ? hasMatchedLinkedStates(cases) : cases.every(c => c.linkedStatus === null);
   }
   if (binding.harness === GUARD_CHECK) {
     const description = taskRuleDescription(JSON.parse(binding.artifact), binding.host, options);

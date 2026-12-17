@@ -89,7 +89,7 @@ function diagnostics(value) {
 
 // State, budget and synchronous checkpoints are host-owned; current is the live owner/session/run fence.
 export async function runAuthoringTurn({ provider, host, context, state, input, transcript, signal,
-  instructions = loadAuthoringInstructions(), tools = AUTHORING_TOOLS, hostTools = {}, discoverBeforeReply = false }) {
+  instructions = loadAuthoringInstructions(), tools = AUTHORING_TOOLS, firstOffer, hostTools = {}, discoverBeforeReply = false }) {
   if (!instructions) return { status: 'BLOCKED', code: 'AUTHORING_GUIDE_UNAVAILABLE' };
   if (!object(context) || !object(state) || !integer(state.version) || !object(state.counts) || !object(state.usage)
       || !['inputTokens', 'outputTokens', 'reservedMicros'].every(key => integer(state.usage[key]))
@@ -231,14 +231,19 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
     let message = await normalMessage();
     for (;;) {
       check();
+      const repair = repairOffer?.retry;
+      const openingOffer = state.counts.calls === 0 ? firstOffer : undefined;
+      if (repair && (!object(state.continuation) || state.continuation !== repairOffer.continuation
+          || state.pending?.id !== repairOffer.callId || state.contextFull)) fail('STALE_CONTEXT');
       let request = { input: message, continuation: state.continuation, toolResult: state.pending,
-         tools: repairOffer ? tools.filter(item => item.name === repairOffer.name) : tools,
+         tools: repair ? [repair.tool] : repairOffer ? tools.filter(item => item.name === repairOffer.name)
+           : openingOffer ? tools.map(item => item.name === openingOffer.tool.name ? openingOffer.tool : item) : tools,
          instructions, signal: combined };
       if (state.contextFull) request = await renew(request);
       else if (typeof provider.preflight === 'function') {
         try { provider.preflight(request); }
         catch (error) {
-          if (!(error instanceof AuthoringError) || error.code !== 'CONTEXT_LIMIT') throw error;
+          if (repair || !(error instanceof AuthoringError) || error.code !== 'CONTEXT_LIMIT') throw error;
           request = await renew(request);
         }
       }
@@ -279,7 +284,9 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
       try {
         check();
         const hostTool = Object.hasOwn(hostTools, call.name) ? hostTools[call.name] : null;
-        const args = argumentsFor(call, tools, hostTool?.readArguments);
+        const offered = repair ? { ...call, arguments: repair.expand(call.arguments) } : call;
+        const reader = openingOffer?.tool.name === call.name ? openingOffer.readArguments : hostTool?.readArguments;
+        const args = argumentsFor(offered, tools, reader);
         if (call.name === 'discover_catalog') { output = await wait(() => host.discover()); await currentDraft(); }
         else if (call.name === 'ask_clarification') {
           const question = boundedText(args.question, 2048);
@@ -330,7 +337,9 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
           && Buffer.byteLength(error.repairHint) <= 4096 && error.repairHint;
         if (offerCode) {
           const retained = offer.retainOfferDiagnostic ? { diagnostics: issues } : {};
-          repairOffer = { name: call.name, code: offerCode, ...retained };
+          const retry = remaining && error.retry;
+          repairOffer = { name: call.name, code: offerCode, ...retained,
+            ...(retry && { retry, continuation: state.continuation, callId: call.id }) };
           if (!remaining) event = { status: 'BLOCKED', code: offerCode, ...retained };
         }
         state.pending = { id: call.id, output: JSON.stringify({ ok: false, code: error.code,
