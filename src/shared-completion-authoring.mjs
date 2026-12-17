@@ -265,6 +265,11 @@ const witnessRow = (name, schema) => ({
 const gateDefs = teamOfferSchema.$defs;
 const fullWitnessRow = witnessRow('full', inlineSchema(gateDefs['gate-case'], gateDefs));
 const compactWitnessRow = witnessRow('compact', inlineSchema(gateDefs['gate-comparison'].properties.rows.items, gateDefs));
+const semanticWitnessRow = witnessRow('anchored tag contrast', object({
+  from: describe({ type: 'integer' }, 'One-based index of an original gate example.'),
+  present: describe({ type: 'boolean' }, 'Whether the declared gate tag is present in the new example. Choose the opposite of the anchor.'),
+  expect: gateDefs['decision-expect'],
+}));
 const validatePairedOffer = pairedProposal && validateTool(pairedProposal.parameters);
 const validateFirstPairedOffer = firstPairedProposal && validateTool(firstPairedProposal.parameters);
 const validateOffer = {
@@ -794,10 +799,10 @@ function withoutLastGateExample(input) {
   const prefix = rows.slice(0, -1);
   return { ...input, cases: { ...input.cases, [BEFORE_COMPLETE]: gate === rows ? prefix : { ...gate, rows: prefix } } };
 }
-function witnessRowRetry(input, originalDigest) {
+function witnessRowRetry(input, originalDigest, tag) {
   const frozen = JSON.stringify(input);
   const full = Array.isArray(input.cases[BEFORE_COMPLETE]);
-  const row = full ? fullWitnessRow : compactWitnessRow;
+  const row = tag ? semanticWitnessRow : full ? fullWitnessRow : compactWitnessRow;
   return {
     tool: row.tool,
     expand(addition) {
@@ -805,7 +810,19 @@ function witnessRowRetry(input, originalDigest) {
       if (hash(original) !== originalDigest) throw new AuthoringError('STALE_CONTEXT');
       if (!row.validate(addition)) rejectOffer('INVALID_HOOK_EXAMPLES', '/hooks/TaskBeforeComplete/cases');
       const gate = original.cases[BEFORE_COMPLETE];
-      (full ? gate : gate.rows).push(addition);
+      const rows = full ? gate : gate.rows;
+      if (tag) {
+        const { from, present, expect } = addition;
+        const anchor = rows[from - 1];
+        if (!anchor) rejectOffer('INVALID_HOOK_EXAMPLES', '/hooks/TaskBeforeComplete/cases');
+        const tags = full ? anchor.tags : anchor.changes.find(change => change.field === 'tags')?.value ?? gate.baseline.tags;
+        if (tags.includes(tag) === present) rejectOffer('INVALID_HOOK_EXAMPLES', '/hooks/TaskBeforeComplete/cases');
+        const next = present ? [...tags, tag] : tags.filter(value => value !== tag);
+        addition = full ? { ...anchor, tags: next, expect } : {
+          changes: [...anchor.changes.filter(change => change.field !== 'tags'), { field: 'tags', value: next }], expect,
+        };
+      }
+      rows.push(addition);
       // The normal paired reader and host still validate the entire offer and its prefix.
       return { hooks: Object.fromEntries(allHooks.map(hook => [hook, original.bindings[hook] === null ? null
         : { binding: original.bindings[hook], cases: original.cases[hook] }])), orderedSequence: original.orderedSequence };
@@ -1740,10 +1757,14 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                     }
                   }
                   // Only this actual first rejection can authorize an append to the fixed examples.
-                  const retry = witnessFeedback && witnessRowRetry(originalInput, originalDigest);
-                  if (retry) witnessAppend = originalDigest;
-                  rejectOffer('LINKED_SOURCE_WITNESS_REQUIRED', `/cases/${BEFORE_COMPLETE}`, retry
-                    ? 'Append exactly one final example to /cases/TaskBeforeComplete. Choose an original example where changing one source condition alone would change the decision under the agreed rule. Keep linkedStatus and every other fact the same. Give the new example the decision and exact message required by that rule. Return only the new row in the original encoding. Retry offer_proposal once.' + (witnessFeedback[0] ?? '')
+                   const gate = originalInput.bindings[BEFORE_COMPLETE];
+                   const tag = gate && Object.hasOwn(gate, 'comparison') ? gate.tag : undefined;
+                   const retry = witnessFeedback && witnessRowRetry(originalInput, originalDigest, tag);
+                   if (retry) witnessAppend = originalDigest;
+                   rejectOffer('LINKED_SOURCE_WITNESS_REQUIRED', `/cases/${BEFORE_COMPLETE}`, retry
+                     ? (tag
+                         ? 'Append exactly one final example to /cases/TaskBeforeComplete. Choose an original example where changing only the declared gate tag would change the decision. Return its one-based index (from), the opposite tag membership (present), and the new example’s independent decision and exact message (expect). Retry offer_proposal once.'
+                         : 'Append exactly one final example to /cases/TaskBeforeComplete. Choose an original example where changing one source condition alone would change the decision under the agreed rule. Keep linkedStatus and every other fact the same. Give the new example the decision and exact message required by that rule. Return only the new row in the original encoding. Retry offer_proposal once.') + (witnessFeedback[0] ?? '')
                     : undefined, undefined, retry);
                 }
              const behavior = presentation(actor, key, description, bundle.cases, format, qualification);

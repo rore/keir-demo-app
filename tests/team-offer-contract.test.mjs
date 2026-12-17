@@ -424,6 +424,8 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
     ['extra row', offer => { offer.cases[gate].push(structuredClone(offer.cases[gate].at(-1))); }],
     ['no append', offer => { offer.cases[gate].pop(); }],
     ['non-witness', offer => { offer.cases[gate].at(-1).title = 'rejected-only-witness-nonmatch'; }],
+    ['invalid anchor', () => {}],
+    ['unchanged membership', () => {}],
     ['unrelated first', () => {}],
     ['wrong expectation', offer => {
       offer.cases[gate].at(-1).linkedStatus = 'COMPLETED';
@@ -439,7 +441,8 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
     ['first gate contrast', () => {}], ['rejected gate contrast', () => {}],
     ...(openai ? [['source gate first offer', () => {}], ['wrong gate contrast expectation', () => {}]] : []),
   ] : [];
-  for (const [mode, mutate, invalidAssigneeHook] of [['exact witness append', () => {}], ...nearPair, ...controls, ...nonmember, ...incompatible, ...opening])
+  const additionControls = !openai && compactRows ? [['add witness tag', () => {}], ['ninth witness tag', () => {}]] : [];
+  for (const [mode, mutate, invalidAssigneeHook] of [['exact witness append', () => {}], ...nearPair, ...controls, ...nonmember, ...incompatible, ...opening, ...additionControls])
     test(`${mode} through strict ${provider} ${form}`, { skip: !issueTeamCoreBusiness }, async t => {
       const db = openData(':memory:'), compiler = createCompiler(), lifecycle = createLifecycle(db, { compiler });
       const capability = createTeamCapability(db, { compiler });
@@ -461,8 +464,11 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
       const firstPositive = mode === 'first gate contrast' || mode === 'wrong gate contrast expectation' || mode === 'source gate first offer';
       const structural = mode === 'rejected gate contrast';
       const sourceGate = confounded || mode === 'source gate first offer';
-      const validAppend = mode === 'exact witness append' || confounded;
-      const rowReply = validAppend || mode === 'wrong expectation' || mode === 'non-witness';
+       const addTag = mode === 'add witness tag' || mode === 'ninth witness tag';
+       const overTagLimit = mode === 'ninth witness tag';
+       const validAppend = mode === 'exact witness append' || mode === 'add witness tag' || confounded;
+       const invalidAnchor = mode === 'invalid anchor' || mode === 'unchanged membership';
+       const rowReply = validAppend || mode === 'wrong expectation' || mode === 'non-witness' || invalidAnchor || overTagLimit;
       const injected = !rowReply && !terminalRefusal && !firstPositive && !structural && mode !== 'unrelated first';
       const hint = 'Examples 1 and 4 (one-based) have the same link state and different expected decisions. The tags condition changes, but other facts change too.';
       const stock = sharedCompletionAuthoring({}), stockProposal = stock.tools(target).find(item => item.name === 'offer_proposal');
@@ -487,11 +493,15 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
               if (confounded) {
                 assert.deepEqual(feedback.diagnostics, [{ code: witnessCode, path: casesPath(gate) }]);
                 assert.ok(feedback.next.endsWith(` ${hint}`));
-              } else assert.doesNotMatch(feedback.next ?? '', /one-based|other facts change too/);
+               } else if (addTag) assert.match(feedback.next, /Examples 1 and 5 .*other facts change too/);
+               else assert.doesNotMatch(feedback.next ?? '', /\(one-based\)|other facts change too/);
               assert.doesNotMatch(JSON.stringify(feedback), /equipment loan|Return check|equipment-loan|rejected-only/i);
             } else {
-              const { currentContext } = JSON.parse(openai ? part.content : part.text);
-              first = semanticLoanOffer(id, currentContext);
+               const { currentContext } = JSON.parse(openai ? part.content : part.text);
+               first = semanticLoanOffer(id, currentContext);
+               if (mode === 'exact witness append') {
+                 for (const row of first.cases[gate]) row.tags = ['lab', 'equipment-loan', 'north'];
+               }
               if (sourceGate) asSourceGate(first, currentContext.beforeCompleteModel);
               if (invalidAssigneeHook) first.cases[invalidAssigneeHook][0].expect.assigneeId = 'rejected-only-witness-assignee';
               if (incompatibleExpectation) {
@@ -518,29 +528,46 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
                   contrastAnchor = 3;
                   contrastIndex = 4;
                 }
-              } else if (invalidAssigneeHook !== completed && !structural) {
-                // A well-shaped but ineffective contrast still needs the real witness repair.
-                first.cases[gate].push(structuredClone(first.cases[gate][0]));
-              }
+               } else if (invalidAssigneeHook !== completed && !structural) {
+                 // A well-shaped but ineffective contrast still needs the real witness repair.
+                 first.cases[gate].push(structuredClone(first.cases[gate][0]));
+                 if (addTag) first.cases[gate].push({ ...first.cases[gate][0], title: 'Independent open task',
+                   tags: [...'abcdefgh'.slice(overTagLimit ? 0 : 1)], expect: { decision: 'ALLOW', message: '' } });
+               }
             }
-            const offer = structuredClone(first);
-            if (repair || invalidAssigneeHook === completed) {
-              offer.cases[gate].push({ ...offer.cases[gate][0], tags: [], expect: { decision: 'ALLOW', message: '' } });
+             const offer = structuredClone(first);
+             if (repair || invalidAssigneeHook === completed) {
+               const anchor = addTag ? offer.cases[gate].at(-1) : offer.cases[gate][0];
+               offer.cases[gate].push(addTag
+                 ? { ...anchor, tags: [...anchor.tags, 'equipment-loan'], expect: offer.cases[gate][0].expect }
+                 : { ...anchor, tags: anchor.tags.filter(tag => tag !== 'equipment-loan'), expect: { decision: 'ALLOW', message: '' } });
             }
             if (repair) {
               mutate(offer);
               sent = structuredClone(offer);
             } else if (mode === 'unrelated first') offer.bindings[created].args.push(offer.bindings[created].args[0]);
-            if (compactRows) for (const hook of [created, gate, completed]) offer.cases[hook] = compact(offer.cases[hook]);
+             if (compactRows) for (const hook of [created, gate, completed]) offer.cases[hook] = compact(offer.cases[hook]);
+             if (compactRows && mode === 'exact witness append') {
+               const gateCases = offer.cases[gate];
+               for (const row of gateCases.rows) {
+                 if (!row.changes.some(change => change.field === 'tags'))
+                   row.changes.push({ field: 'tags', value: gateCases.baseline.tags });
+               }
+               gateCases.baseline.tags = ['baseline-only'];
+             }
             const tool = request.tools.find(item => item.name === 'offer_proposal');
             assert.equal(tool.strict, true);
             const fullWire = studioWire([stockTool], offer);
-            if (!repair) firstWire = structural && openai ? fullWire : firstGateWire([tool], offer, contrastAnchor, contrastIndex);
-            const rows = fullWire.hooks[gate].cases;
-            const row = (compactRows ? rows.rows : rows).at(-1);
-            const narrowed = repair && mode !== 'unrelated first';
-            const wire = !repair ? firstWire : !narrowed ? fullWire : injected
-              ? mode === 'prior-row drift' ? { ...row, hooks: fullWire.hooks } : fullWire : row;
+             if (!repair) firstWire = structural && openai ? fullWire : firstGateWire([tool], offer, contrastAnchor, addTag ? 3 : contrastIndex);
+             const rows = fullWire.hooks[gate].cases;
+             const row = (compactRows ? rows.rows : rows).at(-1);
+             const narrowed = repair && mode !== 'unrelated first';
+             const retryRow = sourceGate ? row : {
+               from: addTag || mode === 'invalid anchor' ? 5 : ['non-witness', 'wrong expectation'].includes(mode) ? 2 : 1,
+               present: addTag || mode === 'unchanged membership', expect: row.expect,
+             };
+             const wire = !repair ? firstWire : !narrowed ? fullWire : injected
+               ? mode === 'prior-row drift' ? { ...retryRow, hooks: fullWire.hooks } : fullWire : retryRow;
              const schema = tool.parameters ?? tool.input_schema;
              if (mode === 'first gate contrast') {
                function assertBareReferences(node) {
@@ -563,7 +590,7 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
              const validate = new Ajv().compile(schema);
             if (narrowed) {
               assert.equal(schema.additionalProperties, false);
-              assert.deepEqual(Object.keys(schema.properties).sort(), Object.keys(row).sort());
+               assert.deepEqual(Object.keys(schema.properties).sort(), Object.keys(retryRow).sort());
               assert.equal(validate(fullWire), false);
               assert.equal(part[openai ? 'call_id' : 'tool_use_id'], 'append-1');
               const originalCall = openai ? request.input.at(-2) : request.messages.at(-2).content[0];
@@ -588,8 +615,8 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
             if (validAppend && narrowed) {
               const bytes = value => Buffer.byteLength(JSON.stringify(value));
               const fullRequest = bytes({ ...request, tools: [stockTool] }), rowRequest = Buffer.byteLength(body);
-              assert.ok(bytes(row) < bytes(fullWire) && rowRequest < fullRequest && rowRequest <= 131072);
-              t.diagnostic(`UTF-8 retry: ${bytes(fullWire)} → ${bytes(row)} argument bytes; ${fullRequest} → ${rowRequest} request bytes`);
+               assert.ok(bytes(retryRow) < bytes(fullWire) && rowRequest < fullRequest && rowRequest <= 131072);
+               t.diagnostic(`UTF-8 retry: ${bytes(fullWire)} → ${bytes(retryRow)} argument bytes; ${fullRequest} → ${rowRequest} request bytes`);
             }
             const usage = { input_tokens: 10, output_tokens: 10 }, call = `append-${calls}`;
             return Response.json(openai
@@ -610,7 +637,8 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
       const journal = db.prepare('SELECT kind,outcome FROM authoring_dispatches WHERE run_id=? ORDER BY ordinal').all(conversation.runId);
       assert.deepEqual(journal.map(row => [row.kind, row.outcome]), [
         ['provider', 'SUCCESS'], ['tool', firstPositive ? 'SUCCESS' : 'REJECTED'],
-        ...(terminalRefusal || firstPositive || structural ? [] : [['provider', 'SUCCESS'], ['tool', mode === 'non-witness' || injected ? 'REJECTED' : 'SUCCESS']]),
+         ...(terminalRefusal || firstPositive || structural ? [] : [['provider', 'SUCCESS'], ['tool',
+           mode === 'non-witness' || injected || invalidAnchor || overTagLimit ? 'REJECTED' : 'SUCCESS']]),
       ]);
       const { state, view } = db.prepare('SELECT state,view FROM authoring_conversations WHERE id=?').get(conversation.id);
       if (terminalRefusal) {
@@ -630,7 +658,7 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
         assert.equal(conversation.offer, null);
         assert.equal(conversation.canConfirm, false);
         assert.equal(compiles, 0);
-      } else if (injected) {
+       } else if (injected || invalidAnchor) {
         assert.equal(conversation.status, 'BLOCKED');
         assert.equal(conversation.code, 'SHARED_OFFER_INVALID');
         assert.equal(conversation.offer, null);
@@ -638,7 +666,11 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
         assert.deepEqual(JSON.parse(view), { code: 'SHARED_OFFER_INVALID' });
         assert.deepEqual(JSON.parse(state).offerDiagnostic, { code: 'INVALID_HOOK_EXAMPLES', path: casesPath(gate) });
         assert.equal(compiles, 3);
-      } else if (mode === 'non-witness') {
+       } else if (overTagLimit) {
+         assert.equal(conversation.status, 'BLOCKED');
+         assert.equal(conversation.canConfirm, false);
+         assert.equal(JSON.parse(state).offerDiagnostic.code, 'INVALID_HOOK_EXAMPLES');
+       } else if (mode === 'non-witness') {
         assert.equal(conversation.status, 'BLOCKED');
         assert.equal(conversation.offer, null);
         assert.equal(JSON.parse(state).offerDiagnostic.code, witnessCode);
@@ -673,7 +705,7 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
         assert.equal(report.reports[gate].passed, expectedPass);
         assert.ok(report.miniApp.cases.every(row => row.verdict.status === 'PASS'));
         assert.deepEqual(api.review('maya', target, lease).orderedExamples, conversation.offer.orderedExamples);
-        if (mode === 'first gate contrast') {
+         if (mode === 'first gate contrast' || mode === 'exact witness append') {
           const create = (ref, tag) => ({ op: 'create', actor: 'member', ref, title: 'Independent loan', tags: [tag],
             priority: 'low', notes: '', dueAt: null });
           const complete = (ref, actor = 'admin') => ({ op: 'complete', actor, ref });
