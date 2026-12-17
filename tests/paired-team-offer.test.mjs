@@ -76,7 +76,20 @@ for (const provider of ['openai', 'anthropic']) test(`paired Team offers through
           assert.doesNotMatch(request.instructions ?? request.system, /Use null in both bindings and cases|Set both bindings and cases to null/);
           assert.deepEqual(schema.required, ['hooks', 'orderedSequence']);
           assert.deepEqual(schema.properties.hooks.required, ['TaskBeforeComplete', 'TaskBeforeCreate', 'TaskCompleted', 'TaskCreated']);
-          for (const { anyOf: [pair, empty] } of Object.values(schema.properties.hooks.properties)) {
+           const { TaskBeforeComplete: gate, ...ordinaryHooks } = schema.properties.hooks.properties;
+           const stockGate = sharedCompletionAuthoring({}).tools(target).find(item => item.name === 'offer_proposal')
+             .parameters.properties.hooks.properties.TaskBeforeComplete.anyOf[0];
+           const [source, semantic, absent] = gate.anyOf;
+           assert.equal(gate.anyOf.length, 3);
+           assert.deepEqual(source, { ...stockGate, properties: { ...stockGate.properties, binding: { $ref: '#/$defs/program' } } });
+           assert.deepEqual(absent, { type: 'null' });
+           assert.equal(semantic.additionalProperties, false);
+           assert.deepEqual(semantic.required, ['binding', 'cases']);
+           assert.deepEqual(semantic.properties.binding, { $ref: '#/$defs/linked-binding' });
+           assert.deepEqual(semantic.properties.cases.anyOf.map(form => form.required), [
+             ['before', 'contrast', 'after'], ['baseline', 'before', 'contrast', 'after'],
+           ]);
+           for (const { anyOf: [pair, empty] } of Object.values(ordinaryHooks)) {
             assert.deepEqual(empty, { type: 'null' });
             assert.equal(pair.additionalProperties, false);
             assert.deepEqual(pair.required, ['binding', 'cases']);
