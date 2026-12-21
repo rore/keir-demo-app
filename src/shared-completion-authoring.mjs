@@ -284,6 +284,12 @@ const orderedSequenceRepairTool = tool('offer_proposal',
   'Supply only independent ordered examples for the unchanged rule, with explicit expected outcomes and effects.',
   { orderedSequence: describe(businessSequenceSchema, 'Give 1–4 ordered cases showing the same task through save and completion.') });
 const validateOrderedSequenceRepair = validateTool(orderedSequenceRepairTool.parameters);
+const comparisonRepairTool = tool('offer_proposal',
+  'Reconsider only the TaskBeforeComplete comparison against the unchanged independent examples.',
+  { comparison: linkedBinding.properties.comparison });
+const validateComparisonRepair = validateTool(comparisonRepairTool.parameters);
+const comparisonConflict = 'LINKED_GATE_COMPARISON_CONFLICT';
+const comparisonPath = `/bindings/${BEFORE_COMPLETE}/comparison`;
 const repairFields = properties => Object.entries(properties).map(([key, schema]) => [key, ajv.compile(schema)]);
 const businessActionFields = new Map(businessSequenceSchema.items.properties.actions.items.anyOf
   .map(({ properties: { effect, ref, expect, ...fields } }) => [fields.op.enum[0],
@@ -812,6 +818,30 @@ function orderedSequenceRetry(original) {
     },
   };
 }
+function reversedGateComparison({ tag, comparison, status, denial }, cases) {
+  const tagged = cases.filter(row => row.tags.includes(tag));
+  return hasMatchedLinkedStates(tagged) && cases.every(({ tags, linkedStatus, expect }) => {
+    const denies = tags.includes(tag) && ((linkedStatus === status) !== (comparison === 'eq'));
+    return expect.decision === (denies ? 'DENY' : 'ALLOW') && expect.message === (denies ? denial : '');
+  });
+}
+
+function comparisonRetry(input, originalDigest) {
+  const frozen = JSON.stringify(input);
+  return {
+    tool: comparisonRepairTool,
+    expand(repair) {
+      const original = JSON.parse(frozen);
+      if (hash(original) !== originalDigest) throw new AuthoringError('STALE_CONTEXT');
+      const gate = original.bindings[BEFORE_COMPLETE];
+      if (!validateComparisonRepair(repair) || repair.comparison === gate.comparison)
+        rejectOffer(comparisonConflict, pairedPath(comparisonPath));
+      gate.comparison = repair.comparison;
+      return pairedWire(original);
+    },
+  };
+}
+
 function withoutLastGateExample(input) {
   const gate = input.cases[BEFORE_COMPLETE];
   const rows = Array.isArray(gate) ? gate : gate?.rows;
@@ -1206,7 +1236,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
   function orderedOfferPlan(key, proposal) {
     if (proposal.target !== key || target(key).scope !== 'TEAM' || !proposal.offer?.bindings) return null;
     if (teamBusinessCheck(proposal.qualification)) return teamBusinessFormat(proposal.harness)
-      ? readTeamBusinessPlan(proposal.orderedSequence, proposal.offer.bindings, proposal.description?.[BEFORE_COMPLETE]?.gate?.linked) : null;
+       ? readTeamBusinessPlan(proposal.orderedSequence, proposal.offer.bindings,
+         proposal.description?.[BEFORE_COMPLETE]?.gate?.linked, proposal.qualification) : null;
     return proposal.harness === TEAM_GATE_MANIFEST && proposal.qualification === TEAM_SEQUENCE_CHECK
       ? readTeamSequencePlan(proposal.orderedSequence, proposal.offer.bindings) : null;
   }
@@ -1730,7 +1761,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                      if (originalDigest && captured.draftVersion === 0 && producer?.action === 'tasks.create'
                          && !producer.args.some(({ name }) => name === 'parentTaskId')) {
                        const plan = readTeamBusinessPlan({ hookCheck: qualification ?? bundle.manifest.harness, cases: sequenceCases },
-                         bundle.manifest.hooks, true);
+                          bundle.manifest.hooks, true, TEAM_CORE_BUSINESS_CHECK);
                        if (plan && supportsOwnParentRepair(producer.tag, description[TASK_CREATED], description[BEFORE_COMPLETE].gate,
                          bundle.cases, plan, id)) {
                          const replacement = structuredClone(originalInput);
@@ -1750,8 +1781,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                       'Add independent ordered examples showing the same task stays open until its own linked child is completed. Include the expected outcome of each action and the expected effects of the unchanged rule. Keep every binding, per-hook input and expected outcome unchanged. If that is unclear, stop without offering a different rule.');
                   }
                   if (business) {
-                   orderedSequence = readTeamBusinessPlan({ hookCheck: qualification ?? bundle.manifest.harness, cases: sequenceCases },
-                      bundle.manifest.hooks, linked, (path, caseIdSyntaxIndex) => {
+                    const businessHarness = issueTeamCoreBusiness ? TEAM_CORE_BUSINESS_CHECK : TEAM_BUSINESS_CHECK;
+                    orderedSequence = readTeamBusinessPlan({ hookCheck: qualification ?? bundle.manifest.harness, cases: sequenceCases },
+                       bundle.manifest.hooks, linked, businessHarness, (path, caseIdSyntaxIndex) => {
                         const labels = firstBusinessOffer && agreedBusiness?.labels;
                         if (fresh && labels && caseIdSyntaxIndex !== undefined) {
                           const { id } = labels[caseIdSyntaxIndex];
@@ -1771,7 +1803,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                         rejectOffer('TEAM_EXAMPLE_SEQUENCE_INVALID', `/orderedSequence${path}`,
                           'Use current teammates, earlier task references, explicit effects and a connected example across the hooks. Keep the intended outcomes.');
                       });
-                    qualification = issueTeamCoreBusiness ? TEAM_CORE_BUSINESS_CHECK : TEAM_BUSINESS_CHECK;
+                     qualification = businessHarness;
                  } else if (linked) {
                   if (!issueTeamSequence) return { message: sequenceOff };
                   orderedSequence = readTeamSequencePlan({ hookCheck: qualification ?? bundle.manifest.harness, cases: sequenceCases }, bundle.manifest.hooks);
@@ -1815,9 +1847,16 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                      ? (semantic
                          ? 'Append exactly one final example to /cases/TaskBeforeComplete. Choose from the offered one-based indices (from). Return the opposite tag membership (present) and the new example’s independent decision and exact message (expect). Retry offer_proposal once.'
                          : 'Append exactly one final example to /cases/TaskBeforeComplete. Choose an original example where changing one source condition alone would change the decision under the agreed rule. Keep linkedStatus and every other fact the same. Give the new example the decision and exact message required by that rule. Return only the new row in the original encoding. Retry offer_proposal once.') + (witnessFeedback[0] ?? '')
-                    : undefined, undefined, retry);
-                }
-             const behavior = presentation(actor, key, description, bundle.cases, format, qualification);
+                     : undefined, undefined, retry);
+                 }
+                 if (witnessFeedback && semantic && description[BEFORE_COMPLETE]?.gate?.linked
+                     && reversedGateComparison(gate, bundle.cases[BEFORE_COMPLETE])
+                     && (originalDigest || hasConfirmedTeamBase())) {
+                   rejectOffer(comparisonConflict, comparisonPath,
+                     'The linked-status comparison conflicts with all three matched tagged examples. Reconsider only comparison and retry once. Keep the rule’s other fields, independent inputs, and expected outcomes unchanged.',
+                     undefined, comparisonRetry(originalInput, originalDigest ?? hash(originalInput)));
+                 }
+              const behavior = presentation(actor, key, description, bundle.cases, format, qualification);
            if (!behavior) return unavailable;
            const cases = Object.fromEntries(Object.keys(args.bindings).map(hook => [hook, bundle.cases[hook] ?? null]));
             const identity = qualification

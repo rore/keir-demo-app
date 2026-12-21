@@ -32,8 +32,8 @@ const priorityChecks = [PRIORITY_INEQUALITY_CHECK, AFTER_SAVE_PRIORITY_CHECK, TR
 const groupedLookupChecks = [GROUPED_GUARD_LOOKUP_CHECK, ...priorityChecks];
 const catalogChecks = [CATALOG_CHECK, ...groupedLookupChecks];
 export const readTeamSequencePlan = (input, hooks) => teamSequencePlan(input, [teamGateCheck, ...catalogChecks], hooks);
-export const readTeamBusinessPlan = (input, hooks, linked, invalid) =>
-  businessSequencePlan(input, [composedCheck, teamGateCheck, ...catalogChecks], hooks, linked, invalid);
+export const readTeamBusinessPlan = (input, hooks, linked, harness, invalid) =>
+  businessSequencePlan(input, [composedCheck, teamGateCheck, ...catalogChecks], hooks, linked, harness, invalid);
 export const orderedTeamCheck = harness => harness === TEAM_SEQUENCE_CHECK || teamBusinessCheck(harness);
 export function bundleDescriptionOptions({ format, harness }) {
   const groupedOwnedGuardLookup = harness === GROUPED_OWNED_GUARD_CHECK;
@@ -186,7 +186,7 @@ export function readTaskBundle(scope, subject, sources, artifacts, cases, expect
       bundleDescriptionOptions({ format, harness })).guard?.when) throw unavailable();
   }
   const linked = bindings[BEFORE_COMPLETE]?.usesLinkedTask;
-  const sequence = business ? readTeamBusinessPlan(orderedSequence, hooks, linked) : ordered ? readTeamSequencePlan(orderedSequence, hooks) : null;
+  const sequence = business ? readTeamBusinessPlan(orderedSequence, hooks, linked, harness) : ordered ? readTeamSequencePlan(orderedSequence, hooks) : null;
   if (ordered) {
     const producer = bindings[TASK_CREATED];
     const options = bundleDescriptionOptions({ format, harness: sequence?.hookCheck });

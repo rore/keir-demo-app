@@ -32,7 +32,7 @@ function validFields(value) {
     && (!Object.hasOwn(value, 'dueAt') || taskDueAt(value.dueAt) === value.dueAt);
 }
 
-export function businessSequencePlan(input, hookChecks, hooks, linked, invalid = () => null) {
+export function businessSequencePlan(input, hookChecks, hooks, linked, harness, invalid = () => null) {
   if (!keys(input, ['hookCheck', 'cases']) || !hookChecks.includes(input.hookCheck)
       || !Array.isArray(input.cases) || input.cases.length > 4 || Object.values(hooks).filter(Boolean).length < 2) return invalid('');
   const path = (i, j, field) => `/${i}/actions/${j}/${field}`;
@@ -41,6 +41,8 @@ export function businessSequencePlan(input, hookChecks, hooks, linked, invalid =
     cases = normalizeTeamCases(input.cases.map(c => ({ ...c, actions: c.actions.map(({ effect, ...row }) =>
       ({ ...row, ref: row.ref.replace(/\.followup$/, '.child') })) })), { authored: true, sequence: true });
   } catch (error) { return invalid(error.fieldPath?.replace(/^\/agreement\/examples/, '') ?? '', error.caseIdSyntaxIndex); }
+  const saveToGate = harness === TEAM_CORE_BUSINESS_CHECK && !linked
+    && hooks.TaskCreated && hooks.TaskBeforeComplete && !hooks.TaskCompleted;
   let witness = false, crossHook = false;
   for (const [i, c] of cases.entries()) {
     const actors = new Set(c.actors.map(a => a.userId));
@@ -66,6 +68,11 @@ export function businessSequencePlan(input, hookChecks, hooks, linked, invalid =
         completed.add(ref);
         if (!child && held.has(root) && completed.has(`${root}.child`)) witness = true;
         if (!child && created.get(root)?.kind !== 'none' && after) crossHook = true;
+      }
+      // A native completion gate can be the second hook even when it denies completion.
+      if (saveToGate && !create && !child && (success || row.expect.statusCode === 422)) {
+        const save = created.get(root);
+        if (save?.kind === 'update' && Object.keys(save.fields).length) crossHook = true;
       }
       if (effect.kind === 'create') generated.add(`${ref}.${create ? 'child' : 'followup'}`);
       Object.assign(row, { ref, effect });

@@ -17,9 +17,9 @@ import { TEAM_BUSINESS_CHECK, TEAM_CORE_BUSINESS_CHECK, issueTeamCoreBusiness } 
 import { COMPLETED_UPDATE_CHECK, COMPLETION_GATE_CHECK, CREATED_UPDATE_CHECK, TAG_CHECK, completionCases, sharedHost } from '../src/shared-completion-contract.mjs';
 import { sharedCompletionAuthoring } from '../src/shared-completion-authoring.mjs';
 import { lowerTeamOfferBinding } from '../src/team-offer-binding.mjs';
-import { bundleProofMatches, readTaskBundle } from '../src/shared-task-bundle.mjs';
+import { bundleProofMatches, readTaskBundle, readTeamBusinessPlan } from '../src/shared-task-bundle.mjs';
 import { tideGaugeOffer } from './fixtures/team-sequence-issuer.mjs';
-import { authoredTaskBundle, sourceUpdateOffer, studioOffer, studioWire } from './fixtures/shared-task-bundle.mjs';
+import { authoredTaskBundle, sourceUpdateOffer, studioOffer, studioWire, teamGateOffer } from './fixtures/shared-task-bundle.mjs';
 
 const created = 'TaskCreated', gate = 'TaskBeforeComplete', completed = 'TaskCompleted';
 const bindingPath = hook => issueTeamCoreBusiness ? `/hooks/${hook}/binding` : `/bindings/${hook}`;
@@ -443,7 +443,12 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
     ['add witness tag', () => {}], ['ninth witness tag', () => {}], ['equals predicate', () => {}],
     ['no viable anchor', () => {}], ['no room for witness', () => {}],
   ] : [];
-  for (const [mode, mutate, invalidAssigneeHook] of [['exact witness append', () => {}], ...nearPair, ...controls, ...nonmember, ...incompatible, ...opening, ...additionControls])
+  const comparisonControls = [['comparison-only repair', () => {}],
+    ...(openai && !compactRows ? [['repeated comparison', () => {}], ['injected comparison', () => {}],
+      ['partial comparison reversal', () => {}], ['comparison with wrong denial', () => {}]] : []),
+    ...(!openai && compactRows ? [['valid comparison equals', () => {}]] : [])];
+  for (const [mode, mutate, invalidAssigneeHook] of [['exact witness append', () => {}], ...nearPair, ...controls, ...nonmember,
+    ...incompatible, ...opening, ...additionControls, ...comparisonControls])
     test(`${mode} through strict ${provider} ${form}`, { skip: !issueTeamCoreBusiness }, async t => {
        const db = openData(':memory:'), compiler = createCompiler();
       const capability = createTeamCapability(db, { compiler });
@@ -456,13 +461,20 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
         'shared_completion_events', 'shared_created_updates'];
       const snapshot = tables => tables.map(table => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
       const before = snapshot(protectedTables), drafts = ['team_drafts', 'team_evidence', 'team_revisions'];
-      const beforeDraft = snapshot(drafts);
-      const witnessCode = 'LINKED_SOURCE_WITNESS_REQUIRED';
-      const firstCode = mode === 'unrelated first' ? 'INVALID_STRUCTURED_BINDING' : witnessCode;
+       const beforeDraft = snapshot(drafts);
+       const witnessCode = 'LINKED_SOURCE_WITNESS_REQUIRED';
+       const comparisonCode = 'LINKED_GATE_COMPARISON_CONFLICT', comparisonPath = `${bindingPath(gate)}/comparison`;
+       const comparisonRepair = mode === 'comparison-only repair';
+       const rejectedComparison = ['repeated comparison', 'injected comparison'].includes(mode);
+       const comparisonRetry = comparisonRepair || rejectedComparison;
+       const validEquals = mode === 'valid comparison equals';
+       const unrepairableComparison = ['partial comparison reversal', 'comparison with wrong denial'].includes(mode);
+       const firstCode = comparisonRetry ? comparisonCode : mode === 'unrelated first' ? 'INVALID_STRUCTURED_BINDING' : witnessCode;
       const confounded = mode === 'confounded witness append';
       const incompatibleExpectation = mode === 'terminal create expectation refusal';
       const terminalRefusal = invalidAssigneeHook || incompatibleExpectation;
-      const firstPositive = mode === 'first gate contrast' || mode === 'wrong gate contrast expectation' || mode === 'source gate first offer';
+       const firstPositive = validEquals || unrepairableComparison || mode === 'first gate contrast'
+         || mode === 'wrong gate contrast expectation' || mode === 'source gate first offer';
       const structural = mode === 'rejected gate contrast';
       const sourceGate = confounded || mode === 'source gate first offer';
        const addTag = ['add witness tag', 'ninth witness tag', 'wrong expectation'].includes(mode);
@@ -471,15 +483,27 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
        const invalidRetry = excludedAnchor || mode === 'unchanged membership';
        const noRetry = ['no viable anchor', 'no room for witness'].includes(mode);
        const sameDecision = mode === 'same decision' || mode === 'equals predicate';
-       const rowReply = validAppend || addTag || sameDecision || invalidRetry;
+        const rowReply = comparisonRetry || validAppend || addTag || sameDecision || invalidRetry;
        const injected = !rowReply && !noRetry && !terminalRefusal && !firstPositive && !structural && mode !== 'unrelated first';
       const hint = 'Examples 1 and 4 (one-based) have the same link state and different expected decisions. The tags condition changes, but other facts change too.';
       const stock = sharedCompletionAuthoring({}), stockProposal = stock.tools(target).find(item => item.name === 'offer_proposal');
       const stockTool = openai ? { type: 'function', name: stockProposal.name, description: stockProposal.description,
         parameters: stockProposal.parameters, strict: true } : { name: stockProposal.name, description: stockProposal.description,
         input_schema: stockProposal.parameters, strict: true };
-      let calls = 0, compiles = 0, first, sent, feedback, firstWire, failure, contrastAnchor = 0, contrastIndex;
-       const app = await createApp({ db, origin, compiler: { compile(...args) { compiles++; return compiler.compile(...args); } },
+       let calls = 0, compiles = 0, first, sent, feedback, firstWire, failure, contrastAnchor = 0, contrastIndex;
+       const compiledSources = new Map();
+        const app = await createApp({ db, origin, compiler: { compile(...args) {
+          compiles++;
+          if (comparisonRetry) {
+            const source = args[0].toString(), { entrypoint } = JSON.parse(source);
+            if (calls === 1) compiledSources.set(entrypoint, source);
+            else {
+              const original = compiledSources.get(entrypoint);
+              assert.equal(source, entrypoint === gate ? original.replace('checkTask.status ==', 'checkTask.status !=') : original);
+            }
+          }
+          return compiler.compile(...args);
+        } },
          authoring: { config,
         async fetchImpl(_, { body }) {
           try {
@@ -493,7 +517,11 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
               feedback = JSON.parse(openai ? part.output : part.content);
               assert.equal(feedback.remainingAttempts, 1);
               assert.equal(feedback.diagnostics[0].code, firstCode);
-              if (confounded) {
+               if (comparisonRetry) {
+                 assert.deepEqual(feedback.diagnostics, [{ code: comparisonCode, path: comparisonPath }]);
+                 assert.match(feedback.next, /Reconsider only comparison/);
+                 assert.doesNotMatch(feedback.next, /\b(?:eq|ne|COMPLETED)\b/);
+               } else if (confounded) {
                 assert.deepEqual(feedback.diagnostics, [{ code: witnessCode, path: casesPath(gate) }]);
                 assert.ok(feedback.next.endsWith(` ${hint}`));
                } else if (addTag) assert.match(feedback.next, /Examples 1 and 5 .*other facts change too/);
@@ -517,7 +545,13 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
                 assert.ok(Object.hasOwn(row, 'sourceDueAt'));
                 row.expect = { sourceAfter: { priority: row.priority, dueAt: row.sourceDueAt, tags: row.tags } };
               }
-              if (confounded) first.cases[gate].push({ ...first.cases[gate][0], title: 'Alternate equipment loan',
+               if (comparisonRetry || validEquals || unrepairableComparison) {
+                 Object.assign(first.bindings[gate], { comparison: 'eq', status: validEquals ? 'OPEN' : 'COMPLETED' });
+                 const missing = first.cases[gate].find(row => row.linkedStatus === 'MISSING');
+                 if (validEquals || mode === 'partial comparison reversal') missing.expect = { decision: 'ALLOW', message: '' };
+                 if (mode === 'comparison with wrong denial') missing.expect = { decision: 'DENY', message: 'Different denial' };
+                 first.cases[gate].push({ ...first.cases[gate][0], tags: [], expect: { decision: 'ALLOW', message: '' } });
+               } else if (confounded) first.cases[gate].push({ ...first.cases[gate][0], title: 'Alternate equipment loan',
                 tags: [], expect: { decision: 'ALLOW', message: '' } });
               else if (mode === 'source gate first offer') {
                 first.bindings[gate].steps[1].let.cel = 'checkTask.status == "OPEN"';
@@ -550,7 +584,8 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
                }
             }
              const offer = structuredClone(first);
-             if (repair || invalidAssigneeHook === completed) {
+             if (repair && comparisonRetry) offer.bindings[gate].comparison = 'ne';
+             else if (repair || invalidAssigneeHook === completed) {
                const anchor = addTag ? offer.cases[gate].at(-1) : offer.cases[gate][0];
                offer.cases[gate].push(addTag
                  ? { ...anchor, tags: [...anchor.tags, 'equipment-loan'], expect: offer.cases[gate][0].expect }
@@ -577,11 +612,12 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
              const rows = fullWire.hooks[gate].cases;
              const row = (compactRows ? rows.rows : rows).at(-1);
              const narrowed = repair && mode !== 'unrelated first';
-             const retryRow = sourceGate ? row : {
+              const retryRow = comparisonRetry ? { comparison: mode === 'repeated comparison' ? 'eq' : 'ne' } : sourceGate ? row : {
                 from: addTag || mode === 'invalid anchor' ? 5 : mode === 'inactive anchor' ? 2 : 1,
                present: addTag || mode === 'unchanged membership', expect: row.expect,
              };
-             const wire = !repair ? firstWire : !narrowed ? fullWire : injected
+              const wire = !repair ? firstWire : mode === 'injected comparison' ? { ...retryRow, hooks: fullWire.hooks }
+                : !narrowed ? fullWire : injected
                ? mode === 'prior-row drift' ? { ...retryRow, hooks: fullWire.hooks } : fullWire : retryRow;
              const schema = tool.parameters ?? tool.input_schema;
              if (mode === 'first gate contrast') {
@@ -606,7 +642,8 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
             if (narrowed) {
               assert.equal(schema.additionalProperties, false);
                assert.deepEqual(Object.keys(schema.properties).sort(), Object.keys(retryRow).sort());
-               if (!sourceGate) assert.deepEqual(schema.properties.from.enum, mode === 'equals predicate' ? [1, 4]
+                if (comparisonRetry) assert.deepEqual(schema.properties.comparison.enum, ['eq', 'ne']);
+                else if (!sourceGate) assert.deepEqual(schema.properties.from.enum, mode === 'equals predicate' ? [1, 4]
                  : addTag && mode !== 'ninth witness tag' ? [1, 3, 4, 5] : [1, 3, 4]);
               assert.equal(validate(fullWire), false);
               assert.equal(part[openai ? 'call_id' : 'tool_use_id'], 'append-1');
@@ -615,7 +652,8 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
               assert.deepEqual(openai ? JSON.parse(originalCall.arguments) : originalCall.input, firstWire);
             } else if (repair) assert.deepEqual(tool, stockTool);
             if (structural && !openai) wire.hooks[gate].cases.contrast.title = 'rejected-only-witness-override';
-             assert.equal(validate(wire), !(structural || narrowed && (injected || excludedAnchor)), JSON.stringify(validate.errors));
+              assert.equal(validate(wire), !(structural || narrowed && (injected || excludedAnchor || mode === 'injected comparison')),
+                JSON.stringify(validate.errors));
             if (mode === 'first gate contrast') {
               assert.equal(validate(fullWire), false);
               const read = stock.firstOffer(target).readArguments;
@@ -673,7 +711,7 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
       assert.deepEqual(journal.map(row => [row.kind, row.outcome]), [
         ['provider', 'SUCCESS'], ['tool', firstPositive ? 'SUCCESS' : 'REJECTED'],
           ...(terminalRefusal || firstPositive || structural || noRetry ? [] : [['provider', 'SUCCESS'], ['tool',
-            sameDecision || injected || invalidRetry ? 'REJECTED' : 'SUCCESS']]),
+             sameDecision || injected || invalidRetry || rejectedComparison ? 'REJECTED' : 'SUCCESS']]),
       ]);
       const { state, view } = db.prepare('SELECT state,view FROM authoring_conversations WHERE id=?').get(conversation.id);
       if (terminalRefusal) {
@@ -693,30 +731,34 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
         assert.equal(conversation.offer, null);
         assert.equal(conversation.canConfirm, false);
         assert.equal(compiles, 0);
-        } else if (injected || invalidRetry) {
+         } else if (injected || invalidRetry || rejectedComparison) {
         assert.equal(conversation.status, 'BLOCKED');
         assert.equal(conversation.code, 'SHARED_OFFER_INVALID');
         assert.equal(conversation.offer, null);
         assert.equal(conversation.canConfirm, false);
         assert.deepEqual(JSON.parse(view), { code: 'SHARED_OFFER_INVALID' });
-        assert.deepEqual(JSON.parse(state).offerDiagnostic, { code: 'INVALID_HOOK_EXAMPLES', path: casesPath(gate) });
+         assert.deepEqual(JSON.parse(state).offerDiagnostic, rejectedComparison ? { code: comparisonCode, path: comparisonPath }
+           : { code: 'INVALID_HOOK_EXAMPLES', path: casesPath(gate) });
         assert.equal(compiles, 3);
         } else if (noRetry || sameDecision) {
         assert.equal(conversation.status, 'BLOCKED');
         assert.equal(conversation.offer, null);
         assert.equal(JSON.parse(state).offerDiagnostic.code, witnessCode);
          assert.equal(compiles, noRetry ? 3 : 6);
-      } else if (validAppend || mode === 'wrong expectation' || firstPositive) {
+       } else if (validAppend || mode === 'wrong expectation' || firstPositive || comparisonRepair) {
         assert.equal(conversation.canConfirm, true, JSON.parse(state).repairStop?.reason);
         if (firstPositive) sent = first;
-        else assert.match(feedback.next, /Append exactly one/);
-        assert.deepEqual(sent.bindings, first.bindings);
-        assert.deepEqual(sent.orderedSequence, first.orderedSequence);
-        if (!firstPositive) assert.deepEqual(sent.cases[gate].slice(0, -1), first.cases[gate]);
+         else if (!comparisonRepair) assert.match(feedback.next, /Append exactly one/);
+         const expectedBindings = structuredClone(first.bindings);
+         if (comparisonRepair) expectedBindings[gate].comparison = 'ne';
+         assert.deepEqual(sent.bindings, expectedBindings);
+         assert.deepEqual(sent.orderedSequence, first.orderedSequence);
+         if (comparisonRepair) assert.deepEqual(sent.cases, first.cases);
+         else if (!firstPositive) assert.deepEqual(sent.cases[gate].slice(0, -1), first.cases[gate]);
          const { conversation: checked } = await request('POST', path + '/confirm?discussion=' + conversation.id, { runId: conversation.runId,
            expectedVersion: conversation.version, offerDigest: conversation.offer.digest });
         const { eligible, revisionId, evidenceId, status } = checked.confirmation;
-        const expectedPass = mode !== 'wrong expectation' && mode !== 'wrong gate contrast expectation';
+         const expectedPass = !unrepairableComparison && mode !== 'wrong expectation' && mode !== 'wrong gate contrast expectation';
         assert.equal(eligible, expectedPass);
         assert.equal(status, expectedPass ? 'CHECKED' : 'CHECK_FAILED');
         const { report } = capability.evidence('maya', id, evidenceId);
@@ -734,12 +776,12 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
         assert.equal(offer.artifactDigest, bundle.executableIdentity);
         assert.equal(bundleProofMatches(bundle, revisionId, report), expectedPass);
         assert.equal(report.reports[gate].passed, expectedPass);
-        assert.ok(report.miniApp.cases.every(row => row.verdict.status === 'PASS'));
+         assert.equal(report.miniApp.cases.every(row => row.verdict.status === 'PASS'), !unrepairableComparison);
          const reopened = await read();
          assert.equal(reopened.review.on, false);
          assert.deepEqual(reopened.review.orderedExamples, conversation.offer.orderedExamples);
          assert.deepEqual(reopened.conversation.confirmation, checked.confirmation);
-         if (mode === 'first gate contrast' || mode === 'exact witness append') {
+          if (mode === 'first gate contrast' || mode === 'exact witness append' || comparisonRepair) {
           const create = (ref, tag) => ({ op: 'create', actor: 'member', ref, title: 'Independent loan', tags: [tag],
             priority: 'low', notes: '', dueAt: null });
           const complete = (ref, actor = 'admin') => ({ op: 'complete', actor, ref });
@@ -781,7 +823,9 @@ for (const provider of ['openai', 'anthropic']) for (const form of ['full', 'com
     });
 }
 
-test('Team /12 same-discussion revision repairs only its linked witness', { skip: !issueTeamCoreBusiness }, async t => {
+for (const repairField of ['linked witness', 'comparison'])
+test(`Team /12 same-discussion revision repairs only its ${repairField}`, { skip: !issueTeamCoreBusiness }, async t => {
+  const comparison = repairField === 'comparison';
   const db = openData(':memory:'), compiler = createCompiler(), capability = createTeamCapability(db, { compiler });
   const { id } = taskService(db).createProject('maya', { mode: 'TEAM', name: 'Offline equipment desk' });
   for (const userId of ['sam', 'leo']) teamProjectService(db).addMember('maya', id, { userId });
@@ -807,7 +851,8 @@ test('Team /12 same-discussion revision repairs only its linked witness', { skip
         assert.equal(currentContext.currentDraft.draftVersion, calls === 2 ? 1 : 2);
         assert.deepEqual(tool.parameters, sharedCompletionAuthoring({}).tools(target).find(item => item.name === tool.name).parameters);
         revised = renamed(original);
-        revised.cases[gate].pop();
+        if (comparison) revised.bindings[gate].comparison = 'eq';
+        else revised.cases[gate].pop();
         const cases = { ...revised.cases, [gate]: compact(revised.cases[gate]) };
         revisionWire = args = studioWire(request.tools, { ...revised, cases });
       } else {
@@ -816,15 +861,23 @@ test('Team /12 same-discussion revision repairs only its linked witness', { skip
         assert.equal(last.call_id, `revision-${calls - 1}`);
         assert.deepEqual(JSON.parse(request.input.at(-2).arguments), revisionWire);
         const feedback = JSON.parse(last.output);
-        assert.deepEqual(feedback.diagnostics, [{ code: 'LINKED_SOURCE_WITNESS_REQUIRED', path: casesPath(gate) }]);
+        assert.deepEqual(feedback.diagnostics, [comparison
+          ? { code: 'LINKED_GATE_COMPARISON_CONFLICT', path: `${bindingPath(gate)}/comparison` }
+          : { code: 'LINKED_SOURCE_WITNESS_REQUIRED', path: casesPath(gate) }]);
         assert.equal(feedback.remainingAttempts, 1);
         if (calls === 6) {
           assert.deepEqual(tool.parameters.required, ['hooks', 'orderedSequence']);
           return Response.json({ status: 'completed', usage: { input_tokens: 10, output_tokens: 10 }, output: [] });
         }
-        assert.deepEqual(tool.parameters.required, ['from', 'present', 'expect']);
-        assert.deepEqual(tool.parameters.properties.from.enum, [1, 3]);
-        args = witness;
+        if (comparison) {
+          assert.equal(calls, 3);
+          assert.deepEqual(tool.parameters.required, ['comparison']);
+          args = { comparison: 'ne' };
+        } else {
+          assert.deepEqual(tool.parameters.required, ['from', 'present', 'expect']);
+          assert.deepEqual(tool.parameters.properties.from.enum, [1, 3]);
+          args = witness;
+        }
       }
       const validate = new Ajv().compile(tool.parameters);
       assert.ok(validate(args), JSON.stringify(validate.errors));
@@ -921,13 +974,18 @@ test('Team /12 same-discussion revision repairs only its linked witness', { skip
   const unrelated = await turn('new', 0, 2, loanRequest);
   assert.notEqual(unrelated.id, v1.id);
   assert.equal(unrelated.canConfirm, true);
-  const stopped = await turn(unrelated.id, unrelated.version, 2, `Change the cleanup task title to ${title}.`);
-  assert.equal(stopped.code, 'SHARED_OFFER_INVALID');
-  assert.equal(stopped.offer, null);
-  assert.equal(stopped.canConfirm, false);
+  const unrelatedRevision = await turn(unrelated.id, unrelated.version, 2, `Change the cleanup task title to ${title}.`);
+  if (comparison) {
+    assert.equal(unrelatedRevision.canConfirm, true);
+    assert.equal(calls, 5);
+  } else {
+    assert.equal(unrelatedRevision.code, 'SHARED_OFFER_INVALID');
+    assert.equal(unrelatedRevision.offer, null);
+    assert.equal(unrelatedRevision.canConfirm, false);
+    assert.equal(calls, 6);
+  }
   assert.deepEqual(snapshot(tables), saved);
   assert.deepEqual(snapshot(protectedTables), protectedBefore);
-  assert.equal(calls, 6);
 });
 
 for (const provider of ['openai', 'anthropic'])
@@ -1141,6 +1199,135 @@ test(`Team /12 semantic event conjunction through strict ${provider}`, { skip: !
   assert.deepEqual(review.behavior, conversation.messages.findLast(row => row.offer).offer);
   assert.deepEqual(api.read('maya', target, lease, conversation.id).conversation.confirmation, checked.confirmation);
   assert.deepEqual(snapshot(protectedTables), before);
+});
+
+test('Team /12 verifies a save effect followed by a nonlinked completion gate', { skip: !issueTeamCoreBusiness }, async t => {
+  const db = openData(':memory:'), compiler = createCompiler(), capability = createTeamCapability(db, { compiler });
+  const { id } = taskService(db).createProject('maya', { mode: 'TEAM', name: 'Public intake desk' });
+  teamProjectService(db).addMember('maya', id, { userId: 'sam' });
+  const origin = 'http://127.0.0.1:4317', path = `/api/shared-studio/${encodeURIComponent(`TEAM:${id}`)}`;
+  const config = readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
+    KEIR_AI_MAX_USD: '3.096576', OPENAI_API_KEY: 'offline' });
+  const deny = 'Add notes before completing this task.', none = { kind: 'none' };
+  const fields = { priority: 'high', dueAt: null, tags: ['intake', 'ready'] };
+  const actors = [{ id: 'creator', userId: 'sam' }, { id: 'admin', userId: 'maya' }];
+  const scenario = (id, tags, notes, result) => ({ id, name: id, actors, actions: [
+    { op: 'create', actor: 'creator', ref: 'task', title: 'File intake', priority: 'low', tags, notes,
+      dueAt: '2026-05-16T09:45:00.000Z', occurredAt: '2026-05-10T12:00:00.417Z',
+      expect: { result: 'saved', message: null }, effect: tags[0] === 'intake'
+        ? { kind: 'update', fields: Object.entries(fields).map(([name, value]) => ({ name, value })) } : none },
+    { op: 'complete', actor: 'admin', ref: 'task', expect: { result, message: result === 'denied' ? deny : null }, effect: none },
+  ] });
+  const orderedSequence = [scenario('without-notes', ['intake'], '', 'denied'),
+    scenario('with-notes', ['intake'], 'Checked intake.', 'completed'),
+    scenario('near-miss', ['intakes'], '', 'completed')];
+  let calls = 0, input, failure;
+  const app = await createApp({ db, origin, compiler, authoring: { config, async fetchImpl(_, { body }) {
+    try {
+      assert.equal(++calls, 1);
+      const request = JSON.parse(body), tool = request.tools.find(({ name }) => name === 'offer_proposal');
+      const { currentContext } = JSON.parse(request.input.at(-1).content);
+      input = sourceUpdateOffer(id, currentContext.createdModel, created);
+      const check = teamGateOffer(id, { [gate]: currentContext.beforeCompleteModel });
+      input.bindings[gate] = check.bindings[gate];
+      input.cases[gate] = check.cases[gate];
+      const wire = studioWire(request.tools, { ...studioOffer(input), orderedSequence });
+      const validate = new Ajv().compile(tool.parameters);
+      assert.equal(tool.strict, true);
+      assert.ok(validate(wire), JSON.stringify(validate.errors));
+      return Response.json({ status: 'completed', usage: { input_tokens: 10, output_tokens: 10 },
+        output: [{ type: 'function_call', call_id: 'intake-gate', name: tool.name, arguments: JSON.stringify(wire) }] });
+    } catch (error) { failure = error; throw error; }
+  } } });
+  t.after(async () => { await app.close(); await capability.close(); db.close(); });
+  const domainCounts = () => ['tasks', 'team_admissions', 'team_approvals', 'team_activations']
+    .map(table => db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n);
+  const before = domainCounts();
+  let cookie, token;
+  async function request(method, url, payload) {
+    const response = await app.inject({ method, url, headers: { host: new URL(origin).host, origin,
+      ...(cookie && { cookie }), ...(token && { 'x-session-context': token }) }, payload });
+    assert.equal(response.statusCode, 200, `${method} ${url}`);
+    if (url === '/api/session' && method === 'POST') cookie = response.headers['set-cookie'].split(';')[0];
+    return response.json();
+  }
+  token = (await request('GET', '/api/session')).contextToken;
+  token = (await request('POST', '/api/session', { userId: 'maya' })).contextToken;
+  const { conversation: sent } = await request('POST', `${path}/turn?discussion=new`, {
+    operationId: randomUUID(), expectedVersion: 0, expectedDraftVersion: 0,
+    text: 'After saving intake tasks, set high priority, add ready and clear the due date. Require notes before completing high-priority tasks.',
+  });
+  const discussion = `?discussion=${sent.id}`;
+  let conversation = sent;
+  const deadline = Date.now() + 15000;
+  while (conversation.status === 'RUNNING' && Date.now() < deadline) {
+    await delay(25);
+    ({ conversation } = await request('GET', path + discussion));
+  }
+  if (failure) throw failure;
+  assert.equal(conversation.canConfirm, true, conversation.code);
+  assert.equal(capability.state('maya', id).draftVersion, 0);
+  const { confirmation: receipt } = (await request('POST', `${path}/confirm${discussion}`, {
+    runId: conversation.runId, expectedVersion: conversation.version, offerDigest: conversation.offer.digest,
+  })).conversation;
+  assert.equal(receipt.status, 'CHECKED');
+  assert.equal(receipt.eligible, true);
+  assert.equal(receipt.draftVersion, 1);
+  const { manifest, sourceBundle, artifacts } = capability.source('maya', id, receipt.revisionId);
+  assert.equal(manifest.harness, TEAM_CORE_BUSINESS_CHECK);
+  assert.equal(manifest.hooks[completed], null);
+  for (const hook of [created, gate]) {
+    assert.deepEqual(JSON.parse(sourceBundle.sources[hook]), JSON.parse(input.bindings[hook]));
+    assert.deepEqual(sourceBundle.cases[hook], input.cases[hook].map((row, i) => ({ ...row, id: `example-${i + 1}` })));
+  }
+  const { sources, cases, orderedSequence: plan } = sourceBundle;
+  const bytes = Object.fromEntries(Object.keys(sources).map(hook => [hook, Buffer.from(artifacts[manifest.hooks[hook].artifactDigest])]));
+  const bundle = readTaskBundle('TEAM', id, sources, bytes, cases, manifest, undefined, undefined, plan);
+  const { report } = capability.evidence('maya', id, receipt.evidenceId);
+  assert.ok(bundleProofMatches(bundle, receipt.revisionId, report));
+  assert.ok(report.sequence.passed && report.miniApp.cases.every(({ verdict }) => verdict.status === 'PASS'));
+  assert.deepEqual(report.sequence.rows.map(({ human, effect }) => [human.statusCode, effect]), [
+    [201, { kind: 'update', fields }], [422, none], [201, { kind: 'update', fields }], [200, none], [201, none], [200, none],
+  ]);
+  for (const [i, expected] of orderedSequence.entries()) {
+    const actual = plan.cases[i];
+    assert.equal(actual.id, expected.id);
+    assert.equal(actual.name, expected.name);
+    assert.deepEqual(actual.actors, actors.map(actor => ({ ...actor, role: actor.id === 'creator' ? 'MEMBER' : 'ADMIN' })));
+    const [save, finish] = expected.actions;
+    const { result } = finish.expect, denied = result === 'denied';
+    assert.deepEqual(actual.actions, [
+      { ...save, expect: { statusCode: 201, status: 'open' }, effect: i < 2 ? { kind: 'update', fields } : none },
+      { ...finish, expect: denied ? { statusCode: 422, status: 'open', decision: 'DENY', message: deny }
+        : { statusCode: 200, status: 'completed', decision: 'ALLOW' } },
+    ]);
+  }
+  const reopened = await request('GET', path + discussion);
+  assert.deepEqual(reopened.conversation.confirmation, receipt);
+  assert.deepEqual(reopened.conversation.messages.findLast(({ offer }) => offer).offer, reopened.review.behavior);
+  assert.deepEqual(reopened.review.orderedExamples, conversation.offer.orderedExamples);
+  assert.equal(reopened.review.on, false);
+  assert.equal(calls, 1);
+  assert.deepEqual(domainCounts(), before);
+
+  const [denied, allowed, noOp] = plan.cases;
+  const admits = (example, hooks = manifest.hooks, harness = manifest.harness) =>
+    readTeamBusinessPlan({ ...plan, cases: [example] }, hooks, false, harness);
+  assert.ok(admits(denied), '422 alone can witness the gate');
+  assert.ok(admits(allowed), '200 alone can witness the gate');
+  assert.equal(admits(noOp), null);
+  assert.equal(admits(allowed, { ...manifest.hooks, [gate]: null, TaskBeforeCreate: true }), null);
+  const [save, finish] = allowed.actions;
+  assert.equal(admits(allowed, manifest.hooks, TEAM_BUSINESS_CHECK), null);
+  for (const effect of [{ kind: 'update', fields: {} },
+    { kind: 'create', linked: false, title: 'Other task', assigneeId: null, notes: '', priority: 'normal', tags: [], dueAt: null }]) {
+    assert.equal(admits({ ...allowed, actions: [{ ...save, effect }, finish] }), null);
+  }
+  for (const statusCode of [403, 503]) {
+    assert.equal(admits({ ...allowed, actions: [save, { ...finish,
+      expect: { statusCode, status: 'open', decision: 'BLOCKED' } }] }), null);
+  }
+  assert.equal(admits({ ...allowed, actions: [save, { ...noOp.actions[0], ref: 'other' }, { ...finish, ref: 'other' }] }), null);
 });
 
 test('Team /12 linked gate may add only a missing ordered sequence in one retry', { skip: !issueTeamCoreBusiness }, async t => {
