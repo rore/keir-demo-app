@@ -1879,12 +1879,21 @@ test('Team /12 presentation budget preserves the complete first Send and saved e
   assert.deepEqual(reopened.conversation.messages.find(message => message.offer).offer, posted);
   assert.equal(reopened.conversation.confirmation.eligible, true);
   const page = await request('GET', path + `/history?discussion=${conversation.id}&before=${reopened.conversation.messages.at(-1).sequence}`);
-  assert.deepEqual(page.messages.find(message => message.offer).offer, posted);
+  assert.ok(!page.messages.some(message => message.receipt), 'The matching receipt is outside this page.');
+  const historical = page.messages.find(message => message.offer);
+  assert.deepEqual(historical.offer, posted);
+  assert.deepEqual(historical.orderedExamples, review.orderedExamples);
+  assert.deepEqual(historical.offerCheck, { eligible: true });
   metrics.historyPage = bytes(page);
   metrics.savedStudio = bytes(reopened);
   assert.ok(metrics.historyPage <= 65536 && metrics.savedStudio <= 262144);
 
   const writeMessage = db.prepare('UPDATE authoring_messages SET payload=? WHERE conversation_id=? AND sequence=?');
+  writeMessage.run(JSON.stringify({ ...payload, offer: { ...payload.offer, artifactDigest: `sha256:${'0'.repeat(64)}` } }),
+    conversation.id, row.sequence);
+  const otherOffer = (await read(conversation.id)).conversation.messages.find(message => message.offer);
+  assert.deepEqual(otherOffer.orderedExamples, historical.orderedExamples);
+  assert.equal(otherOffer.offerCheck, undefined, 'A receipt for a different offer digest cannot mark these examples as checked.');
   for (const changed of [{ qualification: TEAM_BUSINESS_CHECK }, { orderedSequence: null }, { target: 'TEAM:unrelated' }]) {
     writeMessage.run(JSON.stringify({ ...payload, offer: { ...payload.offer, ...changed } }), conversation.id, row.sequence);
     const { conversation: invalid } = await read(conversation.id);

@@ -89,20 +89,28 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
   await new Promise(resolve => socket.close(resolve));
   const origin = `http://127.0.0.1:${port}`;
   const compiler = createCompiler(), requests = [], repairs = [];
+  const compiledBusinessSources = businessOffer && new Map();
   let compilations = 0, writes = 0, hold, awaiting;
   const options = { origin, staticRoot: process.env.DAYMARK_TEST_STATIC_ROOT, sharedCompletionWriteReply(receipt) {
     writes++;
     if (typeof loseWrite === 'function' ? loseWrite(receipt) : loseWrite) throw new Error('Synthetic lost native write reply');
     return receipt;
   }, compiler: {
-    async compile(...args) {
+    async compile(source, options) {
       compilations++;
       if (hold) {
         const release = hold; hold = null;
         awaiting = true;
         await release;
       }
-      return compiler.compile(...args);
+      if (!compiledBusinessSources) return compiler.compile(source, options);
+      // The history fixture reuses exact source and model pins between Send and Confirm.
+      options.signal?.throwIfAborted();
+      const key = JSON.stringify([options.definition.pins, source.toString('utf8')]);
+      if (compiledBusinessSources.has(key)) return compiledBusinessSources.get(key);
+      const result = await compiler.compile(source, options);
+      if (result.artifact) compiledBusinessSources.set(key, result);
+      return result;
     },
   }, authoring: {
     config: providerOff ? readAuthoringConfig({}) : { status: 'ready', provider: 'openai', model: 'fixture', reserveMicros: 10, maxMicros: 1000 },
@@ -125,8 +133,8 @@ async function fixture({ lost = false, loseWrite = false, dueMismatch = false, i
        const teamScope = user.hostContext.target.scope === 'TEAM';
        const projectId = beforeCreateProjects[0].id;
        requests.push(user);
-        if (businessOffer) return { text: '', usage, estimatedMicros: 2,
-          calls: [{ id: 'business-offer', name: 'offer_proposal', arguments: studioWire(input.tools, businessOffer(projectId, user)) }] };
+         if (businessOffer) return { text: '', usage, estimatedMicros: 2,
+           calls: [{ id: 'business-offer', name: 'offer_proposal', arguments: studioWire(input.tools, businessOffer(projectId, user)) }] };
        assert.equal(input.continuation, undefined);
        assert.equal(input.toolResult, undefined);
        if (teamScope) {
@@ -619,23 +627,54 @@ test('Team business examples reopen at phone and desktop widths without another 
   test.setTimeout(70_000);
   const { tideGaugeOffer, tideGaugeRequest, tideGaugeRevision } = await import('../fixtures/team-sequence-issuer.mjs');
   const { createApp: appFactory } = await teamBusinessModule(true, 'app');
+  const unchecked = 'Show me the tide gauge proposal before I decide.';
   const host = await fixture({ appFactory, businessOffer(project, user) {
     const revised = user.currentUserMessage === tideGaugeRevision;
     const offer = tideGaugeOffer(project, revised, true);
-    if (revised) offer.orderedSequence.splice(0, 2, ...user.currentContext.currentRule.orderedSequence.slice(0, 2));
+    if (revised) {
+      offer.orderedSequence.splice(0, 2, ...user.currentContext.currentRule.orderedSequence.slice(0, 2));
+      const binding = offer.bindings.TaskCreated;
+      const { domain, fingerprint } = user.currentContext.createdModel;
+      binding.domain = { ...domain, fingerprint };
+      const args = binding.steps.find(step => step.call === 'tasks.create').args;
+      const [assignee] = args.splice(args.findIndex(arg => arg.name === 'assigneeId'), 1);
+      assignee.value.type = null;
+      args.splice(2, 0, assignee);
+    }
     return offer;
   } });
   try {
-    const saved = page.getByRole('region', { name: 'Saved draft' });
-    const proposal = page.getByRole('region', { name: 'Current proposal' });
-    await enter(page, host, 'TEAM');
-    for (const text of [tideGaugeRequest, tideGaugeRevision]) {
-      if (text === tideGaugeRevision) await page.getByRole('button', { name: 'New discussion', exact: true }).click();
-      await send(page, text);
-      await expect(proposal.getByText(/Whole-sequence check planned/)).toBeVisible({ timeout: 20_000 });
-      await proposal.getByRole('button', { name: 'Confirm and check' }).click({ timeout: 20_000 });
-      await saved.getByRole('button', { name: 'Approve this draft' }).click({ timeout: 20_000 });
+    const studio = `${host.origin}/api/shared-studio/${encodeURIComponent(`TEAM:${host.team.id}`)}`;
+    const headers = await signIn(page.request, host, 'maya');
+    const examplesByVersion = [];
+    let draftVersion = 0;
+    for (const text of [unchecked, tideGaugeRequest, tideGaugeRevision]) {
+      const started = await page.request.post(`${studio}/turn?discussion=new`, { headers, data: {
+        operationId: randomUUID(), expectedDraftVersion: draftVersion, expectedVersion: 0, text,
+      } });
+      expect(started.status()).toBe(200);
+      const { id } = (await started.json()).conversation;
+      let conversation;
+      await expect.poll(async () => {
+        const response = await page.request.get(`${studio}?discussion=${id}`, { headers });
+        expect(response.status()).toBe(200);
+        ({ conversation } = await response.json());
+        return conversation.status;
+      }, { timeout: 20_000 }).not.toBe('RUNNING');
+      expect(conversation.offer, conversation.messages.at(-1)?.text).toBeTruthy();
+      if (text === unchecked) continue;
+      const confirmation = await page.request.post(`${studio}/confirm?discussion=${id}`, { headers, data: {
+        runId: conversation.runId, expectedVersion: conversation.version, offerDigest: conversation.offer.digest,
+      } });
+      expect(confirmation.status()).toBe(200);
+      const { review } = await confirmation.json();
+      expect(review.eligible).toBe(true);
+      expect(review.draftVersion).toBe(++draftVersion);
+      examplesByVersion.push(review.orderedExamples);
+      const approved = await page.request.post(`${studio}/approve`, { headers, data: { token: review.token } });
+      expect(approved.status()).toBe(200);
     }
+    expect(examplesByVersion[0]).not.toEqual(examplesByVersion[1]);
     const openExamples = async panel => {
       await expect(panel.getByText(/Whole sequence checked/)).toBeVisible();
       const examples = panel.getByLabel('Ordered example');
@@ -644,15 +683,16 @@ test('Team business examples reopen at phone and desktop widths without another 
       await expect(examples.first()).toContainText('tries to complete linked task “Verify the tide gauge reading” for original “Inspect the tide gauge”');
       await expect(examples.first()).toContainText('No further task changes.');
       await expect(examples.first()).toContainText('Create follow-up “File the verified tide gauge reading”');
-      return examples.allTextContents();
     };
-    const expected = await openExamples(saved);
     const state = await page.context().storageState();
+    let expectedTexts;
     for (const width of [390, 1440]) {
       const context = await browser.newContext({ storageState: state, viewport: { width, height: width === 390 ? 844 : 1000 },
         hasTouch: width === 390, isMobile: width === 390 });
       try {
         const reopened = await context.newPage();
+        const posts = [];
+        reopened.on('request', request => { if (request.method() === 'POST') posts.push(request.url()); });
         await reopened.goto(host.origin);
         await reopened.getByRole('button', { name: 'Customizations', exact: true }).click();
         await reopened.getByLabel('Personal or Team project').selectOption(host.team.id);
@@ -661,11 +701,38 @@ test('Team business examples reopen at phone and desktop widths without another 
         await expect(panel).toContainText(/Version 2/);
         await expect(panel.getByText('Approved · Off')).toBeVisible();
         await expect(panel.getByRole('button', { name: 'Turn on', exact: true })).toBeEnabled();
-        expect(await openExamples(panel)).toEqual(expected);
+        await openExamples(panel);
+        const revisedExamples = await panel.getByLabel('Ordered example').allTextContents();
+        const history = reopened.getByRole('region', { name: 'Discussion history' });
+        await reopened.getByRole('button', { name: 'History', exact: true }).click();
+        await history.getByRole('button', { name: tideGaugeRequest.slice(0, 120), exact: true }).click();
+        await expect(reopened.getByRole('heading', { name: 'Saved discussion · Read only' })).toBeVisible();
+        const earlier = reopened.locator('details').filter({ has: reopened.locator('summary').filter({ hasText: /^Proposal from this turn$/ }) });
+        await earlier.locator(':scope > summary').click();
+        await expect(earlier.getByLabel('Ordered example')).toHaveCount(3);
+        await expect(earlier.getByText('Checked examples', { exact: true })).toHaveCount(3);
+        await openExamples(earlier);
+        const originalExamples = await earlier.getByLabel('Ordered example').allTextContents();
+        expect(originalExamples).not.toEqual(revisedExamples);
+        if (expectedTexts) expect({ originalExamples, revisedExamples }).toEqual(expectedTexts);
+        else expectedTexts = { originalExamples, revisedExamples };
+        await expect(earlier.getByText('Expected examples · Not checked', { exact: true })).toHaveCount(0);
+        await expect(reopened.getByRole('region', { name: 'Saved draft' })).toHaveCount(0);
+        await expect(reopened.getByRole('button', { name: 'Confirm and check' })).toHaveCount(0);
+        await reopened.getByRole('button', { name: 'Return to discussion', exact: true }).click();
+        await reopened.getByRole('button', { name: 'History', exact: true }).click();
+        await history.getByRole('button', { name: unchecked, exact: true }).click();
+        await expect(reopened.getByRole('heading', { name: 'Saved discussion · Read only' })).toBeVisible();
+        await reopened.getByText('Proposal from this turn', { exact: true }).click();
+        const uncheckedExamples = reopened.getByText('Expected examples · Not checked', { exact: true });
+        await expect(uncheckedExamples.first()).toBeVisible();
+        await expect(reopened.getByText('Checked examples', { exact: true })).toHaveCount(0);
+        await expect(reopened.getByText(/Whole-sequence check planned/)).toBeVisible();
         expect(await reopened.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        expect(posts).toEqual([]);
       } finally { await context.close(); }
     }
-    expect(host.requests).toHaveLength(2);
+    expect(host.requests).toHaveLength(3);
   } finally { await host.app.close(); host.db.close(); }
 });
 

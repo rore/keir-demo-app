@@ -124,6 +124,71 @@ test('usage estimates price observed tokens without inventing cache discounts', 
   assert.equal(estimateAuthoringMicros('anthropic', { input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: -1 }), null);
 });
 
+test('Shared Studio binds private HTTP and transport diagnostics to the failed dispatch', async t => {
+  const db = openData(':memory:');
+  const { id } = taskService(db).createProject('maya', { name: 'Diagnostic team', mode: 'TEAM' });
+  const origin = 'http://127.0.0.1:32089', base = `/api/shared-studio/${encodeURIComponent(`TEAM:${id}`)}`;
+  const config = readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
+    KEIR_AI_MAX_USD: '2', OPENAI_API_KEY: 'private-header-canary' });
+  let calls = 0;
+  const app = await createApp({ db, origin, authoring: { config, async fetchImpl() {
+    calls++;
+    if (calls === 1) return new Response('private-response-canary', { status: 400, headers: { 'x-request-id': 'private-id-canary' } });
+    if (calls === 2) throw new TypeError('private-transport-canary');
+    return Response.json({ status: 'completed', output: [{ type: 'message', role: 'assistant',
+      content: [{ type: 'output_text', text: 'Ready.' }] }], usage: { input_tokens: 1, output_tokens: 1 } });
+  } } });
+  t.after(async () => { await app.close(); db.close(); });
+  const headers = { origin, host: new URL(origin).host };
+  const request = (url, payload) => app.inject({ url, headers, method: payload ? 'POST' : 'GET', payload });
+  headers['x-session-context'] = (await request('/api/session')).json().contextToken;
+  const login = await request('/api/session', { userId: 'maya' });
+  assert.equal(login.statusCode, 200);
+  headers.cookie = `keir_demo_session=${login.cookies[0].value}`;
+  headers['x-session-context'] = login.json().contextToken;
+
+  async function send(discussion, expectedVersion, status) {
+    const sent = await request(`${base}/turn?discussion=${discussion}`, {
+      operationId: randomUUID(), expectedVersion, expectedDraftVersion: 0, text: 'What can we automate?',
+    });
+    assert.equal(sent.statusCode, 200, sent.body);
+    const { id, runId } = sent.json().conversation;
+    for (let i = 0; i < 50; i++) {
+      const reply = await request(`${base}?discussion=${id}`);
+      assert.equal(reply.statusCode, 200, reply.body);
+      assert.doesNotMatch(reply.body, /providerFailure|private-\w+-canary/);
+      const { conversation } = reply.json();
+      assert.equal(conversation.runId, runId);
+      if (conversation.status === status) return conversation;
+      assert.equal(conversation.status, 'RUNNING');
+      await setImmediate();
+    }
+    assert.fail(`Scoped authoring did not reach ${status}`);
+  }
+  const saved = id => JSON.parse(db.prepare('SELECT state FROM authoring_conversations WHERE id=?').get(id).state);
+  for (const diagnostic of [{ kind: 'HTTP', status: 400 }, { kind: 'TRANSPORT' }]) {
+    const { id, runId, code, canConfirm } = await send('new', 0, 'BLOCKED');
+    assert.equal(code, 'PROVIDER_UNAVAILABLE');
+    assert.equal(canConfirm, false);
+    assert.deepEqual(saved(id).providerFailure, { runId, ordinal: 1, ...diagnostic });
+    const dispatches = db.prepare(`SELECT ordinal,kind,outcome,estimated_micros,reserved_micros
+      FROM authoring_dispatches WHERE conversation_id=? AND owner_id='maya' AND run_id=?`).all(id, runId);
+    assert.deepEqual(dispatches.map(row => ({ ...row })), [
+      { ordinal: 1, kind: 'provider', outcome: 'UNKNOWN', estimated_micros: null, reserved_micros: config.reserveMicros },
+    ]);
+    assert.doesNotMatch(JSON.stringify(saved(id)), /private-\w+-canary/);
+    if (diagnostic.kind === 'TRANSPORT') {
+      assert.equal(calls, 2);
+      assert.deepEqual((await request('/api/authoring/setup')).json().allowance,
+        { estimatedMicros: 0, heldMicros: 2 * config.reserveMicros });
+      const later = await send(id, 1, 'IDLE');
+      assert.notEqual(later.runId, runId);
+      assert.deepEqual(saved(id).providerFailure, { runId, ordinal: 1, ...diagnostic });
+    }
+  }
+  assert.equal(calls, 3);
+});
+
 test('Team discussion is durable and project-scoped, and late provider output cannot survive stop or loss of access', async t => {
   const db = openData(':memory:');
   const launch = taskService(db).createProject('maya', { name: 'Launch', mode: 'TEAM' });

@@ -2100,9 +2100,14 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       appendOutcome(append, row, view.confirmationDigest, result);
       return { ...view, confirmation: result, code: 'RUN_INTERRUPTED' };
     },
-    message(actor, key, { id, role, text, offer, receipt }) {
-      const plan = offer?.qualification === TEAM_CORE_BUSINESS_CHECK && orderedOfferPlan(key, offer);
-      return { id, role, text, ...(offer && { offer: offerPresentation(actor, key, offer, plan) }),
+    message(actor, key, { id, role, text, offer, receipt }, confirmation) {
+      const plan = orderedTeamCheck(offer?.qualification) && orderedOfferPlan(key, offer);
+      const behavior = offer && offerPresentation(actor, key, offer, plan);
+      const checked = !!behavior && confirmation?.status === 'CHECKED' && confirmation.passed === true
+        && confirmation.offerDigest === hash(offer);
+      return { id, role, text, ...(offer && { offer: behavior || null }),
+        ...(behavior && plan && { orderedExamples: orderedExamples(actor, key, plan) }),
+        ...(checked && { offerCheck: { eligible: confirmation.eligible === true } }),
         ...(receipt && { receipt }) };
     },
     readView(actor, key, lease, proposal, view, row) {

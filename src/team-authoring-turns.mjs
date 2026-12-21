@@ -79,10 +79,17 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
       'SELECT 1 FROM authoring_messages WHERE conversation_id=? AND owner_id=? AND sequence=?').get(row.id, actor, before))) throw conflict();
     const rows = db.prepare(`SELECT sequence,payload FROM authoring_messages WHERE conversation_id=? AND owner_id=? AND sequence<?
       ORDER BY sequence DESC LIMIT 21`).all(row.id, actor, before ?? Number.MAX_SAFE_INTEGER);
+    const confirmMessage = db.prepare('SELECT payload FROM authoring_messages WHERE conversation_id=? AND owner_id=? AND message_id=?');
     const messages = [];
     let size = 0;
     for (const { sequence, payload } of rows.slice(0, 20)) {
-      const item = { sequence, ...shared.message(actor, key, JSON.parse(payload)) };
+      const message = JSON.parse(payload);
+      const confirmId = message.offer && message.role === 'assistant' && message.id.endsWith('-assistant')
+        ? message.id.slice(0, -'-assistant'.length) + '-confirm' : null;
+      const confirmation = confirmId && confirmMessage.get(row.id, actor, confirmId);
+      const saved = confirmation ? JSON.parse(confirmation.payload) : null;
+      const receipt = saved?.id === confirmId && saved.role === 'host' ? saved.receipt : undefined;
+      const item = { sequence, ...shared.message(actor, key, message, receipt) };
       size += Buffer.byteLength(JSON.stringify(item));
       if (size > 65536 && messages.length) break;
       messages.push(item);
@@ -141,8 +148,11 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
     const state = createAuthoringState({ ownerId: actor, sessionId: lease.sessionId, conversationId: id, runId });
     Object.assign(state, { version: input.expectedVersion, definitionId, projectId, handles: start, baseDraft: start });
     const base = shared && scoped.base();
-    const encoded = (offerDiagnostic, repairStop) => JSON.stringify({ definitionId, ...(shared ? { targetKey: projectId, base } : { projectId }),
-      sessionId: lease.sessionId, baseDraft: start, handles: state.handles, offerDiagnostic, repairStop });
+    // Keep the latest HTTP or transport failure in private state without a schema change.
+    const previousFailure = prior ? JSON.parse(prior.state).providerFailure : undefined;
+    const encoded = ({ offerDiagnostic, repairStop, providerFailure = previousFailure } = {}) => JSON.stringify({
+      definitionId, ...(shared ? { targetKey: projectId, base } : { projectId }),
+      sessionId: lease.sessionId, baseDraft: start, handles: state.handles, offerDiagnostic, repairStop, providerFailure });
     const row = { id, owner_id: actor };
      const transcript = authoringTranscript(prior ? db.prepare(`SELECT payload FROM authoring_messages
        WHERE conversation_id=? AND owner_id=? ORDER BY sequence DESC`).iterate(prior.id, actor) : []);
@@ -181,7 +191,9 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
               .run(id, actor, runId, cp.ordinal, cp.kind, cp.callId ?? null, micros);
           } else if (cp.phase === 'RESULT') {
             recordDispatchResult(id, actor, runId, cp);
-            db.prepare('UPDATE authoring_conversations SET state=? WHERE id=? AND run_id=?').run(encoded(), id, runId);
+            const providerFailure = cp.providerFailure && { runId, ordinal: cp.ordinal, ...cp.providerFailure };
+            db.prepare('UPDATE authoring_conversations SET state=? WHERE id=? AND run_id=?')
+              .run(encoded({ providerFailure }), id, runId);
           }
         });
         if (value.checkpoint.phase === 'ADMIT') ctx.admitted = true;
@@ -236,7 +248,8 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
           append(row, `${runId}-assistant`, 'assistant', text, undefined, shared && proposal);
           db.prepare(`UPDATE authoring_dispatches SET outcome='UNKNOWN' WHERE conversation_id=? AND owner_id=? AND run_id=? AND outcome IS NULL`).run(id, actor, runId);
           db.prepare('UPDATE authoring_conversations SET status=?,updated_at=?,state=?,view=? WHERE id=? AND run_id=?')
-             .run(status, Date.now(), encoded(offerDiagnostic, repairStop), JSON.stringify({ code, proposal }), id, runId);
+            .run(status, Date.now(), encoded({ offerDiagnostic, repairStop, providerFailure: JSON.parse(saved.state).providerFailure }),
+              JSON.stringify({ code, proposal }), id, runId);
         });
       } finally { live.delete(runId); }
     })();

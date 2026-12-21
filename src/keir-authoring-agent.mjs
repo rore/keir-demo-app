@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import { AuthoringError, abortable } from './authoring-provider.mjs';
+import { AuthoringError, abortable, providerDispatchFailure } from './authoring-provider.mjs';
 
 const fail = code => { throw new AuthoringError(code); };
 const integer = value => Number.isSafeInteger(value) && value >= 0;
@@ -131,10 +131,10 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
     checkpoint({ phase: 'DISPATCH', ...state.inFlight });
     journalOpen = true;
   };
-  const resultCheckpoint = (outcome, estimatedMicros) => {
+  const resultCheckpoint = (outcome, estimatedMicros, providerFailure) => {
     const dispatched = state.inFlight;
     state.inFlight = null;
-    try { checkpoint({ phase: 'RESULT', ...dispatched, outcome,
+    try { checkpoint({ phase: 'RESULT', ...dispatched, outcome, ...(providerFailure && { providerFailure }),
       ...(outcome === 'SUCCESS' && dispatched.kind === 'provider' && integer(estimatedMicros) && estimatedMicros <= provider.reserveMicros && { estimatedMicros }) }); }
     catch (error) { state.inFlight = dispatched; throw error; }
     journalOpen = false;
@@ -368,7 +368,8 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
     const retained = code === 'PROVIDER_REPLY_BODY_INTERRUPTED' && state.inFlight?.kind === 'provider'
       ? repairOffer?.diagnostics : undefined;
     if (journalOpen && !checkpointFailed && ownState()) {
-      try { if (context.current() === true) resultCheckpoint('UNKNOWN'); } catch { /* The host finalizer retains an unresolved dispatch. */ }
+      const providerFailure = state.inFlight?.kind === 'provider' ? providerDispatchFailure(error) : undefined;
+      try { if (context.current() === true) resultCheckpoint('UNKNOWN', undefined, providerFailure); } catch { /* The host finalizer retains an unresolved dispatch. */ }
     }
     return terminal({ status, code, ...(retained && { diagnostics: retained }) });
   } finally {

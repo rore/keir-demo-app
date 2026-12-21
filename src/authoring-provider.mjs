@@ -12,6 +12,14 @@ export const PROVIDER_REPLY_CODES = Object.freeze([
   'PROVIDER_REPLY_BODY_INTERRUPTED', 'PROVIDER_REPLY_NORMALIZATION_FAILED',
 ]);
 const fail = code => { throw new AuthoringError(code); };
+// Only the native adapter can attach a diagnostic. Never retain a fetch error or response body.
+const dispatchFailures = new WeakMap();
+export const providerDispatchFailure = error => dispatchFailures.get(error);
+function failDispatch(code, diagnostic) {
+  const error = new AuthoringError(code);
+  dispatchFailures.set(error, diagnostic);
+  throw error;
+}
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const integer = value => Number.isSafeInteger(value) && value >= 0;
 const bytes = value => Buffer.byteLength(JSON.stringify(value));
@@ -95,11 +103,19 @@ export function createAuthoringProvider(config, { fetchImpl = globalThis.fetch, 
       activeRequests++;
       try {
         try { response = await wait(fetching = Promise.resolve(fetchImpl(url, { method: 'POST', headers, body: encoded, redirect: 'error', signal: combined }))); }
-        catch (error) { if (error instanceof AuthoringError) throw error; fail('PROVIDER_UNAVAILABLE'); }
-        if ([401, 403].includes(response.status)) fail('CREDENTIALS_INVALID');
-        if (response.status === 429) fail('PROVIDER_RATE_LIMIT');
-        if (response.status >= 300 && response.status < 400) fail('PROVIDER_REDIRECT');
-        if (response.status !== 200) fail('PROVIDER_UNAVAILABLE');
+        catch (error) {
+          if (error instanceof AuthoringError) throw error;
+          failDispatch('PROVIDER_UNAVAILABLE', { kind: 'TRANSPORT' });
+        }
+        const status = response.status;
+        if (status !== 200) {
+          if (!Number.isInteger(status) || status < 100 || status > 599) fail('PROVIDER_UNAVAILABLE');
+          const diagnostic = { kind: 'HTTP', status };
+          if ([401, 403].includes(status)) failDispatch('CREDENTIALS_INVALID', diagnostic);
+          if (status === 429) failDispatch('PROVIDER_RATE_LIMIT', diagnostic);
+          if (status >= 300 && status < 400) failDispatch('PROVIDER_REDIRECT', diagnostic);
+          failDispatch('PROVIDER_UNAVAILABLE', diagnostic);
+        }
         if (response.headers?.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') fail('PROVIDER_REPLY_FORMAT');
         const length = response.headers.get('content-length');
         if (length !== null && Number(length) > envelopeLimit) fail('PROVIDER_REPLY_DECLARED_LIMIT');
