@@ -18,6 +18,7 @@ import { COMPLETED_UPDATE_CHECK, COMPLETION_GATE_CHECK, CREATED_UPDATE_CHECK, TA
 import { sharedCompletionAuthoring } from '../src/shared-completion-authoring.mjs';
 import { lowerTeamOfferBinding } from '../src/team-offer-binding.mjs';
 import { bundleProofMatches, readTaskBundle, readTeamBusinessPlan } from '../src/shared-task-bundle.mjs';
+import { correction } from './fixtures/shared-before-create.mjs';
 import { tideGaugeOffer } from './fixtures/team-sequence-issuer.mjs';
 import { authoredTaskBundle, sourceUpdateOffer, studioOffer, studioWire, teamGateOffer } from './fixtures/shared-task-bundle.mjs';
 
@@ -1316,7 +1317,7 @@ test('Team /12 verifies a save effect followed by a nonlinked completion gate', 
   assert.ok(admits(denied), '422 alone can witness the gate');
   assert.ok(admits(allowed), '200 alone can witness the gate');
   assert.equal(admits(noOp), null);
-  assert.equal(admits(allowed, { ...manifest.hooks, [gate]: null, TaskBeforeCreate: true }), null);
+  assert.equal(admits(allowed, { ...manifest.hooks, [gate]: null }), null);
   const [save, finish] = allowed.actions;
   assert.equal(admits(allowed, manifest.hooks, TEAM_BUSINESS_CHECK), null);
   for (const effect of [{ kind: 'update', fields: {} },
@@ -1328,6 +1329,118 @@ test('Team /12 verifies a save effect followed by a nonlinked completion gate', 
       expect: { statusCode, status: 'open', decision: 'BLOCKED' } }] }), null);
   }
   assert.equal(admits({ ...allowed, actions: [save, { ...noOp.actions[0], ref: 'other' }, { ...finish, ref: 'other' }] }), null);
+});
+
+test('Team /12 verifies a before-save guard and follow-up on the same save', { skip: !issueTeamCoreBusiness }, async t => {
+  const db = openData(':memory:'), compiler = createCompiler(), capability = createTeamCapability(db, { compiler });
+  const { id } = taskService(db).createProject('maya', { mode: 'TEAM', name: 'Public receipt desk' });
+  teamProjectService(db).addMember('maya', id, { userId: 'sam' });
+  const guard = 'TaskBeforeCreate', target = `TEAM:${id}`, origin = 'http://127.0.0.1:4317';
+  const path = `/api/shared-studio/${encodeURIComponent(target)}`;
+  const config = readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
+    KEIR_AI_MAX_USD: '3.096576', OPENAI_API_KEY: 'offline' });
+  const actors = [{ id: 'creator', userId: 'sam' }, { id: 'admin', userId: 'maya' }];
+  const followup = { kind: 'create', title: 'Check receipt', notes: 'Keep the intake record.', tags: [],
+    priority: 'normal', dueAt: null, assigneeId: null, linked: false };
+  const none = { kind: 'none' };
+  const example = (name, tags, notes, effect) => ({ id: name, name, actors, actions: [
+    { op: 'create', actor: 'creator', ref: 'receipt', title: 'File the receipt', priority: 'normal', tags, notes,
+      dueAt: null, occurredAt: '2026-05-10T12:00:00.417Z',
+      expect: notes ? { result: 'saved', message: null } : { result: 'denied', message: correction }, effect },
+  ] });
+  const orderedSequence = [example('missing-notes', ['receipt'], '', none),
+    example('with-notes', ['receipt'], 'Receipt checked.', followup), example('near-miss', ['receipts'], 'Receipt checked.', none)];
+  let calls = 0, input, failure;
+  const app = await createApp({ db, origin, compiler, authoring: { config, async fetchImpl(_, { body }) {
+    try {
+      assert.equal(++calls, 1);
+      const request = JSON.parse(body), tool = request.tools.find(({ name }) => name === 'offer_proposal');
+      const { currentContext } = JSON.parse(request.input.at(-1).content);
+      input = authoredTaskBundle(id, { [guard]: currentContext.beforeCreateModel,
+        [created]: currentContext.createdModel, [completed]: currentContext.model });
+      input.bindings[completed] = input.cases[completed] = input.cases[gate] = null;
+      const wire = studioWire(request.tools, { ...studioOffer(input), orderedSequence });
+      const validate = new Ajv().compile(tool.parameters);
+      assert.equal(tool.strict, true);
+      assert.ok(validate(wire), JSON.stringify(validate.errors));
+      return Response.json({ status: 'completed', usage: { input_tokens: 10, output_tokens: 10 },
+        output: [{ type: 'function_call', call_id: 'same-save', name: tool.name, arguments: JSON.stringify(wire) }] });
+    } catch (error) { failure = error; throw error; }
+  } } });
+  t.after(async () => { await app.close(); await capability.close(); db.close(); });
+  const counts = () => ['tasks', 'team_admissions', 'team_approvals', 'team_activations']
+    .map(table => db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n);
+  const before = counts();
+  let cookie, token;
+  async function request(method, url, payload) {
+    const response = await app.inject({ method, url, headers: { host: new URL(origin).host, origin,
+      ...(cookie && { cookie }), ...(token && { 'x-session-context': token }) }, payload });
+    assert.equal(response.statusCode, 200, `${method} ${url}`);
+    if (url === '/api/session' && method === 'POST') cookie = response.headers['set-cookie'].split(';')[0];
+    return response.json();
+  }
+  token = (await request('GET', '/api/session')).contextToken;
+  token = (await request('POST', '/api/session', { userId: 'maya' })).contextToken;
+  const { conversation: sent } = await request('POST', `${path}/turn?discussion=new`, {
+    operationId: randomUUID(), expectedVersion: 0, expectedDraftVersion: 0,
+    text: 'Require notes before saving normal undated tasks. After saving an exact receipt tag, create a check in the same project.',
+  });
+  const discussion = `?discussion=${sent.id}`;
+  let conversation = sent;
+  const deadline = Date.now() + 15000;
+  while (conversation.status === 'RUNNING' && Date.now() < deadline) {
+    await delay(25);
+    ({ conversation } = await request('GET', path + discussion));
+  }
+  if (failure) throw failure;
+  assert.equal(conversation.canConfirm, true, conversation.code);
+  assert.equal(capability.state('maya', id).draftVersion, 0);
+  const { confirmation: receipt } = (await request('POST', `${path}/confirm${discussion}`, {
+    runId: conversation.runId, expectedVersion: conversation.version, offerDigest: conversation.offer.digest,
+  })).conversation;
+  assert.deepEqual([receipt.status, receipt.eligible, receipt.draftVersion], ['CHECKED', true, 1]);
+  const { manifest, sourceBundle, artifacts } = capability.source('maya', id, receipt.revisionId);
+  const { sources, cases, orderedSequence: plan } = sourceBundle;
+  assert.equal(manifest.harness, TEAM_CORE_BUSINESS_CHECK);
+  assert.deepEqual(Object.keys(sources).sort(), [guard, created]);
+  for (const hook of [guard, created]) {
+    assert.deepEqual(JSON.parse(sources[hook]), JSON.parse(input.bindings[hook]));
+    assert.deepEqual(cases[hook], input.cases[hook].map((row, i) => ({ ...row, id: `example-${i + 1}` })));
+  }
+  const bytes = Object.fromEntries(Object.keys(sources).map(hook => [hook, Buffer.from(artifacts[manifest.hooks[hook].artifactDigest])]));
+  const bundle = readTaskBundle('TEAM', id, sources, bytes, cases, manifest, undefined, undefined, plan);
+  const { report } = capability.evidence('maya', id, receipt.evidenceId);
+  assert.ok(bundleProofMatches(bundle, receipt.revisionId, report));
+  assert.ok(report.sequence.passed && report.miniApp.cases.every(({ verdict }) => verdict.status === 'PASS'));
+  const denied = { statusCode: 422, status: 'not-created', message: correction };
+  const saved = { statusCode: 201, status: 'open' };
+  assert.deepEqual(report.sequence.rows.map(({ human, effect }) => [human.statusCode, effect]),
+    [[422, none], [201, followup], [201, none]]);
+  assert.deepEqual(plan.cases, orderedSequence.map(({ actions, ...scenario }, i) => ({
+    ...scenario, actors: actors.map(actor => ({ ...actor, role: actor.id === 'creator' ? 'MEMBER' : 'ADMIN' })),
+    initialTasks: [], fault: 'NONE', actions: actions.map(action => ({ ...action, expect: i === 0 ? denied : saved })),
+  })));
+  const reopened = await request('GET', path + discussion);
+  assert.deepEqual(reopened.conversation.confirmation, receipt);
+  assert.deepEqual(reopened.conversation.messages.findLast(({ offer }) => offer).offer, reopened.review.behavior);
+  assert.deepEqual(reopened.review.orderedExamples, conversation.offer.orderedExamples);
+  assert.equal(reopened.review.on, false);
+  assert.equal(calls, 1);
+  assert.deepEqual(counts(), before);
+
+  const [deniedCase, successfulCase, nearMiss] = plan.cases;
+  const admits = (cases, hooks = manifest.hooks, harness = manifest.harness) =>
+    readTeamBusinessPlan({ ...plan, cases }, hooks, false, harness);
+  assert.ok(admits([successfulCase]));
+  assert.equal(admits([deniedCase, nearMiss]), null);
+  assert.equal(admits([successfulCase], { ...manifest.hooks, [guard]: null, [completed]: true }), null);
+  assert.equal(admits([successfulCase], { ...manifest.hooks, [completed]: true }), null);
+  assert.equal(admits([successfulCase], manifest.hooks, TEAM_BUSINESS_CHECK), null);
+  const update = fields => ({ ...successfulCase, actions: [
+    { ...successfulCase.actions[0], effect: { kind: 'update', fields } },
+  ] });
+  assert.ok(admits([update({ priority: 'high' })]));
+  assert.equal(admits([update({})]), null);
 });
 
 test('Team /12 linked gate may add only a missing ordered sequence in one retry', { skip: !issueTeamCoreBusiness }, async t => {

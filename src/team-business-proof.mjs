@@ -43,6 +43,8 @@ export function businessSequencePlan(input, hookChecks, hooks, linked, harness, 
   } catch (error) { return invalid(error.fieldPath?.replace(/^\/agreement\/examples/, '') ?? '', error.caseIdSyntaxIndex); }
   const saveToGate = harness === TEAM_CORE_BUSINESS_CHECK && !linked
     && hooks.TaskCreated && hooks.TaskBeforeComplete && !hooks.TaskCompleted;
+  const sameSave = harness === TEAM_CORE_BUSINESS_CHECK && !linked && hooks.TaskBeforeCreate && hooks.TaskCreated
+    && !hooks.TaskBeforeComplete && !hooks.TaskCompleted;
   let witness = false, crossHook = false;
   for (const [i, c] of cases.entries()) {
     const actors = new Set(c.actors.map(a => a.userId));
@@ -62,7 +64,12 @@ export function businessSequencePlan(input, hookChecks, hooks, linked, harness, 
       const after = hooks[create ? 'TaskCreated' : 'TaskCompleted'];
       if ((!success || child || !after) && effect.kind !== 'none') return invalid(path(i, j, 'effect'));
       if (success && !child && after) work++;
-      if (create && success) created.set(ref, effect);
+      if (create && success) {
+        created.set(ref, effect);
+        // The guard and the expected after-save effect both belong to this save.
+        if (sameSave && (effect.kind === 'create' || effect.kind === 'update' && Object.keys(effect.fields).length))
+          crossHook = true;
+      }
       if (!create && !child && row.expect.statusCode === 422 && created.get(root)?.linked && !completed.has(`${root}.child`)) held.add(root);
       if (!create && success) {
         completed.add(ref);
