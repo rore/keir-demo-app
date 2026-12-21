@@ -81,7 +81,8 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
       ORDER BY sequence DESC LIMIT 21`).all(row.id, actor, before ?? Number.MAX_SAFE_INTEGER);
     const confirmMessage = db.prepare('SELECT payload FROM authoring_messages WHERE conversation_id=? AND owner_id=? AND message_id=?');
     const messages = [];
-    let size = 0;
+    // Leave space for the cursor, wrapper, and separators in the encoded page.
+    let size = 64;
     for (const { sequence, payload } of rows.slice(0, 20)) {
       const message = JSON.parse(payload);
       const confirmId = message.offer && message.role === 'assistant' && message.id.endsWith('-assistant')
@@ -90,8 +91,16 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
       const saved = confirmation ? JSON.parse(confirmation.payload) : null;
       const receipt = saved?.id === confirmId && saved.role === 'host' ? saved.receipt : undefined;
       const item = { sequence, ...shared.message(actor, key, message, receipt) };
-      size += Buffer.byteLength(JSON.stringify(item));
-      if (size > 65536 && messages.length) break;
+      const bytes = Buffer.byteLength(JSON.stringify(item)) + 1;
+      if (size + bytes > 65536) {
+        if (messages.length) break;
+        // Keep the proposal and exact receipt status when the two presentations
+        // cannot fit in one page. The saved rule still retains its full examples.
+        const { orderedExamples, ...bounded } = item;
+        return { before: rows.length > 1 ? sequence : null,
+          messages: [{ ...bounded, ...(orderedExamples && { orderedExamplesOmitted: true }) }] };
+      }
+      size += bytes;
       messages.push(item);
     }
     return { before: rows.length > messages.length ? messages.at(-1).sequence : null, messages: messages.reverse() };

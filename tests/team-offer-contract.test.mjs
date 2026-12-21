@@ -1883,12 +1883,21 @@ test('Team /12 presentation budget preserves the complete first Send and saved e
   const historical = page.messages.find(message => message.offer);
   assert.deepEqual(historical.offer, posted);
   assert.deepEqual(historical.orderedExamples, review.orderedExamples);
-  assert.deepEqual(historical.offerCheck, { eligible: true });
+  assert.deepEqual(historical.offerCheck, { status: 'CHECKED', eligible: true });
   metrics.historyPage = bytes(page);
   metrics.savedStudio = bytes(reopened);
   assert.ok(metrics.historyPage <= 65536 && metrics.savedStudio <= 262144);
 
   const writeMessage = db.prepare('UPDATE authoring_messages SET payload=? WHERE conversation_id=? AND sequence=?');
+  const confirmSequence = reopened.conversation.messages.at(-1).sequence;
+  const savedMessage = db.prepare('SELECT payload FROM authoring_messages WHERE conversation_id=? AND sequence=?')
+    .get(conversation.id, confirmSequence).payload;
+  const failedMessage = JSON.parse(savedMessage);
+  Object.assign(failedMessage.receipt, { status: 'CHECK_FAILED', passed: false, eligible: false });
+  writeMessage.run(JSON.stringify(failedMessage), conversation.id, confirmSequence);
+  const failedPage = await request('GET', path + `/history?discussion=${conversation.id}&before=${confirmSequence}`);
+  assert.deepEqual(failedPage.messages.find(message => message.offer).offerCheck, { status: 'CHECK_FAILED', eligible: false });
+  writeMessage.run(savedMessage, conversation.id, confirmSequence);
   writeMessage.run(JSON.stringify({ ...payload, offer: { ...payload.offer, artifactDigest: `sha256:${'0'.repeat(64)}` } }),
     conversation.id, row.sequence);
   const otherOffer = (await read(conversation.id)).conversation.messages.find(message => message.offer);

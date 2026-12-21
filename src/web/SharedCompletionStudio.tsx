@@ -53,7 +53,8 @@ type ConfirmResult = { status: string; draftVersion: number | null; passed: bool
 type ConfirmInput = { runId: string; expectedVersion: number; offerDigest: string };
 type PendingConfirm = ConfirmInput & { target: string; rejected?: true };
 type Message = { sequence: number; id: string; role: string; text: string; offer?: Behavior | null;
-  orderedExamples?: OrderedExample[]; offerCheck?: { eligible: boolean };
+  orderedExamples?: OrderedExample[]; orderedExamplesOmitted?: boolean;
+  offerCheck?: { status: "CHECKED" | "CHECK_FAILED" | "SAVED_UNCHECKED" | "UNSAVED" | "UNKNOWN"; eligible: boolean };
   receipt?: ConfirmResult & { offerDigest?: string } };
 type Page = { messages: Message[]; before: number | null };
 type OrderedExample = { name: string; actions: {
@@ -222,8 +223,13 @@ const taskResult = (result: TaskResult | Decision | null, example: CompletionBeh
     {result.linked ? `, linked to the ${source}` : ""}{result.assignee ? `, assigned to ${result.assignee}` : ""}.
     {(result.project || result.destination) && <CreationFields {...result} source={source} />}</>
   : update ? `Do not update the ${source}.` : "Create nothing.";
-function Proposal({ value, checked, wasChecked = !!checked, personal, summary }: {
-  value: Behavior; checked?: Review["checked"]; wasChecked?: boolean; personal?: boolean; summary?: boolean;
+const historyCheckLabel = {
+  CHECKED: "Checked examples", CHECK_FAILED: "Expected examples · Check failed",
+  SAVED_UNCHECKED: "Expected examples · Check unavailable", UNSAVED: "Expected examples · Draft was not saved",
+  UNKNOWN: "Expected examples · Check result unknown",
+};
+function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" : "Expected examples · Not checked", personal, summary }: {
+  value: Behavior; checked?: Review["checked"]; exampleLabel?: string; personal?: boolean; summary?: boolean;
 }) {
   if ("stages" in value) {
     const hooks = value.stageHooks ?? ["TaskBeforeCreate", "TaskCreated", "TaskCompleted"];
@@ -235,7 +241,7 @@ function Proposal({ value, checked, wasChecked = !!checked, personal, summary }:
       : "Tasks created by this rule do not start another workflow."}
       {hooks.includes("TaskBeforeCreate") && " They use this revision’s save check."}</p>}
     {value.stages.map((stage, i) => <section key={hooks[i]} aria-label={labels[hooks[i]]}>
-      <Proposal value={stage} checked={checked?.[i] as Check[] | undefined} wasChecked={wasChecked} summary={summary} />
+      <Proposal value={stage} checked={checked?.[i] as Check[] | undefined} exampleLabel={exampleLabel} summary={summary} />
     </section>)}
   </>;
   }
@@ -257,7 +263,7 @@ function Proposal({ value, checked, wasChecked = !!checked, personal, summary }:
       <p><strong>Before completing the original task</strong></p>
       <p>Keep the task open when {groupedCondition(when, gateLeaf)}. Show <ExactTitle value={message} />. Otherwise allow normal completion.</p>
       {linked && <p>Only the linked task from this original’s verified after-save receipt counts. If Daymark cannot verify it, the original stays open.</p>}
-      {!summary && <details><summary>{wasChecked ? "Checked examples" : "Expected examples · Not checked"}</summary>
+      {!summary && <details><summary>{exampleLabel}</summary>
         <ol>{examples.map((c, i) => <li key={i}><ExactTitle value={c.title} /> · {c.priority} priority · {c.hasNotes ? "Has notes" : "No notes"} · {c.hasDueDate ? "Has a due date" : "No due date"}
           {c.tags.length > 0 && <p>Tags: {c.tags.map((tag, j) => <span key={tag}>{j > 0 && ", "}<ExactTitle value={tag} /></span>)}.</p>}
           {c.linkedStatus && <p>Verified linked task: {linkedLabel[c.linkedStatus]}.</p>}
@@ -291,7 +297,7 @@ function Proposal({ value, checked, wasChecked = !!checked, personal, summary }:
          <p>If all conditions match, do not save. Show <ExactTitle value={message} />.</p>
        </>}
       <p>If they do not match, normal save checks still apply. If Daymark cannot check the rule, it does not save the task.</p>
-      {!summary && <details><summary>{wasChecked ? "Checked examples" : "Expected examples · Not checked"}</summary>
+      {!summary && <details><summary>{exampleLabel}</summary>
         <ol>{examples.map((c, i) => <li key={i}>
           {projectLabel(c.project, c.projectRef)} · {c.priority} priority · {c.hasNotes ? "Has notes" : "No notes"} · {c.hasDueDate ? "Has a due date" : "No due date"}
           <p>{c.tags.length ? <>Tags: {c.tags.map((tag, j) => <span key={tag}>{j > 0 && ", "}<ExactTitle value={tag} /></span>)}.</> : "No tags."}</p>
@@ -354,7 +360,7 @@ function Proposal({ value, checked, wasChecked = !!checked, personal, summary }:
       && <p>If Daymark cannot verify the lookup, it does not create the task. This is not a uniqueness guarantee.</p>}
     <p>Daymark still checks task permissions and save rules. {value.afterCreate ? "An earlier save" : "An earlier completion"} will not run again.</p>
     </>}
-    {!summary && <details><summary>{wasChecked ? "Checked examples" : "Expected examples · Not checked"}</summary>
+    {!summary && <details><summary>{exampleLabel}</summary>
       <ol>{value.examples.map((example, i) => {
         // The isolated checker seeds omitted due dates at completion time for updates only.
         const startingDue = example.sourceDueAt === undefined ? update ? example.occurredAt : null : example.sourceDueAt;
@@ -995,9 +1001,13 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
            : message.role === "assistant" ? replyText(message.text) : <p>{message.text}</p>}
          {message.offer && !(conversation?.offer && message === unique.at(-1)) &&
            <details><summary>Proposal from this turn</summary>
-             <Proposal value={message.offer} wasChecked={!!message.offerCheck} personal={review?.scope === "PERSONAL"} />
-             {review?.scope === "TEAM" && <TeamExampleCoverage behavior={message.offer} ordered={!!message.orderedExamples?.length}
-               saved={!!message.offerCheck} eligible={message.offerCheck?.eligible} />}
+             <Proposal value={message.offer} exampleLabel={message.offerCheck && historyCheckLabel[message.offerCheck.status]}
+               personal={review?.scope === "PERSONAL"} />
+             {message.orderedExamplesOmitted && <p>The ordered examples are too large to show in discussion history.</p>}
+             {review?.scope === "TEAM" && !message.orderedExamplesOmitted &&
+               (!message.offerCheck || message.offerCheck.status === "CHECKED" ? <TeamExampleCoverage behavior={message.offer}
+                 ordered={!!message.orderedExamples?.length} saved={!!message.offerCheck} eligible={message.offerCheck?.eligible} />
+                 : !!message.orderedExamples?.length && <p>The whole-sequence check was not verified.</p>)}
              <OrderedExamples examples={message.orderedExamples} />
            </details>}
       </article>)}

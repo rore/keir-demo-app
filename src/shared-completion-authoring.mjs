@@ -1857,7 +1857,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                      undefined, comparisonRetry(originalInput, originalDigest ?? hash(originalInput)));
                  }
               const behavior = presentation(actor, key, description, bundle.cases, format, qualification);
-           if (!behavior) return unavailable;
+            if (!behavior) return unavailable;
            const cases = Object.fromEntries(Object.keys(args.bindings).map(hook => [hook, bundle.cases[hook] ?? null]));
             const identity = qualification
                 ? readTaskBundle(scope, subject, bundle.sources, bundle.artifacts, bundle.cases, undefined, format, qualification, orderedSequence) : bundle;
@@ -1898,7 +1898,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
                    sequenceHint ? `${repairHint ?? 'Correct only the reported format or field and keep the same agreed behavior.'}${sequenceHint}` : repairHint,
                   parameter && { parameter, expectedType });
              }
-            return unavailable;
+             return unavailable;
           }
          finally { check(); }
       },
@@ -2103,11 +2103,11 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     message(actor, key, { id, role, text, offer, receipt }, confirmation) {
       const plan = orderedTeamCheck(offer?.qualification) && orderedOfferPlan(key, offer);
       const behavior = offer && offerPresentation(actor, key, offer, plan);
-      const checked = !!behavior && confirmation?.status === 'CHECKED' && confirmation.passed === true
-        && confirmation.offerDigest === hash(offer);
+      const matched = behavior && confirmation?.offerDigest === hash(offer)
+        && ['CHECKED', 'CHECK_FAILED', 'SAVED_UNCHECKED', 'UNSAVED', 'UNKNOWN'].includes(confirmation.status);
       return { id, role, text, ...(offer && { offer: behavior || null }),
         ...(behavior && plan && { orderedExamples: orderedExamples(actor, key, plan) }),
-        ...(checked && { offerCheck: { eligible: confirmation.eligible === true } }),
+        ...(matched && { offerCheck: { status: confirmation.status, eligible: confirmation.eligible === true } }),
         ...(receipt && { receipt }) };
     },
     readView(actor, key, lease, proposal, view, row) {

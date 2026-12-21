@@ -644,37 +644,8 @@ test('Team business examples reopen at phone and desktop widths without another 
     return offer;
   } });
   try {
-    const studio = `${host.origin}/api/shared-studio/${encodeURIComponent(`TEAM:${host.team.id}`)}`;
-    const headers = await signIn(page.request, host, 'maya');
-    const examplesByVersion = [];
-    let draftVersion = 0;
-    for (const text of [unchecked, tideGaugeRequest, tideGaugeRevision]) {
-      const started = await page.request.post(`${studio}/turn?discussion=new`, { headers, data: {
-        operationId: randomUUID(), expectedDraftVersion: draftVersion, expectedVersion: 0, text,
-      } });
-      expect(started.status()).toBe(200);
-      const { id } = (await started.json()).conversation;
-      let conversation;
-      await expect.poll(async () => {
-        const response = await page.request.get(`${studio}?discussion=${id}`, { headers });
-        expect(response.status()).toBe(200);
-        ({ conversation } = await response.json());
-        return conversation.status;
-      }, { timeout: 20_000 }).not.toBe('RUNNING');
-      expect(conversation.offer, conversation.messages.at(-1)?.text).toBeTruthy();
-      if (text === unchecked) continue;
-      const confirmation = await page.request.post(`${studio}/confirm?discussion=${id}`, { headers, data: {
-        runId: conversation.runId, expectedVersion: conversation.version, offerDigest: conversation.offer.digest,
-      } });
-      expect(confirmation.status()).toBe(200);
-      const { review } = await confirmation.json();
-      expect(review.eligible).toBe(true);
-      expect(review.draftVersion).toBe(++draftVersion);
-      examplesByVersion.push(review.orderedExamples);
-      const approved = await page.request.post(`${studio}/approve`, { headers, data: { token: review.token } });
-      expect(approved.status()).toBe(200);
-    }
-    expect(examplesByVersion[0]).not.toEqual(examplesByVersion[1]);
+    const saved = page.getByRole('region', { name: 'Saved draft' });
+    const proposal = page.getByRole('region', { name: 'Current proposal' });
     const openExamples = async panel => {
       await expect(panel.getByText(/Whole sequence checked/)).toBeVisible();
       const examples = panel.getByLabel('Ordered example');
@@ -683,9 +654,33 @@ test('Team business examples reopen at phone and desktop widths without another 
       await expect(examples.first()).toContainText('tries to complete linked task “Verify the tide gauge reading” for original “Inspect the tide gauge”');
       await expect(examples.first()).toContainText('No further task changes.');
       await expect(examples.first()).toContainText('Create follow-up “File the verified tide gauge reading”');
+      return examples.allTextContents();
     };
+    await enter(page, host, 'TEAM');
+    const studio = `${host.origin}/api/shared-studio/${encodeURIComponent(`TEAM:${host.team.id}`)}`;
+    // Read the real server response after the local compiler settles. Rebuilding
+    // the earlier draft on each browser poll can starve the JVM on Windows.
+    await page.route(url => url.href.startsWith(`${studio}?discussion=`), async route => {
+      if (route.request().method() === 'GET') {
+        await expect.poll(() => host.db.prepare(
+          "SELECT count(*) AS n FROM authoring_conversations WHERE status='RUNNING'").get().n,
+        { timeout: 20_000 }).toBe(0);
+      }
+      await route.continue();
+    });
+    const checkedExamples = [];
+    for (const text of [unchecked, tideGaugeRequest, tideGaugeRevision]) {
+      if (text !== unchecked) await page.getByRole('button', { name: 'New discussion', exact: true }).click();
+      await send(page, text);
+      await expect(proposal.getByText(/Whole-sequence check planned/)).toBeVisible({ timeout: 20_000 });
+      if (text === unchecked) continue;
+      await proposal.getByRole('button', { name: 'Confirm and check' }).click({ timeout: 20_000 });
+      await saved.getByRole('button', { name: 'Approve this draft' }).click({ timeout: 20_000 });
+      checkedExamples.push(await openExamples(saved));
+    }
+    const [originalExamples, revisedExamples] = checkedExamples;
+    expect(originalExamples).not.toEqual(revisedExamples);
     const state = await page.context().storageState();
-    let expectedTexts;
     for (const width of [390, 1440]) {
       const context = await browser.newContext({ storageState: state, viewport: { width, height: width === 390 ? 844 : 1000 },
         hasTouch: width === 390, isMobile: width === 390 });
@@ -701,8 +696,7 @@ test('Team business examples reopen at phone and desktop widths without another 
         await expect(panel).toContainText(/Version 2/);
         await expect(panel.getByText('Approved · Off')).toBeVisible();
         await expect(panel.getByRole('button', { name: 'Turn on', exact: true })).toBeEnabled();
-        await openExamples(panel);
-        const revisedExamples = await panel.getByLabel('Ordered example').allTextContents();
+        expect(await openExamples(panel)).toEqual(revisedExamples);
         const history = reopened.getByRole('region', { name: 'Discussion history' });
         await reopened.getByRole('button', { name: 'History', exact: true }).click();
         await history.getByRole('button', { name: tideGaugeRequest.slice(0, 120), exact: true }).click();
@@ -711,11 +705,7 @@ test('Team business examples reopen at phone and desktop widths without another 
         await earlier.locator(':scope > summary').click();
         await expect(earlier.getByLabel('Ordered example')).toHaveCount(3);
         await expect(earlier.getByText('Checked examples', { exact: true })).toHaveCount(3);
-        await openExamples(earlier);
-        const originalExamples = await earlier.getByLabel('Ordered example').allTextContents();
-        expect(originalExamples).not.toEqual(revisedExamples);
-        if (expectedTexts) expect({ originalExamples, revisedExamples }).toEqual(expectedTexts);
-        else expectedTexts = { originalExamples, revisedExamples };
+        expect(await openExamples(earlier)).toEqual(originalExamples);
         await expect(earlier.getByText('Expected examples · Not checked', { exact: true })).toHaveCount(0);
         await expect(reopened.getByRole('region', { name: 'Saved draft' })).toHaveCount(0);
         await expect(reopened.getByRole('button', { name: 'Confirm and check' })).toHaveCount(0);
