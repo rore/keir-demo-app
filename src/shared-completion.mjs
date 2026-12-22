@@ -587,7 +587,7 @@ export async function observeNativeTeamBusinessCase(bundle, revisionId, scenario
 
 export function observeNativeTeamMiniApp(bundle, scenario, check, signal) {
   const now = () => Math.floor(performance.now()), expires = now() + 15000;
-  return checkNativeSequenceCase({ ...bundle, miniApp: true }, randomUUID(), scenario, () => {
+  return checkNativeSequenceCase({ ...bundle, preparedCheck: true }, randomUUID(), scenario, () => {
     signal?.throwIfAborted(); check();
     if (now() >= expires) throw unavailable();
   }, { now, signal, remaining: () => expires - now() }, true);
@@ -601,7 +601,7 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
   db.exec(addSequenceCompletion);
   const nativeGuard = createTaskCreateGuard({ db, commitReserveMs: 100 });
   let guardDecision, gateInvoked;
-  const guard = bundle.miniApp ? { ...nativeGuard, async check(input) {
+  const guard = bundle.preparedCheck ? { ...nativeGuard, async check(input) {
     const decision = await nativeGuard.check(input);
     guardDecision = decision.status;
     return decision;
@@ -735,7 +735,7 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
       const startingIds = business && taskIds();
       const ref = business ? action.ref.replace(/\.(?:child|followup)$/, '') : rootRef(action.ref);
       let origin = miniAppRoots.get(ref) ?? sequenceRoot(bundle, revisionId, scenario.id, ref);
-      if (bundle.miniApp && action.op === 'create') {
+      if (bundle.preparedCheck && action.op === 'create') {
         origin = { parentId: randomUUID(), eventId: randomUUID(), originalKey: randomUUID(), rootOperationId: randomUUID() };
         miniAppRoots.set(ref, origin);
       }
@@ -793,7 +793,7 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
           Object.assign(result, { children: 1, receipt: 'CONFIRMED', childTitle: child.title, childAssigneeId: child.assigneeId ?? '' });
         } else if (root.receipt || root.child_id || outcome.effects.length) throw unavailable();
       } else {
-        if (bundle.miniApp && action.ref === ref && !miniAppCompletion.has(ref))
+        if (bundle.preparedCheck && action.ref === ref && !miniAppCompletion.has(ref))
           miniAppCompletion.set(ref, { eventId: randomUUID(), originalKey: randomUUID() });
         if (action.ref !== ref) {
           const fromCompletion = business && action.ref.endsWith('.followup');
@@ -822,7 +822,7 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
         const guardInvoked = ['ALLOWED', 'DENIED'].includes(guardDecision);
         const settled = await observeBusinessEvent(action, target, origin, actor, result, startingIds);
         rows.push({ scenario: scenario.id, index, actor, target, origin, human: result,
-          ...settled, ...(bundle.miniApp && {
+          ...settled, ...(bundle.preparedCheck && {
             revisionId,
             task: result.statusCode === 201 || action.op === 'complete' ? taskFields(tasks.getTask(admin, target)) : null,
             guardInvoked, gateInvoked,
@@ -836,7 +836,7 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
     }
     return rows;
   } catch (error) {
-    if (!business || !bundle.miniApp || error.status !== 503) throw error;
+    if (!business || !bundle.preparedCheck || error.status !== 503) throw error;
     check();
     return rows;
   } finally {

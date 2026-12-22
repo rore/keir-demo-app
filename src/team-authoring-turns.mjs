@@ -162,18 +162,18 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
     const authorize = () => { access(actor, projectId, lease); return actor; };
     const preparationPacket = feasibility?.preparationPacket;
     const adapter = feasibility?.adapter;
-    const scope = { actor, target: projectId, authorize };
-    const readIsolation = () => { authorize(); return json(adapter?.isolation?.(scope) ?? null); };
+    const hostScope = { actor, target: projectId, authorize };
+    const readIsolation = () => { authorize(); return json(adapter?.isolation?.(hostScope) ?? null); };
     const isolation = preparationPacket && readIsolation();
     const isolationDeclarations = isolation ? JSON.parse(isolation) : null;
     const packet = feasibility?.compiler && canPrepareWith(adapter) && isolation !== 'null'
       ? preparationPacket : undefined;
     const readBase = () => shared.authoringBase(actor, projectId, authorize, !!packet);
-    const readCatalog = () => readAuthoringCatalog(adapter ?? feasibility, scope);
+    const readCatalog = () => readAuthoringCatalog(adapter ?? feasibility, hostScope);
     const canExport = (saved, entries) => {
       try {
         validateScopedOperations(saved.cases, isolationDeclarations, entries);
-        return saved.programs.every(({ model, entrypoint }) => !!resolvePublishedDefinition(adapter, scope, entries, model, entrypoint));
+        return saved.programs.every(({ model, entrypoint }) => !!resolvePublishedDefinition(adapter, hostScope, entries, model, entrypoint));
       } catch { return false; }
     };
     let catalogAtDiscovery;
@@ -188,7 +188,7 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
         if (catalogAtDiscovery !== undefined && catalogAtDiscovery !== catalog) throw new AuthoringError('STALE_CONTEXT');
         catalogAtDiscovery = catalog;
         const declarations = JSON.parse(catalog);
-        const saved = packet && adapter.readPrior?.(scope);
+        const saved = packet && adapter.readPrior?.(hostScope);
          const priorUnavailable = !!saved && (saved.unavailable === true || !canExport(saved, declarations.entries));
         return { ...declarations,
           ...(isolationDeclarations && { isolation: isolationDeclarations }),
@@ -242,10 +242,10 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
           throw new AuthoringError('STALE_CONTEXT');
       },
       resolveDefinition: (model, entrypoint) =>
-        resolvePublishedDefinition(adapter, scope, JSON.parse(catalogAtDiscovery).entries, model, entrypoint),
+        resolvePublishedDefinition(adapter, hostScope, JSON.parse(catalogAtDiscovery).entries, model, entrypoint),
       validatePlan(programs, cases) {
         validateScopedOperations(cases, isolationDeclarations, JSON.parse(catalogAtDiscovery).entries);
-        adapter.validatePlan({ ...scope, programs, cases, base });
+        adapter.validatePlan({ ...hostScope, programs, cases, base });
       },
     });
     const context = { ownerId: actor, sessionId: lease.sessionId, conversationId: id, runId, current,
