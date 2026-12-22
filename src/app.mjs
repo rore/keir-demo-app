@@ -18,9 +18,10 @@ import { assertAuthoringSettingsLocation, createAuthoringSettings } from './auth
 import { createSharedCompletion } from './shared-completion.mjs';
 import { BUNDLE_MANIFEST, COMPOSED_MANIFEST } from './shared-task-bundle.mjs';
 import { loadPreparationPacket } from './preparation-packet.mjs';
-import { daymarkCatalogNotes, daymarkFeasibilityCatalog, daymarkPublishedDefinition, daymarkTeamMembers } from './feasibility-catalog.mjs';
+import { daymarkCaseFacts, daymarkFeasibilityCatalog, daymarkPublishedDefinition, daymarkTeamMembers } from './feasibility-catalog.mjs';
 import { personalGuardIsolation, personalMiniAppIsolation, teamEventIsolation, teamMiniAppIsolation, validateTeamMiniAppSize } from './mini-app-native-check.mjs';
 import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
+import { daymarkSemantics, semanticsInUse } from './host-semantics.mjs';
 
 const nonce = () => randomBytes(32).toString('hex');
 const COOKIE = 'keir_demo_session';
@@ -28,7 +29,7 @@ const COOKIE = 'keir_demo_session';
 const routePath = request => request.routeOptions.url ?? request.url.split('?')[0];
 
 export async function createApp({ db, origin, staticRoot = resolve('dist'), compiler, guard, authoring = {}, authoringSettingsFile,
-  sharedCompletionWriteReply }) {
+  sharedCompletionWriteReply, semantics = daymarkSemantics }) {
   assertAuthoringSettingsLocation(authoringSettingsFile, staticRoot);
   const url = new URL(origin);
   const app = Fastify({ logger: false, bodyLimit: 24 * 1024, requestTimeout: 10_000, connectionTimeout: 10_000, ajv: { customOptions: { removeAdditional: false } } });
@@ -38,11 +39,11 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     try { const { createCompiler } = await import('./compiler.mjs'); compiler = createCompiler({ javaExecutable: process.env.KEIR_JAVA_BIN }); }
     catch { /* Missing compiler assets never prevent native or stored advice startup. */ }
   }
-  const lifecycle = createLifecycle(db, { compiler });
+  const lifecycle = createLifecycle(db, { compiler, semantics });
   const alternate = authoring.preparationAdapter;
   const miniAppHost = typeof alternate?.id === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(alternate.id)
     && typeof alternate.observeCase === 'function' ? alternate : undefined;
-  const capability = createTeamCapability(db, { sharedCompiler: compiler, miniAppHost });
+  const capability = createTeamCapability(db, { sharedCompiler: compiler, miniAppHost, semantics });
   guard ??= createTaskCreateGuard({ db, lifecycle, commitReserveMs: 100,
     teamCapability: capability, sharedPersonalBinding: lifecycle.sharedBeforeCreateBinding });
   const shared = createSharedCompletion({ db, lifecycle, teamCapability: capability, guard, writeReply: sharedCompletionWriteReply });
@@ -50,6 +51,7 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
   const service = taskService(db, { guard, team, sharedCompletion: shared });
   const teamProjects = teamProjectService(db);
   const effects = createTaskDispatcher({ db, lifecycle, guard });
+  app.decorate('semanticsInUse', () => semanticsInUse(db, semantics, miniAppHost));
   const settings = createAuthoringSettings({ file: authoringSettingsFile, config: authoring.config });
   const preparationPacket = await loadPreparationPacket(authoring.preparation ?? {});
   const confirmMiniApp = ({ actor, target, proposal, authorize, controls }) => target.startsWith('TEAM:')
@@ -67,7 +69,8 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
   };
   const preparationAdapter = alternate === undefined ? {
     discover: daymarkFeasibilityCatalog,
-    notes: daymarkCatalogNotes,
+    semantics,
+    caseFacts: daymarkCaseFacts,
     isolation: ({ target, legacyPrepared }) => target.startsWith('TEAM:') ? legacyPrepared ? teamMiniAppIsolation
       : { ...teamEventIsolation, members: daymarkTeamMembers(db, target.slice('TEAM:'.length)) }
       : legacyPrepared ? personalGuardIsolation : personalMiniAppIsolation,

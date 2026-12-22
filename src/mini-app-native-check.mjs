@@ -40,10 +40,11 @@ export const personalMiniAppIsolation = Object.freeze({ initial: personalGuardIs
 const teamEventFacts = record({ ...eventFacts.properties,
   status: { enum: ['OPEN', 'COMPLETED', 'NOT_SAVED'] }, statusCode: { enum: [200, 201, 403, 422] },
   message: taskCreate.observation.properties.message, linked: { type: 'boolean' },
-  createdDetails: { type: 'object', properties: {
+  // Either empty or complete, so an expectation cannot leave out a value that will be observed.
+  createdDetails: { anyOf: [record({}), record({
     notes: { type: 'string' }, tags: eventFacts.properties.tags, priority: eventFacts.properties.priority,
     dueAt: { type: 'string' }, assigneeId: { type: 'string' },
-  }, additionalProperties: false },
+  })] },
 });
 const teamSave = { ...taskSave, entrypoints: [BEFORE_CREATE, TASK_CREATED], observation: teamEventFacts,
   description: 'Save in the isolated Team project and settle the native after-save event. The action ID identifies the saved task. Use empty dueAt or createdTitle when absent, and an empty createdDetails object if no task was created.' };
@@ -81,7 +82,8 @@ const validInitial = ajv.compile(teamMiniAppIsolation.initial);
 const validArgs = ajv.compile(taskCreate.input);
 const validFacts = ajv.compile(taskCreate.observation);
 const validEventFacts = ajv.compile(eventFacts);
-const validTeamEventFacts = ajv.compile(teamEventFacts);
+// Drafts saved earlier may hold incomplete details. They stay readable, and their check already failed.
+const validTeamEventFacts = ajv.compile({ ...teamEventFacts, properties: { ...teamEventFacts.properties, createdDetails: { type: 'object' } } });
 
 const hasEventHooks = programs => programs.some(({ entrypoint }) => entrypoint !== BEFORE_CREATE);
 export function validatePersonalMiniAppPlan(programs, cases) {

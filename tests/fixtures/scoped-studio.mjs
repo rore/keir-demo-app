@@ -14,10 +14,12 @@ const packet = read => {
 export const correctsOnly = () => false;
 export const prepareCandidateTool = () => ({ name: 'prepare_candidate', description: 'Synthetic preparation.',
   parameters: { type: 'object', properties: { candidate: { type: 'string' } }, required: ['candidate'], additionalProperties: false } });`),
+    semanticsBytes: Buffer.from(`export const readHostSemantics = (semantics, entries) => ({ semantics, entries, undescribed: { events: [], operations: [] } });
+export const undescribedUse = () => null;`),
   };
   const pin = value => ({ bytes: value.length, sha256: digest(value).slice(7) });
   const manifestBytes = Buffer.from(JSON.stringify({ edition: 3, protocol: 'keir-authoring-preparation/1', ...pin(bytes.skillBytes),
-    reference: pin(bytes.referenceBytes), tools: pin(bytes.toolBytes),
+    reference: pin(bytes.referenceBytes), tools: pin(bytes.toolBytes), semantics: pin(bytes.semanticsBytes),
     profile: { language: 'keir/3', model: 'keir-dcm/4', producer: 'keir-compiler-java/0.5.0', bundle: 'keir-mini-app/1' } }));
   return { ...bytes, manifestBytes, manifestDigest: digest(manifestBytes) };
 };

@@ -1,6 +1,7 @@
 import { AuthoringError } from './authoring-provider.mjs';
 import { compilerDiagnosticMessage, isCompilerDiagnosticCode } from './compiler.mjs';
 import { digest, json } from './extension-catalog.mjs';
+import { semanticsIdentity } from './host-semantics.mjs';
 import { PREPARED_MINI_APP, PreparationError, preparePublishedMiniApp } from './mini-app-preparation.mjs';
 export function readAuthoringCatalog(publisher, scope) {
   scope.authorize();
@@ -56,7 +57,7 @@ const caseProblems = {
   OPERATION_ARGUMENTS_INVALID: 'The action arguments are not valid for that operation, such as a time outside the declared UTC form.',
 };
 
-export function miniAppAuthoringHandler(packet, { compiler, check, resolveDefinition, validatePlan, target, base, snapshot, isolation, isolationDigest, hostId }) {
+export function miniAppAuthoringHandler(packet, { compiler, check, resolveDefinition, validatePlan, target, base, snapshot, isolation, isolationDigest, hostId, described }) {
   let retry;
   return {
     invalidOfferCode: 'SHARED_OFFER_INVALID',
@@ -68,10 +69,12 @@ export function miniAppAuthoringHandler(packet, { compiler, check, resolveDefini
         if (retry && !(retry.slot ? repairIdentity(candidate, retry.slot) === retry.identity : packet.correctsOnly(retry.path, retry.args, args)))
           throw new PreparationError('REPAIR_CHANGED_CANDIDATE', '/programs');
         const { programs, agreement, cases } = candidate;
+        const { semantics, entries } = described(), hidden = packet.undescribedUse(programs, entries);
+        if (hidden) throw new PreparationError('CAPABILITY_UNAVAILABLE', hidden);
         const prepared = await preparePublishedMiniApp(candidate, { compiler, resolveDefinition, validatePlan, signal, check, useHostRegistry: !!hostId });
         const proposal = { kind: PREPARED_MINI_APP, target, base, snapshot: snapshot(), isolationDigest,
            ...(hostId && { hostId }),
-          source: { parameters: { kind: PREPARED_MINI_APP }, programs, agreement, cases },
+          source: { parameters: { kind: PREPARED_MINI_APP }, programs, agreement, cases, ...(semantics && { semantics: semanticsIdentity(semantics) }) },
           artifacts: Object.fromEntries(Object.entries(prepared.artifacts).map(([hook, bytes]) => [hook, Buffer.from(bytes).toString('utf8')])),
           bundleDigest: prepared.bundleDigest };
         if (Buffer.byteLength(json(proposal)) > 65536) throw new PreparationError('CANDIDATE_TOO_LARGE', '/candidate');

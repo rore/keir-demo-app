@@ -94,7 +94,7 @@ Settings saved in the app win over environment variables. If the saved file is d
 
 - the [Keir authoring instructions](../README.md#turn-on-the-ai-assistant)
 - your message and the current discussion, up to a size limit
-- the operations Daymark makes available in this project
+- the events and operations Daymark makes available in this project, and what they mean
 - the saved draft and your latest unsaved proposal, if there are any
 - in Team projects, member IDs and roles
 

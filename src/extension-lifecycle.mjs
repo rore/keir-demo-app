@@ -9,6 +9,7 @@ import { checkSharedCompletion } from './shared-completion.mjs';
 import { BUNDLE_MANIFEST, COMPOSED_MANIFEST, isTaskBundle, bundleDescriptionOptions, bundleHooks, presentHooks, primaryHook, cachedBundleProof, cachedTaskBundle, checkTaskBundle, compileTaskBundle } from './shared-task-bundle.mjs';
 import { checkMiniApp, miniAppEligible, miniAppReportMatches, preparedPersonalPins, readPersonalMiniApp, validatePersonalMiniAppPlan } from './mini-app-native-check.mjs';
 import { PREPARED_MINI_APP, PreparationError } from './mini-app-preparation.mjs';
+import { daymarkSemantics, requireCompatibleSemantics, semanticsStatus } from './host-semantics.mjs';
 
 const conflict = () => { throw new AppError(409, 'This extension changed. Review the current version before trying again.'); };
 const deleted = () => { const error = new AppError(410, 'This customization was deleted. Return to your customizations.'); error.code = 'CUSTOMIZATION_DELETED'; throw error; };
@@ -23,7 +24,7 @@ function sharedStudioItem(state, revision) {
     return format === PREPARED_MINI_APP || format === SHARED_MANIFEST || isTaskBundle(format);
   } catch { return false; }
 }
-export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulation, compiler } = {}) {
+export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulation, compiler, semantics = daymarkSemantics } = {}) {
   const readTaskBundle = cachedTaskBundle(), verifiedBundleProof = cachedBundleProof();
   // Live guards recheck the same artifact several times within the native save deadline.
   // Cache only exact admitted bytes, including the item link and persisted metadata.
@@ -731,6 +732,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     preparedSelections(owner) {
       return Object.fromEntries(TASK_HOOKS.map(hook => [hook, api.preparedSelection(owner, hook)]));
     },
+    semanticsCurrent: (extensionId, source) => ['SAME', 'COMPATIBLE'].includes(semanticsStatus(source, semantics({ target: `PERSONAL:${extensionId}` }))),
     preparedSelectionCurrent(owner, extensionId, bases) {
       try { exactPreparedSelection(owner, extensionId, bases); return true; } catch { return false; }
     },
@@ -772,6 +774,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       const before = () => exact(base.draftVersion, base.revisionId);
       before();
       api.validatePreparedPlan(owner, extensionId, source.programs, source.cases);
+      requireCompatibleSemantics(source, semantics({ target: `PERSONAL:${extensionId}` }));
       const sourceBundle = { ...source, selectionBase, proofVersion: 2 };
       const miniApp = readPersonalMiniApp(extensionId, sourceBundle, artifacts);
       if (miniApp.bundleDigest !== bundleDigest) conflict();
@@ -877,7 +880,10 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       commit(owner, input.extensionId, authorize, () => {
         const row = currentDraft(owner, input), proof = evidence(owner, input.evidenceId, input.extensionId);
         const item = stored(row);
-        if (item.miniApp) exactPreparedSelection(owner, input.extensionId, item.sourceBundle.selectionBase);
+        if (item.miniApp) {
+          requireCompatibleSemantics(item.sourceBundle, semantics({ target: `PERSONAL:${input.extensionId}` }));
+          exactPreparedSelection(owner, input.extensionId, item.sourceBundle.selectionBase);
+        }
         if (!passing(row, proof) || item.binding && latestEvidence(row)?.id !== proof.id) conflict();
         db.prepare('INSERT INTO extension_approvals VALUES (?,?,?) ON CONFLICT(owner_id,revision_id) DO UPDATE SET evidence_id=excluded.evidence_id').run(owner, row.id, proof.id);
       }); return api.state(owner, input.extensionId);
@@ -888,6 +894,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         const item = stored(row);
         if (item.binding && latestEvidence(row)?.id !== input.evidenceId) conflict();
         if (item.miniApp) {
+          requireCompatibleSemantics(item.sourceBundle, semantics({ target: `PERSONAL:${input.extensionId}` }));
           const bases = exactPreparedSelection(owner, input.extensionId, item.sourceBundle.selectionBase);
           if (input.generation !== bases[item.pins.hook].generation) conflict();
           for (const [hook, base] of Object.entries(bases))

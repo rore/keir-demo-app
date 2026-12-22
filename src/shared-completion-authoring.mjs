@@ -433,8 +433,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         if (saved.bundle && checked.some(part => part === null)) checked = null;
       } catch { /* An unreadable report cannot authorize an action or stand in for a known result. */ }
     }
+    const semanticsChanged = !!prepared && (team ? state.eligibility.semanticsChanged === true : !lifecycle.semanticsCurrent(id, prepared));
     const approved = !!proof && (team ? state.approval?.evidenceId === proof : state.approvedEvidenceId === proof);
-    const eligible = prepared ? !!preparedReport && (team ? state.eligibility.eligible : state.evidence.eligible === true)
+    const eligible = prepared ? !!preparedReport && !semanticsChanged && (team ? state.eligibility.eligible : state.evidence.eligible === true)
       : !!checked && (team ? state.eligibility.eligible : state.evidence.eligible === true);
      const allSelections = !team && saved?.bundle && lifecycle.bundleSelection(actor);
      const selections = allSelections && Object.fromEntries(presentHooks(saved.bundle.manifest).map(hook => [hook, allSelections[hook]]));
@@ -488,6 +489,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
          behavior, checked, eligible, approved, on, occupied, occupants, token, disableToken, activeTeam,
          ...(preparationAdapter && { neutral: true }),
          ...(prepared && !on && !exactSelection && { selectionChanged: true }),
+         ...(semanticsChanged && !on && { semanticsChanged }),
         ...(prepared && exactSelection && !on && selected && { replacesActive: true }),
         ...(earlierPersonalBehavior && { earlierPersonal: { behavior: earlierPersonalBehavior,
           version: Number.isSafeInteger(earlierPersonalVersion) && earlierPersonalVersion > 0 ? earlierPersonalVersion : null } }),

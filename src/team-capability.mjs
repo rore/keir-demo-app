@@ -15,6 +15,7 @@ import { orderedTeamCheck } from './shared-task-bundle.mjs';
 import { TEAM_CORE_BUSINESS_CHECK, issueTeamCoreBusiness } from './team-business-proof.mjs';
 import { PREPARED_MINI_APP, PreparationError, validateScopedOperations } from './mini-app-preparation.mjs';
 import { daymarkPublishedDefinition, daymarkTeamMembers } from './feasibility-catalog.mjs';
+import { daymarkSemantics, requireCompatibleSemantics } from './host-semantics.mjs';
 import { readAuthoringCatalog, resolvePublishedDefinition } from './mini-app-authoring.mjs';
 import { checkMiniApp, observePreparedCase, readTeamMiniApp, TEAM_ACTION_BYTES, miniAppEligible, miniAppReportMatches,
    teamEventIsolation, validateTeamMiniAppPlan, validateTeamMiniAppSize } from './mini-app-native-check.mjs';
@@ -42,7 +43,7 @@ const operationId = value => {
 };
 
 export function createTeamCapability(db, { compiler = createCompiler({ modelBytes: teamModelBytes, javaExecutable: process.env.KEIR_JAVA_BIN }),
-  sharedCompiler = compiler, miniAppHost } = {},
+  sharedCompiler = compiler, miniAppHost, semantics = daymarkSemantics } = {},
   { simulate = simulateTeam, now = () => Math.floor(performance.now()) } = {}) {
   const operations = new Set(), simulations = new Set();
   let closed = false, simulationCount = 0;
@@ -79,14 +80,19 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
     if (d.revision_id && !allowRevoked && db.prepare('SELECT revoked_at FROM team_revisions WHERE project_id=? AND revision_id=?').get(projectId, d.revision_id)?.revoked_at !== null) throw conflict();
     return d;
   }
+  // Guards approving and turning on. A version already in use keeps running.
+  const currentSemantics = (actor, projectId, authorize, source) => {
+    const scope = { actor, target: `TEAM:${projectId}`, authorize: () => access(actor, projectId, authorize) };
+    requireCompatibleSemantics(source, source.parameters?.hostId ? miniAppHost?.semantics?.(scope) : semantics(scope));
+  };
   function currentMiniAppAuthority(actor, projectId, authorize, source) {
-    const hostId = source.parameters?.hostId;
+    const hostId = source.parameters?.hostId, target = `TEAM:${projectId}`;
     if (!hostId) {
       if (source.membersDigest && source.membersDigest !== digest(json(daymarkTeamMembers(db, projectId)))) throw conflict();
       return;
     }
     if (hostId !== miniAppHost?.id) throw conflict();
-    const scope = { actor, target: `TEAM:${projectId}`, authorize: () => access(actor, projectId, authorize) };
+    const scope = { actor, target, authorize: () => access(actor, projectId, authorize) };
     scope.authorize();
     const isolation = miniAppHost.isolation(scope);
     if (!isolation || source.isolationDigest !== digest(json(isolation))) throw conflict();
@@ -297,12 +303,14 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
     let eligibility = { eligible: false, reason: 'Prepare and check this draft before approving it.' };
     if (rev) {
       try {
-        if (JSON.parse(rev.manifest).format === PREPARED_MINI_APP)
+        if (JSON.parse(rev.manifest).format === PREPARED_MINI_APP) {
           currentMiniAppAuthority(actor, projectId, authorize, JSON.parse(rev.source_bundle));
+          currentSemantics(actor, projectId, authorize, JSON.parse(rev.source_bundle));
+        }
         qualify(projectId, rev, latestEvidence(projectId, rev.revision_id));
         eligibility = { eligible: true, reason: '' };
       }
-      catch (error) { eligibility = { eligible: false, reason: error.code === 'TEAM_UNVERIFIED' ? error.message
+      catch (error) { eligibility = { eligible: false, ...(error.code === 'SEMANTICS_CHANGED' && { semanticsChanged: true }), reason: ['TEAM_UNVERIFIED', 'SEMANTICS_CHANGED'].includes(error.code) ? error.message
         : shared(rev) || authored(rev) ? 'This draft needs current matching native evidence, complete agreed coverage and current project access.'
           : 'This draft needs the complete current six-example check and current reviewer access.' }; }
     }
@@ -373,7 +381,10 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
         lease.check(); access(actor, projectId, authorize);
         const row = revision(projectId, normalized.revisionId);
         current(projectId, normalized.expectedDraftVersion, normalized.revisionId);
-        if (prepared) currentMiniAppAuthority(actor, projectId, authorize, JSON.parse(row.source_bundle));
+        if (prepared) {
+          currentMiniAppAuthority(actor, projectId, authorize, JSON.parse(row.source_bundle));
+          currentSemantics(actor, projectId, authorize, JSON.parse(row.source_bundle));
+        }
         const proof = db.prepare('SELECT * FROM team_evidence WHERE project_id=? AND revision_id=? AND id=?')
           .get(projectId, row.revision_id, normalized.evidenceId);
         if (!proof) throw notFound();
@@ -632,6 +643,7 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
         const check = (draftVersion, expectedRevision, allowRevoked = false) => {
           lease.check(); access(actor, projectId, authorize);
           const authority = currentMiniAppAuthority(actor, projectId, authorize, source);
+          currentSemantics(actor, projectId, authorize, source);
           current(projectId, draftVersion, expectedRevision, allowRevoked);
           const selected = selectionView(projectId);
           if (selected.generation !== base.generation || selected.revisionId !== base.selectionRevisionId) throw conflict();

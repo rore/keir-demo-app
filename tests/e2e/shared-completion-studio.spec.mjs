@@ -17,6 +17,7 @@ import { seedTaskEffectBinding } from '../fixtures/task-effect-schema.mjs';
 import { admitTaskDraft, seedEarlierTeamDiscussion } from '../fixtures/task-authoring.mjs';
 import { sharedStudioHost, followUpRequest, editRequest, otherRequest, invalidRequest, scopeQuestion, interruptedRequest } from '../fixtures/shared-studio-host.mjs';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
+import { describeCatalog } from '../fixtures/host-semantics.mjs';
 import { jvmLotHost } from '../fixtures/jvm-lot-host.mjs';
 import { createTeamCapability } from '../../src/team-capability.mjs';
 import { createTaskCreateGuard } from '../../src/task-create-guard.mjs';
@@ -58,7 +59,7 @@ function studioPreparationPacket() {
   const read = path => readFileSync(join(directory, path));
   return { manifestDigest, manifestBytes: read('docs/agents/keir-authoring-skill-v3.json'),
     skillBytes: read('docs/agents/keir-authoring-skill-v3.md'), referenceBytes: read('docs/specs/language.md'),
-    toolBytes: read('authoring/prepare-candidate-v3.mjs') };
+    toolBytes: read('authoring/prepare-candidate-v3.mjs'), semanticsBytes: read('authoring/host-semantics.mjs') };
 }
 
 test('Personal Studio checks and replaces a native task save rule from the pinned Core packet', async ({ page }) => {
@@ -651,6 +652,9 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     const catalog = discover();
     return withdrawn ? { ...catalog, snapshot: 'withdrawn', entries: catalog.entries.slice(0, 1) } : catalog;
   };
+  const semantics = adapter.semantics;
+  let changedMeaning = false;
+  adapter.semantics = () => changedMeaning ? { ...semantics(), version: 2 } : withdrawn ? describeCatalog(discover().entries.slice(0, 1)) : semantics();
   const requests = [];
   const date = '2026-06-21T12:00:00.000Z';
   const actions = [
@@ -763,6 +767,13 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     await rejectDecision('activate', activationToken);
     expect(decisionCount('team_activations')).toBe(0);
     isolationOverride = undefined;
+    changedMeaning = true;
+    await rejectDecision('activate', activationToken);
+    await page.reload();
+    await expect(saved.getByText(/What this version relies on has changed since it was prepared/)).toBeVisible();
+    await expect(saved.getByRole('button', { name: 'Turn on', exact: true })).toHaveCount(0);
+    changedMeaning = false;
+    await page.reload();
     await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
     await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
     expect(state().selection.revisionId).toBe(checked.draft.revisionId);
@@ -771,6 +782,10 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
       await assert.rejects(team.observeSelectedMiniApp('maya', host.team.id, { initial: {}, actions }, () => 'maya'), { status: 409 });
     }
     isolationOverride = undefined;
+    // A changed meaning never stops the version in use.
+    changedMeaning = true;
+    await team.observeSelectedMiniApp('maya', host.team.id, { initial: {}, actions }, () => 'maya');
+    changedMeaning = false;
     withdrawn = true;
     await assert.rejects(team.observeSelectedMiniApp('maya', host.team.id, { initial: {}, actions }, () => 'maya'), { status: 409 });
     expect(state().eligibility.eligible).toBe(false);
@@ -851,6 +866,7 @@ test('edition-3 Studio receives the real JVM catalog without a preparation lifec
       scopes.push({ actor, target });
       return { snapshot, status: 'COMPLETE', entries: currentEntries };
     },
+    semantics: () => describeCatalog(currentEntries),
     resolveDefinition() { assert.fail('Read-only publisher must not resolve an authored model'); },
     validatePlan() { assert.fail('Read-only publisher must not validate an authored plan'); },
   }, async fetchImpl(_, { body }) {
@@ -870,7 +886,7 @@ test('edition-3 Studio receives the real JVM catalog without a preparation lifec
       const request = requests[index];
       expect(request.instructions).toBe(`${preparation.skillBytes.toString('utf8')}\n\n${preparation.referenceBytes.toString('utf8')}`);
       expect(JSON.parse(request.input.at(-1).content).currentContext).toEqual({
-        snapshot, status: 'COMPLETE', entries: currentEntries, preparation: 'UNAVAILABLE',
+        snapshot, status: 'COMPLETE', entries: currentEntries, semantics: describeCatalog(currentEntries), preparation: 'UNAVAILABLE',
       });
       expect(request.tools.map(({ name }) => name)).toEqual(['ask_clarification']);
     }

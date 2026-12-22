@@ -20,6 +20,10 @@ export async function start({ directory = resolve('.data'), port = 3000, staticR
     app = await createApp({ db, origin, staticRoot, authoringSettingsFile,
       authoring: { config: authoring.config, fetchImpl: authoring.fetchImpl, preparation } });
     await app.listen({ host: '127.0.0.1', port });
+    // Reported, not enforced: the person releasing a change decides what happens to customizations already in use.
+    const undecided = app.semanticsInUse().filter(({ status }) => ['INCOMPATIBLE', 'UNKNOWN'].includes(status));
+    if (undecided.length) console.warn(`${undecided.length} customization version(s) still in use rely on behavior this version of Daymark has changed or not decided:\n${
+      undecided.map(({ scope, subject, revisionId, use, version, status }) => `  ${status} ${scope} ${subject} revision ${revisionId} (${use}, semantics ${version})`).join('\n')}`);
     let closed = false;
     return { app, db, origin, async close() {
       if (closed) return;

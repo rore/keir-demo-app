@@ -7,7 +7,8 @@ import { backup } from 'node:sqlite';
 import { setImmediate } from 'node:timers/promises';
 import { compareMiniApp } from '@keir/runtime-node/mini-app';
 import { createCompiler } from '../src/compiler.mjs';
-import { daymarkCatalogNotes, daymarkFeasibilityCatalog, daymarkPublishedDefinition } from '../src/feasibility-catalog.mjs';
+import { describeCatalog } from './fixtures/host-semantics.mjs';
+import { daymarkCaseFacts, daymarkFeasibilityCatalog, daymarkPublishedDefinition } from '../src/feasibility-catalog.mjs';
 import { PREPARED_MINI_APP, PreparationError, preparePublishedMiniApp, validateScopedOperations } from '../src/mini-app-preparation.mjs';
 import { checkMiniApp, miniAppEligible, observeTeamMiniAppCase, personalMiniAppIsolation, readPersonalMiniApp, teamMiniAppIsolation,
   validatePersonalMiniAppPlan, validateTeamMiniAppPlan } from '../src/mini-app-native-check.mjs';
@@ -107,7 +108,7 @@ function preparationInput(t) {
   const bytes = path => readFileSync(join(directory, path));
   return { manifestDigest, manifestBytes: bytes('docs/agents/keir-authoring-skill-v3.json'),
     skillBytes: bytes('docs/agents/keir-authoring-skill-v3.md'), referenceBytes: bytes('docs/specs/language.md'),
-    toolBytes: bytes('authoring/prepare-candidate-v3.mjs') };
+    toolBytes: bytes('authoring/prepare-candidate-v3.mjs'), semanticsBytes: bytes('authoring/host-semantics.mjs') };
 }
 
 test('Personal selection diagnostics use captured and current native catalog keys', async t => {
@@ -120,8 +121,10 @@ test('Personal selection diagnostics use captured and current native catalog key
   const renamed = 'Parcel.BeforeSave', unknown = 'Parcel.Unknown', model = digest('synthetic definition');
   const selection = { revisionId: randomUUID(), generation: 3, pinsDigest: digest('selection') };
   let published = true, selectable = true, calls = 0, reportedHook = renamed;
+  const parcel = [{ model: { digest: model }, domain: { id: 'parcel', version: '1' }, entrypoints: { [renamed]: {} }, capabilities: {} }];
   const adapter = {
-    discover: () => ({ snapshot: 'parcel', status: 'PARTIAL', entries: published ? [{ entrypoints: { [renamed]: {} } }] : [] }),
+    discover: () => ({ snapshot: 'parcel', status: 'PARTIAL', entries: published ? parcel : [] }),
+    semantics: () => describeCatalog(published ? parcel : []),
     isolation: () => ({ initial: true, operations: [{ id: 'parcel.save', input: true, observation: true, entrypoints: [renamed] }] }),
     validatePlan() { throw new PreparationError('SELECTION_OCCUPIED', `/selection/${reportedHook}`); },
     resolveDefinition() { assert.fail('An obstructed proposal must stop before resolving models.'); },
@@ -430,11 +433,12 @@ test('loads the exact Core preparation tool only with the independently pinned e
   assert.equal(packet.instructions, `${input.skillBytes.toString('utf8')}\n\n${input.referenceBytes.toString('utf8')}`);
   assert.deepEqual(packet.prepareCandidateTool(teamMiniAppIsolation).parameters.required, ['candidate']);
   assert.equal(packet.readCandidate({ candidate: '{}' }, teamMiniAppIsolation).problem.path, '/candidate');
-  for (const part of ['manifestBytes', 'skillBytes', 'referenceBytes', 'toolBytes'])
+  for (const part of ['manifestBytes', 'skillBytes', 'referenceBytes', 'toolBytes', 'semanticsBytes'])
     assert.equal(await loadPreparationPacket({ ...input, [part]: Buffer.concat([input[part], Buffer.from('\n')]) }), null);
   assert.equal(await loadPreparationPacket({ ...input, manifestDigest: `sha256:${'0'.repeat(64)}` }), null);
 
-  const handler = miniAppAuthoringHandler(packet, { check() {}, isolation: teamMiniAppIsolation, validatePlan: validateTeamMiniAppPlan });
+  const handler = miniAppAuthoringHandler(packet, { described: () => ({ entries: [{ model: { digest: `sha256:${'0'.repeat(64)}` }, entrypoints: { TaskBeforeCreate: {} }, capabilities: {} }] }),
+    check() {}, isolation: teamMiniAppIsolation, validatePlan: validateTeamMiniAppPlan });
   const candidate = { snapshot: 'snapshot', base: 'base', agreement: { outcomes: ['Check the new task.'], exclusions: [] },
     programs: [{ model: `sha256:${'0'.repeat(64)}`, entrypoint: 'TaskBeforeCreate', source: JSON.stringify({ domain: { id: 'example', version: '1' },
       name: 'example', steps: [{ id: 'stop', let: { literal: true } }], return: { record: {} } }) }],
@@ -554,7 +558,7 @@ test('a diagnosed literal annotation cannot be used to change the candidate', as
     value => { value.agreement.exclusions.push('Only on Mondays.'); },
   ]) {
     let compiles = 0;
-    const handler = miniAppAuthoringHandler(packet, { base, target, isolation: teamMiniAppIsolation, check() {}, resolveDefinition: () => definition,
+    const handler = miniAppAuthoringHandler(packet, { described: () => ({ entries: daymarkFeasibilityCatalog({ target: target }).entries }), base, target, isolation: teamMiniAppIsolation, check() {}, resolveDefinition: () => definition,
       validatePlan: (programs, cases) => validateTeamMiniAppPlan(programs, cases, base),
       compiler: { async compile() { assert.equal(++compiles, 1); return compiled; } } });
     await assert.rejects(run(handler, candidate), {
@@ -592,7 +596,7 @@ test('one correction may change only the program or case that was rejected', asy
       save('Dated', '2026-02-01T09:00:00.000Z', { dueAt: '2026-02-01T09:00:00.000Z', effect: 'NONE' })] };
   const good = candidateArgs(candidate, packet.prepareCandidateTool(personalMiniAppIsolation));
   const changed = (args, mutate) => { const copy = structuredClone(args); mutate(copy.candidate); return copy; };
-  const handler = () => miniAppAuthoringHandler(packet, { target, base: {}, isolation: personalMiniAppIsolation, snapshot: () => snapshot, check() {},
+  const handler = () => miniAppAuthoringHandler(packet, { described: () => ({ entries: daymarkFeasibilityCatalog({ target: target }).entries }), target, base: {}, isolation: personalMiniAppIsolation, snapshot: () => snapshot, check() {},
     resolveDefinition: (digest, hook) => daymarkPublishedDefinition(target, digest, hook), validatePlan: validatePersonalMiniAppPlan, compiler: createCompiler() });
   const rejected = async (tool, args) => {
     try { await tool.run(null, args, {}); } catch (error) { return error; }
@@ -944,22 +948,9 @@ test('a Team linked-work rule leaves tasks it does not cover free to complete', 
   await assert.rejects(tasks.completeTask(actor, intake.id), { status: 422, message: 'Finish linked work.' });
 });
 
-test('host notes match the isolated checks they describe', async () => {
-  const notes = target => daymarkCatalogNotes({ target });
-  const team = notes('TEAM:x'), personal = notes('PERSONAL:x');
-  for (const [scope, target] of [[team, 'TEAM:x'], [personal, 'PERSONAL:x']]) {
-    const { entries } = daymarkFeasibilityCatalog({ target });
-    const hooks = new Set(entries.flatMap(({ entrypoints }) => Object.keys(entrypoints)));
-    const capabilities = new Set(entries.flatMap(entry => Object.keys(entry.capabilities)));
-    assert.deepEqual(new Set(Object.keys(scope.events).filter(name => !['timing', 'versions'].includes(name))), hooks);
-    assert.deepEqual(new Set(Object.keys(scope.capabilities)), capabilities);
-    assert.ok(scope.cases.times.includes(CHECK_ADDED_AT) && scope.cases.times.includes(CHECK_COMPLETED_AT));
-    assert.match(scope.revision, /exactly the entrypoints of prior.programs/);
-    // Native proof that a rule-created task is checked: task-create-guard-effects and shared-completion tests.
-    assert.match(scope.events.TaskBeforeCreate, /tasks that a rule creates/);
-    const input = entries.find(entry => entry.entrypoints.TaskBeforeCreate);
-    assert.equal('title' in input.types.TaskCreateProposal.fields, false);
-    assert.match(scope.capabilities['tasks.openMatch'], /receives no title/);
-    assert.equal('versions' in scope.events, target.startsWith('TEAM:'));
+test('case facts match the isolated checks they describe', () => {
+  for (const target of ['TEAM:x', 'PERSONAL:x']) {
+    const facts = daymarkCaseFacts({ target });
+    assert.ok(facts.times.includes(CHECK_ADDED_AT) && facts.times.includes(CHECK_COMPLETED_AT));
   }
 });

@@ -82,6 +82,17 @@ Back up first, keep the matching old app with that backup, and practise on a cop
 Old source, results, events and receipts stay readable. Started or uncertain work can still be looked up. To go back, open the backup with the old app in a separate folder. Anything saved after the backup isn't in it, so review that before replacing a newer database.
 
 <a id="http-and-dependencies"></a>
+### Upgrade when a rule's meaning changed
+
+Customizations rely on what Daymark's events and operations do. When a release changes one of those guarantees, `src/host-semantics.mjs` gets a new version and says which earlier versions still hold.
+
+On start, Daymark lists each customization version that is still in use and is affected. This includes older versions that open tasks still use, even if the customization is off.
+
+- **INCOMPATIBLE:** the release changed something this version relies on. Go back to the earlier release until the old behavior is kept, or prepare a new version and finish the older tasks first.
+- **UNKNOWN:** nobody has decided yet. Review the customization, then declare the version compatible or incompatible.
+
+The listed versions keep running. Daymark only stops them from being approved or turned on again.
+
 ## Security
 
 Daymark is a local demo. It accepts connections only from your own computer, and signing in is just picking a person. Don't put it on the internet or use it for real data.

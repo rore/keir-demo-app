@@ -2,7 +2,7 @@ import { digest, json } from './extension-catalog.mjs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 
-const DAYMARK_PACKET_PIN = 'sha256:32d6c45e952f1b63ecf803bbb713411c20e3a6d5d3a71e9823ab869d66203976';
+const DAYMARK_PACKET_PIN = 'sha256:0b78a2714b3538f40d35af2c203c847c10e4f90558c0ab24680ba8f3ba8b8dfa';
 const profile = { language: 'keir/3', model: 'keir-dcm/4', producer: 'keir-compiler-java/0.5.0', bundle: 'keir-mini-app/1' };
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const matches = (bytes, pin) => bytes instanceof Uint8Array && bytes.length > 0 && bytes.length <= 65536
@@ -27,24 +27,29 @@ export async function readDaymarkPreparationPacket(directory) {
     } finally { await file.close(); }
   };
   try {
-    const [manifestBytes, skillBytes, referenceBytes, toolBytes] = await Promise.all([
+    const [manifestBytes, skillBytes, referenceBytes, toolBytes, semanticsBytes] = await Promise.all([
       read('docs/agents/keir-authoring-skill-v3.json', 4096), read('docs/agents/keir-authoring-skill-v3.md'),
       read('docs/specs/language.md'), read('authoring/prepare-candidate-v3.mjs'),
+      read('authoring/host-semantics.mjs'),
     ]);
-    return { manifestBytes, skillBytes, referenceBytes, toolBytes, manifestDigest: DAYMARK_PACKET_PIN };
+    return { manifestBytes, skillBytes, referenceBytes, toolBytes, semanticsBytes, manifestDigest: DAYMARK_PACKET_PIN };
   } catch { return null; }
 }
 
 // The trusted manifest digest is selected by the host, outside the packet.
-export async function loadPreparationPacket({ manifestBytes, manifestDigest, skillBytes, referenceBytes, toolBytes }) {
+export async function loadPreparationPacket({ manifestBytes, manifestDigest, skillBytes, referenceBytes, toolBytes, semanticsBytes }) {
   try {
     if (!(manifestBytes instanceof Uint8Array) || manifestBytes.length > 4096 || digest(manifestBytes) !== manifestDigest) return null;
     const manifest = JSON.parse(utf8.decode(manifestBytes));
     if (manifest.edition !== 3 || manifest.protocol !== 'keir-authoring-preparation/1' || json(manifest.profile) !== json(profile)
-        || !matches(skillBytes, manifest) || !matches(referenceBytes, manifest.reference) || !matches(toolBytes, manifest.tools)) return null;
+        || !matches(skillBytes, manifest) || !matches(referenceBytes, manifest.reference) || !matches(toolBytes, manifest.tools)
+        || !matches(semanticsBytes, manifest.semantics)) return null;
     const instructions = `${utf8.decode(skillBytes)}\n\n${utf8.decode(referenceBytes)}`;
-    const { correctsOnly, prepareCandidateTool, readCandidate } = await import(`data:text/javascript;base64,${Buffer.from(toolBytes).toString('base64')}`);
-    if (typeof readCandidate !== 'function' || typeof correctsOnly !== 'function' || prepareCandidateTool?.(null)?.name !== 'prepare_candidate') return null;
-    return { instructions, correctsOnly, prepareCandidateTool, readCandidate, manifestDigest };
+    const load = bytes => import(`data:text/javascript;base64,${Buffer.from(bytes).toString('base64')}`);
+    const { correctsOnly, prepareCandidateTool, readCandidate } = await load(toolBytes);
+    const { readHostSemantics, undescribedUse } = await load(semanticsBytes);
+    if (typeof readCandidate !== 'function' || typeof correctsOnly !== 'function' || prepareCandidateTool?.(null)?.name !== 'prepare_candidate'
+        || typeof readHostSemantics !== 'function' || typeof undescribedUse !== 'function') return null;
+    return { instructions, correctsOnly, prepareCandidateTool, readCandidate, readHostSemantics, undescribedUse, manifestDigest };
   } catch { return null; }
 }

@@ -20,12 +20,20 @@ const isolation = { initial: record({}), operations: [
   { id: 'lots.release', description: 'Attempt to release the named lot against its current policy.',
     entrypoints: ['BeforeLotRelease'], input: record({ lot }), observation: observations },
 ] };
+const caseFacts = {
+  start: 'Each case starts with no lots. A lot can be received once.',
+  programs: 'Only the programs in this proposal run.',
+  native: 'The state of the lot after the action. ABSENT means the lot was never received.',
+  result: 'For lots.receive: CONFIRMED when the lot was marked, NOT_DISPATCHED when the program ran without marking it, NONE when the mark was rejected, NO_POLICY without a LotReceived program. For lots.release: ALLOWED or DENIED from the program, NO_POLICY without a BeforeLotRelease program, UNAVAILABLE when the lot is absent or already released and no program ran.',
+  policyRead: 'NOT_READ unless policy.get ran during the action. Then RESTRICTED or CLEAR.',
+  failures: 'A valid mark is always confirmed, so a failed or uncertain mark is an unverified limit.',
+};
 const ajv = new Ajv(), initialValid = ajv.compile(isolation.initial), factsValid = ajv.compile(observations);
 const validArgs = new Map(isolation.operations.map(operation => [operation.id, ajv.compile(operation.input)]));
 const compilerJar = fileURLToPath(new URL('../../vendor/keir-compiler-java-0.5.0-cli.jar', import.meta.url));
 const runtimeDigest = 'sha256:7cbc9bb2eddcbf760ce5ab7a2bd714f1e7d3fd9ba7cdb641ca3c103fd9b0fee5';
 
-export function jvmLotHost({ directory, runtimeJar, java = process.env.KEIR_JAVA_BIN ?? 'java' }) {
+export function jvmLotHost({ directory, runtimeJar, java = process.env.KEIR_JAVA_BIN ?? 'java', mode = 'normal' }) {
   if (digest(readFileSync(runtimeJar)) !== runtimeDigest) throw new Error('Expected the packaged Keir Java runtime 0.5.1.');
   const definitions = ['receive', 'release'].map(name => {
     const dcm = JSON.parse(readFileSync(join(directory, `${name}-dcm.json`)));
@@ -39,7 +47,7 @@ export function jvmLotHost({ directory, runtimeJar, java = process.env.KEIR_JAVA
     const { format, domain, types, entrypoints, capabilities } = JSON.parse(dcmBytes);
     return { model: pins.modelRef, format, domain, types, entrypoints, capabilities };
   });
-  const snapshot = digest(json(entries)).slice(7);
+  const snapshot = digest(json(entries)).slice(7), semantics = JSON.parse(readFileSync(join(directory, 'semantics.json')));
   const validateActions = (initial, actions, path) => {
     if (!initialValid(initial) || !Array.isArray(actions) || !actions.length || actions.length > 64)
       throw new PreparationError('INVALID_CASE', path);
@@ -61,6 +69,8 @@ export function jvmLotHost({ directory, runtimeJar, java = process.env.KEIR_JAVA
     id: 'example.jvm-lot.1',
     discover: () => ({ snapshot, status: 'COMPLETE', entries }),
     isolation: () => isolation,
+    semantics: () => semantics,
+    caseFacts: () => caseFacts,
     resolveDefinition: ({ model, entrypoint }) =>
       definitions.find(({ pins }) => pins.modelDigest === model && pins.hook === entrypoint),
     validatePlan({ programs, cases }) {
@@ -88,7 +98,7 @@ export function jvmLotHost({ directory, runtimeJar, java = process.env.KEIR_JAVA
         }
         return await new Promise((resolve, reject) => {
           const child = execFile(java, ['-cp', [runtimeJar, compilerJar].join(delimiter),
-            join(directory, 'LotVerification.java'), directory, bundle, actor, 'normal'],
+            join(directory, 'LotVerification.java'), directory, bundle, actor, mode],
           { signal, timeout: 12000, maxBuffer: 65536, windowsHide: true }, (error, stdout) => {
             if (error) { reject(error); return; }
             try { resolve(JSON.parse(stdout)); } catch (cause) { reject(cause); }

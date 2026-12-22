@@ -143,8 +143,14 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
       ? preparationPacket : undefined;
     const readBase = () => shared.authoringBase(actor, projectId, authorize, !!packet);
     const readCatalog = () => readAuthoringCatalog(adapter, hostScope);
+    // The assistant gets only what the host has described. An undescribed event or operation stays out of its catalog.
+    const describe = entries => {
+      const described = preparationPacket.readHostSemantics(adapter.semantics?.(hostScope) ?? null, entries);
+      if (described.problem) throw new AuthoringError('HOST_RESULT_INVALID');
+      return described;
+    };
     // Only narrows the tool's choices. Discovery reports an unreadable catalog, and preparation still resolves every model.
-    const publishedEntries = () => { try { return JSON.parse(readCatalog()).entries; } catch { return []; } };
+    const publishedEntries = () => { try { return describe(JSON.parse(readCatalog()).entries).entries; } catch { return []; } };
     const canExport = (saved, entries) => {
       try {
         validateScopedOperations(saved.cases, isolationDeclarations, entries);
@@ -181,11 +187,13 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
         const catalog = readCatalog();
         if (catalogAtDiscovery !== undefined && catalogAtDiscovery !== catalog) throw new AuthoringError('STALE_CONTEXT');
         catalogAtDiscovery = catalog;
-        const declarations = JSON.parse(catalog), notes = adapter.notes?.(hostScope);
+        const declarations = JSON.parse(catalog), described = preparationPacket && describe(declarations.entries), caseFacts = adapter.caseFacts?.(hostScope);
+        const incomplete = described && (described.undescribed.events.length > 0 || described.undescribed.operations.length > 0);
         const saved = packet && adapter.readPrior?.(hostScope);
          const priorUnavailable = !!saved && (saved.unavailable === true || !canExport(saved, declarations.entries));
-        const facts = { ...declarations, ...(notes && { notes }),
-          ...(isolationDeclarations && { isolation: isolationDeclarations }),
+        const facts = { ...declarations,
+          ...(described && { entries: described.entries, semantics: described.semantics, ...(incomplete && { status: 'PARTIAL' }) }),
+          ...(isolationDeclarations && { isolation: { ...isolationDeclarations, ...(caseFacts && { facts: caseFacts }) } }),
           ...(packet ? { base: baseRef, prior: priorUnavailable ? null : saved ?? null, ...(priorUnavailable && { priorUnavailable }) }
             : { preparation: 'UNAVAILABLE' }) };
         const unsavedProposal = packet && !priorUnavailable && readUnsaved(declarations.entries);
@@ -211,7 +219,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
       WHERE conversation_id=? AND owner_id=? ORDER BY sequence DESC`).iterate(prior.id, actor) : [];
     const transcript = facts => facts.priorUnavailable ? { messages: [], truncated: true }
       : authoringTranscript(transcriptRows(), offer => packet && offer.kind === PREPARED_MINI_APP
-        && offer.hostId === adapter.id && canExport(offer.source, facts.entries));
+        && offer.hostId === adapter.id && canExport(offer.source, JSON.parse(catalogAtDiscovery).entries));
     const ctx = { owner: actor, projectId, id, runId, lease, controller, admitted: false, tracked: new Set(),
       ...(projectId.startsWith('PERSONAL:') && { extensionId: projectId.slice('PERSONAL:'.length) }) };
      const currentRow = () => rowFor(actor, projectId, id);
@@ -233,6 +241,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     const prepareTool = packet && miniAppAuthoringHandler(packet, {
       compiler: authoring.compiler, target: projectId, base, hostId: adapter.id,
       snapshot: () => digest(catalogAtDiscovery), isolation: isolationDeclarations, isolationDigest: digest(isolation),
+      described: () => describe(JSON.parse(catalogAtDiscovery).entries),
       check(candidate) {
         if (!current() || !catalogAtDiscovery || !catalogCurrent() || candidate.base !== baseRef
             || candidate.snapshot !== JSON.parse(catalogAtDiscovery).snapshot || json(base) !== json(scoped.base()))

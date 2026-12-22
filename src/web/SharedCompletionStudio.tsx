@@ -84,7 +84,7 @@ export type ActiveTeam = { status: "off"; generation: number; neutral?: boolean 
 type Review = { scope: "PERSONAL" | "TEAM"; name: string; draftVersion: number; behavior: Behavior | null; checked: Check[] | Check[][] | null;
   orderedExamples?: OrderedExample[];
   eligible: boolean; approved: boolean; on: boolean; occupied: boolean; occupants: string[]; token: string | null; inUse: string | null; disableToken: string | null;
-  replacesActive?: boolean; selectionChanged?: boolean;
+  replacesActive?: boolean; selectionChanged?: boolean; semanticsChanged?: boolean;
   neutral?: boolean;
   legacyDraft: boolean; activeTeam: ActiveTeam | null; earlierPersonal?: { behavior: Behavior; version: number | null } };
 type Snapshot = { availability: { available: boolean; code?: string | null }; conversation: Conversation | null; review: Review; savedControls?: boolean; canContinue?: boolean;
@@ -1103,7 +1103,8 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
          </div>
          {!earlierRuleClosed && <>
             {review.scope === "TEAM" && !savedMiniApp && <p>{teamScope}</p>}
-             {!review.on && <p className="shared-action-note">{review.selectionChanged ? "The rule in use changed. Send a new request and review it before turning this version on."
+             {!review.on && <p className="shared-action-note">{review.semanticsChanged ? "What this version relies on has changed since it was prepared. Send a new request and review it before turning a version on."
+               : review.selectionChanged ? "The rule in use changed. Send a new request and review it before turning this version on."
                : visibleTeamStop ? "Stop the rule in use before turning on this version."
                : review.approved ? review.replacesActive ? "Turn on replaces the version currently in use." : "The checked rule can be turned on separately."
               : review.eligible ? "Examples checked and ready for review."
