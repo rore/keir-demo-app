@@ -1,0 +1,75 @@
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:net';
+import { createApp } from '../../src/app.mjs';
+import { readAuthoringConfig } from '../../src/authoring-config.mjs';
+import { createCompiler } from '../../src/compiler.mjs';
+import { openData, taskService } from '../../src/data.mjs';
+import { teamProjectService } from '../../src/team-native.mjs';
+import { preparingPacket } from './scoped-studio.mjs';
+
+export const followUpRequest = 'Propose a follow-up.', editRequest = 'Use the same behavior, but title the new task Queue check.';
+export const otherRequest = 'Propose a stock count.', invalidRequest = 'Propose something this app does not declare.';
+export const scopeQuestion = 'Could the same gate also cover existing tasks?', interruptedRequest = 'Will newly added matching tasks get their own review?';
+const titles = { [followUpRequest]: 'Initial check', [editRequest]: 'Queue check', [otherRequest]: 'Count remaining stock', [invalidRequest]: 'Never saved' };
+const hook = 'TaskCompleted', cel = value => ({ cel: value });
+
+// One completed-task rule for the published Daymark model, with independent expected results.
+export function followUpCandidate({ snapshot, base, entries, isolation }, title, { expectedTitle = title, declared = true } = {}) {
+  const { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, hook));
+  const source = { language: 'keir/3', name: 'follow-up', entrypoint: hook, domain: { ...domain, fingerprint: model.digest },
+    steps: [{ id: 'source', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
+      { id: 'matches', let: cel('"ready" in source.tags') },
+      { id: 'followup', call: 'tasks.create', when: 'matches', args: { projectId: cel('source.projectId'), title: { literal: title } } }],
+    return: { record: { status: cel('matches ? "CREATED" : "NO_OP"') } } };
+  const declaredFacts = step => new Set(isolation.operations.find(item => item.id === (step === 'Save' ? 'tasks.save' : 'tasks.complete')).observation.required);
+  const quiet = { statusCode: 201, status: 'OPEN', priority: 'normal', dueAt: '', message: '', effect: 'NONE', createdTitle: '', linked: false, createdDetails: {} };
+  const cases = [['Ready', ['ready']], ['Other', ['later']]].map(([id, tags]) => ({ id, initial: {},
+    actions: [{ id: 'Save', operation: 'tasks.save', args: { title: id, notes: '', priority: 'normal', tags, dueAt: null } },
+      { id: 'Complete', operation: 'tasks.complete', args: { savedStep: 'Save' } }],
+    expected: [{ step: 'Save', facts: { ...quiet, tags } }, { step: 'Complete', facts: { ...quiet, tags, statusCode: 200, status: 'COMPLETED',
+      ...(id === 'Ready' && { effect: 'CREATED', createdTitle: expectedTitle, createdDetails: { notes: '', priority: 'normal', tags: [], dueAt: '', assigneeId: '' } }) } }]
+      .map(row => ({ ...row, facts: Object.fromEntries(Object.entries(row.facts).filter(([name]) => declaredFacts(row.step).has(name))) })) }));
+  return { snapshot, base, agreement: { outcomes: [`Create “${title}” after a ready task is completed.`], exclusions: ['Other tasks are unchanged.'] },
+    programs: [{ entrypoint: hook, model: declared ? model.digest : `sha256:${'0'.repeat(64)}`, source: JSON.stringify(source) }], cases };
+}
+
+// The app, compiler, checks and database are real. Only the assistant's replies are scripted.
+export async function sharedStudioHost({ lost = false, loseWrite = false, providerOff = false, wrongExpectation = false } = {}) {
+  const db = openData(':memory:'), team = taskService(db).createProject('maya', { name: 'Fulfillment Team', mode: 'TEAM' });
+  teamProjectService(db).addMember('maya', team.id, { userId: 'leo' });
+  const socket = createServer();
+  await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve));
+  const { port } = socket.address();
+  await new Promise(resolve => socket.close(resolve));
+  const origin = `http://127.0.0.1:${port}`, compiler = createCompiler(), requests = [];
+  let compilations = 0, writes = 0, hold, awaiting = false;
+  const app = await createApp({ db, origin, staticRoot: process.env.DAYMARK_TEST_STATIC_ROOT,
+    sharedCompletionWriteReply(receipt) {
+      writes++;
+      if (loseWrite) throw new Error('Synthetic lost native write reply');
+      return receipt;
+    },
+    compiler: { async compile(source, options) {
+      compilations++;
+      if (hold) { const release = hold; hold = null; awaiting = true; await release; }
+      return compiler.compile(source, options);
+    } },
+    authoring: { preparation: preparingPacket,
+      config: readAuthoringConfig(providerOff ? {} : { KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra', KEIR_AI_MAX_USD: '50', OPENAI_API_KEY: 'offline-fixture' }),
+      checkpointFault({ phase }) { if (phase === 'SHARED_CONFIRM' && (typeof lost === 'function' ? lost() : lost)) throw new Error('Synthetic lost response'); },
+      async fetchImpl(_, { body }) {
+        const user = JSON.parse(JSON.parse(body).input.find(item => item.role === 'user').content), text = user.currentUserMessage;
+        requests.push(user);
+        if (text === interruptedRequest) return new Response(new ReadableStream({ pull(controller) { controller.error(new Error('Synthetic interrupted reply')); } }),
+          { headers: { 'content-type': 'application/json' } });
+        const call = (name, args) => ({ type: 'function_call', call_id: randomUUID(), name, arguments: JSON.stringify(args) });
+        const output = text === scopeQuestion ? call('ask_clarification', { question: 'Which tasks should this cover?' })
+          : Object.hasOwn(titles, text) ? call('prepare_candidate', { candidate: JSON.stringify(followUpCandidate(user.currentContext, titles[text],
+            { declared: text !== invalidRequest, ...(wrongExpectation && { expectedTitle: 'A different title' }) })) })
+          : { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: `Reply to ${text}` }] };
+        return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [output] });
+      } } });
+  await app.listen({ host: '127.0.0.1', port });
+  return { db, app, origin, team, requests, compilations: () => compilations, writes: () => writes, awaiting: () => awaiting,
+    hold: () => { let resolve; awaiting = false; hold = new Promise(done => { resolve = done; }); return resolve; } };
+}

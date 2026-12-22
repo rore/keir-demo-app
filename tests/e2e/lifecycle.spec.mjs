@@ -7,15 +7,13 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:net';
 import { start } from '../../src/server.mjs';
-import { createApp } from '../../src/app.mjs';
-import { openData, taskService } from '../../src/data.mjs';
+import { taskService } from '../../src/data.mjs';
 import { createCompiler } from '../../src/compiler.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { TASK_HOOK } from '../../src/extension-catalog.mjs';
-import { taskCustomizationFixture, compileTaskCustomization } from '../fixtures/task-customization.mjs';
+import { taskCustomizationFixture } from '../fixtures/task-customization.mjs';
 import { admitTaskDraft } from '../fixtures/task-authoring.mjs';
 import { earlierWork } from '../fixtures/earlier-work.mjs';
-import { spawn } from 'node:child_process';
 
 const earlier = new Map();
 const test = base.extend({
@@ -547,75 +545,4 @@ test('a held exact-source review cannot enter a different owner or a re-entered 
     await expect(ui.getByLabel('Saved source for approval', { exact: true })).toHaveText((await authoredFixture(page)).source);
     expect((await savedLifecycle(page, demo.origin)).approvedEvidenceId).toBe(null);
   } finally { release?.(); await other.close(); }
-});
-
-const cancellation = base.extend({
-  controlled: async ({}, use) => {
-    const directory = mkdtempSync(join(tmpdir(), 'keir-author-cancel-')), db = openData(join(directory, 'app.sqlite'));
-    const reservation = createServer();
-    await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
-    const port = reservation.address().port;
-    await new Promise(resolve => reservation.close(resolve));
-    const origin = `http://127.0.0.1:${port}`;
-    const compiled = await compileTaskCustomization();
-    const { extensionId } = admitTaskDraft(db, createLifecycle(db), { operationId: 'compiler-disconnect' });
-    let mode = 'hold', started, child, closed = 0, compilations = 0;
-    const begun = new Promise(resolve => { started = resolve; });
-    const app = await createApp({ db, origin, compiler: { compile: async (bytes, { signal }) => {
-      compilations++;
-      expect(Buffer.from(bytes).toString('utf8')).toBe(compiled.source);
-      if (mode === 'immediate') return { artifact: compiled.artifactBytes, diagnostics: [] };
-      // Real owned child tests HTTP/AbortSignal settlement; actual JAR behavior is covered separately.
-      return new Promise((resolve, reject) => {
-        child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore', windowsHide: true });
-        const stop = () => child.kill();
-        signal.addEventListener('abort', stop, { once: true });
-        child.once('spawn', () => { started(); if (signal.aborted) stop(); });
-        child.once('error', reject);
-        child.once('close', () => { closed++; signal.removeEventListener('abort', stop); reject(Object.assign(new Error('Cancelled fixture'), { status: 499 })); });
-      });
-    } } });
-    await app.listen({ host: '127.0.0.1', port });
-    try { await use({ origin, source: compiled.source, begun, get closed() { return closed; }, get compilations() { return compilations; },
-      immediate() { mode = 'immediate'; }, saved: () => db.prepare('SELECT draft_version FROM extensions WHERE id=?').get(extensionId).draft_version }); }
-    finally { if (child && child.exitCode === null && child.signalCode === null) child.kill(); await app.close(); db.close(); rmSync(directory, { recursive: true }); }
-  },
-});
-
-// Authoring Stop controls are exercised in authoring.spec.mjs; this checks the native compiler disconnect boundary.
-cancellation('real HTTP cancellation settles the compiler child and reads back before retry or after-commit claims', async ({ page, controlled }) => {
-  await enter(page, controlled.origin);
-  const { contextToken } = await (await page.request.get(controlled.origin + '/api/session')).json();
-  const extensionId = (await savedLifecycle(page, controlled.origin)).extension.id;
-  async function beginCompile() {
-    await page.evaluate(({ token, extensionId, source }) => {
-      window.compileController = new AbortController();
-      window.compileResult = fetch('/api/extensions/' + extensionId + '/compile', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Session-Context': token },
-        body: JSON.stringify({ hookId: 'TaskCompleted', source, draftVersion: 0 }), signal: window.compileController.signal }).catch(error => error.name);
-    }, { token: contextToken, extensionId, source: controlled.source });
-  }
-  await beginCompile(); await controlled.begun;
-  await page.evaluate(() => window.compileController.abort());
-  await expect.poll(() => controlled.closed).toBe(1);
-  expect(await page.evaluate(() => window.compileResult)).toBe('AbortError');
-  expect((await savedLifecycle(page, controlled.origin)).draftVersion).toBe(0);
-  expect(controlled.saved()).toBe(0);
-
-  controlled.immediate();
-  let committed, releaseResponse;
-  const saved = new Promise(resolve => { committed = resolve; }), responseGate = new Promise(resolve => { releaseResponse = resolve; });
-  await page.route('**/api/extensions/*/compile', async route => {
-    const response = await route.fetch(); committed(); await responseGate; await route.fulfill({ response }).catch(() => {});
-  });
-  try {
-    await beginCompile(); await saved;
-    expect(controlled.saved()).toBe(1);
-    await page.evaluate(() => window.compileController.abort());
-    expect(await page.evaluate(() => window.compileResult)).toBe('AbortError');
-    const readback = await savedLifecycle(page, controlled.origin);
-    expect(readback.draftVersion).toBe(1);
-    expect(readback.draft.kind).toBe('authored');
-    expect(controlled.compilations).toBe(2);
-    expect(controlled.saved()).toBe(1);
-  } finally { releaseResponse?.(); }
 });

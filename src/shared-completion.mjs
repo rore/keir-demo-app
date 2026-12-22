@@ -2,8 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { bindModel, prepareProgram, invokeProgram } from '@keir/runtime-node';
 import { AppError, appendTaskTag, openData, prepareSequenceTaskCreate, prepareSharedTaskCreate, readCustomizationTask, readOpenTaskMatch, taskDueAt, taskPriority, taskService, transaction, writeTaskSourceUpdate } from './data.mjs';
-import { digest, hostBindings, json, ownedProjectDefinitionId, SHARED_CREATED_UPDATE, SHARED_COMPLETED_UPDATE, SHARED_DUE_DEFINITION, SHARED_TAG_DEFINITION,
-  combinedSourceUpdate, createdSourceUpdate, exactLookupUpdate, exactOwnedCreate, exactSourceUpdate, ownedSourceUpdate, sharedSourceUpdate, TASK_CREATED, TASK_HOOK } from './extension-catalog.mjs';
+import { hostBindings, json, ownedProjectDefinitionId, SHARED_CREATED_UPDATE, SHARED_COMPLETED_UPDATE, SHARED_DUE_DEFINITION, SHARED_TAG_DEFINITION, combinedSourceUpdate, createdSourceUpdate, exactLookupUpdate, exactOwnedCreate, exactSourceUpdate, ownedSourceUpdate, sharedSourceUpdate, TASK_CREATED, TASK_HOOK } from './extension-catalog.mjs';
 import { SHARED_MANIFEST, SHARED_CHECK, COMPLETION_GATE_CHECK, OWNED_GUARD_CHECK, exactTaskCheck, hasLookupCases, ownedProjectCheck, SAME_PROJECT,
   completionChecksPass } from './shared-completion-contract.mjs';
 import { createTaskDecisionConsumer } from './task-effect-simulation.mjs';

@@ -880,8 +880,6 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
       if (!signal?.aborted) setReplyReadback({ runId, checked: false });
     }
   }
-  const [includeTaskNotes, setIncludeTaskNotes] = useState(false);
-  useEffect(() => setIncludeTaskNotes(false), [path]);
   useEffect(() => {
     if (archived || !live && busy !== "confirm") return;
     const timer = window.setTimeout(() => { void refresh().catch(() => {}); }, 250);
@@ -1182,10 +1180,6 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
       <p role="status">{canConfigureAssistant(snapshot.availability) ? "Set up the assistant to create or change a customization." : "The assistant is unavailable. You can still use Tasks and review saved work."}</p>
       {canConfigureAssistant(snapshot.availability) && <button ref={setupInvoker} onClick={() => setSetupOpen(true)}>Configure</button>}
     </div>}
-     {review?.scope === "PERSONAL" && snapshot?.availability.available && <label className="shared-studio-tools">
-      <input type="checkbox" checked={includeTaskNotes} disabled={!!busy || live}
-        onChange={event => setIncludeTaskNotes(event.currentTarget.checked)} /> Allow task-note excerpts for this message
-     </label>}
      {!archived && <div className={`shared-request-progress${working ? " working" : ""}`} role="group" aria-label="Current request">
        <p id="shared-request-status" role="status">{progress}</p>
        {working && <button type="button" aria-describedby="shared-request-status"
@@ -1196,12 +1190,10 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
       submit={event => {
         event.preventDefault();
          if (!snapshot?.availability.available || !review || !text.trim() || live || action.current || firstTurn) return;
-         const notes = review.scope === "PERSONAL" && includeTaskNotes;
          const operationId = crypto.randomUUID(), fresh = discussionId === "new";
          if (fresh) rememberFirstTurn(operationId);
-         setIncludeTaskNotes(false);
          void send("turn", { operationId, expectedVersion: conversation?.version ?? 0,
-           expectedDraftVersion: review.draftVersion, text, ...(notes && { includeTaskNotes: true }) }, undefined, fresh ? operationId : undefined);
+           expectedDraftVersion: review.draftVersion, text }, undefined, fresh ? operationId : undefined);
        }} />}
     {setupOpen && review && <AssistantSetup team={review.scope === "TEAM"} request={request} close={closeSetup}
       beginSave={() => {}} saved={() => closeSetup(false)} />}

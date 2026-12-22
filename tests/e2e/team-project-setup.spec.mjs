@@ -212,7 +212,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       await expect(page.getByRole('heading', { name: 'Customizations', exact: true })).toBeVisible();
       await expect(page.getByRole('button', { name: 'New customization', exact: true })).toBeEnabled();
       await expect(scope(page)).toHaveValue(team.id);
-      await expect(currentRule(page)).toContainText('No rule is on for new tasks.');
+      await expect(currentRule(page)).toContainText('No rule is in use.');
       await expect(page.getByText('Leo · Member', { exact: true })).toHaveCount(0);
       await page.screenshot({ path: info.outputPath('team-scoped-entry.png') });
       await page.getByRole('button', { name: 'New customization', exact: true }).click();
@@ -275,7 +275,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       collection.release();
       await expect(page.getByRole('heading', { name: 'Customizations', exact: true })).toBeVisible();
       await expect(scope(page)).toHaveValue(a.id);
-      await expect(currentRule(page)).toContainText('No rule is on for new tasks.');
+      await expect(currentRule(page)).toContainText('No rule is in use.');
       await expect(page.getByRole('button', { name: 'Open Studio', exact: true })).toBeEnabled();
       await navigate(page, 'Tasks');
       const tasks = await hold(page, `**/api/projects/${personal.id}/tasks`);
@@ -290,7 +290,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       members.release();
       const access = page.getByRole('region', { name: 'Team customization access', exact: true });
       await expect(scope(page)).toHaveValue(b.id);
-      await expect(currentRule(page)).toContainText('No rule is on for new tasks.');
+      await expect(currentRule(page)).toContainText('No rule is in use.');
       await expect(page.getByRole('button', { name: 'New customization', exact: true })).toBeEnabled();
       await expect(access.getByText('Leo · Member', { exact: true })).toHaveCount(0);
       await scope(page).selectOption(a.id);

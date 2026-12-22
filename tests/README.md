@@ -29,9 +29,9 @@ Relevant files include `data.test.mjs`, `api.test.mjs`, `session-race.test.mjs`,
 
 Provider configuration/setup tests use temporary synthetic credentials and settings. They cover local persistence, precedence, validation and fresh-conversation behavior without contacting providers. The allowance ledger preserves reservations across cancellation, reset and settings changes. Authoring boundary tests distinguish exact saved proof from latest evidence, exclude protected host authority, and retain exact current operation recovery after deletion. History pagination and continuity tests preserve older work without sending it automatically to a provider.
 
-Studio host-awareness checks cover two saved customizations in a new conversation, an empty collection, differing draft/active evidence, ambiguous names, bounded relevant/insufficient task reads, untrusted content and owner isolation. Discussion tests include unsolicited model mutation calls and compare tasks, revisions, approval and selection before/after. Browser cases cover explicit item opening, retained unsent text, deleted targets and delayed readback after a person switch. These use scripted provider decisions with real host reads/lifecycle/compiler, not live-model quality evidence. Scripted OpenAI and Anthropic native formats must cross the old cumulative request boundary through bounded internal context handling, including a representative real-host before-save journey, not a manual Continue action. Measure actual serialized bytes; do not infer token counts from bytes. Preserve exact independent examples, necessary read facts, native call/result pairing, frozen intent, spending and dispatch outcomes. Irreducible input and uncertain recovery must still fail safely. Browser reentry must preserve ordinary Send, eligible saved review and unsent input without submitting on mount or reload.
+`studio-turns.test.mjs` covers Studio sends with a synthetic packet: exact replay, spending limits, Stop, late replies, lost access and a missing packet. `studio-confirm.test.mjs` interrupts Confirm after each durable write by restart, Stop, lost access and a failed final write. `mini-app-preparation.test.mjs` covers preparation against the staged Core packet when `KEIR_PREPARATION_PACKET` and `KEIR_PREPARATION_MANIFEST_DIGEST` are set, and skips those cases otherwise.
 
-The single-Send path first resolves intent without mutation tools or task/tool/source content, then freezes the host-validated result before the normal assistant step. Its focused checks must cover clear preparation versus discussion/negation/ambiguity, malformed or unsolicited calls, hostile context, ownership/draft changes during resolution, durable spending/cancellation and exact auto/legacy replay without another classification. These scripted decisions prove routing/fences, not infallible natural-language interpretation. Rendered checks walk conversation, header-opened Summary/Simulation and separate management/current-use inspection. More must never appear inside the conversation log. Verify the shared app bar, exact target identity, retained input/reading/focus and distinct Chat versus collection/task return. Composition and document disclosure must not change authority or remove explanations.
+`retained-work.test.mjs` opens 32 databases recorded from the last version with the earlier generator. It compares every saved discussion, review, source and receipt with the recorded reading, checks that new source and an earlier Confirm are refused, and checks that settled work never runs again. The databases do not contain every retained check format or an unconfirmed first-generation Team offer; the native settlement suites cover many, but not all, of the other formats. Do not regenerate these files from current code.
 
 `task-rule-description.test.mjs`, `task-follow-up-summary.test.mjs` and `task-rule-projection.test.mjs` cover checked-artifact descriptions, old/current JSON/YAML compatibility, aliases, elapsed offsets, unsupported constructs and exact read-only lifecycle associations. `evidence-summary.test.mjs` separates verification, availability and effect certainty; `rule-description-view.test.mjs` checks human wording without interpreting executable source.
 
@@ -39,7 +39,7 @@ The single-Send path first resolves intent without mutation tools or task/tool/s
 
 `studio-unsent-draft.spec.mjs` checks exact same-item draft retention across navigation and reload, person/item/authentication-session isolation, storage and fingerprint failures, first-item binding, and newer identical or empty edits across delayed acceptance, rejection and recovery. It uses synthetic saved items and scripted provider responses; retained drafts never become turns without an explicit send.
 
-`studio-business-understanding.spec.mjs` exercises an offline due-date conversation through clarification, the inline behavior/before-after/simulation brief, separate approval and activation, a real effect on isolated native task rows, reopening and an edit while the earlier version stays on. It asserts complete supported scope, conditional uncertainty, situation labels and decision order, and captures desktop, narrow and short layouts with retained unsent text. A second behavior checks an exact supplied name across reload. The provider transport is scripted; this does not establish live-model adherence. Parallel browser commands must use separate `--output` directories so traces and screenshots do not overwrite each other.
+`shared-completion-studio.spec.mjs` runs Shared Studio with scripted assistant replies and the real compiler, checks and database: proposal, Confirm, approval, activation, native effect, replacement, history, Stop, and lost or late replies. Its packet-backed cases need the staged Core packet. The other `studio-*` specs cover reading, reviewing and deciding on saved earlier work and do not contact an assistant.
 
 From a checkout with the documented Node/npm runtime:
 
@@ -61,7 +61,7 @@ Layout, recovery, setup, lifecycle and integrated-authoring journeys cover owner
 
 ## Offline configured-AI fixture
 
-`tests/fixtures/authoring-server.mjs` supplies scripted provider transport and uses isolated settings and data. Compiler, simulator and application routes are real where the fixture invokes them. `authoring-integrated.spec.mjs` covers the configured transport journey, while `studio-workflow.spec.mjs` covers the two task triggers and four workflow examples. Live-provider qualification is separate.
+`tests/fixtures/authoring-server.mjs` serves saved work and refuses assistant calls. `tests/fixtures/shared-studio-host.mjs` scripts assistant replies. Compiler, checks and application routes are real in both. Live-provider qualification is separate.
 
 ## Optional live checks and reporting
 
@@ -83,24 +83,4 @@ Candidate compatibility tests reopen old and new selections on their exact model
 
 `task-tag-notes.test.mjs` specifies eight independent complete scenario expectations and native zero-through-eight tag boundaries, normalization/deduplication, whitespace-only notes, pre-hook rejection of invalid/nine tags, committed-response readback, later edits, automation immutable NONE receipts and replay, and retained/numeric profile switches. Summary negatives mutate actual checked protobuf overloads. Each test has a 60-second bound. Historical definition and fixture bytes stay unchanged.
 
-`studio-tag-notes.spec.mjs` specifies the configured-offline natural-language journey through real compile/simulation, saved-artifact summaries, separate approval/activation, collection/current/reload surfaces, and details/quick-button/Enter creation. It checks field retention, correction with a new operation ID, native readback, unchanged other-owner/hook selections, and no provider calls during native execution. Its 90-second bound and desktop/320px/683×384 checks do not qualify other browsers, live providers or deployment. [Hosted run 43474838743](https://github.com/rore/keir-demo-app/actions/runs/43474838743) passed at `331f2d910bc8c7117415f978035a017dfaec794f`: build, 606 Node passes with 12 existing opt-in process/crash skips, and all 261 browser tests. The complete tag/notes journey passed through all three native creation entries, reload and saved-artifact identity. Provider transport was scripted; no live-provider or deployment qualification is claimed.
-
-## Optional live provider qualification
-
-The default command is a dry check and makes no provider request:
-
-The qualification script reads only its process environment, not the running app's saved settings file. Supply its supported provider/model/key and finite allowance separately; in-app setup does not authorize a qualification call.
-
-```sh
-node scripts/check-authoring-provider.mjs
-```
-
-The opt-in check uses the isolated host fixture included with this project. Run it only after an operator has configured one accepted provider, supplied a key, chosen a spend cap, and explicitly authorized the possible provider costs:
-
-```sh
-node scripts/check-authoring-provider.mjs --live --host scripts/authoring-qualification-host.mjs
-```
-
-This can make billable live requests and exercise the local compiler/simulator. The script emits bounded status and qualification details, not credentials or provider continuation content. Fake protocol checks in the automated suite validate the harness and request handling; they do not establish real provider compatibility. No live provider qualification is claimed by this guide.
-
-Each explicit qualification invocation creates and removes its own synthetic database and has its own configured allowance. It does not consume or reset the running app's ledger. Repeating the command can incur another allowance of charges.
+`studio-tag-notes.spec.mjs` specifies the configured-offline saved-rule journey through real compile/simulation, saved-artifact summaries, separate approval/activation, collection/current/reload surfaces, and details/quick-button/Enter creation. It checks field retention, correction with a new operation ID, native readback, unchanged other-owner/hook selections, and no provider calls during native execution. Its 90-second bound and desktop/320px/683×384 checks do not qualify other browsers, live providers or deployment. [Hosted run 43474838743](https://github.com/rore/keir-demo-app/actions/runs/43474838743) passed at `331f2d910bc8c7117415f978035a017dfaec794f`: build, 606 Node passes with 12 existing opt-in process/crash skips, and all 261 browser tests. The complete tag/notes journey passed through all three native creation entries, reload and saved-artifact identity. Provider transport was scripted; no live-provider or deployment qualification is claimed.

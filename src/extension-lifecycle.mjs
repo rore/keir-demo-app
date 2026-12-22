@@ -605,6 +605,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         if (state.name !== name) db.prepare('UPDATE extensions SET name=? WHERE owner_id=? AND id=?').run(name, owner, input.extensionId);
       }); return api.state(owner, input.extensionId);
     },
+    // Retained-format support only: no app route creates these. Native tests use them to build earlier saved work.
     async compile(owner, input, authorize, { signal, confirmed } = {}) {
       authorize(); abort(signal); const state = draft(owner, input.extensionId);
       requireTask(owner, input.extensionId);
@@ -621,6 +622,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         confirmed?.saved({ revisionId: id, draftVersion: input.draftVersion + 1, suiteDigest: authoredPins(value, chosenHost).suiteDigest });
       }); return api.state(owner, input.extensionId);
     },
+    // Retained-format support only: no app route creates these. Native tests use them to build earlier saved work.
     async confirmSharedCompletion(owner, input, authorize, { signal, saved, checked, prepared } = {}) {
       const { extensionId, revisionId, draftVersion, generation, offer } = input;
       const { source, cases, hook, harness } = completionOffer(offer), chosenHost = sharedHost('PERSONAL', harness);
@@ -811,6 +813,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       if (!item?.bundle) throw notFound();
       return item.bundle;
     },
+    // Retained-format support only: no app route creates these. Native tests use them to build earlier saved work.
     restart(owner, input, authorize) {
       commit(owner, input.extensionId, authorize, () => {
         const state = draft(owner, input.extensionId), active = selection(owner, state.hook_id ?? TASK_HOOK);

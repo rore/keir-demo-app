@@ -1,5 +1,4 @@
 import { AppError } from './data.mjs';
-import { sourceRepairDiagnostic } from './compiler.mjs';
 import { prepareMiniApp } from '@keir/runtime-node/mini-app';
 import { BEFORE_CREATE, BEFORE_COMPLETE, TASK_CREATED, TASK_HOOK, admissionModel, digest, json } from './extension-catalog.mjs';
 import { COMPLETION_GATE_CHECK, CREATED_CHECK, CREATED_UPDATE_CHECK, COMPLETED_UPDATE_CHECK, GUARD_CHECK, TAG_CHECK, OWNED_CREATED_CHECK, OWNED_COMPLETED_CHECK,
@@ -129,23 +128,19 @@ export function taskBundleOffer(input, format = BUNDLE_MANIFEST) {
   return { sources, cases };
 }
 
-export async function compileTaskBundle(compiler, scope, subject, input, check, signal, format = BUNDLE_MANIFEST, harness,
-    { wireBindings, plainStringFeedback } = {}, materializeCases, orderedSequence) {
+export async function compileTaskBundle(compiler, scope, subject, input, check, signal, format = BUNDLE_MANIFEST, harness, orderedSequence) {
   if (format === TEAM_GATE_MANIFEST && scope !== 'TEAM') throw unavailable();
-  const prepared = materializeCases ? { sources: composedInput(input, format) } : taskBundleOffer(input, format);
-  const { sources } = prepared, artifacts = {};
+  const { sources, cases } = taskBundleOffer(input, format), artifacts = {};
   for (const hook of Object.keys(sources)) {
     check();
     const harness = bindingHarness(hook, sources[hook], format);
     const definition = sharedHost(scope, harness);
     const result = await compiler.compile(Buffer.from(sources[hook]), { definition, signal });
     if (!result.artifact) throw Object.assign(new AppError(422, 'A binding in the shared task revision did not compile.'),
-       result.diagnostics?.length ? { rejectedHook: hook,
-         repairDiagnostic: sourceRepairDiagnostic(result.diagnostics[0], wireBindings?.[hook], definition, plainStringFeedback) } : {});
+      result.diagnostics?.length ? { rejectedHook: hook } : {});
     artifacts[hook] = result.artifact;
   }
   check();
-  const cases = materializeCases ? taskBundleOffer({ bindings: input.bindings, cases: materializeCases(artifacts) }, format).cases : prepared.cases;
   return { ...readTaskBundle(scope, subject, sources, artifacts, cases, undefined, format, harness, orderedSequence), sources, artifacts, cases };
 }
 

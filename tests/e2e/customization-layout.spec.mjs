@@ -1,5 +1,5 @@
 import { test as base, expect } from '@playwright/test';
-import { openWorkspaceTool, switchPerson } from '../fixtures/workspace-ui.mjs';
+import { switchPerson } from '../fixtures/workspace-ui.mjs';
 import { openDeveloperTools, openSavedChanges, openSummary } from '../fixtures/studio-review.mjs';
 import { mkdtempSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';

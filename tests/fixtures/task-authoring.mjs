@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../../src/data.mjs';
-import { createAuthoringState } from '../../src/authoring-agent.mjs';
+import { createAuthoringState } from '../../src/keir-authoring-agent.mjs';
 import { digest, json, TASK_DEFINITION } from '../../src/extension-catalog.mjs';
 
 // Trusted test admission only: no artifact, approval, qualification, provider call or runtime authority.

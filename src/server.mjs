@@ -17,7 +17,7 @@ export async function start({ directory = resolve('.data'), port = 3000, staticR
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Choose a port between 1 and 65535.');
     const origin = `http://127.0.0.1:${port}`;
     const preparation = await readDaymarkPreparationPacket(preparationDirectory);
-    app = await createApp({ db, origin, staticRoot, authoringSettingsFile, daymarkCutover: true,
+    app = await createApp({ db, origin, staticRoot, authoringSettingsFile,
       authoring: { config: authoring.config, fetchImpl: authoring.fetchImpl, preparation } });
     await app.listen({ host: '127.0.0.1', port });
     let closed = false;

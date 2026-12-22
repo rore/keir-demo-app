@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openSavedChanges } from '../fixtures/studio-review.mjs';
+
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { seedTaskEffectBinding } from '../fixtures/task-effect-schema.mjs';
@@ -68,39 +68,6 @@ for (const width of [1440, 390]) test(`named confirmation cancels without a requ
   } finally { await fixture.close(); }
 });
 
-test('a task customization is authored, checked, approved, used and deleted through the real service UI', async ({ page }) => {
-  const fixture = await startAuthoringFixture();
-  try {
-    await enter(page, fixture); await collection(page);
-    await openEarlierPersonalEditor(page, fixture);
-    const ui = page.getByRole('region', { name: 'Customization Studio', exact: true });
-    await ui.getByLabel('Message to Daymark assistant', { exact: true }).fill(`When I complete a task in ${fixture.metadata.projectName}, create ${fixture.metadata.title}. Other projects should create nothing.`);
-    await ui.getByRole('button', { name: 'Send', exact: true }).click();
-    await expect(ui.getByText(fixture.metadata.question, { exact: true })).toBeVisible();
-    await ui.getByLabel('Message to Daymark assistant', { exact: true }).fill(`Confirmed: completing a task in ${fixture.metadata.projectName} should create ${fixture.metadata.title}; other projects should create nothing.`);
-    await ui.getByRole('button', { name: 'Send', exact: true }).click();
-    await expect(ui.getByText(fixture.metadata.offerText, { exact: true })).toBeVisible();
-    await ui.getByRole('button', { name: 'Confirm this behavior', exact: true }).click();
-    await expect(ui.getByText(/^The draft was saved and its examples passed/)).toBeVisible();
-    await openSavedChanges(page);
-    await ui.getByRole('button', { name: 'Approve this change', exact: true }).click();
-    const id = new URLSearchParams(new URL(page.url()).hash.slice(1)).get('customization');
-    const approved = await api(page, 'extensions/' + id); expect(approved.approved).toBe(true); expect(approved.evidence.passed).toBe(true);
-    const proof = await api(page, `extensions/${id}/evidence/${approved.evidence.id}`);
-    expect(proof.reports).toHaveLength(6); expect(proof.reports.every(item => item.report.status === 'PASS')).toBe(true);
-    await ui.getByRole('button', { name: /^(Turn on for tasks completed)$/ }).click();
-    await expect(ui.getByLabel('Customization status')).toContainText('On for my tasks');
-    await expect(ui.getByLabel('Message to Daymark assistant', { exact: true })).toBeVisible();
-    const active = await api(page, 'extensions/' + id); expect(active.selection.revision.id).toBe(approved.draft.id);
-    const providerCalls = fixture.requests.length, native = fixture.db.prepare('SELECT * FROM tasks ORDER BY id').all();
-    await ui.getByRole('button', { name: 'Back to Customizations', exact: true }).click();
-    const saved = card(page, id); await saved.getByRole('button', { name: 'Delete', exact: true }).click(); await saved.locator('#customization-delete-confirm').click();
-    await expect(saved).toHaveCount(0); expect((await api(page, 'extensions')).selection.revision).toBeNull();
-    await api(page, 'extensions/' + id, undefined, 404); expect(fixture.requests).toHaveLength(providerCalls);
-    expect(fixture.db.prepare('SELECT * FROM tasks ORDER BY id').all()).toEqual(native);
-  } finally { await fixture.close(); }
-});
-
 test('stale confirmation requires a collection refresh and a new confirmation', async ({ page }) => {
   const fixture = await startAuthoringFixture({ unconfigured: true });
   try {
@@ -165,27 +132,19 @@ test('a lost deletion response needs an explicit same-confirmation check and kee
   } finally { await fixture.close(); }
 });
 
-for (const kind of ['turn', 'resume']) test(`terminal ${kind} recovery reaches the deleted outcome and clears only its pending entry`, async ({ page }) => {
+test('terminal turn recovery reaches the deleted outcome and clears only its pending entry', async ({ page }) => {
   const fixture = await startAuthoringFixture();
   const entryId = crypto.randomUUID(), unrelatedId = crypto.randomUUID(), operationId = crypto.randomUUID();
   try {
     await enter(page, fixture);
-    let submitted = { target: { kind: 'create' }, conversationId: null, operationId,
+    const submitted = { target: { kind: 'create' }, conversationId: null, operationId,
       text: `When I complete a task in ${fixture.metadata.projectName}, create ${fixture.metadata.title}. Other projects should create nothing.`, expectedVersion: 0, expectedDraftVersion: 0 };
     const earlier = admitTaskDraft(fixture.db, createLifecycle(fixture.db), { operationId });
     fixture.db.prepare("UPDATE authoring_conversations SET version=1,state=json_set(state,'$.version',1) WHERE id=?").run(earlier.conversationId);
     fixture.db.prepare('INSERT INTO authoring_operations VALUES (?,?,?,?,?,?)')
       .run(earlier.conversationId, 'maya', operationId, digest(json(submitted)), earlier.conversationState.runId, 1);
     expect((await api(page, 'authoring/turn', submitted, 202)).conversation.id).toBe(earlier.conversationId);
-    let state = await api(page, 'extensions/' + earlier.extensionId);
-    if (kind === 'resume') {
-      const conversation = await api(page, 'authoring/conversations/' + earlier.conversationId);
-      submitted = { target: { kind: 'resume', extensionId: state.extension.id }, conversationId: conversation.id,
-        operationId: crypto.randomUUID(), text: `Confirmed: completing a task in ${fixture.metadata.projectName} should create ${fixture.metadata.title}; other projects should create nothing.`, expectedVersion: conversation.version, expectedDraftVersion: state.draftVersion };
-      const accepted = await api(page, 'authoring/turn', submitted, 202);
-      await expect.poll(() => fixture.db.prepare('SELECT status FROM authoring_conversations WHERE id=?').get(accepted.conversation.id).status).not.toBe('RUNNING');
-      state = await api(page, 'extensions/' + state.extension.id);
-    }
+    const state = await api(page, 'extensions/' + earlier.extensionId);
     await api(page, `extensions/${state.extension.id}/delete`, deletionBody(state));
     const key = `daymark-studio-work:maya:${entryId}`;
     const unrelatedKey = `daymark-studio-work:maya:${unrelatedId}`;
@@ -271,4 +230,3 @@ test('an owner switch fences a late deletion response and its confirmation', asy
     await expect(page.getByText(`“${item.name}” was deleted.`, { exact: true })).toHaveCount(0); expect(fixture.requests).toHaveLength(0);
   } finally { release(); await fixture.close(); }
 });
-import { openEarlierPersonalEditor } from '../fixtures/workspace-ui.mjs';

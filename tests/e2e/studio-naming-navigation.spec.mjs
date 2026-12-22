@@ -23,15 +23,7 @@ async function discussSaved(page, fixture, text) {
   const saved = admitTaskDraft(fixture.db, createLifecycle(fixture.db), { name: 'Untitled customization', operationId: original });
   fixture.db.prepare('INSERT INTO authoring_messages VALUES (?,?,?,?,?)').run(saved.conversationId, 'maya', 1, original,
     JSON.stringify({ id: original, role: 'user', kind: 'text', text }));
-  const result = await api(page, 'authoring/turn', {
-    target: { kind: 'resume', extensionId: saved.extensionId }, conversationId: saved.conversationId, operationId: crypto.randomUUID(),
-    text: 'Can you explain that earlier request?',
-    expectedVersion: 0, expectedDraftVersion: 0,
-  });
-  expect(result.conversation.extensionId).toBeTruthy();
-  await expect.poll(async () => (await api(page, `authoring?extensionId=${encodeURIComponent(result.conversation.extensionId)}`)).current?.status)
-    .toBe('AWAITING_USER');
-  return result.conversation.extensionId;
+  return saved.extensionId;
 }
 
 async function navigate(page, destination) {
@@ -120,6 +112,6 @@ test('untitled items show their request and returning from sample history resets
     const restoredResults = studio(page).getByRole('article', { name: 'Sample results', exact: true });
     await restoredResults.locator('.rs-example-details summary').click();
     await expect(restoredResults.getByText(`Evidence: ${saved.evidence.id}`, { exact: true })).toBeVisible();
-    expect(fixture.requests).toHaveLength(4);
+    expect(fixture.requests).toEqual([]);
   } finally { await fixture.close(); }
 });

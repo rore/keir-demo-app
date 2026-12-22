@@ -1,45 +1,23 @@
 import { randomUUID } from 'node:crypto';
-import { isCompilerDiagnosticCode } from './compiler.mjs';
 import { AppError, transaction } from './data.mjs';
 import { digest, json } from './extension-catalog.mjs';
 import { AuthoringError } from './authoring-provider.mjs';
-import { AUTHORING_TOOLS, createAuthoringState, loadAuthoringInstructions, runAuthoringTurn } from './keir-authoring-agent.mjs';
-import { teamAuthoringHost, teamConversationTools, teamConversationHandlers, teamConversationInstructions } from './team-authoring-host.mjs';
+import { clarificationTool, createAuthoringState, runAuthoringTurn } from './keir-authoring-agent.mjs';
 import { authoringTranscript } from './authoring-transcript.mjs';
 import { authorizedSelectionHook, canPrepareWith, miniAppAuthoringHandler, readAuthoringCatalog, resolvePublishedDefinition } from './mini-app-authoring.mjs';
 import { PREPARED_MINI_APP, validateScopedOperations } from './mini-app-preparation.mjs';
 
 const teamDefinition = 'daymark.team-authoring/1';
-const clarificationTool = AUTHORING_TOOLS.find(({ name }) => name === 'ask_clarification');
-const feasibilityTools = AUTHORING_TOOLS
-  .filter(({ name }) => name === 'discover_catalog' || name === 'ask_clarification')
-  .map(tool => tool.name === 'discover_catalog'
-    ? { ...tool, description: 'Read the authorized capability catalog for this target, including whether it is complete, partial or unavailable.' }
-    : tool);
 const token = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const version = value => Number.isSafeInteger(value) && value >= 0;
 const draftMatches = (a, b) => a?.revisionId === b?.revisionId && a?.draftVersion === b?.draftVersion && a?.suiteDigest === b?.suiteDigest;
 const conflict = () => new AppError(409, 'The saved discussion or draft changed. Read it before continuing.');
 const unavailableDiscussion = () => Object.assign(new AppError(404, 'That Team discussion is unavailable.'), { code: 'DISCUSSION_UNAVAILABLE' });
-const repairStopReasons = new Set([
-  'ORIGINAL_ACTION_AMBIGUOUS', 'ORDERED_EXAMPLES_NOT_PRESERVED', 'HOOK_EXAMPLES_UNCOMPARABLE', 'HOOK_EXAMPLES_DIFFERED',
-]);
-const offerRejectionCodes = new Set([
-  'REQUIRED_FIELD', 'UNEXPECTED_FIELD', 'WRONG_FIELD_TYPE', 'UNSUPPORTED_FIELD_VALUE', 'INVALID_OFFER_SHAPE',
-   'DUPLICATE_NAME', 'BINDING_CASES_MISMATCH', 'INVALID_STRUCTURED_BINDING', 'INVALID_HOOK_EXAMPLES', 'LINKED_SOURCE_WITNESS_REQUIRED',
-  'TEAM_EXAMPLE_ACTOR_UNAVAILABLE', 'TEAM_EXAMPLE_EFFECT_INVALID', 'TEAM_EXAMPLE_SEQUENCE_INVALID', 'TEAM_SEQUENCE_REQUIRED',
-  'SAVED_REFERENCE_UNAVAILABLE', 'SAVED_REFERENCE_MODEL_UNAVAILABLE', 'SAVED_REFERENCE_MODEL_MISMATCH',
-  'TRIGGER_DUE_CHECK_UNAVAILABLE', 'TRIGGER_DUE_WITNESSES_REQUIRED', 'AFTER_SAVE_STATUS_EXAMPLE_UNAVAILABLE',
-  'BEFORE_SAVE_WITNESSES_REQUIRED', 'OR_WITNESSES_REQUIRED', 'NEGATED_TAG_WITNESSES_REQUIRED',
-  'UNSUPPORTED_DESCRIPTION', 'BUSINESS_OUTCOME_MISMATCH', 'BINDING_DID_NOT_COMPILE',
-]);
-
-// Use the same durable conversation, operation and spend journal as Personal.
-// The project binding lives in the conversation state and is never taken from the model.
+// The first Team discussions stay readable. They can't start or confirm new work.
 export function createTeamAuthoringTurns(options) { return createScopedAuthoringTurns(options); }
 
-export function createScopedAuthoringTurns({ db, capability, projects, access, live, availability, provider, budget, reserve,
-  recordDispatchResult, safeMessage, codeFor, shared, feasibility, issuanceClosed = false }) {
+export function createScopedAuthoringTurns({ db, capability, access, live, availability, provider, budget, reserve,
+  recordDispatchResult, safeMessage, codeFor, shared, authoring }) {
   const definitionId = shared?.definitionId ?? teamDefinition, targetField = shared ? '$.targetKey' : '$.projectId';
   const scope = `owner_id=? AND json_extract(state,'$.definitionId')=? AND json_extract(state,'${targetField}')=?`;
   const rowFor = (actor, projectId, id) => db.prepare(`SELECT * FROM authoring_conversations WHERE ${scope}
@@ -129,7 +107,7 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
     } };
   }
 
-  async function turn(actor, projectId, input, lease, { continueOnly = false, discussionId } = {}) {
+  async function turn(actor, projectId, input, lease, { discussionId } = {}) {
     access(actor, projectId, lease);
     const notesOption = !!input && Object.hasOwn(input, 'includeTaskNotes');
     if (!input || Object.keys(input).length !== (notesOption ? 5 : 4)
@@ -149,10 +127,8 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
         || fresh && original.creation_operation_id !== input.operationId) throw conflict();
       return read(actor, projectId, lease, fresh ? original.id : discussionId);
     }
-    if (issuanceClosed || continueOnly && !savedWork(actor, projectId, lease, prior).canContinue)
-      throw new AppError(409, 'Start a new customization in Shared Studio.');
-    const instructions = feasibility ? feasibility.instructions
-      : loadAuthoringInstructions(shared?.instructions(projectId) ?? teamConversationInstructions)?.split('\n## Simulate and submit\n', 1)[0];
+    if (!shared) throw new AppError(409, 'Start a new customization in Shared Studio.');
+    const { instructions, preparationPacket, adapter } = authoring;
     const available = availability(Boolean(instructions));
     if (!available.available) throw new AppError(503, safeMessage(available.code));
     if (live.size >= 2 || [...live.values()].some(job => job.owner === actor || job.projectId === projectId))
@@ -160,24 +136,40 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
     if (input.expectedVersion !== (prior?.version ?? 0) || ['RUNNING', 'CANCELLING'].includes(prior?.status)) throw conflict();
     const id = prior?.id ?? randomUUID(), runId = randomUUID(), controller = new AbortController();
     const authorize = () => { access(actor, projectId, lease); return actor; };
-    const preparationPacket = feasibility?.preparationPacket;
-    const adapter = feasibility?.adapter;
     const hostScope = { actor, target: projectId, authorize };
-    const readIsolation = () => { authorize(); return json(adapter?.isolation?.(hostScope) ?? null); };
-    const isolation = preparationPacket && readIsolation();
-    const isolationDeclarations = isolation ? JSON.parse(isolation) : null;
-    const packet = feasibility?.compiler && canPrepareWith(adapter) && isolation !== 'null'
+    const readIsolation = () => { authorize(); return json(adapter.isolation?.(hostScope) ?? null); };
+    const isolation = readIsolation(), isolationDeclarations = JSON.parse(isolation);
+    const packet = authoring.compiler && canPrepareWith(adapter) && isolation !== 'null'
       ? preparationPacket : undefined;
     const readBase = () => shared.authoringBase(actor, projectId, authorize, !!packet);
-    const readCatalog = () => readAuthoringCatalog(adapter ?? feasibility, hostScope);
+    const readCatalog = () => readAuthoringCatalog(adapter, hostScope);
     const canExport = (saved, entries) => {
       try {
         validateScopedOperations(saved.cases, isolationDeclarations, entries);
         return saved.programs.every(({ model, entrypoint }) => !!resolvePublishedDefinition(adapter, hostScope, entries, model, entrypoint));
       } catch { return false; }
     };
-    let catalogAtDiscovery;
-    const scoped = feasibility ? {
+    // The latest proposal in this discussion that no confirmation saved. It informs the next request;
+    // the saved draft stays the only base a new proposal can revise.
+    const readUnsaved = entries => {
+      const saved = new Set();
+      for (const { payload } of transcriptRows()) {
+        const { offer, receipt } = JSON.parse(payload);
+        if (receipt?.revisionId && receipt.offerDigest) saved.add(receipt.offerDigest);
+        if (!offer) continue;
+        if (offer.kind !== PREPARED_MINI_APP || offer.hostId !== adapter.id || saved.has(digest(json(offer)))
+            || !canExport(offer.source, entries)) return null;
+        const { agreement, programs, cases } = offer.source;
+        return { agreement, programs, cases };
+      }
+      return null;
+    };
+    let catalogAtDiscovery, unsavedIncluded = false, omitUnsaved = false;
+    const scoped = {
+      omitOptionalContext() {
+        if (!unsavedIncluded || omitUnsaved) return false;
+        return omitUnsaved = true;
+      },
       base: readBase,
       readDraft() {
         const { generation, ...draft } = readBase();
@@ -190,33 +182,36 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
         const declarations = JSON.parse(catalog);
         const saved = packet && adapter.readPrior?.(hostScope);
          const priorUnavailable = !!saved && (saved.unavailable === true || !canExport(saved, declarations.entries));
-        return { ...declarations,
+        const facts = { ...declarations,
           ...(isolationDeclarations && { isolation: isolationDeclarations }),
           ...(packet ? { base: baseRef, prior: priorUnavailable ? null : saved ?? null, ...(priorUnavailable && { priorUnavailable }) }
-            : preparationPacket ? { preparation: 'UNAVAILABLE' } : {}) };
+            : { preparation: 'UNAVAILABLE' }) };
+        const unsavedProposal = packet && !priorUnavailable && readUnsaved(declarations.entries);
+        if (!unsavedProposal) return facts;
+        const complete = { ...facts, unsavedProposal };
+        unsavedIncluded = !omitUnsaved && Buffer.byteLength(json(complete)) <= 98304;
+        return unsavedIncluded ? complete : { ...facts, unsavedProposalOmitted: true };
       },
-    } : shared ? shared.host(actor, projectId, authorize, prior, input.includeTaskNotes === true, fresh)
-      : teamAuthoringHost({ capability, projects, actor, projectId, authorize });
+    };
     const start = scoped.readDraft();
     if (start.draftVersion !== input.expectedDraftVersion) throw conflict();
     const state = createAuthoringState({ ownerId: actor, sessionId: lease.sessionId, conversationId: id, runId });
     Object.assign(state, { version: input.expectedVersion, definitionId, projectId, handles: start, baseDraft: start });
-    const base = shared && scoped.base();
+    const base = scoped.base();
     const baseRef = packet && digest(json({ id, runId, base, actor, projectId, sessionId: lease.sessionId }));
     // Keep the latest HTTP or transport failure in private state without a schema change.
     const previousFailure = prior ? JSON.parse(prior.state).providerFailure : undefined;
-    const encoded = ({ offerDiagnostic, repairStop, providerFailure = previousFailure } = {}) => JSON.stringify({
-      definitionId, ...(shared ? { targetKey: projectId, base } : { projectId }),
-      sessionId: lease.sessionId, baseDraft: start, handles: state.handles, offerDiagnostic, repairStop, providerFailure });
+    const encoded = ({ offerDiagnostic, providerFailure = previousFailure } = {}) => JSON.stringify({
+      definitionId, targetKey: projectId, base,
+      sessionId: lease.sessionId, baseDraft: start, handles: state.handles, offerDiagnostic, providerFailure });
     const row = { id, owner_id: actor };
     const transcriptRows = () => prior ? db.prepare(`SELECT payload FROM authoring_messages
       WHERE conversation_id=? AND owner_id=? ORDER BY sequence DESC`).iterate(prior.id, actor) : [];
-    const transcript = preparationPacket ? facts => facts.priorUnavailable ? { messages: [], truncated: true }
+    const transcript = facts => facts.priorUnavailable ? { messages: [], truncated: true }
       : authoringTranscript(transcriptRows(), offer => packet && offer.kind === PREPARED_MINI_APP
-        && offer.hostId === adapter.id && canExport(offer.source, facts.entries))
-      : authoringTranscript(transcriptRows());
+        && offer.hostId === adapter.id && canExport(offer.source, facts.entries));
     const ctx = { owner: actor, projectId, id, runId, lease, controller, admitted: false, tracked: new Set(),
-      ...(shared && projectId.startsWith('PERSONAL:') && { extensionId: projectId.slice('PERSONAL:'.length) }) };
+      ...(projectId.startsWith('PERSONAL:') && { extensionId: projectId.slice('PERSONAL:'.length) }) };
      const currentRow = () => rowFor(actor, projectId, id);
     const ownsRun = saved => saved?.id === id && saved.run_id === runId && saved.version === state.version;
     const current = () => {
@@ -226,15 +221,15 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
       return ctx.admitted ? ownsRun(saved) && JSON.parse(saved.state).sessionId === lease.sessionId && saved.cancel_requested === 0
          : (saved?.version ?? 0) === input.expectedVersion && (prior ? saved?.id === prior.id
            : fresh || !rowFor(actor, projectId)) && draftMatches(start, scoped.readDraft())
-           && (!shared || json(base) === json(scoped.base()));
+           && json(base) === json(scoped.base());
     };
     const catalogCurrent = () => {
-      if (!feasibility || catalogAtDiscovery === undefined) return true;
-      try { return readCatalog() === catalogAtDiscovery && (!preparationPacket || readIsolation() === isolation); }
+      if (catalogAtDiscovery === undefined) return true;
+      try { return readCatalog() === catalogAtDiscovery && readIsolation() === isolation; }
       catch { return false; }
     };
     const prepareTool = packet && miniAppAuthoringHandler(packet, {
-      compiler: feasibility.compiler, target: projectId, base, hostId: adapter.id,
+      compiler: authoring.compiler, target: projectId, base, hostId: adapter.id,
       snapshot: () => digest(catalogAtDiscovery), isolationDigest: digest(isolation),
       check(candidate) {
         if (!current() || !catalogAtDiscovery || !catalogCurrent() || candidate.base !== baseRef
@@ -265,7 +260,7 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
             append(row, input.operationId, 'user', input.text);
           } else if (cp.phase === 'DISPATCH') {
            const micros = cp.kind === 'provider' ? native.reserveMicros : 0;
-           if (micros && preparationPacket && !catalogCurrent()) throw new AuthoringError('STALE_CONTEXT');
+           if (micros && !catalogCurrent()) throw new AuthoringError('STALE_CONTEXT');
             if (micros) reserve(micros);
             db.prepare('INSERT INTO authoring_dispatches VALUES (?,?,?,?,?,?,?,NULL,NULL)')
               .run(id, actor, runId, cp.ordinal, cp.kind, cp.callId ?? null, micros);
@@ -291,15 +286,12 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
     ctx.promise = (async () => {
       try {
          const result = await runAuthoringTurn({ provider: { ...native, complete: value => track(() => {
-           if (preparationPacket && !catalogCurrent()) throw new AuthoringError('STALE_CONTEXT');
+           if (!catalogCurrent()) throw new AuthoringError('STALE_CONTEXT');
            return native.complete(value);
          }) },
-           host: scoped, tools: preparationPacket ? [clarificationTool, ...(packet ? [packet.prepareCandidateTool] : [])]
-             : feasibility ? feasibilityTools : shared ? shared.tools(projectId) : teamConversationTools,
-           ...(preparationPacket && { maxProviderCalls: 2, requireDiagnosedRepair: true }),
-           firstOffer: fresh && !feasibility ? shared?.firstOffer(projectId) : undefined,
-           hostTools: packet ? { prepare_candidate: prepareTool }
-             : feasibility ? {} : shared ? shared.handlers(projectId) : teamConversationHandlers, context, state,
+           host: scoped, tools: [clarificationTool, ...(packet ? [packet.prepareCandidateTool] : [])],
+           maxProviderCalls: 2, requireDiagnosedRepair: true,
+           hostTools: packet ? { prepare_candidate: prepareTool } : {}, context, state,
            instructions, discoverBeforeReply: true, transcript,
            input: { id: input.operationId, expectedVersion: input.expectedVersion, text: input.text }, signal: controller.signal });
         await Promise.allSettled([...ctx.tracked]);
@@ -309,10 +301,10 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
           if (!ownsRun(saved)) return;
           const cancelled = saved.cancel_requested === 1 || controller.signal.aborted;
           const accepted = !cancelled && current() && catalogCurrent() && draftMatches(state.handles, scoped.readDraft())
-            && (!shared || json(base) === json(scoped.base()));
+            && json(base) === json(scoped.base());
           const status = cancelled ? 'CANCELLED' : accepted ? result.status : 'BLOCKED';
           const code = cancelled ? 'CANCELLED' : !accepted ? 'STALE_CONTEXT' : result.code ? codeFor(result.code) : null;
-           const proposal = accepted && (!feasibility || packet) ? result.proposal : undefined;
+           const proposal = accepted && packet ? result.proposal : undefined;
             const diagnostic = result.diagnostics?.[0];
              let offerDiagnostic;
              if (packet && projectId.startsWith('PERSONAL:')) {
@@ -322,27 +314,12 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
                  if (authorizedSelectionHook(hook, base.hookSelections, JSON.parse(catalogAtDiscovery).entries))
                    offerDiagnostic = { code: diagnostic.code, hook };
                }
-             } else if (shared && ['SHARED_OFFER_INVALID', 'PROVIDER_REPLY_BODY_INTERRUPTED'].includes(code)) offerDiagnostic = diagnostic;
-           let repairStop;
-           if (accepted && fresh && shared && projectId.startsWith('TEAM:') && status === 'AWAITING_USER' && !proposal
-               && repairStopReasons.has(result.repairStop?.reason)) {
-              const { reason, firstRejectionCode, firstExampleLocation } = result.repairStop;
-              repairStop = { reason, ...(typeof firstRejectionCode === 'string'
-                && (offerRejectionCodes.has(firstRejectionCode) || isCompilerDiagnosticCode(firstRejectionCode)) && { firstRejectionCode }),
-                ...(firstRejectionCode === 'INVALID_HOOK_EXAMPLES' && firstExampleLocation && { firstExampleLocation }) };
-           }
-           const dueMessage = offerDiagnostic?.code === 'TRIGGER_DUE_CHECK_UNAVAILABLE'
-             ? 'Daymark can’t verify this due-date condition for the requested rule. No proposal was made and no draft was saved.'
-             : offerDiagnostic?.code === 'TRIGGER_DUE_WITNESSES_REQUIRED'
-               ? 'The examples don’t show when a due date changes what the rule does. No proposal was made and no draft was saved.'
-                 : offerDiagnostic?.code === 'BUSINESS_OUTCOME_MISMATCH'
-                   ? 'The rule does not match the agreed situations. No proposal was made and no draft was saved.'
-                   : null;
-           const text = dueMessage ?? (code ? safeMessage(code) : accepted ? result.message?.slice(0, 8192) : null);
-          append(row, `${runId}-assistant`, 'assistant', text, undefined, shared && proposal);
+             } else if (['SHARED_OFFER_INVALID', 'PROVIDER_REPLY_BODY_INTERRUPTED'].includes(code)) offerDiagnostic = diagnostic;
+           const text = code ? safeMessage(code) : accepted ? result.message?.slice(0, 8192) : null;
+          append(row, `${runId}-assistant`, 'assistant', text, undefined, proposal);
           db.prepare(`UPDATE authoring_dispatches SET outcome='UNKNOWN' WHERE conversation_id=? AND owner_id=? AND run_id=? AND outcome IS NULL`).run(id, actor, runId);
           db.prepare('UPDATE authoring_conversations SET status=?,updated_at=?,state=?,view=? WHERE id=? AND run_id=?')
-            .run(status, Date.now(), encoded({ offerDiagnostic, repairStop, providerFailure: JSON.parse(saved.state).providerFailure }),
+            .run(status, Date.now(), encoded({ offerDiagnostic, providerFailure: JSON.parse(saved.state).providerFailure }),
               JSON.stringify({ code, proposal }), id, runId);
         });
       } finally { live.delete(runId); }
@@ -369,68 +346,7 @@ export function createScopedAuthoringTurns({ db, capability, projects, access, l
     if (shared) return shared.confirm({ actor, targetKey: projectId, input, lease, signal, row,
       current: () => row && rowFor(actor, projectId, row.id),
       read: () => read(actor, projectId, lease, discussionId === undefined ? undefined : row?.id), append });
-    if (!input || Object.keys(input).length !== 2 || !token(input.runId) || !version(input.expectedVersion)
-        || row?.run_id !== input.runId || row.version !== input.expectedVersion || row.status !== 'AWAITING_USER') throw conflict();
-    const { proposal } = JSON.parse(row.view), prior = JSON.parse(row.state);
-     if (!proposal || prior.sessionId !== lease.sessionId || [...live.values()].some(job => job.projectId === projectId)) throw conflict();
-    const controller = new AbortController();
-    const authorize = () => {
-      access(actor, projectId, lease);
-      const now = rowFor(actor, projectId);
-      if (now?.run_id !== row.run_id || now.version !== row.version
-          || now.status !== 'AWAITING_USER' || now.view !== row.view) throw conflict();
-      return actor;
-    };
-    const host = teamAuthoringHost({ capability, projects, actor, projectId, authorize });
-    if (!draftMatches(prior.handles, host.readDraft())) throw conflict();
-    const job = { owner: actor, projectId, id: row.id, runId: row.run_id, controller, lease };
-    live.set(row.run_id, job);
-    job.promise = (async () => {
-      try {
-        const active = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-        let draft;
-        try { draft = await host.save(proposal, { draft: prior.handles, signal: active }); }
-        catch (error) {
-          if (error instanceof AuthoringError && error.code === 'TEAM_OFFER_INVALID') {
-            authorize();
-            transaction(db, () => {
-              db.prepare("UPDATE authoring_conversations SET status='BLOCKED',view=?,updated_at=? WHERE id=? AND run_id=?")
-                .run(JSON.stringify({ proposal, confirmRejected: true }), Date.now(), row.id, row.run_id);
-              append(row, `${row.run_id}-confirm`, 'host', 'Daymark could not compile the proposed rule or validate its examples. No draft was saved.');
-            });
-            throw Object.assign(new AppError(422, safeMessage(error.code)), { code: error.code });
-          }
-          if (error instanceof AuthoringError && error.code === 'STALE_DRAFT') throw conflict();
-          throw error;
-        }
-        authorize(); // The save is known committed even if the browser has gone away.
-         db.prepare("UPDATE authoring_conversations SET status='IDLE',view='{}',updated_at=? WHERE id=? AND run_id=?")
-           .run(Date.now(), row.id, row.run_id);
-        // Save already committed. An unavailable check must not ask the user to prepare it again.
-        const authorizeCheck = () => {
-          access(actor, projectId, lease);
-          const now = rowFor(actor, projectId);
-          if (now?.run_id !== row.run_id || now.version !== row.version || now.status !== 'IDLE') throw conflict();
-          return actor;
-        };
-        const checkHost = teamAuthoringHost({ capability, projects, actor, projectId, authorize: authorizeCheck });
-         try {
-           const proof = await checkHost.simulate(draft.revisionId, draft.draftVersion, active);
-           append(row, `${row.run_id}-confirm`, 'host', proof.eligible
-             ? 'The draft was saved and its examples passed. It is not approved or turned on.'
-             : 'The draft was saved, but it is not ready for approval.');
-         }
-        catch {
-          authorizeCheck();
-          if (!draftMatches(draft, checkHost.readDraft())) throw conflict();
-           db.prepare("UPDATE authoring_conversations SET view=? WHERE id=? AND run_id=?")
-             .run(JSON.stringify({ checkUnavailable: true }), row.id, row.run_id);
-           append(row, `${row.run_id}-confirm`, 'host', 'The draft was saved. Its example checks are unavailable.');
-        }
-      } finally { live.delete(row.run_id); }
-    })();
-    await job.promise;
-    return read(actor, projectId, lease);
+    throw conflict(); // Its session ended with the earlier app.
   }
   return { read, turn, cancel, confirm,
     ...(!shared && { savedWork: (actor, projectId, lease) => savedWork(actor, projectId, lease, rowFor(actor, projectId)) }),

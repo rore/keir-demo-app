@@ -527,6 +527,7 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
         revisions: !!db.prepare('SELECT 1 FROM team_revisions WHERE project_id=? LIMIT 1').get(projectId),
       };
     },
+    // Retained-format support only: no app route creates these. Native tests use them to build earlier saved work.
     async confirmSharedCompletion(actor, projectId, input, authorize, { signal, saved, checked, prepared } = {}) {
       access(actor, projectId, authorize);
       fields(input, ['expectedDraftVersion', 'expectedSelectionGeneration', 'offer']);
@@ -723,7 +724,7 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
         };
         const before = () => check(expected, outgoing, true), after = () => check(expected + 1, id);
            const bundle = await compileTaskBundle(sharedCompiler, 'TEAM', projectId, input.offer, before, lease.signal,
-             input.format ?? BUNDLE_MANIFEST, input.harness, undefined, undefined, sequence);
+             input.format ?? BUNDLE_MANIFEST, input.harness, sequence);
          if (ordered) {
            verifiedActors = bundle.sequence.cases.flatMap(c => c.actors);
            before();
@@ -756,6 +757,7 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
         return proof;
       });
     },
+    // Retained-format support only: no app route creates these. Native tests use them to build earlier saved work.
     async proposeAuthored(actor, projectId, input, authorize, context) {
       access(actor, projectId, authorize);
       fields(input, ['expectedDraftVersion', 'bindings', 'agreement']);

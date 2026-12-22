@@ -2377,7 +2377,7 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
           onFocus={() => { readingRevision.current++; }}
           change={value => { readingRevision.current++; editText(value); setStarterNotice(""); }} />
         {!retired && !restart && draftStorageUnavailable && draftText && <p className="rs-setup-notice" role="status">This browser could not keep this draft for reload. Your text is kept in this tab while you stay signed in.</p>}
-        <p hidden={retired || !!restart} className="rs-chat-note">{authoring?.availability.available ? "Ask about this proposal or describe a change." : "You decide whether to approve and turn on a change."}</p>
+        <p hidden={retired || !!restart} className="rs-chat-note">{authoring?.availability.available ? "This earlier discussion can’t take new messages. To change the rule, start a new customization." : "You decide whether to approve and turn on a change."}</p>
       </section>
       <div hidden={!reviewOpen} className="rs-divider" role="separator" tabIndex={0} aria-label="Resize conversation and proposal" aria-orientation="vertical"
         aria-valuemin={limits.min} aria-valuemax={limits.max} aria-valuenow={width}

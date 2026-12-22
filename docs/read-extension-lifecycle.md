@@ -49,25 +49,13 @@ Test actual native ownership, receipt, revocation, deadline and process-restart 
 
 Personal and [Team Studio](native-task-app-design.md#author-a-team-customization) use the same serial assistant loop. The model can suggest source and independent expectations. It has no compile, save, simulation, approval, activation or native task-write tool. A valid offer communicates proposed behavior for an explicit human decision; it does not prove intent or readiness.
 
-Older request bodies retain their exact operation hashes for recovery. Replaying a saved operation reads the original receipt without another assistant request. Conversation messages, spending receipts and admission of a new empty discussion item are still saved.
+1. **Send** and Enter start a turn with the message, an authorized chronological transcript, and the current context. The transcript includes settled host outcomes but not prior tool calls or opaque provider continuation.
+2. The current context holds the published domain capability models (DCMs) for the project, the operations available to isolated examples, the saved draft and selection the proposal must build on, and a saved draft's behavior, source and examples. If the discussion's latest proposal was not saved, `unsavedProposal` carries its behavior, source and examples for reference. It is not a revision base. The DCM defines callable operations, typed inputs and results, and protected parameters.
+3. The model has two tools. `ask_clarification` pauses for an answer. `prepare_candidate` takes the agreed outcomes and exclusions, complete source programs, and independent examples. Daymark resolves each program against the exact published model, compiles it, and validates the examples. Invalid arguments return bounded diagnostics. One mechanical type correction is allowed, and it cannot change behavior or examples.
+4. **Confirm and check** saves the exact prepared artifacts and runs the examples through isolated native services. It does not call the provider or compile different source. If membership, the draft, the selection for its hooks, or the published operations changed since the proposal, Confirm saves nothing.
+5. Approval and activation are explicit user actions. On a later matching task event, Daymark selects the active artifact and supplies real implementations and fresh trusted context to Keir. That execution makes no AI request.
 
-1. **Send** and Enter start a normal turn with the message, an authorized chronological transcript and current editing-target facts. The transcript includes settled host outcomes but not prior native tool calls or opaque provider continuation. An empty draft says nothing about whether other customizations exist.
-2. `discover_catalog` returns the exact published domain capability model (DCM), its identity and fingerprint, supported hooks, the selected trigger when established, draft state, host guidance, and source and scenario examples. The DCM defines the callable operations, typed inputs and results, and protected parameters. The host guidance explains what those concepts mean in Daymark. Examples illustrate syntax.
-3. The model can ask a question or offer source and independent expectations. Daymark checks the current owner and draft. Only **Confirm this behavior** can prepare and check the offered revision. The compiler checks source against the pinned DCM. The runtime checks the saved artifact using simulated implementations and returns evidence for review.
-4. Approval and activation are explicit user actions handled by Daymark. On a later matching task creation or completion, Daymark selects the active artifact for that owner and trigger and supplies real implementations and fresh trusted context to Keir. That execution uses the compiled rule without an AI request.
-
-Host-side context tools are separate from the capabilities available to a compiled Keir rule:
-
-| Tool | Read-only scope |
-| --- | --- |
-| `discover_customizations` | Up to 20 other nondeleted items using the existing owner-scoped collection cursor. Returns metadata, not full history or behavior inferred from names. |
-| `inspect_customization` | One owned item's exact draft/approval and selected-version facts, artifact-derived behavior and bounded checked evidence. Retired, unavailable and partial details remain explicit. A selected revision can belong to another item; it is not the inspected item's draft. |
-| `search_tasks` | Up to 25 tasks from one owned project, narrowed by text/tag or explicitly sampled with blank filters. Notes are omitted by default; requested notes have a 256-code-point excerpt and truncation flag. Counts and cursors describe that query, not all tasks. |
-| `offer_customization` | A host-validated Open action, not an editing-target mutation. Clicking rechecks access/name and opens a fresh navigation entry. It never forwards the old request or changes what runs. |
-
-Collection/task tool results have a 16 KiB limit; inspection has a 32 KiB limit. Omitted or unavailable details are labeled. Each complete provider request and saved checkpoint remains bounded, including after internal context renewal. Task content and names remain untrusted structured data. These tools do not add Keir capabilities, general memory, cross-user reads or automatic background provider requests. [AI setup](ai-authoring.md#configure-a-provider) describes the provider data flow.
-
-Invalid offer arguments return bounded diagnostics and allow one repair within the turn. A compile or suite validation rejection after confirmation saves no draft. Daymark reports the outcome without retrying. Ask the assistant to correct the proposal in the same conversation. The catalog can supply the rejected source, examples and bounded diagnostics if the draft and selection are still current. A corrected offer needs a fresh confirmation.
+Earlier request bodies keep their exact operation hashes. Replaying a saved operation reads the original receipt without another assistant request. A new message to an earlier Personal or Team discussion is refused, and an earlier unconfirmed offer cannot be confirmed.
 
 Proposal descriptions come from the exact checked artifact and host definition. Unsupported expressions remain partial or unavailable; elapsed offsets do not imply calendar or working days. Simulation uses synthetic tasks and leaves native tasks unchanged. An expected unavailable read can match its expectation without proving all failures safe; an unknown effect remains unconfirmed.
 
@@ -98,7 +86,7 @@ Compilation resolves the optional model digest only against server-owned definit
 
 Earlier advice conversations, scripted examples and their approvals remain historical. They cannot be resumed or turned into a task-creating customization. Start a new customization with fresh checks, approval and activation. Original receipt recovery remains readable and never creates a replacement item or repeats an old write.
 
-Starting changes from the version in use requires a confirmation. Cancel preserves the current draft. Confirm copies the observed active revision under exact draft/version/generation checks, retains displaced changes and their discussion in History, and clears approval/evidence for the new draft. An old discussion cannot silently write over that new head. Native tasks, earlier effects and receipts are not undone.
+A later request in Shared Studio builds on the saved draft and leaves the version in use unchanged until its replacement is turned on. The earlier Personal editor cannot restart from the version in use; drafts it displaced stay readable in History.
 
 Rename changes display metadata only and preserves item identity, revisions, evidence and selection. It compares the previous name so a stale edit cannot overwrite a newer rename. An original-request excerpt identifies a discussion; it does not promise support for that request.
 
@@ -110,13 +98,13 @@ Deleted items disappear from normal item/source/evidence/history navigation. Tom
 
 ## Client state and recovery
 
-**New customization** opens an empty conversation. The first accepted message creates the saved item. Each saved customization has one visible conversation in Studio, even when a fresh authoring run is needed. Reopening the item and reading earlier messages use saved data. Sending a turn is an explicit action. History retains earlier saved versions and displaced drafts for inspection. Starting again from the version in use requires confirmation.
+**New customization** opens an empty conversation. The first accepted message creates the saved item. Each saved customization has one visible conversation in Studio, even when a fresh authoring run is needed. Reopening the item and reading earlier messages use saved data. Sending a turn is an explicit action. History retains earlier saved versions and displaced drafts for inspection.
 
 Unsent composer text stays with its exact customization in the current browser tab and authentication session, including navigation away and reload. It is never submitted automatically and is separate from submitted-request recovery. Changing the demo person or starting another authentication session does not restore it. If tab storage or the session fingerprint is unavailable, Studio keeps the draft in memory across navigation and reports that reload recovery is unavailable.
 
 Saved messages, versions and receipts are paged. A new turn uses the current saved draft and an authorized chronological transcript. A size limit can omit older messages without deleting them. Provider continuation stays within one turn. Each provider request still requires preflight and its normal spending reservation. Renewal stops after four renewals or repeated unchanged context. Reopening a discussion or reading earlier messages sends no provider request.
 
-**Confirm this behavior** binds the Personal offer to the owner, session, conversation, exact offer digest, draft and selection generation. The host compiles the source and validates its independent suite before saving a single revision. It records the save with that revision, then checks the saved artifact. A failed or unavailable check does not undo the save. Repeating the same confirmation reads its recorded result without another compile or simulation. Approval and turning on require separate human actions.
+**Confirm and check** binds the proposal to its owner, session, discussion, exact digest, draft and the selection of its hooks. The source was compiled when it was proposed. Confirm saves those exact artifacts as one revision, records the save with that revision, then runs the examples. A failed or unavailable check does not undo the save. Repeating the same confirmation reads its recorded result. Approval and turning on require separate human actions.
 
 ## Limits and recovery
 

@@ -1,31 +1,25 @@
 import { test, expect } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
+import { saveEarlierProposal } from '../fixtures/earlier-work.mjs';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
 
-test('conditional follow-up is authored, checked, approved, activated and saved through real native Tasks', async ({ page }) => {
+test('conditional follow-up is checked, approved, activated and saved through real native Tasks', async ({ page }) => {
   test.setTimeout(90_000);
-  const f=await startAuthoringFixture({conditionalFollowUp:true,title:'Follow up',intentResolutions:['prepare','prepare']});
+  const f=await startAuthoringFixture({conditionalFollowUp:true,title:'Follow up'});
   const ui=page.getByRole('region',{name:'Customization Studio',exact:true});
   const button=(name,scope=page)=>scope.getByRole('button',{name,exact:true});
-  const send=async text=>{await ui.getByLabel('Message to Daymark assistant',{exact:true}).fill(text);await button('Send',ui).click();};
   const navigate=async name=>button(name,page.getByRole('navigation',{name:'Main navigation'})).click();
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   mkdirSync('build/core-040/screens',{recursive:true});
   try {
     await page.goto(f.origin);await page.getByRole('button',{name:/^Continue as Maya/}).click();
-    await navigate('Customizations'); await openEarlierPersonalEditor(page, f);
+    await navigate('Customizations'); const proposal = await saveEarlierProposal(f), id = proposal.extension.id;
+    await page.goto(`${f.origin}/#customization=${id}`);
     const nativeBefore=f.db.prepare('SELECT * FROM tasks ORDER BY id').all();
-    await send(`When a high-priority task in ${f.metadata.projectName} is completed, create Follow up in the same project only if no task with that exact title is already open there.`);
-    await expect(ui.getByText(f.metadata.question,{exact:true})).toBeVisible();
-    await send('Confirmed: only high-priority completions in that project. Other priorities and projects should do nothing. An unavailable lookup must not create anything.');
-    await expect(ui.getByText(f.metadata.offerText,{exact:true})).toBeVisible({timeout:20_000});
-    await ui.getByRole('button', { name: 'Confirm this behavior', exact: true }).click();
-    await expect(ui.getByText(/^The draft was saved and its examples passed/)).toBeVisible();
-    const id=new URLSearchParams(new URL(page.url()).hash.slice(1)).get('customization');
     const session=await(await page.request.get(f.origin+'/api/session')).json();
     const read=async path=>{const r=await page.request.get(f.origin+'/api/'+path,{headers:{'x-session-context':session.contextToken}});expect(r.ok(),await r.text()).toBe(true);return r.json();};
     const state=()=>read('extensions/'+id);
-    const current=(await read('authoring?extensionId='+id)).current;
+    const current = { review: { evidenceId: proposal.evidence.id, revisionId: proposal.draft.id } };
     const proof=await read(`extensions/${id}/evidence/${current.review.evidenceId}`);
     expect(proof.passed).toBe(true);expect(proof.reports).toHaveLength(6);
     expect(proof.reports[2].report.calls.map(c=>c.capability)).toEqual(['tasks.get']);
@@ -87,4 +81,3 @@ test('conditional follow-up is authored, checked, approved, activated and saved 
     expect((await state()).selection.revision.id).toBe(current.review.revisionId);expect(f.requests.length).toBe(callCount);expect(errors).toEqual([]);
   } finally {await f.close();}
 });
-import { openEarlierPersonalEditor } from '../fixtures/workspace-ui.mjs';

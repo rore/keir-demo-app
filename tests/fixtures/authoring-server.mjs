@@ -7,108 +7,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { acquireDataLock, openData, taskService } from '../../src/data.mjs';
 import { createApp } from '../../src/app.mjs';
 import { createCompiler } from '../../src/compiler.mjs';
-import { loadHost, TASK_HOOK } from '../../src/extension-catalog.mjs';
+import { loadHost } from '../../src/extension-catalog.mjs';
 import { readAuthoringConfig } from '../../src/authoring-config.mjs';
+import { syntheticPacket } from './scoped-studio.mjs';
+import { acceptEarlierWork } from './earlier-work.mjs';
 import { taskCustomizationFixture } from './task-customization.mjs';
 import { conditionalFollowUpFixture } from './task-conditional-follow-up.mjs';
 import { taskTagNotesFixture } from './task-tag-notes.mjs';
 import { taskWorkflowCases, taskWorkflowSource } from './task-workflow-source.mjs';
-
-const mismatchText = 'The other-project example tried to create a task when none was expected. Its outcome could not be confirmed. This did not pass. Keep the original expectations and explicitly ask to correct this change here.';
-
-function nativeHistory(provider, body) {
-  if (provider === 'openai') return {
-    calls: body.input.filter(item => item.type === 'function_call').map(item => ({ id: item.call_id, name: item.name, arguments: JSON.parse(item.arguments) })),
-    outputs: body.input.filter(item => item.type === 'function_call_output').map(item => ({ id: item.call_id, value: JSON.parse(item.output) })),
-    users: body.input.filter(item => item.role === 'user'),
-    reasoning: body.input.filter(item => item.type === 'reasoning'),
-  };
-  const blocks = body.messages.flatMap(item => Array.isArray(item.content) ? item.content : []);
-  return {
-    calls: blocks.filter(item => item.type === 'tool_use').map(item => ({ id: item.id, name: item.name, arguments: item.input })),
-    outputs: blocks.filter(item => item.type === 'tool_result').map(item => ({ id: item.tool_use_id, value: JSON.parse(item.content) })),
-    users: body.messages.filter(item => item.role === 'user' && item.content.some(part => part.type === 'text')),
-    reasoning: blocks.filter(item => item.type === 'thinking'),
-  };
-}
-
-function wireReply(provider, name, args, text, id) {
-  const raw = provider === 'openai'
-    ? { status: 'completed', output: name ? [{ type: 'reasoning', id: 'reason-' + id, encrypted_content: 'synthetic-private-reasoning', summary: [] },
-      { type: 'function_call', call_id: id, name, arguments: JSON.stringify(args) }]
-      : [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }], usage: { input_tokens: 10, output_tokens: 5 } }
-    : { stop_reason: name ? 'tool_use' : 'end_turn', content: name ? [{ type: 'thinking', thinking: 'synthetic-private-reasoning', signature: 'synthetic-signature' },
-      { type: 'tool_use', id, name, input: args }] : [{ type: 'text', text }], usage: { input_tokens: 10, output_tokens: 5 } };
-  return new Response(JSON.stringify(raw), { headers: { 'content-type': 'application/json' } });
-}
-function scriptedTransport(provider, metadata, requests, semanticMismatch, resumeRequest, turnPlan) {
-  const { question, offerText } = metadata;
-  return async (url, init) => {
-    assert.equal(url, provider === 'openai' ? 'https://api.openai.com/v1/responses' : 'https://api.anthropic.com/v1/messages');
-    assert.equal(init.redirect, 'error');
-    const body = JSON.parse(init.body), history = nativeHistory(provider, body);
-    assert.equal(body.tools.some(tool => /resolve_intent|compile_draft|simulate_draft|approve|activate|select/.test(tool.name)), false);
-    assert.equal(history.reasoning.length, history.calls.length, 'Native reasoning must survive continuation.');
-    for (const output of history.outputs) assert.ok(history.calls.some(call => call.id === output.id), 'Tool results retain their native call IDs.');
-    const previous = history.calls.at(-1);
-    const output = history.outputs.findLast(item => item.id === previous?.id)?.value;
-    const discovery = history.outputs.findLast(item => history.calls.some(call => call.id === item.id && call.name === 'discover_catalog'))?.value?.result;
-    const projects = discovery?.projects?.projects;
-    const project = projects?.find(project => project.id === metadata.projectId);
-    if (projects) assert.ok(project, 'The requested customer project must be discovered; never substitute the first project.');
-    const input = history.users[0]?.content;
-    const envelope = input && JSON.parse(provider === 'openai' ? input : input.find(part => part.type === 'text').text);
-    const transcript = envelope?.transcript?.messages ?? [], currentText = envelope?.currentUserMessage;
-    const editing = metadata.missingDue && currentText === metadata.editRequest;
-    const journey = metadata.missingDue ? { ...metadata, ...(editing && { source: metadata.editedSource, cases: metadata.editedCases }) }
-      : project ? (metadata.tagNotes ? taskTagNotesFixture : metadata.conditionalFollowUp ? conditionalFollowUpFixture : taskCustomizationFixture)({ projectId: project.id, title: metadata.title,
-      otherProjectId: metadata.otherProjectId }) : metadata;
-    const { source, cases, wrongSource, projectId } = journey.metadata ?? journey;
-    let name, args, text;
-    const proposal = (sourceJson, summary) => ({
-      hookId: metadata.hookId ?? TASK_HOOK, sourceJson, cases, summary, expectedDraftVersion: discovery.currentDraft.draftVersion,
-    });
-    if (!previous) {
-      const next = turnPlan.shift();
-      if (next?.intent === 'clarify') {
-        name = 'ask_clarification'; args = { question: next.question };
-      } else { name = 'discover_catalog'; args = {}; }
-    }
-    else if (previous.name === 'discover_catalog' && semanticMismatch) {
-      const discovered = output.result;
-      assert.ok(discovered.projects.projects.some(project => project.id === projectId), 'The test source uses an actually discovered owner-scoped project.');
-      const repairing = discovered.currentProposal?.source === wrongSource;
-      if (repairing) {
-        assert.deepEqual(discovered.currentProposal.cases, cases, 'Repair keeps the original independent scenarios.');
-        assert.ok(transcript.some(message => message.role === 'host' && /some examples did not pass/.test(message.text)),
-          'The same discussion retains the failed review before an explicit correction.');
-        assert.match(currentText, /correct/i, 'Only an explicit correction starts the repair.');
-      }
-      name = 'offer_proposal'; args = proposal(repairing ? source : wrongSource, `After completion in ${metadata.projectName}, create ${metadata.title}; other projects create nothing.`);
-    }
-    else if (previous.name === 'discover_catalog') {
-      const discovered = output.result;
-      assert.ok(discovered.projects.projects.some(project => project.id === projectId));
-      const asked = transcript.findLastIndex(message => message.role === 'assistant' && message.text === question);
-      if (asked < 0) { name = 'ask_clarification'; args = { question }; }
-      else {
-        assert.equal(history.users.length, 1, 'An explicit turn uses a fresh native chain.');
-        if (/^(?:confirmed|yes)\b/i.test(currentText)) {
-          name = 'offer_proposal'; args = proposal(source, editing ? metadata.editedOfferText : offerText);
-        } else if (resumeRequest && currentText === resumeRequest) {
-          assert.equal(discovered.currentProposal.source, source);
-          assert.deepEqual(discovered.currentProposal.cases, cases);
-          assert.ok(transcript.some(message => message.role === 'assistant' && message.text === offerText));
-          assert.equal(transcript.at(-1).text, metadata.explanation);
-          name = 'offer_review'; args = { summary: metadata.resumedOffer };
-        } else text = metadata.explanation;
-      }
-    } else throw new Error('The synthetic fixture supports one review journey per explicit turn.');
-    const id = 'synthetic-call-' + (history.calls.length + 1);
-    requests.push(Object.freeze({ callId: id, name: name ?? 'text' }));
-    return wireReply(provider, name, args, text, id);
-  };
-}
 
 async function unusedLoopbackPort() {
   const reservation = createServer();
@@ -118,15 +24,13 @@ async function unusedLoopbackPort() {
   return port;
 }
 
-// Synthetic offline transport only; app, compiler, lifecycle and simulator are real.
-export async function startAuthoringFixture({ provider = 'openai', port, unconfigured = false, semanticMismatch = false, missingDue = false, conditionalFollowUp = false, tagNotes = false, resumeRequest, projectName, title = 'Review completed work', authoringOverride = {}, intentResolutions = ['prepare', 'prepare', 'discuss', 'prepare'], staticRoot = process.env.KEIR_TEST_STATIC_ROOT ?? fileURLToPath(new URL('../../dist/', import.meta.url)) } = {}) {
+// Screens for saved work. Any call to the assistant is recorded and refused; app, compiler, lifecycle and simulator are real.
+export async function startAuthoringFixture({ provider = 'openai', port, unconfigured = false, missingDue = false, conditionalFollowUp = false, tagNotes = false, projectName, title = 'Review completed work', authoringOverride = {}, staticRoot = process.env.KEIR_TEST_STATIC_ROOT ?? fileURLToPath(new URL('../../dist/', import.meta.url)) } = {}) {
   assert.ok(['openai', 'anthropic'].includes(provider), 'Choose a supported synthetic protocol.');
   port ??= await unusedLoopbackPort();
   assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Choose a loopback port between 1 and 65535.');
-  const maxUsd = provider === 'openai' ? missingDue ? '10' : '5'
-    : missingDue ? '6' : semanticMismatch ? '3.2' : '3';
   const config = readAuthoringConfig(unconfigured ? {} : { KEIR_AI_PROVIDER: provider, KEIR_AI_MODEL: provider === 'openai' ? 'gpt-5.6-terra' : 'claude-haiku-5-5',
-    KEIR_AI_MAX_USD: maxUsd, OPENAI_API_KEY: 'synthetic-offline-key', ANTHROPIC_API_KEY: 'synthetic-offline-key' });
+    KEIR_AI_MAX_USD: '5', OPENAI_API_KEY: 'synthetic-offline-key', ANTHROPIC_API_KEY: 'synthetic-offline-key' });
   assert.equal(config.status, unconfigured ? 'unavailable' : 'ready');
   const prefix = join(resolve(tmpdir()), 'keir-authoring-offline-');
   const directory = await mkdtemp(prefix), origin = `http://127.0.0.1:${port}`, requests = [];
@@ -155,28 +59,15 @@ export async function startAuthoringFixture({ provider = 'openai', port, unconfi
     const source = missingDue ? taskWorkflowSource(host, 'missing-due', options).toString() : null;
     const cases = missingDue ? taskWorkflowCases(host, 'missing-due', options) : null;
     const task = missingDue ? { cases, metadata: { synthetic: true, offline: true, missingDue, hookId: 'TaskCreated', projectId: project.id, otherProjectId: other.id, title,
-      source, cases, editedSource: taskWorkflowSource(host, 'missing-due', { ...options, elapsedSeconds: 432000 }).toString(),
-      editedCases: taskWorkflowCases(host, 'missing-due', { ...options, elapsedSeconds: 432000 }),
-      editRequest: 'Confirmed: change the delay to 120 hours after addition, for tasks without a due date in every project.',
-      editedOfferText: 'I checked the revised delay of 120 hours. The earlier version is still on. Your tasks have not changed.' } }
+      source, cases } }
       : (tagNotes ? taskTagNotesFixture : conditionalFollowUp ? conditionalFollowUpFixture : taskCustomizationFixture)({ projectId: project.id, otherProjectId: other.id, title });
-    const question = tagNotes ? 'Should new tasks with more than three normalized distinct tags require non-whitespace notes, while tasks with three or fewer need no notes?'
-      : missingDue ? 'Should every new task without a due date get one 168 hours after addition, in every project?'
-      : conditionalFollowUp ? `Should only high-priority completions in ${project.name} create ${title}, and only when no task with that exact title is already open there?`
-      : `Should completing a task in ${project.name} create ${task.metadata.title}, while other projects create nothing?`;
-    const offerText = tagNotes ? 'I checked eight examples. More than three normalized tags require notes; four through eight with notes are allowed. One example deliberately makes the required check unavailable. Your real tasks have not changed.'
-      : missingDue ? 'I checked four examples: two missing dates, an existing date and an unavailable task read. Your tasks have not changed.'
-      : conditionalFollowUp ? `I checked six examples. High-priority completions create ${title} only when none is open in ${project.name}. Other priorities and projects make no change; an unavailable check creates nothing. Your real tasks have not changed.`
-      : `I checked ${task.cases.length} example tasks. A completed task in ${project.name} creates ${task.metadata.title}; other projects create nothing. Your tasks have not changed. Review the saved changes when you are ready.`;
-    const metadata = Object.freeze({ ...task.metadata, provider, question, offerText, mismatchText, projectName: project.name,
-      otherProjectName: other.name, cases: Object.freeze(task.cases),
-      explanation: resumeRequest ? 'The matching example created the follow-up task. The example from another project produced no task.' :
-        'Your saved changes are kept. Review them when you are ready, or continue discussing the request.',
-      resumedOffer: 'The earlier check passed and the change is ready to turn on.' });
-    if (!missingDue) assert.notEqual(metadata.wrongSource, metadata.source, 'The semantic mismatch variant must change compiled behavior.');
+    const metadata = Object.freeze({ ...task.metadata, projectName: project.name, otherProjectName: other.name, cases: Object.freeze(task.cases),
+      explanation: 'Your saved changes are kept. Review them when you are ready, or continue discussing the request.' });
     const compiler = createCompiler({ javaExecutable: process.env.KEIR_JAVA_BIN });
     app = await createApp({ db, origin, staticRoot: resolve(staticRoot), compiler,
-      authoringSettingsFile: join(directory, 'ai-authoring.json'), authoring: { config, fetchImpl: scriptedTransport(provider, metadata, requests, semanticMismatch, resumeRequest, [...intentResolutions]), ...authoringOverride } });
+      authoringSettingsFile: join(directory, 'ai-authoring.json'), authoring: { config, preparation: syntheticPacket, async fetchImpl(url) { requests.push(url); throw new Error('This fixture has no assistant.'); }, ...authoringOverride } });
+    await app.ready();
+    acceptEarlierWork(app, db);
     await app.listen({ host: '127.0.0.1', port });
     return { app, db, origin, directory, metadata, requests, close };
   } catch (error) { await close(); throw error; }
@@ -185,7 +76,7 @@ export async function startAuthoringFixture({ provider = 'openai', port, unconfi
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   try {
     const fixture = await startAuthoringFixture({ provider: process.argv[2] ?? 'openai' });
-    console.log(`Synthetic OFFLINE authoring review fixture: ${fixture.origin}\nScripted transport; no real AI calls or provider compatibility qualification.`);
+    console.log(`Synthetic OFFLINE saved-work fixture: ${fixture.origin}\nNo assistant is connected.`);
     for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
       fixture.close().then(() => process.exit(0)).catch(() => { console.error('Synthetic fixture cleanup failed.'); process.exit(1); });
     });

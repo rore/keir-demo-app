@@ -83,9 +83,13 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 683, height: 384
       await expect(composer).toHaveValue(unsent);
       expect(await api(page, path)).toEqual(displaced);
       const confirmation = await beginRestart();
-      const restarted = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/' + path + '/restart');
+      const refused = page.waitForResponse(response => new URL(response.url()).pathname === '/api/' + path + '/restart');
       await confirmation.getByRole('button', { name: 'Start from this version', exact: true }).click();
-      expect((await restarted).status()).toBe(200);
+      expect((await refused).status()).toBe(409);
+      expect(await api(page, path)).toEqual(displaced);
+      // The earlier app could restart; its saved history stays readable.
+      createLifecycle(fixture.db).restart('maya', { extensionId, draftVersion: displaced.draftVersion,
+        revisionId: active.revision.id, generation: active.generation }, () => {});
       const fresh = await api(page, path);
       expect(fresh.draft.id).not.toBe(displaced.draft.id);
       expect(fresh.selection).toEqual(active);

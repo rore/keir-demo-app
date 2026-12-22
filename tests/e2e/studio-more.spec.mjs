@@ -1,4 +1,5 @@
 import { test, expect, chromium } from '@playwright/test';
+import { addEarlierMessages } from '../fixtures/earlier-work.mjs';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { admitTaskDraft } from '../fixtures/task-authoring.mjs';
@@ -170,20 +171,14 @@ test('an unavailable assistant keeps its direct Configure action outside closed 
 
 for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }, { width: 683, height: 384 }]) {
   test(`restored More is a sibling inspection and returns reading, focus and input at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
-    const fixture = await startAuthoringFixture({ intentResolutions: Array(4).fill('discuss') });
+    const fixture = await startAuthoringFixture();
     try {
       await page.setViewportSize(viewport); await enter(page, fixture);
-      const id = admitTaskDraft(fixture.db, createLifecycle(fixture.db), { name: 'Restored Studio' }).extensionId;
+      const saved = admitTaskDraft(fixture.db, createLifecycle(fixture.db), { name: 'Restored Studio' }), id = saved.extensionId;
+      addEarlierMessages(fixture.db, saved, Array.from({ length: 4 }, (_, index) => [
+        ['user', `Discussion ${index}. ${'Explain this saved work without changing it. '.repeat(20)}`], ['assistant', fixture.metadata.explanation]]).flat());
       const before = await read(page, `extensions/${id}`);
       await openItem(page, id);
-      for (let index = 0; index < 4; index++) {
-        await composer(page).fill(`Discussion ${index}. ${'Explain this saved work without changing it. '.repeat(20)}`);
-        await studio(page).getByRole('button', { name: 'Send', exact: true }).click();
-        await expect(studio(page).getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
-        await expect(composer(page)).toHaveValue('');
-        await expect(studio(page).locator('.rs-working')).toBeHidden();
-        await expect(studio(page).getByRole('button', { name: 'More', exact: true })).toBeEnabled();
-      }
       await composer(page).fill('Keep this unsent question while reading earlier messages.');
       const reading = await studio(page).evaluate(node => {
         const log = node.querySelector('[role="log"]');
@@ -219,7 +214,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       expect(await studio(page).evaluate(node => (getComputedStyle(node).overflowY === 'auto' ? node : node.querySelector('[role="log"]')).scrollTop)).toBe(reading);
       expect(await frame()).toEqual(geometry);
       expect(await read(page, `extensions/${id}`)).toEqual(before);
-      expect(fixture.requests.some(request => request.name === 'offer_proposal')).toBe(false);
+      expect(fixture.requests).toEqual([]);
       await page.screenshot({ path: info.outputPath('restored-conversation.png') });
     } finally { await page.close(); await fixture.close(); }
   });

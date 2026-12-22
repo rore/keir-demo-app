@@ -1,0 +1,221 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { readAuthoringConfig, readSetupConfig, LEGACY_OPENAI_RESERVE_MICROS, OPENAI_RESERVE_MICROS } from '../src/authoring-config.mjs';
+import { createAuthoringSettings } from '../src/authoring-settings.mjs';
+import { openData, resetData, taskService } from '../src/data.mjs';
+import { teamProjectService } from '../src/team-native.mjs';
+import { openStudio, settled, studioInput, studioPath, textReply, until } from './fixtures/scoped-studio.mjs';
+
+const config = (maxUsd = '2', key = 'synthetic-key') => readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
+  KEIR_AI_MAX_USD: maxUsd, OPENAI_API_KEY: key });
+const allowance = async call => (await call('/api/authoring/setup')).json().allowance;
+function settingsLocation(prefix) {
+  const directory = mkdtempSync(join(tmpdir(), prefix));
+  for (const name of ['private', 'public']) mkdirSync(join(directory, name));
+  return { directory, authoringSettingsFile: join(directory, 'private', 'ai-authoring.json'), staticRoot: join(directory, 'public') };
+}
+const createTeam = (db, name) => taskService(db).createProject('maya', { name, mode: 'TEAM' }).id;
+async function createPersonal(call) {
+  const response = await call('/api/shared-studio/new-personal', { operationId: randomUUID() });
+  assert.equal(response.statusCode, 200, response.body);
+  return `PERSONAL:${response.json().extensionId}`;
+}
+async function send(call, target, fields) {
+  const response = await call(studioPath(target) + '/turn', studioInput(fields));
+  assert.equal(response.statusCode, 200, response.body);
+  return response.json().conversation;
+}
+
+for (const failure of ['malformed usage', 'lost reply', 'incomplete reply'])
+test(`Personal and Team share one durable allowance and keep an unsettled hold (${failure})`, async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'daymark-allowance-')), path = join(directory, 'app.sqlite');
+  const authoring = { config: config('0.4') };
+  let db = openData(path), studio, call, sent = 0, failing = false;
+  t.after(async () => { await studio?.app.close(); db?.close(); rmSync(directory, { recursive: true, force: true }); });
+  authoring.fetchImpl = async () => {
+    sent++;
+    assert.ok(db.prepare('SELECT reserved_micros n FROM authoring_budget').get().n >= authoring.config.reserveMicros);
+    if (failing && failure === 'lost reply') throw new Error('synthetic lost reply');
+    if (failing && failure === 'incomplete reply') return Response.json({ status: 'incomplete', id: 'private-reply-canary', output: [],
+      usage: { input_tokens: 100, output_tokens: 10 } });
+    return textReply('Ready.', { input_tokens: 100, output_tokens: 10,
+      input_tokens_details: { cached_tokens: failing ? 101 : 10, cache_write_tokens: 20 } });
+  };
+  const boot = async () => { studio = await openStudio(db, { authoring }); call = await studio.login('maya'); };
+  const reopen = async () => { await studio.app.close(); studio = null; db.close(); db = openData(path); await boot(); };
+  const team = `TEAM:${createTeam(db, 'Allowance team')}`;
+  await boot();
+  const personal = await createPersonal(call);
+  for (const target of [personal, team]) { await send(call, target); await settled(call, studioPath(target), 'IDLE'); }
+  assert.equal(sent, 2, 'The cap is smaller than two full holds, yet both turns finish.');
+  const estimatedMicros = 2 * 312;
+  assert.deepEqual(await allowance(call), { estimatedMicros, heldMicros: 0 });
+  await reopen();
+  assert.deepEqual(await allowance(call), { estimatedMicros, heldMicros: 0 });
+
+  failing = true;
+  await send(call, team, { expectedVersion: 1 });
+  const stopped = await settled(call, studioPath(team), failure === 'malformed usage' ? 'IDLE' : 'BLOCKED');
+  assert.equal(stopped.code, { 'malformed usage': null, 'lost reply': 'PROVIDER_UNAVAILABLE', 'incomplete reply': 'PROVIDER_REPLY_INCOMPLETE' }[failure]);
+  assert.doesNotMatch(JSON.stringify([stopped, db.prepare('SELECT state,view FROM authoring_conversations').all()]), /private-reply-canary/);
+  const last = db.prepare("SELECT outcome,estimated_micros FROM authoring_dispatches WHERE kind='provider' ORDER BY rowid DESC LIMIT 1").get();
+  assert.deepEqual({ ...last }, { outcome: failure === 'malformed usage' ? 'SUCCESS' : 'UNKNOWN', estimated_micros: null });
+  assert.deepEqual(await allowance(call), { estimatedMicros, heldMicros: authoring.config.reserveMicros });
+
+  const other = `TEAM:${createTeam(db, 'No allowance left')}`;
+  const blocked = await call(studioPath(other) + '/turn', studioInput());
+  const outcome = blocked.statusCode === 200 ? (await settled(call, studioPath(other), 'BLOCKED')).code : blocked.json().code;
+  assert.equal(outcome ?? 'SPEND_LIMIT', 'SPEND_LIMIT');
+  assert.equal(sent, 3, 'An unsettled hold still blocks another paid request.');
+  await studio.app.close(); studio = null; db.close(); db = null;
+  await resetData(directory, true);
+  db = openData(path); await boot();
+  const afterReset = await allowance(call);
+  assert.equal(afterReset.estimatedMicros, estimatedMicros, 'Deleting history cannot reclassify settled spend.');
+  assert.ok(afterReset.heldMicros >= authoring.config.reserveMicros);
+});
+
+test('an older OpenAI hold keeps its surcharge, stays unmodified and still counts against new Sends', async t => {
+  const db = openData(':memory:'), current = readSetupConfig({ provider: 'openai', model: 'gpt-5.6-terra', apiKey: 'synthetic-key', maxUsd: '0.706560' });
+  // The retained row shape and amount from the first OpenAI price table.
+  const team = createTeam(db, 'Earlier hold');
+  db.prepare('INSERT INTO authoring_conversations VALUES (?,?,?,?,?,?,?,?,?,?,?,?)').run('earlier', 'maya', 'earlier-operation', 1, 'earlier-run', 'IDLE', 0,
+    0, JSON.stringify({ definitionId: 'daymark.team-authoring/1', projectId: team }), '[]', '{}', 0);
+  db.prepare('INSERT INTO authoring_operations VALUES (?,?,?,?,?,?)').run('earlier', 'maya', 'earlier-operation', 'sha256:' + '0'.repeat(64), 'earlier-run', 1);
+  db.prepare('INSERT INTO authoring_dispatches VALUES (?,?,?,?,?,?,?,NULL,NULL)').run('earlier', 'maya', 'earlier-run', 1, 'provider', null, LEGACY_OPENAI_RESERVE_MICROS);
+  db.prepare('UPDATE authoring_budget SET reserved_micros=? WHERE id=1').run(LEGACY_OPENAI_RESERVE_MICROS);
+  let sent = 0;
+  const { app, login } = await openStudio(db, { authoring: { config: current, async fetchImpl() { sent++; return textReply(); } } });
+  t.after(async () => { await app.close(); db.close(); });
+  const call = await login('maya'), receipt = db.prepare('SELECT * FROM authoring_dispatches').all();
+  assert.deepEqual(await allowance(call), { estimatedMicros: 0, heldMicros: OPENAI_RESERVE_MICROS });
+  const response = await call(studioPath(`TEAM:${team}`) + '/turn', studioInput());
+  if (response.statusCode === 200) assert.equal((await settled(call, studioPath(`TEAM:${team}`), 'BLOCKED')).code, 'SPEND_LIMIT');
+  assert.equal(sent, 0, 'The raw old hold plus a new one fits; the corrected old hold does not.');
+  assert.deepEqual(db.prepare('SELECT * FROM authoring_dispatches').all(), receipt);
+});
+
+test('provider failures stay private and belong to the exact failed request', async t => {
+  const db = openData(':memory:'), target = `TEAM:${createTeam(db, 'Diagnostics')}`, base = studioPath(target);
+  let calls = 0;
+  const settings = config('2', 'private-header-canary');
+  const { app, login } = await openStudio(db, { authoring: { config: settings, async fetchImpl() {
+    calls++;
+    if (calls === 1) return new Response('private-response-canary', { status: 400, headers: { 'x-request-id': 'private-id-canary' } });
+    if (calls === 2) throw new TypeError('private-transport-canary');
+    return textReply();
+  } } });
+  t.after(async () => { await app.close(); db.close(); });
+  const call = await login('maya');
+  const run = async (discussion, expectedVersion, status) => {
+    const response = await call(`${base}/turn?discussion=${discussion}`, studioInput({ expectedVersion }));
+    assert.equal(response.statusCode, 200, response.body);
+    const { id } = response.json().conversation, result = await settled(call, `${base}?discussion=${id}`, status);
+    assert.doesNotMatch(JSON.stringify(result), /providerFailure|private-\w+-canary/);
+    return result;
+  };
+  const saved = id => JSON.parse(db.prepare('SELECT state FROM authoring_conversations WHERE id=?').get(id).state);
+  for (const diagnostic of [{ kind: 'HTTP', status: 400 }, { kind: 'TRANSPORT' }]) {
+    const { id, runId, code, canConfirm } = await run('new', 0, 'BLOCKED');
+    assert.deepEqual([code, canConfirm], ['PROVIDER_UNAVAILABLE', false]);
+    assert.deepEqual(saved(id).providerFailure, { runId, ordinal: 1, ...diagnostic });
+    assert.doesNotMatch(JSON.stringify(saved(id)), /private-\w+-canary/);
+    assert.deepEqual(db.prepare('SELECT kind,outcome,estimated_micros e FROM authoring_dispatches WHERE run_id=?').all(runId).map(row => ({ ...row })),
+      [{ kind: 'provider', outcome: 'UNKNOWN', e: null }]);
+    if (diagnostic.kind === 'TRANSPORT') {
+      assert.deepEqual(await allowance(call), { estimatedMicros: 0, heldMicros: 2 * settings.reserveMicros });
+      assert.notEqual((await run(id, 1, 'IDLE')).runId, runId);
+      assert.deepEqual(saved(id).providerFailure, { runId, ordinal: 1, ...diagnostic });
+    }
+  }
+  assert.equal(calls, 3);
+});
+
+test('a late reply cannot survive Stop, a new session or lost Team access', async t => {
+  const db = openData(':memory:'), id = createTeam(db, 'Launch'), other = createTeam(db, 'Other');
+  for (const project of [id, other]) teamProjectService(db).addMember('maya', project, { userId: 'leo' });
+  const gates = [];
+  const { app, login } = await openStudio(db, { authoring: { config: config('5'), fetchImpl: () => new Promise(resolve => gates.push(resolve)) } });
+  t.after(async () => { for (const release of gates) release(textReply()); await app.close(); db.close(); });
+  let maya = await login('maya');
+  const leo = await login('leo'), base = studioPath(`TEAM:${id}`), foreign = studioPath(`TEAM:${other}`);
+  assert.equal((await leo(base)).statusCode, 403);
+  const input = studioInput(), first = await maya(base + '/turn', input);
+  assert.equal(first.statusCode, 200, first.body);
+  const { runId, version, status } = first.json().conversation;
+  assert.equal(status, 'RUNNING');
+  await until(() => gates[0]);
+  const stop = { runId, expectedVersion: version };
+  assert.equal((await maya(foreign + '/cancel', stop)).statusCode, 409);
+  assert.equal((await leo(base + '/cancel', stop)).statusCode, 403);
+  assert.equal((await maya(base + '/turn', input)).json().conversation.runId, runId, 'An exact repeat reads the same run.');
+  assert.equal((await maya(base + '/cancel', stop)).statusCode, 200);
+  gates[0](textReply('Late cancelled reply'));
+  await settled(maya, base, 'CANCELLED');
+  const row = expected => until(() => db.prepare('SELECT status FROM authoring_conversations WHERE run_id=?').get(expected.runId)?.status === expected.status);
+  let next = await send(maya, `TEAM:${id}`, { expectedVersion: 1 });
+  await until(() => gates[1]);
+  maya = await login('maya', maya.headers);
+  gates[1](textReply('Late old-session reply'));
+  await row({ runId: next.runId, status: 'CANCELLED' });
+  next = await send(maya, `TEAM:${id}`, { expectedVersion: 2 });
+  await until(() => gates[2]);
+  db.prepare("UPDATE project_members SET role='MEMBER' WHERE project_id=? AND user_id='maya'").run(id);
+  gates[2](textReply('Late unauthorized reply'));
+  await row({ runId: next.runId, status: 'BLOCKED' });
+  assert.equal(db.prepare("SELECT count(*) n FROM authoring_messages WHERE payload LIKE '%Late %'").get().n, 0);
+  assert.equal((await maya(base)).statusCode, 403);
+  assert.equal(db.prepare('SELECT count(*) n FROM team_revisions').get().n, 0);
+  assert.equal(gates.length, 3);
+});
+
+test('active authoring blocks deletion of its item and changes to AI settings until it settles', async t => {
+  const { directory, ...location } = settingsLocation('daymark-active-'), file = location.authoringSettingsFile;
+  const db = openData(':memory:');
+  let release, sent = 0;
+  const { app, login } = await openStudio(db, { ...location,
+    authoring: { config: config('5'), fetchImpl() { sent++; return new Promise(resolve => { release = resolve; }); } } });
+  t.after(async () => { release?.(textReply()); await app.close(); db.close(); rmSync(directory, { recursive: true, force: true }); });
+  const call = await login('maya'), target = await createPersonal(call), idle = await createPersonal(call);
+  const remove = async key => {
+    const url = `/api/extensions/${key.slice('PERSONAL:'.length)}`, state = (await call(url)).json();
+    return call(url + '/delete', { expectedName: state.extension.name, draftVersion: state.draftVersion, generation: state.selection.generation });
+  };
+  const run = await send(call, target);
+  await until(() => release);
+  assert.equal((await remove(target)).json().code, 'CUSTOMIZATION_BUSY');
+  assert.equal((await remove(idle)).statusCode, 200, 'Other items are unaffected.');
+  const setup = { provider: 'openai', model: 'gpt-5.6-terra', apiKey: 'replacement-key', maxUsd: '3' };
+  assert.equal((await call('/api/authoring/setup', setup)).json().code, 'AI_BUSY');
+  assert.throws(() => readFileSync(file), { code: 'ENOENT' });
+  assert.equal((await call(studioPath(target) + '/cancel', { runId: run.runId, expectedVersion: run.version })).statusCode, 200);
+  assert.equal((await remove(target)).json().code, 'CUSTOMIZATION_BUSY', 'Stop alone does not settle the request.');
+  release(textReply('Late reply'));
+  await settled(call, studioPath(target), 'CANCELLED');
+  const held = db.prepare('SELECT reserved_micros n FROM authoring_budget').get().n;
+  assert.ok(held > 0);
+  const saved = await call('/api/authoring/setup', setup);
+  assert.equal(saved.statusCode, 200, saved.body);
+  assert.equal(createAuthoringSettings({ file }).config.status, 'ready');
+  assert.equal(db.prepare('SELECT reserved_micros n FROM authoring_budget').get().n, held, 'New settings never refund a hold.');
+  assert.equal((await remove(target)).statusCode, 200);
+  assert.equal(sent, 1);
+});
+
+test('a saved key is used by the next Send without a restart', async t => {
+  const { directory, ...location } = settingsLocation('daymark-key-'), db = openData(':memory:'), keys = [];
+  const { app, login } = await openStudio(db, { ...location,
+    authoring: { config: readAuthoringConfig({}), async fetchImpl(_url, { headers }) { keys.push(headers.authorization ?? headers.Authorization); return textReply(); } } });
+  t.after(async () => { await app.close(); db.close(); rmSync(directory, { recursive: true, force: true }); });
+  const call = await login('maya'), target = await createPersonal(call);
+  assert.equal((await call(studioPath(target) + '/turn', studioInput())).statusCode, 503);
+  assert.equal((await call('/api/authoring/setup', { provider: 'openai', model: 'gpt-5.6-terra', apiKey: 'new-synthetic-key', maxUsd: '2' })).statusCode, 200);
+  assert.deepEqual(keys, [], 'Saving settings contacts no provider.');
+  await send(call, target);
+  await settled(call, studioPath(target), 'IDLE');
+  assert.deepEqual(keys, ['Bearer new-synthetic-key']);
+});

@@ -62,7 +62,7 @@ test('ordinary cutover fails closed and reopens only exact legacy Send operation
     KEIR_AI_MAX_USD: '2', OPENAI_API_KEY: 'offline-fixture' });
   let calls = 0;
   for (const preparation of [undefined, { manifestDigest: `sha256:${'0'.repeat(64)}`, manifestBytes: Buffer.from('{}') }]) {
-    const app = await createApp({ db, origin, daymarkCutover: true, authoring: { preparation, config, fetchImpl() { calls++; } } });
+    const app = await createApp({ db, origin, authoring: { preparation, config, fetchImpl() { calls++; } } });
     try {
       const headers = { origin, host: new URL(origin).host };
       const request = (url, payload) => app.inject({ url, headers, method: payload ? 'POST' : 'GET', payload });
@@ -223,7 +223,7 @@ test('prepared Personal lifecycle events settle exact V1 and V2 admissions throu
   const hooks = ['TaskCreated', 'TaskCompleted'], candidates = [];
   const config = readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
     KEIR_AI_MAX_USD: '2', OPENAI_API_KEY: 'offline-fixture' });
-  const open = packet => createApp({ db, origin, daymarkCutover: true, authoring: {
+  const open = packet => createApp({ db, origin, authoring: {
     config, preparation: packet,
     async fetchImpl(_, { body }) {
       const { input, tools } = JSON.parse(body);

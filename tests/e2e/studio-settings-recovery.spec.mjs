@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { openEarlierPersonalEditor, switchPerson } from '../fixtures/workspace-ui.mjs';
 import { openDeveloperTools } from '../fixtures/studio-review.mjs';
+import { addEarlierMessages } from '../fixtures/earlier-work.mjs';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { admitTaskDraft } from '../fixtures/task-authoring.mjs';
@@ -52,15 +53,8 @@ async function seedApprovedItem(page, fixture) {
   return { extensionId, state: await api(page, `extensions/${extensionId}`), proof: await api(page, `extensions/${extensionId}/evidence/${state.approvedEvidenceId}`) };
 }
 
-async function createDiscussion(page, extensionId, saved, text, status = 'AWAITING_USER') {
-  const result = await api(page, 'authoring/turn', {
-    target: { kind: 'revise', extensionId, baseRevisionId: saved.draft.id, selectionGeneration: saved.selection.generation },
-    conversationId: null, operationId: crypto.randomUUID(), text, expectedVersion: 0, expectedDraftVersion: saved.draftVersion,
-  });
-  const id = result.conversation.id;
-  await expect.poll(async () => (await api(page, `authoring?extensionId=${encodeURIComponent(extensionId)}`)).conversations.find(item => item.id === id)?.status)
-    .toBe(status);
-  return id;
+function createDiscussion(fixture, extensionId, text, reply = fixture.metadata.explanation) {
+  return addEarlierMessages(fixture.db, { extensionId }, [['user', text], ['assistant', reply]]);
 }
 
 async function openStudio(page, extensionId, conversationId) {
@@ -89,7 +83,7 @@ async function rejectNextTurn(page, text) {
   return recovery;
 }
 
-test('CONFIG_CHANGED preserves the sample, saved work and rejected text until an explicit fresh send', async ({ page }) => {
+test('CONFIG_CHANGED preserves the sample, saved work and rejected text', async ({ page }) => {
   test.setTimeout(60_000);
   const fixture = await startAuthoringFixture();
   try {
@@ -99,18 +93,10 @@ test('CONFIG_CHANGED preserves the sample, saved work and rejected text until an
     await expect(page.locator('.user-tools button[aria-pressed="true"]')).toHaveAttribute('value', 'maya');
     const savedItem = await seedApprovedItem(page, fixture), calls = recordRequests(page);
     expect(fixture.requests).toEqual([]);
-    await openStudio(page, savedItem.extensionId);
-
-    const composer = studio(page).getByLabel('Message to Daymark assistant', { exact: true });
     const firstMessage = 'Keep my approved examples and help me clarify this saved change.';
-    await composer.fill(firstMessage);
-    const firstResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/authoring/turn' && response.status() === 202);
-    await studio(page).getByRole('button', { name: 'Send', exact: true }).click();
-    await firstResponse;
-    await expect(studio(page).getByText(fixture.metadata.question, { exact: true })).toBeVisible({ timeout: 20_000 });
-    const index = await api(page, `authoring?extensionId=${encodeURIComponent(savedItem.extensionId)}`);
-    const oldConversationId = index.current.id;
-    expect(index.current.status).toBe('AWAITING_USER');
+    createDiscussion(fixture, savedItem.extensionId, firstMessage);
+    await openStudio(page, savedItem.extensionId);
+    const composer = studio(page).getByLabel('Message to Daymark assistant', { exact: true });
 
     await studio(page).getByRole('button', { name: 'More', exact: true }).click();
     await openDeveloperTools(page);
@@ -127,8 +113,8 @@ test('CONFIG_CHANGED preserves the sample, saved work and rejected text until an
     await expect(composer).toHaveValue(rejectedMessage);
     await expect(studio(page).locator('.rs-preview')).toBeVisible();
     await expect(studio(page).getByRole('heading', { name: `Saved example: Completed task in “${fixture.metadata.projectName}”`, exact: true })).toBeVisible();
-    expect(calls.turns).toHaveLength(2);
-    expect(calls.turns[1]).toMatchObject({ conversationId: oldConversationId, text: rejectedMessage, target: { kind: 'resume', extensionId: savedItem.extensionId } });
+    expect(calls.turns).toHaveLength(1);
+    expect(calls.turns[0].text).toBe(rejectedMessage);
     expect(fixture.requests).toEqual(providerCalls);
     expect(fixture.db.prepare('SELECT reserved_micros FROM authoring_budget WHERE id=1').get().reserved_micros).toBe(budget);
     expect(calls.setupPosts).toEqual([]);
@@ -145,26 +131,6 @@ test('CONFIG_CHANGED preserves the sample, saved work and rejected text until an
     await expect(studio(page).getByText(firstMessage, { exact: true })).toBeVisible();
     expect(fixture.requests).toEqual(providerCalls);
 
-    const acceptedResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/authoring/turn' && response.status() === 202);
-    await studio(page).getByRole('button', { name: 'Send', exact: true }).click();
-    await acceptedResponse;
-    await expect(studio(page).getByText(rejectedMessage, { exact: true })).toBeVisible();
-    await expect.poll(() => fixture.requests.length).toBe(providerCalls.length + 2);
-    expect(calls.turns).toHaveLength(3);
-    expect(calls.turns[2]).toEqual({ conversationId: null, operationId: expect.any(String), text: rejectedMessage,
-      expectedVersion: 0, expectedDraftVersion: savedItem.state.draftVersion,
-      target: { kind: 'revise', extensionId: savedItem.extensionId, baseRevisionId: savedItem.state.draft.id, selectionGeneration: savedItem.state.selection.generation } });
-    expect(fixture.requests).toHaveLength(providerCalls.length + 2);
-    await expect(recovery).toHaveCount(0);
-
-    const newIndex = await api(page, `authoring?extensionId=${encodeURIComponent(savedItem.extensionId)}`);
-    expect(newIndex.current.id).not.toBe(oldConversationId);
-    expect(newIndex.conversations.map(item => item.id)).toContain(oldConversationId);
-    const oldHistory = await api(page, `authoring/conversations/${encodeURIComponent(oldConversationId)}`);
-    expect(oldHistory.messages.map(item => item.text)).toContain(firstMessage);
-    expect(oldHistory.messages.map(item => item.text)).not.toContain(rejectedMessage);
-    expect(await api(page, `extensions/${savedItem.extensionId}`)).toEqual(savedItem.state);
-    expect(await api(page, `extensions/${savedItem.extensionId}/evidence/${savedItem.state.approvedEvidenceId}`)).toEqual(savedItem.proof);
   } finally { await fixture.close(); }
 });
 
@@ -176,8 +142,8 @@ test('one item shows its saved discussions and owner switching does not leak rec
     await page.getByRole('button', { name: 'Continue as Maya' }).click();
     await expect(page.locator('.user-tools button[aria-pressed="true"]')).toHaveAttribute('value', 'maya');
     const savedItem = await seedApprovedItem(page, fixture);
-    const oldConversationId = await createDiscussion(page, savedItem.extensionId, savedItem.state, 'Earlier discussion for this saved customization.');
-    const currentConversationId = await createDiscussion(page, savedItem.extensionId, savedItem.state, 'Current saved discussion for this customization.', 'IDLE');
+    const oldConversationId = createDiscussion(fixture, savedItem.extensionId, 'Earlier discussion for this saved customization.');
+    const currentConversationId = createDiscussion(fixture, savedItem.extensionId, 'Current saved discussion for this customization.');
     const calls = recordRequests(page);
     const providerCalls = [...fixture.requests];
     await openStudio(page, savedItem.extensionId, currentConversationId);
@@ -208,11 +174,11 @@ test('one item shows its saved discussions and owner switching does not leak rec
     await expect(page.locator('.user-tools button[aria-pressed="true"]')).toHaveAttribute('value', 'maya');
     expect(await api(page, `extensions/${savedItem.extensionId}`)).toEqual(savedItem.state);
     expect((await api(page, `authoring?extensionId=${encodeURIComponent(savedItem.extensionId)}`)).conversations.map(item => item.id)).toContain(oldConversationId);
-    expect((await api(page, `authoring/conversations/${encodeURIComponent(oldConversationId)}`)).status).toBe('AWAITING_USER');
+    expect((await api(page, `authoring/conversations/${encodeURIComponent(oldConversationId)}`)).status).toBe('IDLE');
   } finally { await fixture.close(); }
 });
 
-test('a revised customization opens its earlier discussion and continues in one transcript', async ({ page }) => {
+test('a revised customization opens its earlier discussion in one transcript', async ({ page }) => {
   test.setTimeout(60_000);
   const fixture = await startAuthoringFixture();
   try {
@@ -221,7 +187,7 @@ test('a revised customization opens its earlier discussion and continues in one 
     await expect(page.locator('.user-tools button[aria-pressed="true"]')).toHaveAttribute('value', 'maya');
     const { extensionId, state, proof } = await seedApprovedItem(page, fixture);
     const text = 'Earlier discussion for this saved customization.';
-    const conversationId = await createDiscussion(page, extensionId, state, text);
+    const conversationId = createDiscussion(fixture, extensionId, text);
     const previous = 'An earlier checked result is still part of this conversation.';
     const insertMessage = fixture.db.prepare('INSERT INTO authoring_messages VALUES (?,?,?,?,?)');
     insertMessage.run(conversationId, 'maya', 3, 'earlier-proof',
@@ -277,23 +243,13 @@ test('a revised customization opens its earlier discussion and continues in one 
     await loadEarlier();
     await expect(ui.getByText(text, { exact: true })).toHaveCount(1);
     expect(fixture.requests).toHaveLength(providerCalls);
-    const followUp = 'Keep the original behavior and discuss the current task customization.';
-    await composer.fill(followUp);
-    await ui.getByRole('button', { name: 'Send', exact: true }).click();
-    await expect.poll(async () => (await api(page, `authoring?extensionId=${extensionId}`)).current?.status).toBe('IDLE');
-    expect(calls.turns).toEqual([{ conversationId: null, operationId: expect.any(String), text: followUp,
-      expectedVersion: 0, expectedDraftVersion: fresh.draftVersion,
-      target: { kind: 'revise', extensionId, baseRevisionId: fresh.draft.id, selectionGeneration: fresh.selection.generation } }]);
-    await expect(ui.getByText(text, { exact: true })).toHaveCount(1);
-    await expect(ui.getByText(followUp, { exact: true })).toHaveCount(1);
     await page.reload();
     await loadEarlier();
     await expect(ui.getByText(text, { exact: true })).toHaveCount(1);
     await expect(ui.getByText(previous, { exact: true })).toHaveCount(1);
-    await expect(ui.getByText(followUp, { exact: true })).toHaveCount(1);
     await expect(page).toHaveURL(new RegExp('#customization=' + extensionId + '$'));
     expect(await api(page, 'extensions/' + extensionId)).toEqual(fresh);
     expect(await api(page, `extensions/${extensionId}/evidence/${proof.id}`)).toEqual(proof);
-    expect(fixture.requests).toHaveLength(providerCalls + 2);
+    expect(fixture.requests).toHaveLength(providerCalls);
   } finally { await fixture.close(); }
 });

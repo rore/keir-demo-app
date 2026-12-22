@@ -11,10 +11,11 @@ The Personal customization path uses the independently packaged Node runtime and
 | After-save binding, dispatch and native effects | [task-effects.mjs](task-effects.mjs), [data.mjs](data.mjs) |
 | Exact-artifact simulation and decision consumption | [task-effect-simulation.mjs](task-effect-simulation.mjs) |
 | Source compilation | [compiler.mjs](compiler.mjs) |
-| Conversation, scoped tools and provider transport | [authoring-service.mjs](authoring-service.mjs), [authoring-agent.mjs](authoring-agent.mjs), [authoring-provider.mjs](authoring-provider.mjs) |
+| Pinned Core packet, published operations and preparation | [preparation-packet.mjs](preparation-packet.mjs), [feasibility-catalog.mjs](feasibility-catalog.mjs), [mini-app-authoring.mjs](mini-app-authoring.mjs), [mini-app-preparation.mjs](mini-app-preparation.mjs) |
+| Turns, Confirm, accounting and provider transport | [authoring-service.mjs](authoring-service.mjs), [team-authoring-turns.mjs](team-authoring-turns.mjs), [shared-completion-authoring.mjs](shared-completion-authoring.mjs), [authoring-provider.mjs](authoring-provider.mjs) |
 | Saved revisions, evidence, approval and selection | [extension-lifecycle.mjs](extension-lifecycle.mjs) |
 | Host UI and customization conversation | [web/main.tsx](web/main.tsx), [web/Customizations.tsx](web/Customizations.tsx), [web/Studio.tsx](web/Studio.tsx) |
 
 Adapters call native services with trusted host-bound identity. AI proposes source and scenarios; Daymark validates tools and authorizes real operations. People approve and turn on rules through Daymark. The proposed [reusable Studio boundary](../docs/studio-embedding.md) is not a separately packaged component.
 
-Personal and Team share [Keir turn logic](keir-authoring-agent.mjs) inside this app. The [Team project reference](../docs/native-task-app-design.md#team-projects) describes the separate project-scoped authoring tools, durable journal and native lifecycle.
+Personal and Team use the same [turn logic](keir-authoring-agent.mjs) and the same pinned Core instructions and preparation tool. The app has no authoring instructions of its own. Work saved by earlier versions is read through its original formats and cannot start new authoring.

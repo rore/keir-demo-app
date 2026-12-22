@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { openDeveloperTools, openSavedChanges } from '../fixtures/studio-review.mjs';
 import { mkdirSync } from 'node:fs';
+import { saveEarlierProposal } from '../fixtures/earlier-work.mjs';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { TASK_HOOK } from '../../src/extension-catalog.mjs';
@@ -52,22 +53,9 @@ async function createCandidate(page, fixture, { label = 'Independent saved propo
   if (simulate) state = await api(page, `${extPath(id)}/simulate`, input(state));
   return { id, state };
 }
-async function send(page, text) {
-  await studio(page).getByLabel('Message to Daymark assistant', { exact: true }).fill(text);
-  await studio(page).getByRole('button', { name: 'Send', exact: true }).click();
-}
-async function authorCandidate(page, fixture) {
-  await send(page, `When I complete a task in ${fixture.metadata.projectName}, create ${fixture.metadata.title}. Other projects should create nothing.`);
-  await expect(studio(page).getByText(fixture.metadata.question, { exact: true })).toBeVisible();
-  await send(page, `Confirmed: use ${fixture.metadata.title} in ${fixture.metadata.projectName}, with the independent examples.`);
-  await expect(studio(page).getByText(fixture.metadata.offerText, { exact: true })).toBeVisible({ timeout: 20_000 });
-  await studio(page).getByRole('button', { name: 'Confirm this behavior', exact: true }).click();
-  await expect(studio(page).getByText('The draft was saved and its examples passed. It is not approved or turned on.', { exact: true })).toBeVisible();
-  return new URLSearchParams(new URL(page.url()).hash.slice(1)).get('customization');
-}
 
 for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }, { width: 320, height: 740 }, { width: 683, height: 384 }]) {
-  test(`agent-led task customization uses real checks and separate human decisions ${viewport.width}x${viewport.height}`, async ({ page }) => {
+  test(`saved task customization uses real checks and separate human decisions ${viewport.width}x${viewport.height}`, async ({ page }) => {
     const fixture = await startAuthoringFixture();
     try {
       await page.setViewportSize(viewport);
@@ -92,7 +80,8 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       await ui.getByRole('button', { name: 'Back to Customizations', exact: true }).click();
       expect(await collection(page)).toEqual(before);
       await openEarlierPersonalEditor(page, fixture);
-      const newId = await authorCandidate(page, fixture);
+      const newId = (await saveEarlierProposal(fixture)).extension.id;
+      await page.goto(`${fixture.origin}/#customization=${newId}`);
       expect(newId).not.toBe(activeId);
       await composer.fill('Keep this unsent personal request');
       if (viewport.width === 1440) await page.route('**/api/extensions/*/evidence/*', async route => {
@@ -113,7 +102,6 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       expect(prepared.selection).toEqual(before.selection);
       expect(documents.source).toBe(fixture.metadata.source); expect(documents.cases).toEqual(fixture.metadata.cases);
       expect(await saved(page, activeId)).toEqual(activeBefore);
-      expect(fixture.requests.map(item => item.name)).toEqual(['discover_catalog', 'ask_clarification', 'discover_catalog', 'offer_proposal']);
       const proposed = decision.getByRole('region', { name: 'Checked proposed behavior', exact: true });
       await expect(proposed.getByRole('article', { name: /^Example:/ })).toHaveCount(documents.cases.length);
       await expect(proposed).toContainText(fixture.metadata.title);
@@ -149,9 +137,8 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       await expect(page.getByLabel('Task title', { exact: true })).toHaveValue(fixture.metadata.title);
       await page.locator('#open-customizations').click();
       await expect(ui.getByLabel('Customization status', { exact: true })).toContainText('On for my tasks');
-      await expect(ui.locator('.rs-chat')).toContainText(fixture.metadata.offerText);
       await expect(composer).toBeVisible();
-      expect(fixture.requests).toHaveLength(4);
+      expect(fixture.requests).toEqual([]);
     } finally { await fixture.close(); }
   });
 }
@@ -186,30 +173,6 @@ test('an exact review without verified situation metadata keeps generic labels',
     await expect(earlier.locator('.rs-example')).not.toContainText('untrusted-case-label');
     await expect(ui.getByRole('button', { name: 'Approve this change', exact: true })).toHaveCount(0);
     expect((await saved(page, id)).approved).toBe(false); expect(fixture.requests).toHaveLength(0);
-  } finally { await fixture.close(); }
-});
-
-test('a new assistant proposal does not replace an unrelated saved proposal on reentry', async ({ page }) => {
-  const fixture = await startAuthoringFixture();
-  try {
-    await enterCollection(page, fixture.origin);
-    const other = taskCustomizationFixture({ projectId: fixture.metadata.projectId, otherProjectId: fixture.metadata.otherProjectId, title: 'Unrelated saved task' });
-    const { id, state: before } = await createCandidate(page, fixture, { label: 'Independent proposal', sourceText: other.source, cases: null, simulate: false });
-    const beforeSource = await source(page, id, before.draft.id);
-    await openItem(page, id);
-    await expect(studio(page).getByRole('button', { name: 'Try a guided example · no AI', exact: true })).toHaveCount(0);
-    expect(await saved(page, id)).toEqual(before); expect(await source(page, id, before.draft.id)).toEqual(beforeSource);
-    await navigate(page, 'Customizations');
-    await openEarlierPersonalEditor(page, fixture);
-    const newId = await authorCandidate(page, fixture);
-    await openSavedChanges(page);
-    expect(newId).not.toBe(id);
-    const created = await saved(page, newId), documents = await source(page, newId, created.draft.id);
-    expect(created.draft.kind).toBe('authored'); expect(created.evidence.passed).toBe(true); expect(created.approved).toBe(false);
-    expect(created.selection).toEqual(before.selection);
-    expect(documents.source).toBe(fixture.metadata.source); expect(documents.cases).toEqual(fixture.metadata.cases);
-    expect(await saved(page, id)).toEqual(before); expect(await source(page, id, before.draft.id)).toEqual(beforeSource);
-    expect(fixture.requests).toHaveLength(4);
   } finally { await fixture.close(); }
 });
 

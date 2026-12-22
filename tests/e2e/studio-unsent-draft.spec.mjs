@@ -134,50 +134,6 @@ test('unavailable draft storage keeps the current text across route remounts in 
   } finally { await page.close(); await fixture.close(); }
 });
 
-for (const [label, newer] of [['identical new input', 'Help me customize a task follow-up.'],
-  ['a different new question', 'Would this also apply during weekends?']]) {
-  test(`a held accepted creation preserves ${label} through binding, reopening and reload`, async ({ page }) => {
-    const fixture = await startAuthoringFixture();
-    const gate = Promise.withResolvers(), arrived = Promise.withResolvers(), delivered = Promise.withResolvers();
-    try {
-      await enter(page, fixture);
-      const requests = writes(page);
-      await navigate(page, 'Customizations');
-      const selected = (await api(page, 'extensions')).selection;
-      await openEarlierPersonalEditor(page, fixture);
-      await page.route('**/api/authoring/turn', async route => {
-        const response = await route.fetch(); expect(response.status()).toBe(202);
-        arrived.resolve(await response.json()); await gate.promise;
-        try { await route.fulfill({ response }); } catch { /* Teardown can close the held page. */ }
-        finally { delivered.resolve(); }
-      }, { times: 1 });
-      const submitted = 'Help me customize a task follow-up.';
-      await composer(page).fill(submitted);
-      await studio(page).getByRole('button', { name: 'Send', exact: true }).click();
-      const accepted = await arrived.promise;
-      await expect(composer(page)).toHaveValue(submitted);
-      await composer(page).fill('An intermediate edit proves this is a newer draft');
-      await composer(page).fill(newer);
-      gate.resolve(); await delivered.promise;
-      await expect(studio(page).getByText(fixture.metadata.question, { exact: true })).toBeVisible();
-      await expect(composer(page)).toHaveValue(newer);
-      const id = accepted.conversation.extensionId;
-      expect(id).toBeTruthy(); await expect(page).toHaveURL(new RegExp('customization=' + id));
-      const discussion = await api(page, 'authoring?extensionId=' + id), saved = await api(page, `extensions/${id}`);
-      expect(discussion.transcript.messages.filter(message => message.role === 'user').map(message => message.text)).toEqual([submitted]);
-      expect(saved.approved).toBe(false); expect((await api(page, 'extensions')).selection).toEqual(selected);
-      await reopen(page, id); await expect(composer(page)).toHaveValue(newer);
-      await page.reload(); await expect(composer(page)).toHaveValue(newer);
-      expect((await api(page, 'authoring?extensionId=' + id)).transcript.messages).toEqual(discussion.transcript.messages);
-      expect(await api(page, `extensions/${id}`)).toEqual(saved);
-      expect(requests.map(request => request.path)).toEqual(['/api/authoring/turn']);
-      expect(requests[0].body.text).toBe(submitted);
-      expect(fixture.requests.map(request => request.name)).toEqual(['discover_catalog', 'ask_clarification']);
-      expect(requests[0].body).not.toHaveProperty('intent');
-    } finally { gate.resolve(); await page.close(); await fixture.close(); }
-  });
-}
-
 test('a held definitive rejection does not resurrect submitted text after a newer draft is deliberately emptied', async ({ page }) => {
   const fixture = await startAuthoringFixture();
   const gate = Promise.withResolvers(), arrived = Promise.withResolvers(), delivered = Promise.withResolvers();
@@ -201,46 +157,6 @@ test('a held definitive rejection does not resurrect submitted text after a newe
     expect(await api(page, `extensions/${id}`)).toEqual(before);
     expect(requests.map(request => request.path)).toEqual(['/api/authoring/turn']);
     expect(fixture.requests).toEqual([]);
-  } finally { gate.resolve(); await page.close(); await fixture.close(); }
-});
-
-test('a new component recovering an accepted request keeps a restored newer identical draft', async ({ page }) => {
-  test.setTimeout(60_000);
-  const fixture = await startAuthoringFixture();
-  const gate = Promise.withResolvers(), recovering = Promise.withResolvers(), delivered = Promise.withResolvers();
-  try {
-    await enter(page, fixture);
-    const requests = writes(page);
-    await navigate(page, 'Customizations');
-    await openEarlierPersonalEditor(page, fixture);
-    await page.route('**/api/authoring/turn', async route => {
-      const response = await route.fetch(); expect(response.status()).toBe(202); await route.abort('failed');
-    }, { times: 1 });
-    await page.route('**/api/authoring/recover', async route => {
-      const response = await route.fetch(); expect(response.ok()).toBe(true);
-      recovering.resolve(await response.json()); await gate.promise;
-      try { await route.fulfill({ response }); } catch { /* Reload aborts the old read. */ }
-      finally { delivered.resolve(); }
-    }, { times: 1 });
-    const submitted = 'Keep the exact project choice for this task follow-up.';
-    await composer(page).fill(submitted);
-    await studio(page).getByRole('button', { name: 'Send', exact: true }).click();
-    const recovered = await recovering.promise;
-    await composer(page).fill('An intermediate newer edit'); await composer(page).fill(submitted);
-    await page.reload();
-    await expect(studio(page).getByText(fixture.metadata.question, { exact: true })).toBeVisible();
-    await expect(composer(page)).toHaveValue(submitted);
-    gate.resolve(); await delivered.promise;
-    await expect(composer(page)).toHaveValue(submitted);
-    const id = recovered.conversation.extensionId;
-    const discussion = await api(page, 'authoring?extensionId=' + id);
-    expect(discussion.transcript.messages.filter(message => message.role === 'user').map(message => message.text)).toEqual([submitted]);
-    expect(requests.filter(request => request.path === '/api/authoring/turn')).toHaveLength(1);
-    const recoveries = requests.filter(request => request.path === '/api/authoring/recover');
-    expect(recoveries.length).toBeGreaterThanOrEqual(2);
-    for (const request of recoveries) expect(request.body).toEqual(requests[0].body);
-    expect(requests.every(request => ['/api/authoring/turn', '/api/authoring/recover'].includes(request.path))).toBe(true);
-    expect(fixture.requests.map(request => request.name)).toEqual(['discover_catalog', 'ask_clarification']);
   } finally { gate.resolve(); await page.close(); await fixture.close(); }
 });
 
@@ -317,35 +233,3 @@ test('a remounted deliberately empty draft survives definitive rejection of an e
     expect(fixture.requests).toEqual([]);
   } finally { gate.resolve(); await page.close(); await fixture.close(); }
 });
-
-test('accepted text stays cleared across route remounts when removing its persisted draft fails', async ({ page }) => {
-  const fixture = await startAuthoringFixture();
-  try {
-    const id = seed(fixture, 'Submitted draft removal failure example');
-    await enter(page, fixture); await openItem(page, id);
-    const requests = writes(page), submitted = 'Ask me before choosing this task follow-up project.';
-    await composer(page).fill(submitted);
-    const stored = await page.evaluate(text => Object.entries(sessionStorage)
-      .filter(([key, value]) => key.startsWith('daymark-studio-draft:') && value === text), submitted);
-    expect(stored).toHaveLength(1);
-    await page.evaluate(() => {
-      const original = Storage.prototype.removeItem;
-      Storage.prototype.removeItem = function (key) {
-        if (String(key).startsWith('daymark-studio-draft:')) throw new DOMException('Synthetic draft removal failure', 'QuotaExceededError');
-        return original.call(this, key);
-      };
-    });
-    await studio(page).getByRole('button', { name: 'Send', exact: true }).click();
-    await expect(studio(page).getByText(fixture.metadata.question, { exact: true })).toBeVisible();
-    await expect(composer(page)).toHaveValue('');
-    expect(await page.evaluate(key => sessionStorage.getItem(key), stored[0][0])).toBe(submitted);
-    await reopen(page, id);
-    await expect(composer(page)).toHaveValue('');
-    const discussion = await api(page, 'authoring?extensionId=' + id);
-    expect(discussion.transcript.messages.filter(message => message.role === 'user').map(message => message.text)).toEqual([submitted]);
-    expect(requests.map(request => request.path)).toEqual(['/api/authoring/turn']);
-    expect(requests[0].body.text).toBe(submitted);
-    expect(fixture.requests.map(request => request.name)).toEqual(['discover_catalog', 'ask_clarification']);
-  } finally { await page.close(); await fixture.close(); }
-});
-import { openEarlierPersonalEditor } from '../fixtures/workspace-ui.mjs';

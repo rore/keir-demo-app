@@ -119,65 +119,6 @@ export function sourceLiteralRepair(item, source, definition) {
   return expectedType && Object.hasOwn(value ?? {}, 'literal') ? { path, expectedType } : null;
 }
 
-export function nominalStringParameter(model, entrypoint, capability, parameter) {
-  const name = agentParameterType(model, entrypoint, capability, parameter);
-  const type = name && Object.hasOwn(model.types, name) && model.types[name];
-  return type?.kind === 'nominal' && type.base === 'String' ? name : null;
-}
-
-export function sourceRepairDiagnostic(item, binding, definition, plainStringFeedback = false) {
-  if (typeof item?.code !== 'string' || !Object.hasOwn(messages, item.code) || typeof item.path !== 'string') return null;
-  const collection = /^\/source(\/steps\/(0|[1-9][0-9]?)\/args|\/return\/record)(?:\/|$)/.exec(item.path);
-  const code = item.code;
-  if (binding && collection) {
-    const [, base, stepIndex] = collection;
-    const model = JSON.parse(definition.dcmBytes), hook = model.entrypoints[definition.pins.hook];
-    const step = binding.steps[stepIndex];
-    if (stepIndex !== undefined && !Array.isArray(step?.args)) {
-      return { code, path: step ? `/steps/${stepIndex}` : '/steps',
-        ...(code === 'DATAFLOW_UNAVAILABLE' && { hint: bindingAvailability }) };
-    }
-    // A declaration gives types, not permission to call. The compiler checks grants.
-    const call = Object.hasOwn(model.capabilities, step?.call) ? model.capabilities[step.call] : null;
-    const output = model.types[hook.output]?.fields;
-    const fields = stepIndex === undefined ? output : call?.parameters;
-    const entries = stepIndex === undefined ? binding.return : step?.args;
-    const [name, leaf] = collectionPointers.get(item) ?? [];
-    let path = stepIndex === undefined ? '/return' : base;
-    if (name && fields && Object.hasOwn(fields, name) && (stepIndex === undefined || fields[name].binding === 'agent')) {
-      const matches = entries.map((entry, index) => entry.name === name ? index : -1).filter(index => index !== -1);
-      if (matches.length === 1) {
-        const [index] = matches, value = entries[index].value;
-        if (Object.hasOwn(value, leaf) && (leaf !== 'type' || value.type !== null)) {
-          path += `/${index}/value/${leaf}`;
-          if (code === 'NOMINAL_MISMATCH' && stepIndex !== undefined && Object.hasOwn(value, 'literal')) {
-            if (plainStringFeedback && leaf === 'type' && value.type === 'String' && typeof value.literal === 'string'
-                && agentParameterType(model, definition.pins.hook, step.call, name) === 'String') {
-              return { code, path, parameter: name, expectedType: 'String',
-                hint: 'Keep the exact literal text and set its required type field to null. Do not omit the field. Retry offer_proposal once only if you can preserve the same value, behavior, and all per-hook and ordered expectations. Otherwise, do not submit a replacement offer.' };
-            }
-            const expectedType = nominalStringParameter(model, definition.pins.hook, step.call, name);
-            if (expectedType) return { code, path, parameter: name, expectedType,
-              hint: `The declared ${name} argument requires ${expectedType}. Keep the agreed value and behavior. Use its exact ID from the authorized context and annotate the literal as ${expectedType}; if the ID is unclear, ask rather than guessing.` };
-          }
-        }
-      }
-    }
-    const signature = call && Object.entries(call.parameters).filter(([, parameter]) => parameter.binding === 'agent')
-      .map(([key, { type }]) => `${key}: ${type}`).join(', ');
-    const hint = call
-      ? `Use the declared source arguments for this call (${signature}). Daymark supplies host-bound parameters. The hook uses ${hook.input} input and ${hook.output} output; the call returns ${call.result} on success. Use the selected model's exact types, including nominal IDs and enum values.`
-      : stepIndex === undefined
-        ? `Use the declared fields and exact types of the selected hook's ${hook.output} result.`
-        : 'Check the selected hook model for the call and its declared source argument types.';
-    return { code, path, hint: code === 'DATAFLOW_UNAVAILABLE' ? `${bindingAvailability} ${hint}` : hint };
-  }
-  const location = /^\/source(\/(?:name|domain(?:\/(?:id|version|fingerprint))?|steps(?:\/(?:0|[1-9][0-9]?)(?:\/(?:id|call|when|let)(?:\/(?:cel|literal|type))?)?)?))$/.exec(item.path);
-  return { code, path: location?.[1] ?? '', ...(binding && code === 'DATAFLOW_UNAVAILABLE' && { hint: bindingAvailability }) };
-}
-
-const bindingAvailability = 'Use the selected hook model’s input type and the completed earlier steps. A conditional step result is available only in its valid guard context; current, later and unrelated bindings are unavailable.';
-
 function childEnvironment(directory) {
   // Node otherwise copies its coverage directory even into an explicit environment.
   const env = { NODE_V8_COVERAGE: undefined };

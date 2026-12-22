@@ -106,37 +106,6 @@ test('encoded setup aliases retain route authentication, origin, content-type an
   assert.ok(existsSync(file));
 });
 
-test('valid setup saves without provider traffic, applies immediately, survives reopen and dispatches with the new key', async t => {
-  const { directory, file } = fixture(); t.after(() => cleanup(directory));
-  const seenKeys = [];
-  const providerFactory = config => {
-    seenKeys.push(config.apiKey);
-    return { reserveMicros: config.reserveMicros, maxMicros: config.maxMicros,
-      async complete() { return { calls: [], text: 'Saved locally.', usage: { inputTokens: 1, outputTokens: 1 } }; } };
-  };
-  const first = await appFor(t, file, { providerFactory }); await first.login();
-  const saved = await first.call('', setup());
-  assert.equal(saved.statusCode, 200); assertSafeSetup(saved.json());
-  assert.deepEqual(saved.json().configuration, { status: 'ready', code: null, source: 'local', provider: 'openai', model: 'gpt-5.6-terra', maxUsd: '3' });
-  assert.equal(seenKeys.length, 0, 'saving settings must not call a provider');
-  assert.ok(existsSync(file)); assert.ok(readFileSync(file, 'utf8').includes(sentinel));
-  assertPrivate((await first.app.inject({ url: '/api/authoring', headers: { host: '127.0.0.1:32123', ...first.getAuth() } })).body, file);
-  assertPrivate((await first.app.inject({ url: '/', headers: { host: '127.0.0.1:32123' } })).body, file);
-  assertPrivate(saved.json(), file);
-  const headers = { host: '127.0.0.1:32123', origin, 'content-type': 'application/json', ...first.getAuth() };
-  const created = await first.app.inject({ method: 'POST', url: '/api/shared-studio/new-personal', headers, payload: { operationId: 'setup-new' } });
-  assert.equal(created.statusCode, 200, created.body);
-  const turn = await first.app.inject({ method: 'POST', url: `/api/shared-studio/PERSONAL:${created.json().extensionId}/turn`, headers,
-    payload: { operationId: 'setup-dispatch', text: 'Help with task advice.', expectedVersion: 0, expectedDraftVersion: 0 } });
-  assert.equal(turn.statusCode, 200);
-  assert.deepEqual(seenKeys, [sentinel]);
-
-  const reopened = await appFor(t, file); await reopened.login();
-  const status = await reopened.call('');
-  assert.equal(status.statusCode, 200); assertSafeSetup(status.json());
-  assert.deepEqual(status.json().configuration, saved.json().configuration);
-});
-
 test('invalid, malformed and oversized saves have fixed errors and never disclose submitted keys', async t => {
   const { directory, file } = fixture(); t.after(() => cleanup(directory));
   const { call, login } = await appFor(t, file); await login();

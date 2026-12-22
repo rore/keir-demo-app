@@ -6,8 +6,6 @@ import { join, resolve, sep } from 'node:path';
 import { AppError, openData, transaction } from '../src/data.mjs';
 import { createApp } from '../src/app.mjs';
 import { createLifecycle } from '../src/extension-lifecycle.mjs';
-import { createAuthoringService } from '../src/authoring-service.mjs';
-import { readAuthoringConfig } from '../src/authoring-config.mjs';
 import { digest } from '../src/extension-catalog.mjs';
 import { createCompiler } from '../src/compiler.mjs';
 import { compileTaskCustomization } from './fixtures/task-customization.mjs';
@@ -151,45 +149,6 @@ test('rename accepts exact embedded-NUL legacy preconditions while rejecting NUL
   onlyNameChanged(before, snapshot(db), id, 'Clear legacy name');
   assert.equal((await call(path, { name: 'Clear legacy name', expectedName: legacy })).statusCode, 409, 'stale legacy precondition conflicts before no-op');
   assert.equal((await call(path, { name: 'Clear legacy name', expectedName: 'Clear legacy name' })).statusCode, 200);
-});
-
-test('AI creation uses a neutral name without backfilling existing names or changing creation deduplication', async t => {
-  const db = openData(':memory:'), lifecycle = createLifecycle(db, { compiler });
-  const existing = db.prepare('SELECT id,name FROM extensions ORDER BY id').all();
-  const config = readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra', KEIR_AI_MAX_USD: '3', OPENAI_API_KEY: 'synthetic-test-key' });
-  let providerCalls = 0; const providerRequests = [];
-  const service = createAuthoringService({ db, lifecycle, config, providerFactory: value => ({ reserveMicros: value.reserveMicros,
-    maxMicros: value.maxMicros, async complete(args) {
-      providerRequests.push(args);
-      providerCalls++;
-      if (providerCalls === 1) return { calls: [{ id: 'discover-naming', name: 'discover_catalog', arguments: {} }], text: '', usage: { inputTokens: 8, outputTokens: 4 } };
-      return { calls: [], text: 'What would you like to customize?', usage: { inputTokens: 8, outputTokens: 4 } };
-    } }) });
-  t.after(async () => { await service.close(); db.close(); });
-  const lease = { sessionId: 'naming-session', current: () => true };
-  const request = { conversationId: null, operationId: 'neutral-create', text: 'A long business request that must never become the saved customization name.',
-    expectedVersion: 0, expectedDraftVersion: 0, target: { kind: 'create' } };
-  const accepted = await service.turn('maya', request, lease);
-  await service.wait('maya', accepted.conversation.id);
-  const id = accepted.conversation.extensionId;
-  assert.equal(lifecycle.state('maya', id).extension.name, 'Untitled customization');
-  assert.equal(lifecycle.collection('maya').items.find(item => item.extension.id === id).requestExcerpt, request.text);
-  assert.equal(Object.hasOwn(lifecycle.state('maya', id), 'requestExcerpt'), false);
-  assert.equal(JSON.stringify(providerRequests).includes('requestExcerpt'), false, 'collection metadata never enters provider discovery or context');
-  assert.deepEqual(db.prepare('SELECT id,name FROM extensions WHERE id<>? ORDER BY id').all(id), existing);
-  const before = snapshot(db), calls = providerCalls;
-  const renamed = lifecycle.rename('maya', { extensionId: id, name: 'Chosen name', expectedName: 'Untitled customization' }, authorized);
-  onlyNameChanged(before, snapshot(db), id, 'Chosen name');
-  assert.equal(providerCalls, calls, 'rename never calls the provider');
-  const afterRename = snapshot(db);
-  const duplicate = await service.turn('maya', request, lease);
-  assert.equal(duplicate.conversation.extensionId, id);
-  assert.deepEqual(duplicate.operation, accepted.operation);
-  assert.equal(lifecycle.state('maya', id).extension.name, renamed.extension.name);
-  assert.equal(providerCalls, calls);
-  assert.deepEqual(snapshot(db), afterRename, 'creation replay preserves the explicit name and accounting');
-  await assert.rejects(service.turn('maya', { ...request, text: 'Different request' }, lease), { status: 409 });
-  assert.deepEqual(snapshot(db), afterRename);
 });
 
 test('collection excerpts require unique original owner/item creation linkage and bound Unicode text', async t => {

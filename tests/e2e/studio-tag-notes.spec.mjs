@@ -1,34 +1,28 @@
 import { test, expect } from '@playwright/test';
+import { saveEarlierProposal } from '../fixtures/earlier-work.mjs';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
 
-test('natural-language tag/notes rule reaches real compilation, saved review and every native create entry', async ({ page }) => {
+test('tag/notes rule reaches saved review and every native create entry', async ({ page }) => {
   test.setTimeout(90_000);
-  const f = await startAuthoringFixture({ tagNotes: true, intentResolutions: ['prepare', 'prepare'] });
+  const f = await startAuthoringFixture({ tagNotes: true });
   const ui = page.getByRole('region', { name: 'Customization Studio', exact: true });
   const button = (name, scope = page) => scope.getByRole('button', { name, exact: true });
   const navigate = name => button(name, page.getByRole('navigation', { name: 'Main navigation', exact: true })).click();
-  const send = async text => { await ui.getByLabel('Message to Daymark assistant', { exact: true }).fill(text); await button('Send', ui).click(); };
   const counts = () => ['tasks', 'task_events', 'task_create_operations', 'task_effect_receipts']
     .map(table => f.db.prepare(`SELECT count(*) n FROM ${table}`).get().n);
   const selections = () => f.db.prepare('SELECT * FROM extension_selections ORDER BY owner_id,hook_id').all();
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   try {
     await page.goto(f.origin); await page.getByRole('button', { name: /^Continue as Maya/ }).click();
-    await navigate('Customizations'); await openEarlierPersonalEditor(page, f);
+    await navigate('Customizations'); const proposal = await saveEarlierProposal(f), id = proposal.extension.id;
+    await page.goto(`${f.origin}/#customization=${id}`);
     const before = counts(), originalSelections = selections();
-    await send('Before saving a new task with more than three tags, require notes.');
-    await expect(ui.getByText(f.metadata.question, { exact: true })).toBeVisible();
-    await send('Confirmed: count normalized distinct tags. Four through eight tags are allowed with notes. Whitespace-only notes do not count. Do not change existing tasks or later edits.');
-    await expect(ui.getByText(f.metadata.offerText, { exact: true })).toBeVisible({ timeout: 20_000 });
-    await ui.getByRole('button', { name: 'Confirm this behavior', exact: true }).click();
-    await expect(ui.getByText(/^The draft was saved and its examples passed/)).toBeVisible();
     expect(counts()).toEqual(before); expect(selections()).toEqual(originalSelections);
-    const id = new URLSearchParams(new URL(page.url()).hash.slice(1)).get('customization');
     const session = await (await page.request.get(f.origin + '/api/session')).json();
     const read = async path => { const response = await page.request.get(f.origin + '/api/' + path,
       { headers: { 'x-session-context': session.contextToken } }); expect(response.ok(), await response.text()).toBe(true); return response.json(); };
     const state = () => read('extensions/' + id);
-    const current = (await read('authoring?extensionId=' + id)).current;
+    const current = { review: { evidenceId: proposal.evidence.id, revisionId: proposal.draft.id } };
     const proof = await read(`extensions/${id}/evidence/${current.review.evidenceId}`);
     const saved = await read(`extensions/${id}/revisions/${current.review.revisionId}`);
     expect(JSON.parse(saved.artifact).format).toBe('keir-artifact/4');
@@ -107,4 +101,3 @@ test('natural-language tag/notes rule reaches real compilation, saved review and
     expect(f.requests.length).toBe(providerCalls); expect(errors).toEqual([]);
   } finally { await f.close(); }
 });
-import { openEarlierPersonalEditor } from '../fixtures/workspace-ui.mjs';

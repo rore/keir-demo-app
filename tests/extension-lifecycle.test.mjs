@@ -474,7 +474,7 @@ test('native startup and stored task source remain usable with a missing compile
   assert.equal((await app.inject({ url: '/api/projects', headers })).statusCode, 200);
   assert.equal((await app.inject({ url: `/api/extensions/${state.extension.id}/revisions/${state.draft.id}`, headers })).statusCode, 200);
   assert.equal((await app.inject({ method: 'POST', url: `/api/extensions/${state.extension.id}/compile`, headers,
-    payload: { source: fixtureFor().source, hookId: TASK_HOOK, draftVersion: state.draftVersion } })).statusCode, 503);
+    payload: { source: fixtureFor().source, hookId: TASK_HOOK, draftVersion: state.draftVersion } })).statusCode, 409);
   assert.deepEqual(lifecycle.source('maya', state.draft.id, state.extension.id), source);
   assert.equal(lifecycle.state('maya', state.extension.id).selection.revision.id, selected.selection.revision.id);
 });

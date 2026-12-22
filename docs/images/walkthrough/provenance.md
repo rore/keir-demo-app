@@ -1,18 +1,15 @@
 # Walkthrough screenshot provenance
 
-These are unedited screenshots captured on 17 November 2026 from the reviewed Daymark usability correction based on [`c4d503a4c3f3c4898f1df30cdecb05fd7f3b2d25`](https://github.com/rore/keir-demo-app/commit/c4d503a4c3f3c4898f1df30cdecb05fd7f3b2d25). That link identifies the pre-correction base; the rendered asset and image hashes below identify this corrected capture set. The screenshots are covered by the repository’s [Apache License 2.0](../../../LICENSE).
+These are unedited screenshots captured on 22 December 2026 from the commit that added them. They are covered by the repository’s [Apache License 2.0](../../../LICENSE).
 
-The flow uses fictional, disposable data and the [offline authoring fixture](../../../tests/fixtures/authoring-server.mjs). Assistant responses are scripted; the installed compiler, simulation, saved evidence, explicit human approval, separate activation and native task writes are real. No paid model requests were made. The user explicitly chooses the suggested name and saves it; the assistant does not rename the customization.
+The flow follows the [walkthrough](../../customization-walkthrough.md) with fictional, disposable data. One assistant reply is scripted, using the test packet in [scoped-studio.mjs](../../../tests/fixtures/scoped-studio.mjs). The compiler, isolated checks, saved evidence, approval, activation and native task writes are real. No provider request was made. The capture verified that no task changed before activation and that running the rule made no AI request.
 
-The capture follows the [walkthrough](../../customization-walkthrough.md): request and clarification, proposed behavior, recorded simulation values, approved but not active, completion of a newly added task, and the actual saved follow-up task. The app uses its pinned Core 0.5.0 compiler/runtime package bytes. Source and built-asset hashes were frozen before capture. The rendered JavaScript SHA-256 is `7e0aecdebb9eaf377b4c61bc8c4452d3dc9f5cd43ba3916245a27aa6d2c65954`; the stylesheet SHA-256 is `2381ad1877ea37437d5ec93ba1a99481343fe34ed66d48b53578037440947378`. The isolated fixture does not certify a live deployment or provider compatibility. The images contain no real customer data or provider settings.
-
-Captured with Playwright 1.64.1 and Chromium 156.0.8078.4 at a 1,440 × 1,000 CSS-pixel viewport in UTC. The capture verifies separate approval/activation, unchanged native tasks before activation, the real created task and its reload readback, and no new AI request during native execution. These desktop images do not certify narrow layouts, physical devices or other browser engines; the application’s existing browser suite covers its tested narrow/short viewports.
+The rendered JavaScript SHA-256 is `0de08b45c89860750b0e4f4cfda191d3ffbdd154c7ed33e04052ee6777d14da5`; the stylesheet SHA-256 is `77bf455508d6886b923718a96efeff1850591a8e7174060f593b3e1ac392fdf5`. Captured with Playwright and Chrome 159.0.8154.112 at a 1,440 × 1,000 CSS-pixel viewport. The images do not certify live assistant behavior, narrow layouts or other browser engines.
 
 | Image | Bytes | SHA-256 |
 | --- | ---: | --- |
-| [01-request.png](01-request.png) | 38,168 | `ffb3f41033a69f10f0491bdbc904bfd512fe41362ccf40f98229ebcc3027a748` |
-| [02-summary.png](02-summary.png) | 57,680 | `3230c6f30780d0d248a9cd43ea8f2ed9b4e73a9193a79f9cfeb96ac2b82e3d02` |
-| [03-simulation.png](03-simulation.png) | 86,391 | `2447d62b766504de1f4db5210ac61745af7b80ba0df1b06057e34e0d7b64fe92` |
-| [04-approved.png](04-approved.png) | 82,456 | `e0f5303a58a6f6ec6e889d109e9074511e2f867990ba8a766543178213200a06` |
-| [05-runtime.png](05-runtime.png) | 52,984 | `0f00447cf56ca61f5f6a12ac34ba12a8bbac54b58ed6ac6d05a646b1deddfcd0` |
-| [06-saved-task.png](06-saved-task.png) | 51,806 | `e386574027c67ec0dea5ff7f754b4886b03f0966df40012c42a4b83303ed8e1b` |
+| [01-proposal.png](01-proposal.png) | 82,086 | `ebb35ef773038474f190f6cd9c4c6ffed10eadcfe241d5faf61cdbd0d0afcbaf` |
+| [02-checked.png](02-checked.png) | 63,615 | `68cfdecf17f1ec29ab742afb230ec643a1b0a25c639a58086fed485c5ebeae4e` |
+| [03-approved.png](03-approved.png) | 77,542 | `6fb6b1914a14b5fee80885caa2841c28b6a273534a0aee1a7edea03c69cddb08` |
+| [04-runtime.png](04-runtime.png) | 73,444 | `a5cbfb4146d4fdb03e21391a8be18adaadfb66ce276d97eaf2995ae316d4f2b5` |
+| [05-saved-task.png](05-saved-task.png) | 74,855 | `3b8ca99d33de9172392801970e14fce2b2a87cea136dd643f80f4739a6e51a13` |
