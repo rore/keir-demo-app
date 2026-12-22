@@ -1,6 +1,6 @@
 import { AppError, transaction } from './data.mjs';
 import { TASK_DEFINITION, digest, json } from './extension-catalog.mjs';
-import { readAuthoringConfig, LEGACY_OPENAI_RESERVE_MICROS, OPENAI_RESERVE_MICROS } from './authoring-config.mjs';
+import { readAuthoringConfig, LEGACY_OPENAI_RESERVE_MICROS, REPRICED_OPENAI_RESERVE_MICROS } from './authoring-config.mjs';
 import { AuthoringError, createAuthoringProvider, PROVIDER_REPLY_CODES } from './authoring-provider.mjs';
 import { createScopedAuthoringTurns, createTeamAuthoringTurns } from './team-authoring-turns.mjs';
 import { sharedCompletionAuthoring } from './shared-completion-authoring.mjs';
@@ -71,7 +71,7 @@ export function createAuthoringService({ db, lifecycle, teamCapability, config =
       COALESCE(SUM(CASE WHEN estimated_micros IS NULL AND reserved_micros=? THEN 1 ELSE 0 END),0) AS legacy
       FROM authoring_dispatches WHERE kind='provider'`).get(LEGACY_OPENAI_RESERVE_MICROS);
     if (!integer(tracked) || !integer(cleared) || tracked > raw - cleared || !integer(legacy)) stop('CHECKPOINT_UNCERTAIN');
-    const old = BigInt(LEGACY_OPENAI_RESERVE_MICROS), delta = BigInt(OPENAI_RESERVE_MICROS - LEGACY_OPENAI_RESERVE_MICROS);
+    const old = BigInt(LEGACY_OPENAI_RESERVE_MICROS), delta = BigInt(REPRICED_OPENAI_RESERVE_MICROS - LEGACY_OPENAI_RESERVE_MICROS);
     // Reset keeps spend and holds but removes dispatch history. Treat unaccounted holds as
     // legacy OpenAI at worst, without rewriting immutable receipts or refunding credit.
     const untracked = BigInt(raw - tracked - cleared);

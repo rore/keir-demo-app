@@ -41,7 +41,7 @@ export function daymarkCaseFacts({ target }) {
     start: `Each case starts with an empty project${team ? ' and its current members' : ''}. Tasks saved by earlier actions in the same case are present for later ones.`,
     programs: 'Only the programs in this proposal run. Without a TaskCreated program, saving a task has effect NONE; the same holds for completing.',
     times: 'Every task is added at 2026-01-02T03:04:05.678Z and completed at 2026-01-02T04:04:05.678Z. An exact relative due date follows from these. Times have this UTC form.',
-    facts: `Facts describe the task after the rule has finished, so tasks.save and tasks.complete show any change the rule made to it.${
+    facts: `Facts describe the task after the rule has finished, so tasks.save and tasks.complete show any change the rule made to it. A completed task still shows the priority, tags and due date it had before, whether or not a rule covers it.${
       team ? '' : ' For a task the rule created they show only its title; its other fields are an unverified limit.'}`,
     failures: 'Every write is confirmed, so a failed or uncertain write is an unverified limit.',
     message: 'An empty text when the action succeeds. When a rule declines it, exactly the message that rule returns.',

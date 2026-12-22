@@ -36,8 +36,10 @@ export function estimateAuthoringMicros(provider, usage) {
 
 const unavailable = code => Object.freeze({ status: 'unavailable', code });
 
-export const LEGACY_OPENAI_RESERVE_MICROS = 319488;
-export const OPENAI_RESERVE_MICROS = Math.ceil(135168 * tariffs.openai.input + 4096 * tariffs.openai.output);
+// The model's thinking counts as output. A proposal with several rules needs more than 4096 tokens at times.
+export const MAX_OUTPUT_TOKENS = 12288;
+// Holds from before cache-write pricing, and what the same request would have held with it. Both keep their own output limit.
+export const LEGACY_OPENAI_RESERVE_MICROS = 319488, REPRICED_OPENAI_RESERVE_MICROS = 387072;
 
 export const authoringChoices = Object.freeze(Object.entries(tariffs).map(([provider, { model }]) => Object.freeze({ provider, model })));
 
@@ -72,7 +74,7 @@ export function readAuthoringConfig(env = process.env, settingsRevision) {
     return unavailable('AI_CREDENTIALS_MISSING');
   }
   const result = { status: 'ready', provider, model: tariff.model, maxMicros, ...(uncapped && { uncapped }),
-    reserveMicros: Math.ceil(135168 * tariff.input + 4096 * tariff.output) };
+    reserveMicros: Math.ceil(135168 * tariff.input + MAX_OUTPUT_TOKENS * tariff.output) };
   Object.defineProperty(result, 'apiKey', { value: apiKey, enumerable: false });
   if (settingsRevision !== undefined) Object.defineProperty(result, 'settingsRevision', { value: settingsRevision, enumerable: false });
   return Object.freeze(result);

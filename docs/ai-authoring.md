@@ -7,7 +7,7 @@ You need Java 21 and the [Keir files](../README.md#turn-on-the-ai-assistant). Ta
 ## Create or change a rule
 
 1. In **Customizations**, choose **New customization**.
-2. Describe what you want and choose **Send**. The assistant can answer, ask a question or make a proposal.
+2. Describe what you want and choose **Send**. The assistant can answer, ask a question or make a proposal. A proposal with several rules can take a minute or more; **Stop** works while you wait.
 3. Read the proposal: what the rule does, what it leaves alone, and the examples. To change it, send another message.
 4. Choose **Confirm and check**. This saves the proposal and tries it on made-up tasks. It doesn't contact the AI provider or change your tasks.
 5. If the examples match, choose **Approve this draft**.
@@ -107,7 +107,7 @@ Your messages and saved names are treated as data. They can't give the assistant
 
 Before each request, Daymark holds the most that the request could cost. When the provider reports the actual usage, Daymark records an estimate and releases the rest. If the reply is interrupted or can't be priced, the full amount stays held. The limit has to cover both the estimates and the holds.
 
-For OpenAI, the hold is $0.387072. That covers 135,168 input tokens at the cache-write rate and 4,096 output tokens, with 30-minute prompt caching.
+For OpenAI, the hold is $0.485376. That covers 135,168 input tokens at the cache-write rate and 12,288 output tokens, with 30-minute prompt caching.
 
 **Configure** shows estimated spending and held amounts separately. Neither is an invoice. Resetting the demo or changing settings doesn't give the allowance back. Older holds without reported usage stay held, some with an extra amount for cache pricing that was missing at the time.
 

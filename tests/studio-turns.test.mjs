@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { readAuthoringConfig, readSetupConfig, LEGACY_OPENAI_RESERVE_MICROS, OPENAI_RESERVE_MICROS } from '../src/authoring-config.mjs';
+import { readAuthoringConfig, readSetupConfig, LEGACY_OPENAI_RESERVE_MICROS, REPRICED_OPENAI_RESERVE_MICROS } from '../src/authoring-config.mjs';
 import { createAuthoringSettings } from '../src/authoring-settings.mjs';
 import { openData, resetData, taskService } from '../src/data.mjs';
 import { teamProjectService } from '../src/team-native.mjs';
@@ -33,7 +33,7 @@ async function send(call, target, fields) {
 for (const failure of ['malformed usage', 'lost reply', 'incomplete reply'])
 test(`Personal and Team share one durable allowance and keep an unsettled hold (${failure})`, async t => {
   const directory = mkdtempSync(join(tmpdir(), 'daymark-allowance-')), path = join(directory, 'app.sqlite');
-  const authoring = { config: config('0.4') };
+  const authoring = { config: config('0.6') };
   let db = openData(path), studio, call, sent = 0, failing = false;
   t.after(async () => { await studio?.app.close(); db?.close(); rmSync(directory, { recursive: true, force: true }); });
   authoring.fetchImpl = async () => {
@@ -92,7 +92,7 @@ test('an older OpenAI hold keeps its surcharge, stays unmodified and still count
   const { app, login } = await openStudio(db, { authoring: { config: current, async fetchImpl() { sent++; return textReply(); } } });
   t.after(async () => { await app.close(); db.close(); });
   const call = await login('maya'), receipt = db.prepare('SELECT * FROM authoring_dispatches').all();
-  assert.deepEqual(await allowance(call), { estimatedMicros: 0, heldMicros: OPENAI_RESERVE_MICROS });
+  assert.deepEqual(await allowance(call), { estimatedMicros: 0, heldMicros: REPRICED_OPENAI_RESERVE_MICROS });
   const response = await call(studioPath(`TEAM:${team}`) + '/turn', studioInput());
   if (response.statusCode === 200) assert.equal((await settled(call, studioPath(`TEAM:${team}`), 'BLOCKED')).code, 'SPEND_LIMIT');
   assert.equal(sent, 0, 'The raw old hold plus a new one fits; the corrected old hold does not.');

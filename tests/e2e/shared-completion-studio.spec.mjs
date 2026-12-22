@@ -960,8 +960,8 @@ for (const { scope, width, code, failureText } of [
     await expect(page.getByRole('button', { name: 'Confirm and check', exact: true })).toHaveCount(0);
     const dispatches = host.db.prepare('SELECT ordinal,kind,outcome,reserved_micros,estimated_micros FROM authoring_dispatches WHERE run_id=?')
       .all(saved.conversation.runId);
-    expect(dispatches).toEqual([{ ordinal: 1, kind: 'provider', outcome: 'UNKNOWN', reserved_micros: 387072, estimated_micros: null }]);
-    expect(held() - before).toBe(387072);
+    expect(dispatches).toEqual([{ ordinal: 1, kind: 'provider', outcome: 'UNKNOWN', reserved_micros: 485376, estimated_micros: null }]);
+    expect(held() - before).toBe(485376);
     expect(posts).toBe(2);
     expect(transportCalls).toBe(2);
   } finally { await page.close(); await host.close(); }

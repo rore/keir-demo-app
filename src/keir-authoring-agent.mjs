@@ -1,3 +1,4 @@
+import { MAX_OUTPUT_TOKENS } from './authoring-config.mjs';
 import { createHash } from 'node:crypto';
 import { AuthoringError, abortable, providerDispatchFailure } from './authoring-provider.mjs';
 
@@ -232,7 +233,7 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
       const response = await wait(() => provider.complete(request));
       if (!object(response) || !Array.isArray(response.calls) || response.calls.length > 1 || typeof response.text !== 'string'
           || size(response) > 262144 || !object(response.usage) || !integer(response.usage.inputTokens) || !integer(response.usage.outputTokens)
-          || response.usage.inputTokens > 135168 || response.usage.outputTokens > 4096) fail('PROVIDER_RESPONSE_INVALID');
+          || response.usage.inputTokens > 135168 || response.usage.outputTokens > MAX_OUTPUT_TOKENS) fail('PROVIDER_RESPONSE_INVALID');
       await currentDraft();
       state.usage.inputTokens += response.usage.inputTokens; state.usage.outputTokens += response.usage.outputTokens;
       state.continuation = response.continuation; state.pending = undefined; message = undefined;

@@ -52,8 +52,8 @@ test('OpenAI uses native strict tools and preserves reasoning, call IDs and tool
   assert.equal(body.store, false);
   assert.deepEqual(body.prompt_cache_options, { ttl: "30m" });
   assert.equal(body.parallel_tool_calls, false);
-  assert.equal(body.reasoning.effort, 'medium');
-  assert.equal(body.max_output_tokens, 4096);
+  assert.equal(body.reasoning.effort, 'high');
+  assert.equal(body.max_output_tokens, 12288);
   assert.equal(body.tools[0].strict, true);
   assert.deepEqual(body.tools[0].parameters, tools[0].parameters);
   const next = sent[1].body.input;
@@ -83,7 +83,7 @@ test('Anthropic preserves thinking and places matching tool result before new in
   assert.equal(url, 'https://api.anthropic.com/v1/messages');
   assert.equal(new Headers(init.headers).get('x-api-key'), secret);
   assert.equal(new Headers(init.headers).get('anthropic-version'), '2023-06-01');
-  assert.equal(body.max_tokens, 4096);
+  assert.equal(body.max_tokens, 12288);
   assert.equal(body.tools[0].strict, true);
   assert.deepEqual(body.tools[0].input_schema, tools[0].parameters);
   assert.deepEqual(body.tool_choice, { type: 'auto', disable_parallel_tool_use: true });
@@ -129,7 +129,7 @@ test('classifies rejected replies without leaving provider content in diagnostic
 });
 
 test('requires bounded integer usage', async () => {
-  for (const [input_tokens, output_tokens, code] of [[135169, 1, 'TOKEN_LIMIT'], [1, 4097, 'TOKEN_LIMIT'],
+  for (const [input_tokens, output_tokens, code] of [[135169, 1, 'TOKEN_LIMIT'], [1, 12289, 'TOKEN_LIMIT'],
     [1.5, 1, 'PROVIDER_REPLY_USAGE_INVALID'], [1, undefined, 'PROVIDER_REPLY_USAGE_INVALID']]) {
     await assert.rejects(complete({ ...openai([]), usage: { input_tokens, output_tokens } }), errorCode(code));
   }
@@ -186,7 +186,7 @@ test('caller abort and timeout abort fetch with distinct fixed errors', async ()
     .complete(request), errorCode('PROVIDER_TIMEOUT'));
 });
 
-test('the shared 60-second provider deadline covers headers and body without restarting', async t => {
+test('the shared three-minute provider deadline covers headers and body without restarting', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const deadline = t.mock.method(AbortSignal, 'timeout', ms => {
     const controller = new AbortController();
@@ -207,7 +207,7 @@ test('the shared 60-second provider deadline covers headers and body without res
       } });
       const pending = adapter.complete(request);
       const rejected = phase === 'success' ? null : assert.rejects(pending, errorCode('PROVIDER_TIMEOUT'));
-      t.mock.timers.tick(31_000);
+      t.mock.timers.tick(151_000);
       assert.equal(transportSignal.aborted, false);
       if (phase !== 'headers') deliverHeaders();
       if (phase === 'success') assert.deepEqual((await pending).calls, []);
@@ -224,7 +224,7 @@ test('the shared 60-second provider deadline covers headers and body without res
       assert.equal(calls, 1);
     }
   }
-  assert.deepEqual(deadline.mock.calls.map(call => call.arguments), Array.from({ length: 6 }, () => [60_000]));
+  assert.deepEqual(deadline.mock.calls.map(call => call.arguments), Array.from({ length: 6 }, () => [180_000]));
 });
 
 test('bounds request and chunked response bytes and rejects non-JSON content', async () => {
@@ -323,13 +323,13 @@ for (const name of ['openai', 'anthropic']) test(`${name} preflight checks the e
   const expected = JSON.stringify(name === 'openai' ? {
     model: config(name).model, instructions: full.instructions,
     input: [...native, { type: 'function_call_output', call_id: full.toolResult.id, output: full.toolResult.output },
-      { role: 'user', content: full.input }], store: false, prompt_cache_options: { ttl: '30m' }, reasoning: { effort: 'medium' }, max_output_tokens: 4096,
+      { role: 'user', content: full.input }], store: false, prompt_cache_options: { ttl: '30m' }, reasoning: { effort: 'high' }, max_output_tokens: 12288,
     parallel_tool_calls: false, tools: tools.map(tool => ({ type: 'function', name: tool.name,
       description: tool.description, parameters: tool.parameters, strict: true })),
   } : {
     model: config(name).model, system: full.instructions,
     messages: [...native, { role: 'user', content: [{ type: 'tool_result', tool_use_id: full.toolResult.id, content: full.toolResult.output },
-      { type: 'text', text: full.input }] }], max_tokens: 4096, tool_choice: { type: 'auto', disable_parallel_tool_use: true },
+      { type: 'text', text: full.input }] }], max_tokens: 12288, tool_choice: { type: 'auto', disable_parallel_tool_use: true },
     tools: tools.map(tool => ({ name: tool.name, description: tool.description, input_schema: tool.parameters, strict: true })),
   });
   let fetches = 0;
@@ -367,8 +367,8 @@ for (const name of ['openai', 'anthropic']) test(`${name} preflight checks the e
 
 test('rejects invalid setup and upward limit overrides', () => {
   assert.throws(() => createAuthoringProvider(readAuthoringConfig({})), errorCode('CONFIG_INVALID'));
-  assert.doesNotThrow(() => createAuthoringProvider(config('openai'), { timeoutMs: 60_000 }));
-  for (const options of [{ timeoutMs: 60_001 }, { maxBytes: 131073 }, { maxOutputTokens: 4097 },
+  assert.doesNotThrow(() => createAuthoringProvider(config('openai'), { timeoutMs: 180_000 }));
+  for (const options of [{ timeoutMs: 180_001 }, { maxBytes: 131073 }, { maxOutputTokens: 12289 },
     { timeoutMs: 0 }, { maxBytes: -1 }, { maxOutputTokens: 1.5 }]) {
     assert.throws(() => createAuthoringProvider(config('openai'), options), errorCode('CONFIG_INVALID'));
   }

@@ -1,4 +1,4 @@
-import { estimateAuthoringMicros } from './authoring-config.mjs';
+import { estimateAuthoringMicros, MAX_OUTPUT_TOKENS } from './authoring-config.mjs';
 
 // Native wire adapters only: all tool authority stays in the host loop.
 export class AuthoringError extends Error {
@@ -25,7 +25,8 @@ const integer = value => Number.isSafeInteger(value) && value >= 0;
 const bytes = value => Buffer.byteLength(JSON.stringify(value));
 const id = value => typeof value === 'string' && value === value.trim() && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 let activeRequests = 0;
-const PROVIDER_TIMEOUT_MS = 60_000;
+// A proposal with several rules can take more than a minute. Stop still works while waiting.
+const PROVIDER_TIMEOUT_MS = 180_000;
 
 export function abortable(promise, signal, code = 'CANCELLED') {
   if (signal.aborted) return Promise.reject(new AuthoringError(code));
@@ -36,12 +37,12 @@ export function abortable(promise, signal, code = 'CANCELLED') {
   });
 }
 
-export function createAuthoringProvider(config, { fetchImpl = globalThis.fetch, timeoutMs = PROVIDER_TIMEOUT_MS, maxBytes = 131072, maxOutputTokens = 4096 } = {}) {
+export function createAuthoringProvider(config, { fetchImpl = globalThis.fetch, timeoutMs = PROVIDER_TIMEOUT_MS, maxBytes = 131072, maxOutputTokens = MAX_OUTPUT_TOKENS } = {}) {
   if (config?.status !== 'ready' || !['openai', 'anthropic'].includes(config.provider)
       || config.model !== (config.provider === 'openai' ? 'gpt-5.6-terra' : 'claude-haiku-5-5')
       || typeof config.apiKey !== 'string' || !config.apiKey || typeof fetchImpl !== 'function'
       || ![timeoutMs, maxBytes, maxOutputTokens].every(value => Number.isSafeInteger(value) && value > 0)
-       || timeoutMs > PROVIDER_TIMEOUT_MS || maxBytes > 131072 || maxOutputTokens > 4096
+       || timeoutMs > PROVIDER_TIMEOUT_MS || maxBytes > 131072 || maxOutputTokens > MAX_OUTPUT_TOKENS
       || !integer(config.maxMicros) || !integer(config.reserveMicros) || !config.reserveMicros) fail('CONFIG_INVALID');
   const provider = config.provider;
   // Responses can echo large instructions and tool schemas outside model output.
@@ -64,7 +65,7 @@ export function createAuthoringProvider(config, { fetchImpl = globalThis.fetch, 
         if (input !== undefined) items.push({ role: 'user', content: input });
         body = { model: config.model, instructions, input: items, store: false,
           prompt_cache_options: { ttl: '30m' },
-          reasoning: { effort: 'medium' }, max_output_tokens: maxOutputTokens, parallel_tool_calls: false,
+          reasoning: { effort: 'high' }, max_output_tokens: maxOutputTokens, parallel_tool_calls: false,
           tools: tools.map(tool => ({ type: 'function', name: tool.name, description: tool.description, parameters: tool.parameters, strict: true })) };
       } else {
         url = 'https://api.anthropic.com/v1/messages';

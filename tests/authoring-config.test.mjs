@@ -10,8 +10,8 @@ const valid = (provider, model, cap, keyName, key = 'secret-value') => ({
 test('accepts supported tariffs with exact microdollar caps and hidden credentials', () => {
   const original = process.env.KEIR_AI_PROVIDER;
   const cases = [
-    [valid('openai', 'gpt-5.6-terra', '1.234567', 'OPENAI_API_KEY'), 1_234_567, 387072],
-    [valid('anthropic', 'claude-haiku-5-5', '0.01', 'ANTHROPIC_API_KEY'), 10_000, 77_824]
+    [valid('openai', 'gpt-5.6-terra', '1.234567', 'OPENAI_API_KEY'), 1_234_567, 485376],
+    [valid('anthropic', 'claude-haiku-5-5', '0.01', 'ANTHROPIC_API_KEY'), 10_000, 98_304]
   ];
   for (const [env, maxMicros, reserveMicros] of cases) {
     const config = readAuthoringConfig(env);
@@ -27,9 +27,9 @@ test('accepts supported tariffs with exact microdollar caps and hidden credentia
 
 test('Haiku reservation covers reachable input tariff tiers', () => {
   const config = readAuthoringConfig(valid('anthropic', 'claude-haiku-5-5', '0.08', 'ANTHROPIC_API_KEY'));
-  for (const [inputTokens, expectedMicros] of [[100_000, 12_048], [100_001, 60_241], [135_168, 77_824]]) {
+  for (const [inputTokens, expectedMicros] of [[100_000, 16144], [100_001, 80721], [135_168, 98_304]]) {
     const [inputRate, outputRate] = inputTokens <= 100_000 ? [0.10, 0.50] : [0.50, 2.50];
-    const requiredMicros = Math.ceil(inputTokens * inputRate + 4096 * outputRate);
+    const requiredMicros = Math.ceil(inputTokens * inputRate + 12288 * outputRate);
     assert.equal(requiredMicros, expectedMicros);
     assert.equal(config.reserveMicros >= requiredMicros, true, `${inputTokens} input tokens`);
   }
@@ -38,10 +38,10 @@ test('Haiku reservation covers reachable input tariff tiers', () => {
 test('Terra reservation covers all reachable ordinary, cache-read and 30-minute cache-write input mixes', () => {
   const config = readAuthoringConfig(valid('openai', 'gpt-5.6-terra', '1', 'OPENAI_API_KEY'));
   for (const [ordinary, cached, written] of [[135168, 0, 0], [0, 135168, 0], [0, 0, 135168], [1000, 100000, 34168]]) {
-    const cost = Math.ceil(ordinary * 2 + cached * 0.2 + written * 2.5 + 4096 * 12);
+    const cost = Math.ceil(ordinary * 2 + cached * 0.2 + written * 2.5 + 12288 * 12);
     assert.ok(config.reserveMicros >= cost);
   }
-  assert.equal(config.reserveMicros, 387072, 'reserve the all-cache-write worst case, without refunding discounted requests');
+  assert.equal(config.reserveMicros, 485376, 'reserve the all-cache-write worst case, without refunding discounted requests');
 });
 
 test('missing provider does not read credential getters', () => {
@@ -54,7 +54,7 @@ test('missing or blank environment allowance leaves cost accounting enabled with
     const config = readAuthoringConfig(valid('openai', 'gpt-5.6-terra', cap, 'OPENAI_API_KEY'));
     assert.equal(config.status, 'ready');
     assert.equal(config.uncapped, true);
-    assert.equal(config.reserveMicros, 387072);
+    assert.equal(config.reserveMicros, 485376);
   }
 });
 
