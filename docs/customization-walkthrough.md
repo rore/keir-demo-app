@@ -1,18 +1,18 @@
-# See a rule go from idea to working
+# Walkthrough: from a request to a running extension
 
-Maya uses Daymark, a small task app. When she finishes a task tagged **ready**, she always has to remember to follow up. She wants the app to add that follow-up for her.
+Maya uses Daymark, a small task app. She wants a follow-up task whenever she completes a task tagged **ready**. Daymark has no setting for that, so she describes the behavior she wants.
 
-Here is how she gets it, in five steps. You don't need to install anything to read along.
+You don't need to install anything to read along.
 
-## 1. Ask for it
+## 1. Describe the behavior
 
 Maya opens **Customizations**, chooses **New customization** and types:
 
 > When I complete a task tagged ready, create a task titled Follow up in the same project.
 
-## 2. Read what the assistant proposes
+## 2. Read the proposal
 
-The assistant answers with a proposal. It says what the rule will do, and what it will leave alone.
+The AI assistant turns the request into a Keir extension, using only what Daymark exposes. Keir's compiler checks it. Maya sees a proposal that says what the rule will do and what it will leave alone.
 
 ![The proposal: what the rule does, what it leaves alone, and a Confirm and check button.](images/walkthrough/01-proposal.png)
 
@@ -20,7 +20,7 @@ Nothing is saved yet. If something is wrong, Maya can simply reply, for example 
 
 ## 3. Check it
 
-Maya chooses **Confirm and check**. Daymark tries the rule on made-up tasks:
+Maya chooses **Confirm and check**. Daymark runs the compiled extension on made-up tasks:
 
 | Example | What should happen |
 | --- | --- |
@@ -43,12 +43,12 @@ Maya completes a task tagged **ready**. **Follow up** appears in her list, and t
 
 **Follow up** is a normal task. She can edit it, complete it or give it a due date.
 
-The AI only helped write the rule. Running it doesn't use AI, so it does the same thing every time.
+The Keir runtime ran the approved extension, and Daymark's own task service created the task. No AI request was needed.
 
 ## Try it yourself
 
-1. [Run Daymark](../README.md#run-locally). Install Java 21 too; it's needed to check rules.
-2. [Turn on the assistant](../README.md#turn-on-the-ai-assistant). Without them, the assistant is switched off.
+1. [Run Daymark](../README.md#run-locally). Install Java 21 too, for the Keir compiler.
+2. [Turn on the assistant](../README.md#turn-on-the-ai-assistant). Without this step, you can use Daymark but not the assistant.
 3. [Connect an AI provider](ai-authoring.md#configure-a-provider). It may charge you for messages.
 
 Here are two more rules to ask for:

@@ -1,10 +1,8 @@
-# Daymark: a Keir demo
+# Daymark · A Keir Demo
 
-Daymark is a small task app where you can add your own rules by asking for them. For example: "when I complete a task tagged ready, create a follow-up".
+Daymark demonstrates [Keir](https://github.com/rore/keir-core) in a working application: describe a rule, check examples, then run the approved extension through the host's own services. A small task app supplies the example domain—a completed task can trigger a follow-up.
 
-It shows what [Keir](https://github.com/rore/keir-core) can do inside a real app. An AI assistant writes the rule, Keir checks it, you approve it, and the app runs it.
-
-**[See it with screenshots](docs/customization-walkthrough.md)**, no installation needed.
+**[Follow the screenshot walkthrough](docs/customization-walkthrough.md)** to see it without installing anything.
 
 ## Run locally
 
@@ -24,9 +22,9 @@ Maya, Leo and Sam are made-up people. Signing in is just picking one, so don't u
 
 ## Turn on the AI assistant
 
-To create your own rules you also need three things.
+To create customizations you also need three things.
 
-**1. Java 21.** Keir uses it to check rules.
+**1. Java 21.** The Keir compiler needs it.
 
 **2. The Keir repository, at one fixed version.** It contains the instructions the assistant needs. Get it once, next to the `keir-demo-app` folder:
 
@@ -35,7 +33,7 @@ git -c core.autocrlf=false clone https://github.com/rore/keir-core.git ../keir-c
 git -C ../keir-core-authoring checkout 8ec7fb335b915a66ceca0795ac24d89aa5407851
 ```
 
-Then start Daymark with them:
+Then start Daymark with it:
 
 ```sh
 KEIR_PREPARATION_PACKET=../keir-core-authoring npm start
@@ -43,16 +41,22 @@ KEIR_PREPARATION_PACKET=../keir-core-authoring npm start
 
 In PowerShell, run `$env:KEIR_PREPARATION_PACKET = "../keir-core-authoring"` first, then `npm start`.
 
-Use this exact version. If the files Daymark needs are different, the assistant is switched off. Tasks and existing rules still work.
+Use this exact version. If the files Daymark needs are different, the assistant is switched off. Tasks and existing customizations still work.
 
 **3. An AI provider key**, from OpenAI or Anthropic. In Daymark, open **Customizations** → **New customization** → **Configure**. The provider may charge you, and you can set a spending limit. [More about AI setup](docs/ai-authoring.md#configure-a-provider)
 
-Now [make your first rule](docs/customization-walkthrough.md).
+Now [follow the walkthrough](docs/customization-walkthrough.md) in your own copy.
+
+## How it works
+
+A business request becomes a Keir extension, using only the capabilities Daymark exposes. The assistant clarifies the request and writes the extension. Keir's compiler checks it. You review the examples, approve that exact version and separately turn it on. Daymark then runs the compiled extension when its trigger occurs, with no further AI request.
+
+**Daymark** owns the data, permissions, services, saved checks and activation. **Keir** supplies the language, compiler and runtime. The assistant can't approve or activate its own proposal.
 
 ## More
 
 - [All Daymark documentation](docs/README.md)
-- [How Keir works](https://github.com/rore/keir-core/blob/main/docs/guided-tour.md)
+- [Keir](https://github.com/rore/keir-core): the language, compiler and runtime
 - [Contributing](CONTRIBUTING.md)
 
 Licensed under the [Apache License 2.0](LICENSE).
