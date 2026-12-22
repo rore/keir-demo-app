@@ -39,7 +39,7 @@ export function daymarkCatalogNotes({ target }) {
   const team = target.startsWith('TEAM:');
   return {
     events: {
-      TaskBeforeCreate: 'Runs when a task is about to be added. The input describes the proposed task, which is not saved yet. DENY stops the save and shows the person the returned message. With ALLOW, return an empty message.',
+      TaskBeforeCreate: 'Runs when a task is about to be added. The input describes the proposed task, which is not saved yet. It checks tasks that a person adds and tasks that a rule creates. DENY stops the save: a person sees the returned message, and a rule\'s create fails. With ALLOW, return an empty message.',
       TaskCreated: 'Runs once after a person adds a task. input.taskId is that task and input.occurredAt is when it was added. A task created by a rule does not start this event.',
       TaskCompleted: `Runs once after a person completes a task. input.taskId is that task and input.occurredAt is when it was completed.${team ? ' Completing a task that a rule created does not start it.' : ''}`,
       ...(team && { TaskBeforeComplete: 'Runs when a task is about to be completed. DENY keeps it open and shows the person the returned message. With ALLOW, return an empty message. Completing a task that a rule created does not start it.' }),

@@ -903,5 +903,7 @@ test('host notes match the isolated checks they describe', async () => {
     assert.deepEqual(new Set(Object.keys(scope.capabilities)), capabilities);
     assert.ok(scope.cases.times.includes(CHECK_ADDED_AT) && scope.cases.times.includes(CHECK_COMPLETED_AT));
     assert.match(scope.revision, /exactly the entrypoints of prior.programs/);
+    // Native proof that a rule-created task is checked: task-create-guard-effects and shared-completion tests.
+    assert.match(scope.events.TaskBeforeCreate, /tasks that a rule creates/);
   }
 });
