@@ -14,8 +14,10 @@ import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { TASK_HOOK } from '../../src/extension-catalog.mjs';
 import { taskCustomizationFixture, compileTaskCustomization } from '../fixtures/task-customization.mjs';
 import { admitTaskDraft } from '../fixtures/task-authoring.mjs';
+import { earlierWork } from '../fixtures/earlier-work.mjs';
 import { spawn } from 'node:child_process';
 
+const earlier = new Map();
 const test = base.extend({
   demo: async ({}, use) => {
     const directory = mkdtempSync(join(tmpdir(), 'keir-lifecycle-browser-'));
@@ -40,6 +42,7 @@ const test = base.extend({
       // This suite reviews host-saved work; provider conversations have their own journey tests.
       server.db.prepare('DELETE FROM extension_conversation_links WHERE conversation_id=?').run(conversationId);
       server.db.prepare('DELETE FROM authoring_conversations WHERE id=?').run(conversationId);
+      earlier.set(server.origin, (...args) => earlierWork(server.db)(...args));
       await use({ origin: server.origin, restart: async () => { await server.close(); server = await start({ directory, port }); },
         invalidateSelected: () => server.db.prepare("UPDATE extension_authored SET artifact=x'00' WHERE revision_id=(SELECT revision_id FROM extension_selections WHERE owner_id='maya' AND hook_id='TaskCompleted')").run() });
     } finally { await server?.close(); rmSync(directory, { recursive: true, force: true }); }
@@ -378,6 +381,7 @@ async function reloadStudio(page) {
 }
 async function lifecyclePost(page, operation, data, origin = new URL(page.url()).origin) {
   const base = new URL(origin).origin, saved = await savedLifecycle(page, base);
+  if (['compile', 'scenarios'].includes(operation) && earlier.has(base)) return earlier.get(base)(saved.owner.id, saved.extension.id, operation, data);
   const { contextToken } = await (await page.request.get(base + '/api/session')).json();
   const response = await page.request.post(base + '/api/extensions/' + saved.extension.id + '/' + operation, {
     headers: { 'x-session-context': contextToken, origin: base }, data,

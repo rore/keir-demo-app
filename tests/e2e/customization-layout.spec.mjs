@@ -11,6 +11,7 @@ import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { taskService } from '../../src/data.mjs';
 import { TASK_HOOK } from '../../src/extension-catalog.mjs';
 import { admitTaskDraft } from '../fixtures/task-authoring.mjs';
+import { earlierWork } from '../fixtures/earlier-work.mjs';
 import { taskCustomizationFixture } from '../fixtures/task-customization.mjs';
 
 const originalLabel = 'Review follow-up', proposedLabel = 'Prepare next step';
@@ -127,8 +128,9 @@ async function prepareChoice(page, label) {
   const projects = await api(page, 'projects');
   const project = projects[label === originalLabel ? 0 : Math.min(1, projects.length - 1)];
   const fixture = taskCustomizationFixture({ projectId: project.id, otherProjectId: 'other-project-example', title: label });
-  const compiled = await api(page, `extensions/${state.extension.id}/compile`, { hookId: TASK_HOOK, source: fixture.source, label, draftVersion: state.draftVersion });
-  const proposed = await api(page, `extensions/${state.extension.id}/scenarios`, { revisionId: compiled.draft.id, draftVersion: compiled.draftVersion, cases: fixture.cases });
+  const save = earlierWork(demos.get(page).db);
+  const compiled = await save(state.owner.id, state.extension.id, 'compile', { hookId: TASK_HOOK, source: fixture.source, label, draftVersion: state.draftVersion });
+  const proposed = await save(state.owner.id, state.extension.id, 'scenarios', { revisionId: compiled.draft.id, draftVersion: compiled.draftVersion, cases: fixture.cases });
   await refresh(page);
   await expect.poll(async () => (await savedState(page)).draft?.id).toBe(proposed.draft.id);
   expect((await savedState(page)).draft.label).toBe(label);
@@ -499,6 +501,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
 }
 
 test('overview reflects real draft, approved, selected, off and unavailable states without a task-specific entry', async ({ page, demo }) => {
+  demos.set(page, demo);
   await page.goto(demo.origin); await appLockup(page); await picture(page, 'welcome');
   await page.getByRole('button', { name: 'Continue as Maya' }).click();
   await expect(page.getByRole('heading', { name: 'The spring collection', exact: true })).toBeVisible(); await appLockup(page); await picture(page, 'tasks');

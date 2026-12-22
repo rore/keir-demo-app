@@ -9,6 +9,7 @@ import { start } from '../../src/server.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { TASK_HOOK } from '../../src/extension-catalog.mjs';
 import { admitTaskDraft } from '../fixtures/task-authoring.mjs';
+import { earlierWork } from '../fixtures/earlier-work.mjs';
 import { taskCustomizationFixture } from '../fixtures/task-customization.mjs';
 
 // The public job protocol is scripted here; this fixture does not qualify the real backend/provider loop.
@@ -25,7 +26,7 @@ const test = base.extend({
       const lifecycle = createLifecycle(server.db);
       const extensionIds = Object.fromEntries(['maya', 'leo', 'sam'].map(owner => [owner,
         admitTaskDraft(server.db, lifecycle, { owner, name: `${owner} test customization` }).extensionId]));
-      await use({ origin: server.origin, extensionIds });
+      await use({ origin: server.origin, extensionIds, saveEarlier: earlierWork(server.db) });
     } finally { await server?.close(); rmSync(directory, { recursive: true, force: true }); }
   },
 });
@@ -120,13 +121,14 @@ async function prepareTask(page, demo) {
   const { source, cases } = taskCustomizationFixture();
   const { contextToken } = await (await page.request.get(`${demo.origin}/api/session`)).json();
   const headers = { origin: demo.origin, 'x-session-context': contextToken };
+  const save = (operation, data) => demo.saveEarlier('maya', demo.extensionIds.maya, operation, data);
   const mutate = async (operation, data) => {
     const response = await page.request.post(`${demo.origin}/api/extensions/${demo.extensionIds.maya}/${operation}`, { headers, data });
     expect(response.ok(), await response.text()).toBe(true);
     return response.json();
   };
-  const compiled = await mutate('compile', { hookId: TASK_HOOK, source, label: 'Actual offered task customization', draftVersion: 0 });
-  const suite = await mutate('scenarios', { revisionId: compiled.draft.id, cases, draftVersion: compiled.draftVersion });
+  const compiled = await save('compile', { hookId: TASK_HOOK, source, label: 'Actual offered task customization', draftVersion: 0 });
+  const suite = await save('scenarios', { revisionId: compiled.draft.id, cases, draftVersion: compiled.draftVersion });
   return { source, suite, mutate };
 }
 
