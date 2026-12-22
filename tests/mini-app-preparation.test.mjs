@@ -895,6 +895,55 @@ test('prepared Team linked work checks native ordering and recovers only confirm
   } finally { await copiedTeam.close(); await copiedCapability.close(); copy.close(); }
 });
 
+test('a Team linked-work rule leaves tasks it does not cover free to complete', async t => {
+  const db = openData(':memory:'), compiler = createCompiler(), capability = createTeamCapability(db, { sharedCompiler: compiler });
+  const guard = createTaskCreateGuard({ db, teamCapability: capability, commitReserveMs: 100 });
+  const sharedCompletion = createSharedCompletion({ db, teamCapability: capability, guard });
+  const team = createTeamRuntime({ db, sharedCompletion }), tasks = taskService(db, { guard, team, sharedCompletion });
+  t.after(async () => { await team.close(); await guard.close(); await capability.close(); db.close(); });
+  const actor = 'maya', authorize = () => actor, projectId = tasks.createProject(actor, { name: 'Selective intake', mode: 'TEAM' }).id;
+  const target = `TEAM:${projectId}`, { entries, snapshot } = daymarkFeasibilityCatalog({ target });
+  const program = (entrypoint, steps, record) => {
+    const { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
+    return { entrypoint, model: model.digest, source: JSON.stringify({ language: 'keir/3', entrypoint, name: 'selective-check',
+      domain: { ...domain, fingerprint: model.digest }, steps, return: { record } }) };
+  };
+  const programs = [
+    program('TaskCreated', [{ id: 'task', call: 'tasks.get', args: { taskId: { cel: 'input.taskId' } } },
+      { id: 'covered', let: { cel: "'intake' in task.tags" } },
+      { id: 'make', call: 'tasks.create', when: 'covered', args: { projectId: { cel: 'task.projectId' }, parentTaskId: { cel: 'input.taskId' },
+        title: { literal: 'Check intake' } } }], { status: { cel: "covered ? 'CREATED' : 'NO_OP'" } }),
+    program('TaskBeforeComplete', [{ id: 'covered', let: { cel: "'intake' in input.tags" } },
+      { id: 'linked', call: 'tasks.linkedTask', when: 'covered',
+        args: { parentTaskId: { cel: 'input.taskId' }, originEventId: { cel: 'input.creationEventId' } } },
+      { id: 'allow', let: { cel: "covered ? (linked.status == 'COMPLETED') : true" } }],
+    { decision: { cel: "allow ? 'ALLOW' : 'DENY'" }, message: { cel: "allow ? '' : 'Finish linked work.'" } }),
+  ];
+  const fact = { priority: 'normal', tags: [], dueAt: '', effect: 'NONE', createdTitle: '', createdDetails: {}, linked: false, message: '' };
+  const cases = [{ id: 'Unrelated', initial: {}, actions: [
+    { id: 'Save', operation: 'tasks.save', args: { title: 'Lunch', notes: '', priority: 'normal', tags: [], dueAt: null } },
+    { id: 'Done', operation: 'tasks.complete', args: { savedStep: 'Save' } },
+  ], expected: [{ step: 'Save', facts: { ...fact, status: 'OPEN', statusCode: 201 } },
+    { step: 'Done', facts: { ...fact, status: 'COMPLETED', statusCode: 200 } }] }];
+  const base = { revisionId: null, draftVersion: 0, selectionRevisionId: null, generation: 0 };
+  const agreement = { outcomes: ['Finish linked work first.'], exclusions: ['Other tasks stay as they are.'] };
+  const { artifacts, bundleDigest } = await preparePublishedMiniApp({ snapshot, base: 'fixture', programs, cases, agreement }, { compiler, check() {},
+    resolveDefinition: (model, hook) => daymarkPublishedDefinition(target, model, hook),
+    validatePlan: (plan, examples) => capability.validatePreparedPlan(actor, projectId, plan, examples, base) });
+  const { evidenceId, eligible, draftVersion, revisionId } = await capability.confirmPreparedMiniApp(actor, projectId,
+    { base, source: { programs, cases, agreement }, artifacts, bundleDigest }, authorize);
+  assert.equal(eligible, true, JSON.stringify(capability.evidence(actor, projectId, evidenceId, authorize).report));
+  const decision = { revisionId, evidenceId, cases, expectedDraftVersion: draftVersion, expectedSelectionGeneration: 0, expectedSelectionRevisionId: null };
+  const { receipt } = await capability.approve(actor, projectId, { ...decision, operationId: randomUUID() }, authorize);
+  await capability.activate(actor, projectId, { ...decision, approvalId: receipt.id, operationId: randomUUID() }, authorize);
+
+  const save = (title, tags = []) => tasks.createTask(actor, { title, tags, projectId }, { operationId: randomUUID() });
+  const lunch = await save('Lunch'), intake = await save('Intake', ['intake']);
+  await team.wake();
+  assert.equal((await tasks.completeTask(actor, lunch.id)).status, 'completed');
+  await assert.rejects(tasks.completeTask(actor, intake.id), { status: 422, message: 'Finish linked work.' });
+});
+
 test('host notes match the isolated checks they describe', async () => {
   const notes = target => daymarkCatalogNotes({ target });
   const team = notes('TEAM:x'), personal = notes('PERSONAL:x');

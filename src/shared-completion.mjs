@@ -93,8 +93,9 @@ function prepare(host, artifact, invoke) {
 
 async function runCompletionGate(binding, { actor, root, input, linked, check, deadline }) {
   const id = randomUUID(), key = Object.freeze({ type: modelFor(binding.host).hostKey.type, value: root.original_key });
-  let observed = null, active = true;
+  let observed = null, asked = false, active = true;
   const program = prepare(binding.host, binding.artifact, async (capability, args, protectedArgs, remaining, invocation) => {
+    asked = true;
     try {
       check();
       if (!active || observed !== null || remaining <= 0 || protectedArgs.actorId !== actor
@@ -109,7 +110,7 @@ async function runCompletionGate(binding, { actor, root, input, linked, check, d
     const outcome = await invokeProgram(program, input, { bindings: hostBindings(binding.artifact, actor), requestKey: key,
       event: { id, source: root.source_task_id }, deadline });
     check();
-    return { outcome, result: createTaskDecisionConsumer(binding.host)(outcome).result, observed };
+    return { outcome, result: createTaskDecisionConsumer(binding.host)(outcome).result, observed, asked };
   } finally { active = false; }
 }
 
@@ -195,8 +196,9 @@ async function beforeTeamComplete(db, actor, root, binding, { authority, deadlin
         throw new AppError(503, 'Daymark could not verify the linked task. The original is still open.');
       };
       const check = status => { if (json(candidate(status)) !== snapshot) throw new AppError(409, 'The task changed. Please try completing it again.'); };
-      const { result, observed } = await runCompletionGate(binding, { actor, root, input, linked, check, deadline });
-      if (!result || binding.usesLinkedTask && !observed) throw new AppError(503, 'Daymark could not verify the completion rule. The task is still open.');
+      const { result, observed, asked } = await runCompletionGate(binding, { actor, root, input, linked, check, deadline });
+      // A rule may skip the lookup for a task it does not cover. A lookup that ran without an answer blocks completion.
+      if (!result || asked && !observed) throw new AppError(503, 'Daymark could not verify the completion rule. The task is still open.');
       return { result, recheck(status) {
         check(status);
         if (observed && json(linked(status)) !== json(observed)) throw new AppError(409, 'The linked task changed. Please try completing the original again.');

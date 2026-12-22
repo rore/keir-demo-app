@@ -180,9 +180,6 @@ function readMiniApp(scope, subject, source, artifacts, savedManifest, adapter) 
      }])) };
   if (savedManifest && json(savedManifest) !== json(manifest)) throw new PreparationError('ARTIFACT_MISMATCH', '/programs');
   for (const binding of Object.values(miniApp.bindings)) binding.manifest = manifest;
-  if (miniApp.bindings[BEFORE_COMPLETE])
-    miniApp.bindings[BEFORE_COMPLETE].usesLinkedTask = JSON.parse(miniApp.bindings[BEFORE_COMPLETE].artifact).steps
-      .some(step => step.capability === 'tasks.linkedTask');
   const versionedProof = Object.hasOwn(source, 'proofVersion');
   if (versionedProof && source.proofVersion !== 2) throw new PreparationError('ARTIFACT_MISMATCH', '/programs');
   return { ...miniApp, manifest, executableIdentity: digest(json(manifest)), cases,
