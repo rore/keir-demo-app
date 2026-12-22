@@ -231,6 +231,9 @@ test('prepared Personal lifecycle events settle exact V1 and V2 admissions throu
     async fetchImpl(_, { body }) {
       const { input, tools } = JSON.parse(body);
       assert.deepEqual(tools.map(tool => tool.name), ['ask_clarification', 'prepare_candidate']);
+      const offered = tools[1].parameters.properties.candidate.properties.programs.items.properties;
+      assert.ok(offered.model.enum.length > 0 && offered.model.enum.every(model => /^sha256:[a-f0-9]{64}$/.test(model)));
+      assert.ok(offered.entrypoint.enum.length > 0);
       const { snapshot, base, entries, prior } = JSON.parse(input.find(item => item.role === 'user').content).currentContext;
       const version = candidates.length + 1, label = `revision-${version}`;
       assert.deepEqual(prior?.programs, candidates.at(-1)?.programs);
@@ -899,11 +902,15 @@ test('host notes match the isolated checks they describe', async () => {
     const { entries } = daymarkFeasibilityCatalog({ target });
     const hooks = new Set(entries.flatMap(({ entrypoints }) => Object.keys(entrypoints)));
     const capabilities = new Set(entries.flatMap(entry => Object.keys(entry.capabilities)));
-    assert.deepEqual(new Set(Object.keys(scope.events).filter(name => name !== 'timing')), hooks);
+    assert.deepEqual(new Set(Object.keys(scope.events).filter(name => !['timing', 'versions'].includes(name))), hooks);
     assert.deepEqual(new Set(Object.keys(scope.capabilities)), capabilities);
     assert.ok(scope.cases.times.includes(CHECK_ADDED_AT) && scope.cases.times.includes(CHECK_COMPLETED_AT));
     assert.match(scope.revision, /exactly the entrypoints of prior.programs/);
     // Native proof that a rule-created task is checked: task-create-guard-effects and shared-completion tests.
     assert.match(scope.events.TaskBeforeCreate, /tasks that a rule creates/);
+    const input = entries.find(entry => entry.entrypoints.TaskBeforeCreate);
+    assert.equal('title' in input.types.TaskCreateProposal.fields, false);
+    assert.match(scope.capabilities['tasks.openMatch'], /receives no title/);
+    assert.equal('versions' in scope.events, target.startsWith('TEAM:'));
   }
 });

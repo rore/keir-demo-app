@@ -143,6 +143,8 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
       ? preparationPacket : undefined;
     const readBase = () => shared.authoringBase(actor, projectId, authorize, !!packet);
     const readCatalog = () => readAuthoringCatalog(adapter, hostScope);
+    // Only narrows the tool's choices. Discovery reports an unreadable catalog, and preparation still resolves every model.
+    const publishedEntries = () => { try { return JSON.parse(readCatalog()).entries; } catch { return []; } };
     const canExport = (saved, entries) => {
       try {
         validateScopedOperations(saved.cases, isolationDeclarations, entries);
@@ -289,7 +291,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
            if (!catalogCurrent()) throw new AuthoringError('STALE_CONTEXT');
            return native.complete(value);
          }) },
-           host: scoped, tools: [clarificationTool, ...(packet ? [packet.prepareCandidateTool(isolationDeclarations)] : [])],
+           host: scoped, tools: [clarificationTool, ...(packet ? [packet.prepareCandidateTool(isolationDeclarations, publishedEntries())] : [])],
            maxProviderCalls: 2, requireDiagnosedRepair: true,
            hostTools: packet ? { prepare_candidate: prepareTool } : {}, context, state,
            instructions, discoverBeforeReply: true, transcript,
