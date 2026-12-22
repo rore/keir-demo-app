@@ -1,122 +1,204 @@
 <a id="customization-lifecycle-reference"></a>
-# Daymark host integration
+# How Daymark uses Keir
 
-Daymark implements Keir in a task-management application. This reference describes its Personal customization contract. For Team project bindings, evidence and lifecycle, see the [Team project reference](native-task-app-design.md#team-projects). For provider keys, costs and privacy, use [AI setup](ai-authoring.md).
+This page is for developers. It shows how a real application, Daymark, connects Keir to its own data, permissions and screens. Read [Inside Keir](https://github.com/rore/keir-core/blob/main/docs/inside-keir.md) first if you want to know how Keir itself works.
 
-## Host responsibilities
+It describes Personal customizations. Team projects add membership and saved rule versions; see [Rules in a Team project](team-rules.md) and [Inside the app](native-task-app-design.md#team-projects).
 
-Daymark owns data, permissions, the declared task operations, adapters, saved evidence and activation. Owner identity and replay keys come from trusted host context, never model or browser authority. Events keep their originating owner after sign-out. The packaged Node runtime executes the same compiled bytes in simulation and real execution, with different service implementations.
+## Who does what
 
-Each program has bounded operations and data and at most one possible mutation. It cannot call arbitrary URLs, scripts or SQL, schedule work, wait durably or retry automatically. Adding a capability requires a host-model revision and verification. Daymark offers no manual source or scenario editor. Production hosting and a separately packaged Studio remain outside this demo; [Studio embedding](studio-embedding.md) is a proposal.
+| Daymark, the host | Keir |
+| --- | --- |
+| Owns tasks, people and permissions | Defines the language |
+| Publishes the operations a rule may use | Compiles a rule against those operations |
+| Runs the assistant, the examples, approval and activation | Runs the approved compiled rule |
+| Performs every read and write | Asks Daymark for each read and write |
 
-## Checks before adding
+The user's identity and the key that prevents duplicate writes always come from Daymark. They never come from the AI or the browser.
 
-Each owner may enable one **Before a new task is saved** rule independently of their after-added and after-completed rules. No selected check keeps ordinary native creation available. A selected check that cannot run stops creation; it never becomes an absent rule. Approval and turning on remain separate decisions.
+The same compiled bytes run in examples and in real use. Only the services behind them differ.
 
-The check receives the normalized proposed `projectId`, `priority`, typed `tags` list, `hasNotes` and `hasDueDate`. `hasNotes` means the native notes contain non-whitespace text; `hasDueDate` means native validation accepted a non-null due instant. The full title and notes stay private to native creation, with their existing limits. Tags retain the native eight-item limit. A project-specific condition compares the proposed typed ID with the customer's project choice resolved through authorized discovery.
+A rule has fixed limits and can make at most one change. It can't call arbitrary URLs, scripts or SQL, schedule work, wait or retry. Adding an operation means changing Daymark's published model and testing it. There is no manual editor for source or examples.
 
-The read-only program returns required `decision` (`ALLOW` or `DENY`) and bounded plain-text `message`. It can combine conditions, such as client tags requiring a due date or high priority requiring notes. An ALLOW permits normal native permission, validation and save checks to continue; it is not a save receipt. DENY keeps all entered fields for correction. Unavailable execution, bad output, cancellation, expired budget, changed approval/selection or stale read facts stop the attempt distinctly from a customer denial. There is no field-hint or message-parsing protocol.
+## The three moments when a rule can run
 
-The [tag-count example](customization-walkthrough.md#require-notes-for-many-tags) counts the host-normalized distinct list; it adds no database total or Decimal task field. Native limits apply before the hook.
+Each person can turn on one Personal rule for each moment.
 
-Both human/API and automation creation use this check. Successful local READ projections are captured privately, then reread under the native transaction before insertion. Postwrite checks retain authority and deadlines without rejecting the operation for changing its own prewrite predicate. No asynchronous guard work holds the write transaction, and no guard WRITE or recursive READ hook is available.
+| Moment | What the rule can do | If the rule can't run |
+| --- | --- | --- |
+| Before a new task is saved | Read, then allow or block | The task isn't saved |
+| After a new task is saved | Read, then create one task or update the new one | The task stays saved |
+| After a task is completed | Read, then create one task or update the completed one | The task stays completed |
 
-Human attempts use [native creation identity and readback](native-task-app-design.md#creation-attempts-and-readback). Automation retains its original key and exact immutable receipts: a settled receipt replays before a new guard check; a concurrent saved winner beats a later denial. Confirmed denial maps to the existing `TASK_INVALID`/NONE capability result, while unavailable-before-write maps to `TRANSIENT_FAILURE`/NONE, with separate host diagnostic detail. Unknown write results remain unknown until native readback.
+<a id="checks-before-adding"></a>
+### Before a task is saved
 
-## Actions after adding or completing
+The rule receives `projectId`, `priority` and `tags`, and whether the task has notes (`hasNotes`) and a due date (`hasDueDate`). It doesn't receive the title or the text of the notes. Tags arrive cleaned up and without duplicates, up to eight.
 
-An approved and enabled workflow runs after native task creation or completion commits. Each owner has one selection per trigger. The program may read an owner-visible task, check for an open task with an exact title in one accessible project, then create one task or update the triggering task. It can compare title, project, tags, priority, and due time. The event carries its persisted occurrence instant, so adding 168 elapsed hours gives an exact due time across daylight-saving changes. A successful open-task check describes the authorized read snapshot. Concurrent actions can still create another matching task.
+It returns a `decision`, which is `ALLOW` or `DENY`, and a short plain-text `message`.
 
-The host catalog provides `tasks.get@3`, `tasks.openMatch@1`, `tasks.create@2`, and `tasks.update@1`. Create accepts a title and optional notes, comma-separated tags, priority, and due time. Update accepts a tag, priority, or due time and leaves omitted fields alone. Clear an existing due time in the native editor. The runtime limits each authored String to 256 UTF-8 bytes. Native title and tag limits still apply. Automation-created tasks do not start another creation workflow. A person can complete one later and trigger a completion workflow normally.
+- **`ALLOW`** lets the save continue. Daymark's own permission and validation checks still apply, so it isn't proof that the task was saved.
+- **`DENY`** stops the save and keeps everything the person typed.
+- **Anything else** also stops the save, but Daymark doesn't report it as a denial by the rule. This covers a rule that can't run, bad output, cancellation, a timeout, a changed approval or selection, and data that changed since the rule read it.
 
-## Native outcomes
+If no rule is turned on, tasks save normally. A selected rule that can't run is never treated as "no rule".
 
-The native write and event capture commit together. The reaction runs afterward. A captured admission contains its owner, trigger, event time, revision, checked approval, dependency pins and original native key. The host prepares the exact artifact before the exclusive first claim. Each invocation receives fresh owner, event, key and deadline context. A claimed admission is never replayed after interruption. Unavailable dependencies leave unclaimed work pending. Revoked admissions remain revoked across reenable and restart.
+Daymark reads the rule's facts again inside the saving transaction, just before it inserts the task. The rule itself never runs while that transaction is open. It can't write, and its reads don't trigger other rules.
 
-## Runtime binding and host authority
+The check applies to tasks created by people and by other rules. When a rule's own task is blocked, the outcome is `TASK_INVALID` with effect `NONE`. If the check was unavailable, it is `TRANSIENT_FAILURE` with effect `NONE`. A saved receipt is always replayed before any new check, and a task that was already saved wins over a later denial.
 
-Prepare and reuse only the same exact definition and artifact. Every invocation supplies fresh owner, event, original key and deadline context. Saved source and history remain readable when execution dependencies are unavailable.
+### After a task is saved or completed
 
-The enclosing operation retains its one-second budget. A nested guard receives a smaller expiry reserving 100 ms for native revalidation and commit. The reserve is a configured bound, not a latency guarantee. Cancellation and the original deadline still prevent late continuation.
+The task and the record of the event are saved together. The rule runs after that.
 
-Ordinary startup needs no deployment report, build manifest, platform credential or separate installation approval. The runtime validates structural compatibility and enforces operation, resource and deadline limits. The native host owns current permission, selected approved bytes, owner-visible resources, original-key authenticity, duplicate payload checks and atomic task/receipt persistence. Reached capabilities check current authority and the supplied absolute deadline before sensitive work and commit. Simulation and customer approval do not certify these native guarantees.
+Daymark publishes these operations:
 
-Disable and deletion invalidate selection and durably revoke captured admissions through the existing lifecycle/native database. Reenable, restart or a new selection never clears a recorded revocation. Previously queued work stays held, interrupted work is never replayed, and finished or uncertain results keep their original receipts and dependency pins.
+| Operation | What it does |
+| --- | --- |
+| `tasks.get@3` | Read a task the person can see |
+| `tasks.openMatch@1` | Check for an open task with an exact title in one project |
+| `tasks.create@2` | Create a task with a title and optional notes, tags, priority and due time |
+| `tasks.update@1` | Change the triggering task's tag, priority or due time, leaving omitted fields alone |
 
-Test actual native ownership, receipt, revocation, deadline and process-restart behavior separately from synthetic checks; see [verification](../tests/README.md). Process-crash evidence does not establish arbitrary power-loss durability or live-provider/persona acceptance. Qualification is bounded by its recorded packages, platform and checks.
+Things to know:
 
-## Authoring service
+- The title check describes the moment it ran. Another action can still create a task with the same title.
+- Due times count elapsed hours from the event. Adding 168 hours is exact, even when daylight saving changes.
+- Each text value written in a rule is limited to 256 UTF-8 bytes. Daymark's own title and tag limits also apply.
+- A task created by a rule doesn't start another rule for new tasks. If a person later completes it, a completion rule runs as usual.
 
-Personal and [Team Studio](native-task-app-design.md#author-a-team-customization) use the same serial assistant loop. The model can suggest source and independent expectations. It has no compile, save, simulation, approval, activation or native task-write tool. A valid offer communicates proposed behavior for an explicit human decision; it does not prove intent or readiness.
+## From a request to a running rule
 
-1. **Send** and Enter start a turn with the message, an authorized chronological transcript, and the current context. The transcript includes settled host outcomes but not prior tool calls or opaque provider continuation.
-2. The current context holds the published domain capability models (DCMs) for the project, the operations available to isolated examples, the saved draft and selection the proposal must build on, and a saved draft's behavior, source and examples. If the discussion's latest proposal was not saved, `unsavedProposal` carries its behavior, source and examples for reference. It is not a revision base. The DCM defines callable operations, typed inputs and results, and protected parameters.
-3. The model has two tools. `ask_clarification` pauses for an answer. `prepare_candidate` takes the agreed outcomes and exclusions, complete source programs, and independent examples. Daymark resolves each program against the exact published model, compiles it, and validates the examples. Invalid arguments return bounded diagnostics. One mechanical type correction is allowed, and it cannot change behavior or examples.
-4. **Confirm and check** saves the exact prepared artifacts and runs the examples through isolated native services. It does not call the provider or compile different source. If membership, the draft, the selection for its hooks, or the published operations changed since the proposal, Confirm saves nothing.
-5. Approval and activation are explicit user actions. On a later matching task event, Daymark selects the active artifact and supplies real implementations and fresh trusted context to Keir. That execution makes no AI request.
+<a id="authoring-service"></a>
+Personal and Team projects use the same assistant.
 
-Earlier request bodies keep their exact operation hashes. Replaying a saved operation reads the original receipt without another assistant request. A new message to an earlier Personal or Team discussion is refused, and an earlier unconfirmed offer cannot be confirmed.
+1. **Send.** Daymark sends the message to the AI provider with the discussion so far, the published operations, and the saved draft it may build on. A proposal that wasn't saved is included as `unsavedProposal`, for reference only.
+2. **Answer or propose.** The assistant can ask a question (`ask_clarification`) or offer a proposal (`prepare_candidate`). A proposal contains the agreed behavior, the complete source and the examples. Daymark compiles the source and validates the examples straight away. It allows one correction of a mistyped value, which can't change the behavior or the examples.
+3. **Confirm and check.** Daymark saves those exact compiled rules as one revision, then runs the examples against synthetic tasks. It doesn't call the AI or compile again. If the membership, draft, selection or published operations changed since the proposal, nothing is saved. A failed check doesn't undo the save.
+4. **Approve.** The person approves that revision and its results.
+5. **Turn on.** This is a separate choice. From then on, matching task events use the rule, with no AI request.
 
-Proposal descriptions come from the exact checked artifact and host definition. Unsupported expressions remain partial or unavailable; elapsed offsets do not imply calendar or working days. Simulation uses synthetic tasks and leaves native tasks unchanged. An expected unavailable read can match its expectation without proving all failures safe; an unknown effect remains unconfirmed.
+The assistant has no tool to save, simulate, approve, turn on or change a task. A valid proposal doesn't prove that it matches what the person meant. That's why the examples and the approval exist.
 
-## Expected, observed and real effects
+Descriptions of a proposal come from the compiled rule and Daymark's model. Parts that can't be described are marked partial or unavailable.
 
-Each evidence response contains independently saved expectations and an actual simulator report:
+Repeating a request reads its first result. It doesn't call the AI or save again.
+
+## Running a rule safely
+
+For an event after a task is saved or completed:
+
+1. Daymark saves the event with its owner, time, approved rule, versions and duplicate-prevention key.
+2. It prepares the exact approved artifact.
+3. It claims the event. An event is claimed only once.
+4. It runs the rule with fresh details of the person, event, key and deadline.
+5. Each operation checks permission and the deadline again before doing sensitive work and before saving.
+6. A created or changed task and its receipt are saved together.
+
+If something goes wrong:
+
+| Situation | What happens |
+| --- | --- |
+| Something needed is missing before the claim | The event waits |
+| Daymark stops after the claim | The event is never run again |
+| The rule is turned off or deleted | Waiting events are cancelled for good, even if the rule is turned on again |
+| The result of a write isn't known | It stays unknown until Daymark reads the saved receipt |
+
+The whole operation has one second. A check that runs inside another rule's write gets 100 ms less, so Daymark has time to validate and save. That's a setting, not a promise about speed.
+
+Passing the examples and being approved don't prove that Daymark's real services work. Those guarantees have their own [tests](../tests/README.md).
+
+<a id="expected-observed-and-real-effects"></a>
+## Example results and real results
+
+These are different records and are never mixed.
+
+**Example results** compare what should happen with what the simulator did:
 
 | Field | Meaning |
 | --- | --- |
-| `reports[].report.scenario.proposal` | Synthetic before-save proposal: project, priority, tags, notes presence and due-date presence. It excludes the full title and notes. |
-| `reports[].expected.consumption`, `reports[].report.consumption` | Independent expected consumption and actual consumption: `ALLOWED`, `DENIED` or `BLOCKED`, with the returned decision and message when available. An unavailable example can pass when explicitly expected; it never permits a real save. |
-| `reports[].report.scenario.task` | Synthetic source task: title, status and project when available. It belongs to that exact saved proof. |
-| `reports[].expected.createdTasks` | Expected project/title creations from independent saved expectations; an empty array means none. Null explicitly means an unknown creation result; absent expectations grant no review eligibility. |
-| `reports[].report.observed` | Actual simulated effect and created-task projections from native simulator calls and the effect ledger. `CONFIRMED` supports a creation preview; `NONE` with an empty array means known none; `UNKNOWN` or absent observations remain uncertain. |
-| `reports[].report.status`, `mismatches` | Exact check result and disagreements. A label or source return value never establishes a native effect. A host-eligible exact PASS suite can include independently expected UNKNOWN/null paired with observed UNKNOWN/null: it remains reviewable while creation stays explicitly unconfirmed. |
-| `approvedEvidenceId` | Exact proof retained by the current eligible approval, independent of the latest evidence run. |
-| `selection.approvedEvidenceId` | Exact approval proof for the selected revision, or null when no eligible proof exists. |
+| `reports[].report.scenario.proposal` | The made-up task before saving: project, priority, tags, and whether it has notes and a due date |
+| `reports[].report.scenario.task` | The made-up task that triggered the rule: title, status and project, when available |
+| `reports[].expected.consumption`, `reports[].report.consumption` | Expected and actual result of a check: `ALLOWED`, `DENIED` or `BLOCKED`, with its decision and message when available |
+| `reports[].expected.createdTasks` | Tasks that should be created. An empty list means none. `null` means the result is expected to be unknown. If it's missing, the example can't support an approval |
+| `reports[].report.observed` | What the simulator did. `CONFIRMED` supports a preview of the task. `NONE` with an empty list means nothing was created. `UNKNOWN` or missing means it isn't certain |
+| `reports[].report.status`, `mismatches` | The result, and any differences |
+| `approvedEvidenceId` | The results that the current approval is based on, even if newer ones exist |
+| `selection.approvedEvidenceId` | The same for the rule in use, or `null` if there are none |
 
-Actual native outcomes are separate from synthetic evidence. `GET /api/tasks/:id/reaction` is a pure owner-scoped status read; it never starts or repeats execution. `POST /api/tasks/:id/reaction/reconcile` with an empty object deliberately reads existing native receipt state. Reconciliation records a separate observation time and never changes the original runtime outcome or retries a write. A source result named `CREATED` alone cannot support a task link. A saved `SUCCESS` receipt with `effect: CONFIRMED` must resolve through the owner's native task GET first. A confirmed later observation can reveal a task while the original run remains `UNKNOWN`; both remain visible. An unknown result means a task may exist. Do not complete again to retry it.
+An example can pass when it expects an unavailable check or an unknown write. That never allows a real save, and the write is still shown as unconfirmed.
 
-## Authority and retained history
+**Real results** come from Daymark's own receipts:
 
-A saved customization has its own owner-scoped identity, draft version, immutable revisions and linked discussions. A new item starts unbound; only successful host-admitted source binds the supported hook. A bound item cannot silently change contracts. Browser mutations name exact item/revision/version and observed selection generation; they cannot supply owner, artifact, pins, PASS claims or protected authority. Server transactions recheck approval, evidence, dependencies and current generation. Typed assent and client booleans grant no authority.
+- `GET /api/tasks/:id/reaction` reads the status. It never starts or repeats a rule.
+- `POST /api/tasks/:id/reaction/reconcile`, with an empty object, reads the saved receipt again. It records when it looked. It doesn't change the original outcome or retry the write.
 
-Real execution additionally requires compatible runtime binding and current native host permission. The optional `executionAvailability` projection explains when customizations cannot run. A false value disables activation and rollback; discussion, compilation, checks and customer approval remain valid. `selection.eligible` also reflects current execution authority, so a saved selection is not automatically claimed to be working. Simulation success and customer approval do not certify the real adapter or every future task.
+A rule that returns `CREATED` isn't proof of a task. Daymark links to a task only when the receipt says `SUCCESS` with effect `CONFIRMED` and the person can open that task. If a later look confirms the task, both records stay visible: the original `UNKNOWN` and the later confirmation.
 
-Compilation resolves the optional model digest only against server-owned definitions. Requests cannot supply model bytes, authority or a compiler choice; there is no source sniffing or fallback compilation. New revisions need their own evidence, approval and separate activation. Existing artifacts, sources, approvals and receipts retain their exact identities rather than being silently recompiled. [Package provenance](package-provenance.md) owns the current and retained profile/package mapping.
+If the result is unknown, a task may exist. Don't complete the original task again to retry.
 
-Earlier advice conversations, scripted examples and their approvals remain historical. They cannot be resumed or turned into a task-creating customization. Start a new customization with fresh checks, approval and activation. Original receipt recovery remains readable and never creates a replacement item or repeats an old write.
+## Versions, history and permissions
 
-A later request in Shared Studio builds on the saved draft and leaves the version in use unchanged until its replacement is turned on. The earlier Personal editor cannot restart from the version in use; drafts it displaced stay readable in History.
+- Each customization has its own identity, draft, permanent revisions and discussion. It belongs to one person. Once a rule is saved, it can't silently switch to a different moment.
+- A browser request names the exact revision and selection it saw. It can't supply the owner, the compiled rule or a passing result. Daymark checks everything again on the server.
+- Every new revision needs its own check, approval and activation.
+- Daymark compiles only against models it holds itself. It doesn't guess the format or fall back to another compiler.
+- Older rules and receipts keep their original versions. They aren't recompiled. [Package versions](package-provenance.md) lists what each one uses.
+- Editing starts from the saved draft. The rule in use doesn't change until its replacement is turned on.
+- Renaming changes only the name. A rename based on an old name is refused.
+- If rules can't run at the moment, `executionAvailability` says why. Turning on and going back to an earlier version are disabled, but discussing, checking and approving still work. `selection.eligible` reflects this too.
+- Older advice conversations, scripted examples and their approvals can be read but not continued.
 
-Rename changes display metadata only and preserves item identity, revisions, evidence and selection. It compares the previous name so a stale edit cannot overwrite a newer rename. An original-request excerpt identifies a discussion; it does not promise support for that request.
+A new message to an earlier-format discussion is refused, and its unconfirmed proposal can't be confirmed. Start a new customization instead.
 
-## Delete and recover
+<a id="delete-and-recover"></a>
+## Deleting a customization
 
-Deletion confirms the exact name, draft version and selection generation. Running, cancelling or settling authoring returns `409 CUSTOMIZATION_BUSY`; use Stop and wait before confirming again. Cancel sends nothing. Deleting the selected item disables it transactionally; deleting another item leaves the current selection alone. An owner-scoped repeat returns the stable deletion receipt without another transition. Stale confirmation returns 409 and foreign items return 404.
+Deleting asks for the exact name, draft version and selection.
 
-Deleted items disappear from normal item/source/evidence/history navigation. Tombstones retain revisions, approvals, discussions, operation identities, dispatch outcomes and reserved or unknown spending internally; deletion is not a physical audit purge or refund. Original create/turn recovery returns `410 CUSTOMIZATION_DELETED` without recompiling, dispatching or creating a replacement. The browser clears only that matching pending request. A fresh explicit request can create a new item. Deleted-item turn recovery returns no actionable discussion or provider work; conflicting reuse of an operation identity still returns 409. The browser removes only that matching pending request, including when its preliminary item lookup is unavailable. Legacy discussions without a confirmed item link retain their existing read-only behavior.
+| Case | Result |
+| --- | --- |
+| It is the rule in use | It is turned off in the same step |
+| The assistant is still working | `409 CUSTOMIZATION_BUSY`. Stop it, wait, then confirm again |
+| The confirmation is out of date | `409` |
+| It belongs to someone else | `404` |
+| The same delete is sent again | The first receipt is returned |
+| An old create or message request is retried | `410 CUSTOMIZATION_DELETED`. Nothing is created or sent |
 
-## Client state and recovery
+The item disappears from the app. Its records stay in the database, including discussions and spending. Deleting isn't a permanent wipe or a refund.
 
-**New customization** opens an empty conversation. The first accepted message creates the saved item. Each saved customization has one visible conversation in Studio, even when a fresh authoring run is needed. Reopening the item and reading earlier messages use saved data. Sending a turn is an explicit action. History retains earlier saved versions and displaced drafts for inspection.
+## Conversations and unsent text
 
-Unsent composer text stays with its exact customization in the current browser tab and authentication session, including navigation away and reload. It is never submitted automatically and is separate from submitted-request recovery. Changing the demo person or starting another authentication session does not restore it. If tab storage or the session fingerprint is unavailable, Studio keeps the draft in memory across navigation and reports that reload recovery is unavailable.
-
-Saved messages, versions and receipts are paged. A new turn uses the current saved draft and an authorized chronological transcript. A size limit can omit older messages without deleting them. Provider continuation stays within one turn. Each provider request still requires preflight and its normal spending reservation. Renewal stops after four renewals or repeated unchanged context. Reopening a discussion or reading earlier messages sends no provider request.
-
-**Confirm and check** binds the proposal to its owner, session, discussion, exact digest, draft and the selection of its hooks. The source was compiled when it was proposed. Confirm saves those exact artifacts as one revision, records the save with that revision, then runs the examples. A failed or unavailable check does not undo the save. Repeating the same confirmation reads its recorded result. Approval and turning on require separate human actions.
+- Each customization has one conversation. Opening it or reading older messages never contacts the AI.
+- Unsent text stays with its customization in the same browser tab and sign-in. It's never sent automatically. If the tab can't store it, Studio keeps it in memory and says that it won't survive a reload.
+- Long discussions can leave out older messages when sending. They aren't deleted.
+- Every request to the provider passes a check and a spending reservation. One turn renews its context at most four times, and stops earlier if nothing changes.
 
 ## Limits and recovery
 
-Source is bounded UTF-8 text; suites, reports, provider context and responses have byte and format limits. Compiler, simulator, authoring and runtime work retain separate concurrency, timeout and cancellation controls. Complete evidence is fetched by exact owner-scoped ID; oversize or incomplete evidence is rejected rather than truncated into eligibility. History, versions and discussions are paged and retained without silently replacing the current head.
+- Source, examples, results and provider requests all have size limits. Results that are too large or incomplete are rejected, not shortened.
+- Compiling, simulating, authoring and running have separate limits on time and parallel work.
+- After a restart, interrupted authoring is marked as interrupted. Nothing is sent, compiled or run again.
+- Cancelling can't undo something that was already saved.
+- After a lost reply, read the original request's result before trying again. Reloading the page never repeats a paid message, a compile or a write.
+- The tests cover a crash of the process. They don't prove that data survives a power failure.
 
-Startup marks interrupted authoring state without dispatching another provider request, compile or simulation. Cancellation cannot undo a committed operation. After a lost response, inspect the original operation receipt and saved state before explicitly retrying. Recovery retains that request's identity and does not create a replacement item. Reload never automatically repeats a paid turn, compile or native write. Restart requires sign-in while saved work and receipts persist. Interrupted native outcomes remain distinct from later reconciliation observations. The process-crash tests do not establish arbitrary power-loss durability.
+<a id="upgrade-an-earlier-database"></a>
+## Upgrading an older database
 
-Use a fresh data directory when starting the current-contract build alongside an earlier installation. Keep the earlier database and its matching app together. Restore a verified current backup into an isolated directory before switching which data you use. See [running Daymark](running.md#reset-and-restoration).
+Back up first, keep the matching old app with that backup, and practise on a copy. [Back up and restore](running.md#reset-and-restoration) explains how.
 
-## Upgrade an earlier database
+**From an earlier Keir 2 version:** rules that run after an event stay turned on. The check before saving is added, turned off.
 
-To cut over from Keir 1, keep the previous app and database together until eligible pending work settles. The migration refuses to proceed while any pending admission lacks a durable revocation. Revoked pending rows remain visible as history. Existing Keir 1 selections become historically unavailable, and current selections start off. Old sources, evidence, events and receipts remain readable. Start a new current-format revision and approve its own checked evidence before enabling it. Upgrading an existing Keir 2 database preserves its event selections and adds the before-save selection disabled.
+**From Keir 1:**
+
+1. Use the old app until its waiting work has finished. The upgrade refuses to run while a waiting event hasn't been permanently cancelled.
+2. Upgrade. All rules start turned off, and the old selections can no longer be used.
+3. Create, check, approve and turn on new versions.
+
+Old source, results, events and receipts stay readable. Started or uncertain work can still be looked up. To go back, open the backup with the old app in a separate folder. Anything saved after the backup isn't in it, so review that before replacing a newer database.
 
 <a id="package-and-verification"></a>
-For package pins, see [provenance](package-provenance.md); for developer checks and their limits, see [verification](../tests/README.md). Provider compatibility and deployment are separate from synthetic and native tests.
+## Related
+
+[Package versions](package-provenance.md) · [Tests and what they prove](../tests/README.md) · [AI setup, costs and privacy](ai-authoring.md) · [Proposal for a reusable Studio](studio-embedding.md)

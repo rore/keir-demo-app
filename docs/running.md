@@ -1,71 +1,87 @@
-# Running and recovering the local demo
+# Run Daymark and manage its data
 
-Use Git and Node.js 24.14.1 with npm. Daymark includes its pinned Keir packages; a sibling Core checkout is unnecessary. One loopback process serves the built app and API, backed by Node's experimental SQLite API.
+The [README](../README.md#run-locally) has the quick start. This page covers separate copies, backups, reset and problems.
+
+## What you need
+
+| To | You need |
+| --- | --- |
+| Use tasks | Node.js 24.14.1 |
+| Create rules with the assistant | Also Java 21, the [Keir files](../README.md#turn-on-the-ai-assistant) and a [provider key](ai-authoring.md#configure-a-provider). The provider may charge you |
+| Run browser tests | Also the [test browser](../tests/README.md#browser-checks) |
+
+There is no offline mode for creating rules in Daymark. To write and compile an extension without AI, use Keir's [getting started guide](https://github.com/rore/keir-core/blob/main/docs/quickstart.md).
+
+## Run a separate copy
+
+Choose a free port and a new data folder:
 
 ```sh
-git clone https://github.com/rore/keir-demo-app.git
-cd keir-demo-app
-npm ci
-npm run build
-npm run seed -- --data-dir .data/try-daymark
 npm start -- --port 4317 --data-dir .data/try-daymark
 ```
 
-Open the printed `http://127.0.0.1:4317` address. Use a free port and a fresh private data directory for a separate instance. Seeding is optional on a new database; startup seeds it automatically. Keep the same directory when restarting. The example above does not configure an AI provider or contact one.
+Open the exact address it prints. Use the same `--data-dir` in every command for that copy.
 
-| Activity | Requirements |
-| --- | --- |
-| Startup and native task management | Node.js 24.14.1 and the installed project dependencies; no Java or provider credentials |
-| Compile and simulate authored source without AI | Java 21 and the pinned compiler/runtime; Core's [quickstart](https://github.com/rore/keir-core/blob/main/docs/quickstart.md) provides this command-line path |
-| Live conversational authoring in Daymark | Java 21 plus a supported provider/model and API key; requests may incur charges |
-| Browser tests | Project dependencies, Playwright's pinned Chromium download and the platform's browser OS libraries |
+## Your data
 
-Daymark's conversational authoring does not provide an offline generation mode. Reading saved conversations and outcomes makes no provider request; executing an approved artifact also requires no AI request.
+Everything is saved in `.data/app.sqlite`, or in the folder you chose. It can contain your task text and your provider key, so keep it private and out of Git.
 
-## Local data
+A new database gets sample people, projects and tasks. Restarting keeps your changes and asks you to sign in again. Daymark refuses a database that it doesn't recognize. Keep that database with the app version that created it.
 
-Default storage is `.data/app.sqlite`, protected by `.data/app.lock`. Optional `--data-dir <directory>` on start/seed/reset selects isolated storage, resolved relative to the current directory. Pass the same location to all commands. Data/backups may contain your task text; keep them private and out of Git. Seeded data contains no credentials.
+## Stop Daymark
 
-New databases receive the fictional Maya, Leo and Sam accounts and sample data. Restart and seed preserve edits without duplicating fixtures. Start, seed and reset check database version, schema and integrity before writable use. Keep unrecognized databases with the app that created them. Sessions are in memory, so restart requires sign-in while saved work persists. See [lifecycle recovery](read-extension-lifecycle.md#limits-and-recovery).
+Press Ctrl+C in its terminal and wait for it to finish.
 
-Running native tasks requires Node 24.14.1, not Java or AI credentials. Optional authored-source compilation requires the independently packaged pinned compiler and Java 21. `KEIR_JAVA_BIN` may identify an existing Java executable in the app process's launch environment; it is trusted server configuration, not a request field. This setting does not install Java or change PATH/global configuration. If compilation is unavailable, native tasks and saved history remain usable.
+<a id="stop-and-lock-recovery"></a>
+### If it says the data is locked
 
-<a id="keir-1-cutover"></a>
-For execution authority and saved outcomes, see [host integration](read-extension-lifecycle.md). When upgrading an older database, keep its matching app and verified backup, and [rehearse the cutover](read-extension-lifecycle.md#upgrade-an-earlier-database) on a separate copy.
+While it runs, Daymark keeps a lock file, `app.lock`, in the data folder. After a crash, the file can stay behind.
 
-## Stop and lock recovery
+1. Open the file and read the process number (PID).
+2. Make sure that process was Daymark and has stopped. A missing PID alone isn't enough proof.
+3. Delete only `app.lock`.
 
-Use Ctrl+C in the owning terminal and wait for exit. Normal shutdown closes SQLite and releases the lock. A second start/seed/reset never stops the app or steals its lock.
+Never delete the lock of a running app, or the whole data folder. If you aren't sure, leave it and use another `--data-dir`.
 
-A crash or forced termination, including Windows terminating a child process, can leave `app.lock`. Startup deliberately refuses it. Read its PID, verify the specific owning process has stopped, preserve your work, then deliberately remove that one lock file. PID absence alone is not an automatic cleanup rule. Never remove a live lock, delete the data folder to fix startup, or kill another process to free a port. If uncertain, keep the data and use another isolated `--data-dir`.
+<a id="reset-and-restoration"></a>
+## Back up, reset and restore
 
-## Reset and restoration
-
-After stopping the app, `npm run reset -- --confirm` acquires the lock and creates a unique backup under `.data/backups/`. It checks the current schema, SQLite integrity and foreign keys, compares native and customization rows to the source, then resets fixtures in one transaction. A backup failure prevents reset. A transaction failure restores previous rows. The lock stays held throughout.
-
-For the isolated example above, stop its process with Ctrl+C before either command:
+**Reset** replaces your work with the sample data. It makes a backup first, and changes nothing if the backup fails. Stop Daymark, then run:
 
 ```sh
-npm run seed -- --data-dir .data/try-daymark
-npm run reset -- --confirm --data-dir .data/try-daymark
+npm run reset -- --confirm
 ```
 
-Seed retains saved changes. Reset deliberately restores demo fixtures and backs up this directory's database under `.data/try-daymark/backups/`; it does not reset the durable authoring spending ledger or refund provider costs. Use reset only when you intend to replace that instance's saved work.
+The backup goes to `backups/` in the data folder. Reset doesn't clear the record of AI spending, and it isn't a refund.
 
-To restore: stop the app, verify no process owns its lock, preserve current `app.sqlite` separately, then copy a selected verified backup over `app.sqlite` in the same data directory. Restart and inspect expected projects/tasks for all people. Never overwrite a live database. Tests reopen the generated backup and verify saved edits; automatic recovery does not guess which copy is right.
+**Restore** a backup:
+
+1. Stop Daymark and check that nothing is using its lock.
+2. Copy the current `app.sqlite` somewhere safe.
+3. Copy the backup over `app.sqlite`.
+4. Start Daymark and check the projects and tasks of each person.
+
+Never copy over the database while Daymark is running.
+
+For a separate copy, add `--data-dir`, for example `npm run reset -- --confirm --data-dir .data/try-daymark`. To add the sample data without starting the app, use `npm run seed`. It never overwrites your changes.
+
+<a id="keir-1-cutover"></a>
+**Upgrading an older database?** Follow [these steps](read-extension-lifecycle.md#upgrade-an-earlier-database) on a copy first.
 
 <a id="http-and-dependencies"></a>
-## Local security
+## Security
 
-Use the exact printed loopback origin. Only built files in `dist/` are public. Sign-in is fictional demo impersonation, not production authentication. Startup and native tasks make no provider requests or telemetry; AI authoring sends the [documented context](ai-authoring.md#configure-a-provider) to your provider. Setup contacts npm. See the [implementation reference](native-task-app-design.md#local-protocol-and-dependency-boundary) for request limits and exact-origin checks, and the [test guide](../tests/README.md#browser-checks) for optional browser downloads.
+Daymark is a local demo. It accepts connections only from your own computer, and signing in is just picking a person. Don't put it on the internet or use it for real data.
 
-## Troubleshooting
+Setup downloads packages from npm. Starting Daymark and using tasks contacts no one. The assistant sends [this information](ai-authoring.md#what-is-sent-to-the-provider) to your provider.
 
-| Symptom | Check or recovery |
+## Problems
+
+| Problem | What to do |
 | --- | --- |
-| Source compilation unavailable | Check `java -version` in the launch terminal for Java 21 and retain the pinned compiler assets. Daymark selects `KEIR_JAVA_BIN`, then `JAVA_HOME/bin/java`, then `java`. A process-local override can select an existing executable without changing global PATH. Native tasks remain available. |
-| Port already in use | Choose another `--port` and use the exact printed origin. Do not stop another app to free its port. |
-| Data directory locked | Follow [lock recovery](#stop-and-lock-recovery); keep the database and never remove a live lock. A fresh isolated directory is an alternative. |
-| AI settings unavailable or rejected | Use **Configure** with one of the exact [supported pairs](ai-authoring.md#configure-a-provider) and the full API key. Saving validates locally rather than testing the key. An invalid saved settings file fails closed instead of falling back to environment settings. |
-| Provider rejects an authoring turn | Inspect the saved status before explicitly retrying. Check provider credentials, account access and rate limits; no reload automatically repeats a paid request. |
-| Spending allowance exhausted | Existing reservations survive cancellation, settings changes and reset. Review the shared allowance in **Configure**; increasing it or leaving it uncapped permits further charges. Reset is not a refund. |
+| Rules can't be checked | Run `java -version` in the same terminal; it should be 21. Daymark looks at `KEIR_JAVA_BIN`, then `JAVA_HOME`, then `java`. To use another Java for Daymark only, set `KEIR_JAVA_BIN` to its full path |
+| The port is in use | Choose another `--port` |
+| The data is locked | See [above](#stop-and-lock-recovery) |
+| AI settings are rejected | Use one of the [listed models](ai-authoring.md#configure-a-provider) and the full key. If the saved settings file is damaged, the assistant stays off |
+| The provider refuses a request | Check the key, your account's access and its rate limits. Look at the saved status before sending again |
+| The spending limit is used up | Raise it, or leave it blank, in **Configure**. You may then be charged more |
