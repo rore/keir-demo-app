@@ -10,12 +10,15 @@ concurrency:
   group: native-app-${{ github.event_name }}-${{ github.sha }}
   cancel-in-progress: true
 jobs:
-  verify:
+  select:
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    outputs:
+      docs_only: ${{ steps.changes.outputs.docs_only }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Select verification
@@ -55,20 +58,30 @@ jobs:
           else
             echo 'Full build, Node and browser verification selected.' >> "$GITHUB_STEP_SUMMARY"
           fi
-      - uses: actions/setup-node@v4
+      - name: Full verification selected
         if: steps.changes.outputs.docs_only != 'true'
+        run: echo 'Full build, Node and Chromium jobs selected.'
+  node:
+    needs: select
+    if: needs.select.result == 'success' && needs.select.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
         with:
           node-version: 24.14.1
           cache: npm
       - uses: actions/setup-java@v6
-        if: steps.changes.outputs.docs_only != 'true'
         with:
           distribution: temurin
           java-version: '21'
       - run: npm ci
-        if: steps.changes.outputs.docs_only != 'true'
       - name: Capture authentic retained Core 0.4 approvals when absent
-        if: steps.changes.outputs.docs_only != 'true'
         shell: bash
         run: |
           if [[ ! -f tests/fixtures/saved-core-0.4.0.json ]]; then
@@ -81,22 +94,42 @@ jobs:
             timeout --kill-after=15s 90s node scripts/capture-core-040.mjs "$legacy" tests/fixtures/saved-core-0.4.0.json
           fi
       - uses: actions/upload-artifact@v4
-        if: steps.changes.outputs.docs_only != 'true'
         with:
           name: retained-core-040-approval-fixture
           path: tests/fixtures/saved-core-0.4.0.json
           if-no-files-found: error
       - run: npm run build
-        if: steps.changes.outputs.docs_only != 'true'
       - run: npm test
-        if: steps.changes.outputs.docs_only != 'true'
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: native-node-evidence
+          path: build/
+  chromium:
+    needs: select
+    if: needs.select.result == 'success' && needs.select.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.14.1
+          cache: npm
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci
+      - run: npm run build
       # This installs OS libraries only on the disposable CI runner.
       - run: npx playwright install-deps chromium
-        if: steps.changes.outputs.docs_only != 'true'
       - run: npm run test:browser:install
-        if: steps.changes.outputs.docs_only != 'true'
       - run: npm run test:e2e -- --workers=2
-        if: steps.changes.outputs.docs_only != 'true'
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
