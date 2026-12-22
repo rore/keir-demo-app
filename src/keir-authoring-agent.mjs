@@ -89,7 +89,8 @@ function diagnostics(value) {
 
 // State, budget and synchronous checkpoints are host-owned; current is the live owner/session/run fence.
 export async function runAuthoringTurn({ provider, host, context, state, input, transcript, signal,
-  instructions = loadAuthoringInstructions(), tools = AUTHORING_TOOLS, firstOffer, hostTools = {}, discoverBeforeReply = false }) {
+  instructions = loadAuthoringInstructions(), tools = AUTHORING_TOOLS, firstOffer, hostTools = {}, discoverBeforeReply = false,
+  maxProviderCalls = Infinity, requireDiagnosedRepair = false }) {
   if (!instructions) return { status: 'BLOCKED', code: 'AUTHORING_GUIDE_UNAVAILABLE' };
   if (!object(context) || !object(state) || !integer(state.version) || !object(state.counts) || !object(state.usage)
       || !['inputTokens', 'outputTokens', 'reservedMicros'].every(key => integer(state.usage[key]))
@@ -203,9 +204,10 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
     const normalMessage = async renewedContext => {
       const awareness = typeof host.awareness === 'function' ? await wait(() => host.awareness()) : null;
       if (awareness !== null && (!object(awareness) || size(awareness) > 4096)) fail('HOST_RESULT_INVALID');
-      const facts = discoverBeforeReply && !renewedContext ? await discover() : null;
-      return awareness !== null || transcript?.messages.length || transcript?.truncated || renewedContext || facts
-        ? JSON.stringify({ ...(awareness !== null && { hostContext: awareness }), ...(transcript && { transcript }),
+       const facts = discoverBeforeReply && !renewedContext ? await discover() : null;
+       const history = typeof transcript === 'function' ? transcript(facts ?? renewedContext?.currentContext) : transcript;
+       return awareness !== null || history?.messages.length || history?.truncated || renewedContext || facts
+         ? JSON.stringify({ ...(awareness !== null && { hostContext: awareness }), ...(history && { transcript: history }),
           ...(facts && { currentContext: facts }), currentUserMessage: input.text,
           ...(renewedContext && { renewedContext }) }) : input.text;
     };
@@ -229,8 +231,10 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
       return fresh;
     };
     let message = await normalMessage();
+    const callsBeforeSend = state.counts.calls;
     for (;;) {
       check();
+      if (state.counts.calls - callsBeforeSend >= maxProviderCalls) fail('BUDGET_EXHAUSTED');
       const repair = repairOffer?.retry;
       const openingOffer = state.counts.calls === 0 ? firstOffer : undefined;
       if (repair && (!object(state.continuation) || state.continuation !== repairOffer.continuation
@@ -331,17 +335,17 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
         if (!(error instanceof AuthoringError) || error.code !== 'INVALID_TOOL_ARGUMENTS') throw error;
         const offer = Object.hasOwn(hostTools, call.name) ? hostTools[call.name] : null;
         const offerCode = offer?.invalidOfferCode;
-        const remaining = offerCode && !repairOffer && !error.stopRepair ? 1 : 0;
-        const issues = offerCode && diagnostics(error.diagnostics ?? [{ code: 'INVALID_TOOL_ARGUMENTS', path: '/arguments' }]);
-        const next = remaining && typeof error.repairHint === 'string' && error.repairHint.isWellFormed()
-          && Buffer.byteLength(error.repairHint) <= 4096 && error.repairHint;
-        if (offerCode) {
+         const next = typeof error.repairHint === 'string' && error.repairHint.isWellFormed()
+           && Buffer.byteLength(error.repairHint) <= 4096 && error.repairHint;
+         const remaining = offerCode && !repairOffer && !error.stopRepair && (!requireDiagnosedRepair || next) ? 1 : 0;
+         const issues = offerCode && diagnostics(error.diagnostics ?? [{ code: 'INVALID_TOOL_ARGUMENTS', path: '/arguments' }]);
+         if (offerCode) {
           const retained = offer.retainOfferDiagnostic ? { diagnostics: issues } : {};
           const retry = remaining && error.retry;
           repairOffer = { name: call.name, code: offerCode, ...retained,
             ...(retry && { retry, continuation: state.continuation, callId: call.id }) };
-          if (!remaining) event = { status: 'BLOCKED', code: offerCode, ...retained };
-        }
+           if (!remaining) event = { status: 'BLOCKED', code: offerCode, ...retained };
+         } else if (requireDiagnosedRepair) event = { status: 'BLOCKED', code: 'INVALID_TOOL_ARGUMENTS' };
         state.pending = { id: call.id, output: JSON.stringify({ ok: false, code: error.code,
            ...(offerCode && { saved: false, diagnostics: issues,
               remainingAttempts: remaining, ...(remaining && { next: next || 'Correct only the reported format or field, keep the same agreed behavior, and call this tool once more.' }) }) }) };

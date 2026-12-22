@@ -49,7 +49,7 @@ const keys = (value, names) => value && Object.keys(value).length === names.leng
 // The exact installed 0.5.0 package ships the compiler-compatible JSON codec but doesn't export it at its entry point.
 // Keep the private import isolated here; if the pinned layout changes, shared authoring fails closed.
 const codec = await import(new URL('./canonical.js', import.meta.resolve('@keir/runtime-node'))).catch(() => null);
-function canonicalSourceDigest(source) {
+export function canonicalSourceDigest(source) {
   if (!codec) throw unavailable();
   try {
     const bytes = Buffer.from(source);

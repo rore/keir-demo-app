@@ -56,11 +56,11 @@ const actionMessages = { approvals: "Draft approved. It’s not on yet.", activa
   deactivations: "Turned off for new tasks. Existing tasks keep the rule they started with.",
   revocations: "The chosen version was permanently revoked. Saved work was not undone." };
 
-export default function TeamCapability({ project, request, scopeControl, back, backToTasks, openShared, operationScope, controlsOnly, onControl, onStopPending,
+export default function TeamCapability({ project, request, scopeControl, back, backToTasks, openShared, operationScope, controlsOnly, neutral, onControl, onStopPending,
   stopIn, earlierStop }: {
   project: { id: string; name: string }; request: Request; scopeControl: ReactNode;
   back: () => void; backToTasks: () => void; openShared: () => void; operationScope: string | null;
-  controlsOnly?: boolean; onControl?: () => void; stopIn?: { element: HTMLElement; version: number; generation?: number; replacement?: boolean };
+  controlsOnly?: boolean; neutral?: boolean; onControl?: () => void; stopIn?: { element: HTMLElement; version: number; generation?: number; replacement?: boolean };
   onStopPending?: (pending: boolean) => void;
   earlierStop?: { name: string; version: number | null; generation: number };
 }) {
@@ -376,8 +376,8 @@ export default function TeamCapability({ project, request, scopeControl, back, b
     ? `Adds “${params.title}” for ${name(params.reviewerId)} and waits for that task before completion.`
     : "A saved customization is on.";
   const currentUse = !state?.selection.available ? "Current use could not be checked."
-    : state.selection.revisionId === null ? "Nothing is on for new tasks."
-    : selectedAvailable ? state.selected?.manifest?.format ? "A Shared Studio rule is on for new tasks. Open Studio to review it."
+     : state.selection.revisionId === null ? neutral ? "No rule is in use." : "Nothing is on for new tasks."
+     : selectedAvailable ? state.selected?.manifest?.format ? neutral ? "A Shared Studio rule is in use." : "A Shared Studio rule is on for new tasks. Open Studio to review it."
       : state.selected?.agreement?.summary ?? scriptedSummary(state.selected?.parameters) : "The selected customization is unavailable.";
   const describe = (result: Record<string, unknown>) => {
     if (result.decision === "DENY") return typeof result.message === "string" && result.message ? `The task stays open. ${result.message}` : "The task stays open.";
@@ -450,7 +450,7 @@ export default function TeamCapability({ project, request, scopeControl, back, b
     && matchingDraft && (earlierInline || matchingDraft === state?.selection.revisionId) ? stopIn.element : null;
   const turnOff = <button hidden={!!(stopTarget && earlierInline && (confirmation?.kind === "deactivations" || stopPending))}
     disabled={!!busy || lifecycleBusy}
-    onClick={e => confirmControl("deactivations", e.currentTarget)}>Turn off for new tasks</button>;
+    onClick={e => confirmControl("deactivations", e.currentTarget)}>{neutral ? "Turn off" : "Turn off for new tasks"}</button>;
   const stopConfirmation = confirmation?.kind === "deactivations" && controlConfirmation();
   const savedAction = (pendingChoice || choiceNotice) && <section aria-label="Saved Team action">
     {pendingChoice && <><p>This action is still unconfirmed. Check whether it was saved. Nothing will be sent again.</p>
@@ -464,9 +464,10 @@ export default function TeamCapability({ project, request, scopeControl, back, b
     {!(earlierInline && stopConfirmation) && <>
       <h3>{earlier?.name ?? "Current customization"}</h3>
       {earlier ? <p className="shared-decision-state">{earlier.version !== null && <>Version {earlier.version} · </>}
-        {stopReadback ? "Stop unconfirmed" : "On for new tasks"}</p>
-        : !showActive && <p>{currentUse}</p>}
-      {!earlierInline && !stopReadback && <p>Turn this off to stop using it on new tasks. Existing tasks keep the rule they started with.</p>}
+         {stopReadback ? "Stop unconfirmed" : neutral ? "In use now" : "On for new tasks"}</p>
+         : !showActive && <p>{neutral ? "In use now" : currentUse}</p>}
+       {!earlierInline && !stopReadback && <p>{neutral ? "Turn this off to stop using this version."
+         : "Turn this off to stop using it on new tasks. Existing tasks keep the rule they started with."}</p>}
     </>}
     {(!stopTarget || earlierInline) && turnOff}
     {earlierInline && stopConfirmation}
@@ -603,7 +604,8 @@ export default function TeamCapability({ project, request, scopeControl, back, b
                 ? createPortal(<>{!stopReadback && stopAvailable && turnOff}{stopConfirmation}</>, stopTarget) : stopConfirmation)}
              {choiceReceipt && !pendingChoice && !choiceNotice && <section aria-label="Saved Team action">
                <p role="status">{choiceReceipt.kind === "activations" && state.selection.activation?.id !== choiceReceipt.id
-                 ? "That activation is historical. Current use has changed." : actionMessages[choiceReceipt.kind]}</p>
+                  ? "That activation is historical. Current use has changed."
+                  : neutral && choiceReceipt.kind === "deactivations" ? "Turned off." : actionMessages[choiceReceipt.kind]}</p>
               </section>}
               {(!revisionPage || revisionPage.items.length > 0) && <details className="team-control"><summary>Advanced: emergency revocation</summary>
                 <p>Project admins only. Permanently stop one version if it must stop affecting existing tasks. To stop using the current version only for new tasks, turn it off instead.</p>
@@ -636,17 +638,17 @@ export default function TeamCapability({ project, request, scopeControl, back, b
      if (!confirmation) return null;
      const stopping = confirmation.kind === "deactivations";
      return <section className="team-feedback" role="group" aria-label="Confirm Team control">
-        <h3 ref={controlHeading} tabIndex={-1}>{stopping ? "Turn off for new tasks?" : "Confirm emergency revocation"}</h3>
+         <h3 ref={controlHeading} tabIndex={-1}>{stopping ? neutral ? "Turn off this version?" : "Turn off for new tasks?" : "Confirm emergency revocation"}</h3>
         {stopping && earlier?.generation === confirmation.body.expectedSelectionGeneration &&
-          <p>{earlier.name} · {earlier.version !== null && <>Version {earlier.version} · </>}On for new tasks</p>}
-        {stopping ? <p>Existing tasks keep the rule they started with.</p> : <>
+           <p>{earlier.name} · {earlier.version !== null && <>Version {earlier.version} · </>}{neutral ? "In use now" : "On for new tasks"}</p>}
+         {stopping ? !neutral && <p>Existing tasks keep the rule they started with.</p> : <>
           <p>{confirmation.targetLabel}. {confirmation.counts}</p>
           {confirmation.behavior && <p>{confirmation.behavior}</p>}
           <p>This version will be permanently revoked. Its future actions will stop and unfinished original tasks using it can’t be completed. Saved work and other versions are unchanged.</p>
        </>}
        <button disabled={!!busy} onClick={() => setConfirmation(null)}>Cancel</button>
        <button disabled={!!busy || !!pendingChoice} onClick={() => { setConfirmation(null); void postChoice(confirmation.kind, confirmation.body); }}>
-          {stopping ? "Confirm stop for new tasks" : "Permanently revoke this version"}
+           {stopping ? neutral ? "Confirm turn off" : "Confirm stop for new tasks" : "Permanently revoke this version"}
        </button>
      </section>;
    }

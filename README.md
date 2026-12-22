@@ -39,6 +39,8 @@ The three fictional accounts demonstrate separate customer state. Local sign-in 
 
 This checkout vendors pinned Keir compiler/runtime packages and an authoring guide. [Package provenance](docs/package-provenance.md) records their versions, hashes and compatibility. See the [documentation](docs/README.md) for setup and integration, or [Contributing](CONTRIBUTING.md) for development and testing.
 
+To send a new request in Shared Studio, set `KEIR_PREPARATION_PACKET` to the root of the staged Core edition‑2 packet before starting Daymark. Keep the packet's `docs/agents/`, `docs/specs/`, and `authoring/` paths as published. Daymark verifies the packet against its own manifest pin at startup. Personal Studio checks rules that decide whether a task can be saved, or workflows that run after saving or completing a task. A workflow with both event hooks keeps the same version for that task from save through completion. If the packet is missing or invalid, Studio keeps saved work readable and disables Send.
+
 [Keir Core](https://github.com/rore/keir-core) provides the compiler, runtimes and embedding guides.
 
 Licensed under the [Apache License 2.0](LICENSE).

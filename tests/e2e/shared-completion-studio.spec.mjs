@@ -1,11 +1,13 @@
 import { test, expect } from '@playwright/test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { backup } from 'node:sqlite';
 import { createApp } from '../../src/app.mjs';
+import { start } from '../../src/server.mjs';
 import { legacyLinkedModule, teamBusinessModule } from '../fixtures/legacy-linked-authoring.mjs';
 import { createCompiler } from '../../src/compiler.mjs';
 import { readAuthoringConfig } from '../../src/authoring-config.mjs';
@@ -19,6 +21,11 @@ import { installTeamRevision } from '../../src/team-runtime.mjs';
 import { seedTaskEffectBinding } from '../fixtures/task-effect-schema.mjs';
 import { admitTaskDraft, seedEarlierTeamDiscussion } from '../fixtures/task-authoring.mjs';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
+import { jvmLotHost } from '../fixtures/jvm-lot-host.mjs';
+import { createTeamCapability } from '../../src/team-capability.mjs';
+import { createTaskCreateGuard } from '../../src/task-create-guard.mjs';
+import { createSharedCompletion } from '../../src/shared-completion.mjs';
+import { digest, json, sharedCompletionDefinition, sharedCreatedDefinition } from '../../src/extension-catalog.mjs';
 import { navigate } from '../fixtures/workspace-ui.mjs';
 import { handoffArgs, handoffExpected } from '../fixtures/shared-creation.mjs';
 import { beforeCreateOffer, correction, guardRequest } from '../fixtures/shared-before-create.mjs';
@@ -736,6 +743,988 @@ function savedBundle(db, scope, projectId, revision) {
   const { extension_id: extension } = db.prepare('SELECT extension_id FROM extension_revision_links WHERE revision_id=?').get(revision);
   return createLifecycle(db).taskBundleSource('maya', revision, extension);
 }
+
+function feasibilityPacket() {
+  const { DAYMARK_FEASIBILITY_SKILL_PATH: skillPath, DAYMARK_FEASIBILITY_MANIFEST_PATH: manifestPath } = process.env;
+  test.skip(!skillPath && !manifestPath, 'Stage the reviewed Core feasibility packet.');
+  assert.ok(skillPath && manifestPath, 'Supply the verified skill and manifest paths.');
+  const skillBytes = readFileSync(skillPath);
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  expect(manifest).toMatchObject({ protocol: 'keir-authoring-discussion/1', edition: 1, bytes: 1842,
+    sha256: '48ec0c5006843e0140e3ca8145d3e3cd971bd3a0cbe861b519633b5e5c8319d7' });
+  return { skillBytes, manifest };
+}
+
+function studioPreparationPacket() {
+  const { KEIR_PREPARATION_PACKET: directory, KEIR_PREPARATION_MANIFEST_DIGEST: manifestDigest } = process.env;
+  test.skip(!directory && !manifestDigest, 'Stage the reviewed Core preparation packet.');
+  assert.ok(directory && manifestDigest);
+  const read = path => readFileSync(join(directory, path));
+  return { manifestDigest, manifestBytes: read('docs/agents/keir-authoring-skill-v2.json'),
+    skillBytes: read('docs/agents/keir-authoring-skill-v2.md'), referenceBytes: read('docs/specs/language.md'),
+    toolBytes: read('authoring/prepare-candidate.mjs') };
+}
+
+test('Personal Studio checks and replaces a native task save rule from the pinned Core packet', async ({ page }) => {
+  test.setTimeout(60_000);
+  const preparation = studioPreparationPacket();
+  const requests = [], candidates = [], receipts = [];
+  const message = 'Add intake notes before saving.';
+  const entrypoint = 'TaskBeforeCreate';
+  const texts = ['Require intake notes for high-priority tasks.', 'Require intake notes for normal-priority tasks too.'];
+  const occupiedRequest = 'Add a separate task save rule.';
+  const authoring = {
+    config: readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
+      KEIR_AI_MAX_USD: '5', OPENAI_API_KEY: 'offline-fixture' }),
+    async fetchImpl(_, { body }) {
+      const request = JSON.parse(body);
+      requests.push(request);
+      const { currentContext, currentUserMessage } = JSON.parse(request.input.find(item => item.role === 'user').content);
+      const occupied = currentUserMessage === occupiedRequest;
+      const index = occupied ? 0 : texts.indexOf(currentUserMessage);
+      assert.ok(index >= 0);
+      assert.equal(request.instructions, `${preparation.skillBytes}\n\n${preparation.referenceBytes}`);
+      assert.deepEqual(request.tools.map(tool => tool.name), ['ask_clarification', 'prepare_candidate']);
+      const { entries, snapshot, base, isolation, prior } = currentContext;
+      assert.equal(isolation.operations[0].id, 'tasks.add');
+      assert.match(isolation.operations[0].description, /Personal/);
+      assert.deepEqual(prior, index ? {
+        draftVersion: 1, agreement: candidates[0].agreement, programs: candidates[0].programs, cases: candidates[0].cases,
+      } : null);
+      const declaration = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
+      assert.equal(declaration.domain.id, 'daymark.shared-before-create.personal');
+      const model = declaration.model.digest;
+      const cases = [['HighBlank', 'high', ''], ['HighWithNotes', 'high', 'Notes attached.'], ['NormalBlank', 'normal', '']]
+        .map(([id, priority, notes]) => {
+          const denied = !notes && (priority === 'high' || index === 1);
+          return { id, initial: {}, actions: [{ id: 'Save', operation: 'tasks.add', args: { title: id, priority, notes, tags: [], dueAt: null } }],
+            expected: [{ step: 'Save', facts: { statusCode: denied ? 422 : 201, taskSaved: !denied, message: denied ? message : '' } }] };
+        }).filter(item => !index || item.id === 'HighWithNotes');
+      const source = JSON.stringify({ language: 'keir/3', name: 'intake-notes', entrypoint,
+        domain: { ...declaration.domain, fingerprint: model },
+        steps: [{ id: 'blocked', let: { cel: index ? 'input.priority != "low" && !input.hasNotes' : 'input.priority == "high" && !input.hasNotes' } }],
+        return: { record: { decision: { cel: 'blocked ? "DENY" : "ALLOW"' }, message: { literal: message } } },
+      }, null, 2) + '\n';
+      const candidate = { snapshot, base, agreement: { outcomes: [currentUserMessage], exclusions: ['Low-priority tasks are unchanged.'] },
+        programs: [{ model, entrypoint, source }], cases };
+      if (!occupied) candidates.push(candidate);
+      return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
+        output: [{ type: 'function_call', name: 'prepare_candidate', call_id: `personal-${index}`, arguments: JSON.stringify({ candidate: JSON.stringify(candidate) }) }] });
+    },
+  };
+  const socket = createServer();
+  await new Promise((resolve, reject) => { socket.once('error', reject); socket.listen(0, '127.0.0.1', resolve); });
+  const { port } = socket.address();
+  await new Promise(resolve => socket.close(resolve));
+  const directory = mkdtempSync(join(process.env.TEMP ?? '.', 'keir-personal-cutover-'));
+  const open = preparationDirectory => start({ directory, port, preparationDirectory, authoring });
+  let host;
+  try {
+    host = await open(process.env.KEIR_PREPARATION_PACKET);
+    await enter(page, host, 'PERSONAL');
+    const projectId = taskService(host.db).listProjects('maya').find(project => project.mode === 'PERSONAL').id;
+    const selected = () => host.db.prepare("SELECT revision_id,generation,binding_pins FROM extension_selections WHERE owner_id='maya' AND hook_id=?").get(entrypoint);
+    const unrelated = () => host.db.prepare("SELECT * FROM extension_selections WHERE owner_id='maya' AND hook_id<>? ORDER BY hook_id").all(entrypoint);
+    const otherSlots = unrelated();
+    let { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+    const headers = () => ({ origin: host.origin, 'x-session-context': contextToken });
+    const nativeSave = async (priority, notes, status) => {
+      const result = await page.request.post(`${host.origin}/api/tasks`, { data: { projectId, title: 'Receive a delivery', priority, notes },
+        headers: { ...headers(), 'x-task-create-id': randomUUID() } });
+      expect(result.status(), await result.text()).toBe(status);
+      if (status === 422) expect((await result.json()).message).toBe(message);
+    };
+    const proposal = page.getByRole('region', { name: 'Current proposal' });
+    const saved = page.getByRole('region', { name: 'Saved draft' });
+    let path, extensionId;
+    for (const [index, text] of texts.entries()) {
+      const base = selected();
+      await send(page, text);
+      await expect(proposal.getByText('Expected examples · Not checked')).toBeVisible({ timeout: 15_000 });
+      const taskCount = host.db.prepare('SELECT count(*) AS n FROM tasks').get().n;
+      const confirmed = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/confirm'));
+      await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+      const response = await confirmed;
+      expect(response.status(), await response.text()).toBe(200);
+      const input = response.request().postDataJSON(), { conversation } = await response.json();
+      path = response.url().replace(/\/confirm$/, '');
+      extensionId = decodeURIComponent(new URL(path).pathname.split('/').at(-1)).slice('PERSONAL:'.length);
+      const receipt = conversation.confirmation;
+      expect(receipt).toMatchObject({ status: 'CHECKED', draftVersion: index + 1, eligible: true });
+      receipts.push({ input, receipt });
+      expect(selected()).toEqual(base);
+      expect(host.db.prepare('SELECT count(*) AS n FROM tasks').get().n).toBe(taskCount);
+      const candidateProof = host.db.prepare('SELECT payload FROM extension_evidence WHERE id=?').get(receipt.evidenceId);
+      const withoutInvocations = JSON.parse(candidateProof.payload);
+      delete withoutInvocations.cases.at(-1).invocations;
+      delete withoutInvocations.cases.at(-1).invocationDigest;
+      host.db.prepare('UPDATE extension_evidence SET payload=? WHERE id=?').run(JSON.stringify(withoutInvocations), receipt.evidenceId);
+      try {
+        expect((await (await page.request.get(path, { headers: headers() })).json()).review).toMatchObject({ eligible: false, token: null });
+        const refused = await page.request.post(`${path}/approve`, { headers: headers(), data: { token: (await response.json()).review.token } });
+        expect(refused.status()).toBe(409);
+      } finally {
+        host.db.prepare('UPDATE extension_evidence SET payload=? WHERE id=?').run(candidateProof.payload, receipt.evidenceId);
+      }
+      const replay = await page.request.post(`${path}/confirm`, { data: input, headers: headers() });
+      expect((await replay.json()).conversation.confirmation).toEqual(receipt);
+      if (index) {
+        await nativeSave('high', '', 422);
+        await nativeSave('normal', '', 201);
+      }
+      await saved.getByRole('button', { name: 'Approve this draft' }).click();
+      await expect(saved.getByRole('button', { name: 'Turn on', exact: true })).toBeEnabled();
+      expect(selected()).toEqual(base);
+      await nativeSave('normal', '', 201);
+      await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
+      await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+      const active = selected();
+      expect(active).toMatchObject({ revision_id: receipt.revisionId, generation: base.generation + 1 });
+      expect(JSON.parse(active.binding_pins)).toMatchObject({ hook: entrypoint, approvedEvidenceId: receipt.evidenceId });
+      await nativeSave('high', '', 422);
+      await nativeSave('high', 'Notes attached.', 201);
+      await nativeSave('normal', '', index ? 422 : 201);
+      if (!index) {
+        const blank = await page.request.post(`${host.origin}/api/shared-studio/new-personal`,
+          { data: { operationId: randomUUID() }, headers: headers() });
+        const otherId = (await blank.json()).extensionId;
+        const other = `${host.origin}/api/shared-studio/PERSONAL:${otherId}`;
+        const turn = await page.request.post(`${other}/turn`, { headers: headers(),
+          data: { operationId: randomUUID(), expectedVersion: 0, expectedDraftVersion: 0, text: occupiedRequest } });
+        expect(turn.status()).toBe(200);
+        await expect.poll(async () => (await (await page.request.get(other, { headers: headers() })).json()).conversation)
+          .toMatchObject({ status: 'BLOCKED', blockedBy: 'Untitled customization', offer: null });
+        const otherStudio = await page.context().newPage();
+        try {
+          await otherStudio.goto(`${host.origin}/#customization=${otherId}`);
+          await expect(otherStudio.getByText(/Untitled customization.*already in use for this hook/)).toBeVisible();
+          await expect(otherStudio.getByText('No rule is on for this slot.')).toHaveCount(0);
+        } finally { await otherStudio.close(); }
+        expect(selected()).toEqual(active);
+        expect(requests).toHaveLength(2);
+      }
+    }
+    const active = selected();
+    expect(requests).toHaveLength(3);
+    expect(host.db.prepare('SELECT count(*) AS n FROM extension_evidence').get().n).toBe(2);
+    expect(host.db.prepare('SELECT count(*) AS n FROM team_revisions').get().n).toBe(0);
+    expect(unrelated()).toEqual(otherSlots);
+    await host.close();
+    host = await open(null);
+    ({ 'x-session-context': contextToken } = await signIn(page.request, host, 'maya'));
+    expect(selected()).toEqual(active);
+    await nativeSave('normal', '', 422);
+    await nativeSave('normal', 'Notes attached.', 201);
+    const studio = await page.request.get(path, { headers: headers() });
+    expect(await studio.json()).toMatchObject({ availability: { available: false }, review: { draftVersion: 2, on: true } });
+    const read = ({ runId, expectedVersion, offerDigest }) =>
+      page.request.get(`${path}/discussions/confirmation?${new URLSearchParams({ runId, expectedVersion: String(expectedVersion), offerDigest })}`, { headers: headers() });
+    for (const [index, { input, receipt }] of receipts.entries()) {
+      const recovered = await read(input);
+      expect(recovered.status(), await recovered.text()).toBe(200);
+      expect((await recovered.json()).recoveredConfirm).toEqual({
+        runId: input.runId, expectedVersion: input.expectedVersion, receipt: { ...receipt, offerDigest: input.offerDigest },
+      });
+      const source = await page.request.get(`${host.origin}/api/extensions/${extensionId}/revisions/${receipt.revisionId}`, { headers: headers() });
+      expect((await source.json()).sourceBundle).toMatchObject({ programs: candidates[index].programs, cases: candidates[index].cases });
+    }
+    expect((await read({ ...receipts[0].input, offerDigest: `sha256:${'0'.repeat(64)}` })).status()).toBe(404);
+    expect((await read({ ...receipts[0].input, expectedVersion: receipts[1].input.expectedVersion })).status()).toBe(404);
+    const priorOffer = await page.request.post(`${path}/confirm`, { data: receipts[0].input, headers: headers() });
+    expect(priorOffer.status()).toBe(409);
+    const { review } = await studio.json();
+    const off = await page.request.post(`${path}/disable`, { data: { token: review.disableToken }, headers: headers() });
+    expect((await off.json()).review).toMatchObject({ on: false, approved: true, eligible: true, selectionChanged: true, token: null });
+    await nativeSave('normal', '', 201);
+    expect(requests).toHaveLength(3);
+  } finally {
+    await page.close();
+    try { await host?.close(); } finally { rmSync(directory, { recursive: true, force: true }); }
+  }
+});
+
+test('Studio prepares, checks, and replaces a Team mini-app from the pinned Core packet', async ({ page, browser }) => {
+  test.setTimeout(60_000);
+  const preparation = studioPreparationPacket();
+  const instructions = `${preparation.skillBytes.toString('utf8')}\n\n${preparation.referenceBytes.toString('utf8')}`;
+  const first = 'In this Team project, require notes when someone adds a high-priority task. If the notes are blank, don’t save the task and show “Add handoff notes before saving.” Leave other priorities alone.';
+  const second = 'Require those handoff notes for normal-priority tasks too. Keep the same message and leave low-priority tasks alone.';
+  const message = 'Add handoff notes before saving.';
+  const entrypoint = 'TaskBeforeCreate', requests = [], authored = [], repairs = [];
+  const examples = [
+    ['HighBlank', 'high', '', true],
+    ['HighWithNotes', 'high', 'Notes attached.', false],
+    ['NormalBlank', 'normal', '', false],
+    ['LowBlank', 'low', '', false],
+  ];
+  async function fetchImpl(_, { body }) {
+    const request = JSON.parse(body);
+    requests.push(request);
+    const envelope = JSON.parse(request.input.find(item => item.role === 'user').content);
+    const revision = envelope.currentUserMessage === second;
+    assert.ok(revision || envelope.currentUserMessage === first);
+    assert.equal(request.instructions, instructions);
+    const previous = request.input.findLast(item => item.type === 'function_call_output');
+    let args;
+    if (!previous) {
+      assert.deepEqual(request.tools.map(tool => tool.name), ['ask_clarification', 'prepare_candidate']);
+      const { entries, snapshot, base, isolation, prior } = envelope.currentContext;
+      assert.equal(isolation.operations[0].id, 'tasks.add');
+      const declaration = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
+      const model = declaration.model.digest;
+      const unchanged = revision ? JSON.parse(prior.programs[0].source) : null;
+      const source = {
+        language: 'keir/3', name: 'handoff-notes', entrypoint, domain: { ...declaration.domain, fingerprint: model },
+        steps: [{ id: 'blocked', let: { cel: revision
+          ? '(input.priority == "high" || input.priority == "normal") && !input.hasNotes'
+          : 'input.priority == "high" && !input.hasNotes' } }],
+        return: { record: { decision: { cel: 'blocked ? "DENY" : "ALLOW"' }, message: { literal: message } } },
+      };
+      if (revision) assert.deepEqual(source.return, unchanged.return);
+      const cases = examples.map(([id, priority, notes, deny]) => {
+        const denied = deny || revision && priority === 'normal';
+        return { id, initial: {}, actions: [{ id: 'Save', operation: 'tasks.add',
+          args: { title: id, priority, notes, tags: [], dueAt: null } }],
+        expected: [{ step: 'Save', facts: denied
+          ? { statusCode: 422, taskSaved: false, message }
+          : { statusCode: 201, taskSaved: true, message: '' } }] };
+      });
+      if (revision) assert.deepEqual(prior.cases.filter(c => c.id !== 'NormalBlank'), cases.filter(c => c.id !== 'NormalBlank'));
+      const candidate = { snapshot, base,
+        agreement: { outcomes: [`Require handoff notes for ${revision ? 'high- and normal-priority' : 'high-priority'} tasks.`],
+          exclusions: [revision ? 'Low-priority tasks are unchanged.' : 'Normal- and low-priority tasks are unchanged.'] },
+        programs: [{ model, entrypoint, source: JSON.stringify(source, null, 2) + '\n' }], cases };
+      authored.push(candidate);
+      if (!revision) {
+        source.return.record.message.type = 'ProjectId';
+        args = { candidate: JSON.stringify({ ...candidate, programs: [{ ...candidate.programs[0], source: JSON.stringify(source) }] }) };
+      } else args = { candidate: JSON.stringify(candidate) };
+    } else {
+      const output = JSON.parse(previous.output);
+      assert.equal(previous.call_id, 'initial-candidate');
+      repairs.push(output);
+      assert.equal(output.remainingAttempts, 1);
+      assert.equal(output.saved, false);
+      assert.deepEqual(output.diagnostics, [{ code: 'NOMINAL_MISMATCH', path: '/programs/0/source/return/record/message' }]);
+      assert.match(output.next, /requires String.*Remove the type annotation/);
+      assert.deepEqual(request.tools.map(tool => tool.name), ['prepare_candidate']);
+      assert.equal(host.db.prepare('SELECT count(*) AS n FROM team_revisions').get().n, 0);
+      args = { candidate: JSON.stringify(authored[0]) };
+    }
+    return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
+      output: [{ type: 'function_call', name: 'prepare_candidate',
+        call_id: previous ? 'corrected-candidate' : 'initial-candidate', arguments: JSON.stringify(args) }] });
+  }
+  const socket = createServer();
+  await new Promise((resolve, reject) => { socket.once('error', reject); socket.listen(0, '127.0.0.1', resolve); });
+  const { port } = socket.address();
+  await new Promise(resolve => socket.close(resolve));
+  const directory = mkdtempSync(join(process.env.TEMP ?? '.', 'keir-studio-cutover-'));
+  let host;
+  try {
+    host = await start({ directory, port, preparationDirectory: process.env.KEIR_PREPARATION_PACKET, authoring: {
+      config: readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
+        KEIR_AI_MAX_USD: '5', OPENAI_API_KEY: 'offline-fixture' }),
+      fetchImpl,
+    } });
+    host.team = taskService(host.db).createProject('maya', { name: 'Fulfillment Team', mode: 'TEAM' });
+    await enter(page, host, 'TEAM');
+    const proposal = page.getByRole('region', { name: 'Current proposal' });
+    const saved = page.getByRole('region', { name: 'Saved draft' });
+    const projectId = host.team.id;
+    const selected = () => host.db.prepare('SELECT revision_id,generation FROM team_selections WHERE project_id=?').get(projectId);
+    const count = table => host.db.prepare(`SELECT count(*) AS n FROM ${table} WHERE project_id=?`).get(projectId).n;
+    const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+    const nativeSave = async (priority, notes, status) => {
+      const before = [count('tasks'), count('team_admissions')];
+      const result = await page.request.post(`${host.origin}/api/tasks`, { data: { projectId, title: 'Receive a delivery', priority, notes },
+        headers: { origin: host.origin, 'x-session-context': contextToken, 'x-task-create-id': randomUUID() } });
+      expect(result.status(), await result.text()).toBe(status);
+      if (status === 422) expect((await result.json()).message).toBe(message);
+      expect([count('tasks'), count('team_admissions')]).toEqual(before.map(n => n + Number(status === 201)));
+    };
+    const receipts = [];
+    for (const [index, text] of [first, second].entries()) {
+      const base = selected();
+      const nativeCounts = [count('tasks'), count('team_admissions')];
+      await send(page, text);
+      await expect(proposal.getByText('Expected examples · Not checked')).toBeVisible({ timeout: 15_000 });
+      expect(count('team_revisions')).toBe(index);
+      const confirmation = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/confirm'));
+      await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+      const confirmRequest = await confirmation, confirmInput = confirmRequest.postDataJSON();
+      await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeEnabled();
+      expect(host.db.prepare("SELECT count(*) AS n FROM authoring_dispatches WHERE run_id=? AND kind='provider'")
+        .get(confirmInput.runId).n).toBe(index === 0 ? 2 : 1);
+      expect(selected()).toEqual(base);
+      expect([count('tasks'), count('team_admissions')]).toEqual(nativeCounts);
+      const ledger = JSON.parse(host.db.prepare('SELECT view FROM authoring_conversations WHERE run_id=?').get(confirmInput.runId).view);
+      const receipt = ledger.confirmation;
+      expect(receipt).toMatchObject({ status: 'CHECKED', draftVersion: index + 1, eligible: true });
+      expect(ledger.confirmationDigest).toBe(confirmInput.offerDigest);
+      const retryConfirm = data => page.request.post(confirmRequest.url(), {
+        data, headers: { origin: host.origin, 'x-session-context': contextToken },
+      });
+      expect((await retryConfirm({ ...confirmInput, offerDigest: `sha256:${'0'.repeat(64)}` })).status()).toBe(409);
+      expect((await retryConfirm(confirmInput)).status()).toBe(200);
+      expect(count('team_revisions')).toBe(index + 1);
+      expect(count('team_evidence')).toBe(index + 1);
+      receipts.push(receipt);
+      const stored = host.db.prepare('SELECT source_bundle FROM team_revisions WHERE revision_id=?').get(receipt.revisionId);
+      expect(JSON.parse(stored.source_bundle)).toMatchObject({ programs: authored[index].programs, cases: authored[index].cases });
+      const proof = host.db.prepare('SELECT cases,report FROM team_evidence WHERE id=? AND revision_id=?').get(receipt.evidenceId, receipt.revisionId);
+      expect(JSON.parse(proof.cases)).toEqual(authored[index].cases);
+      expect(JSON.parse(proof.report).outcomes).toEqual(examples.map(() => ({ status: 'PASS' })));
+      await saved.getByRole('button', { name: 'Approve this draft' }).click();
+      await expect(saved.getByRole('button', { name: 'Turn on', exact: true })).toBeEnabled();
+      expect(selected()).toEqual(base);
+      if (index) await nativeSave('normal', '', 201);
+      await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
+      await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+      expect(selected()).toEqual({ revision_id: receipt.revisionId, generation: index + 1 });
+      const activation = JSON.parse(host.db.prepare('SELECT input FROM team_activations WHERE revision_id=?').get(receipt.revisionId).input);
+      expect(activation).toMatchObject({ expectedSelectionRevisionId: base.revision_id, expectedSelectionGeneration: base.generation });
+      await nativeSave('high', '', 422);
+      await nativeSave('high', 'Notes attached.', 201);
+      await nativeSave('normal', '', index ? 422 : 201);
+      await nativeSave('low', '', 201);
+    }
+    expect(new Set(receipts.map(receipt => receipt.evidenceId)).size).toBe(2);
+    expect(repairs).toHaveLength(1);
+    expect(requests).toHaveLength(3);
+    expect(host.db.prepare("SELECT count(*) AS n FROM authoring_dispatches WHERE call_id='initial-candidate' AND outcome='REJECTED'").get().n).toBe(1);
+    const journal = host.db.prepare('SELECT payload FROM authoring_messages').all().map(({ payload }) => payload).join('\n');
+    expect(journal).not.toContain('\\"type\\":\\"ProjectId\\"');
+    const storageState = await page.context().storageState();
+    for (const width of [390, 1440]) {
+      const context = await browser.newContext({ storageState, viewport: { width, height: 900 } });
+      try {
+        const reopened = await context.newPage();
+        const writes = [];
+        reopened.on('request', request => { if (request.method() === 'POST') writes.push(request.url()); });
+        await reopened.goto(host.origin);
+        await reopened.getByRole('button', { name: 'Customizations', exact: true }).click();
+        await reopened.getByLabel('Personal or Team project').selectOption(projectId);
+        await reopened.getByRole('button', { name: /^(Open Studio|New customization)$/ }).click();
+        const panel = reopened.getByRole('region', { name: 'Saved draft' });
+        await expect(panel).toContainText('Version 2');
+        await panel.getByText('Checked examples', { exact: true }).click();
+        await expect(panel.getByRole('heading', { name: 'NormalBlank · PASS' })).toBeVisible();
+        expect(await panel.locator('section').evaluateAll(sections => sections.map(section => section.getAttribute('aria-label')).filter(id => id !== 'TaskBeforeCreate')))
+          .toEqual(examples.map(([id]) => id));
+        expect(await reopened.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        expect(writes).toEqual([]);
+      } finally { await context.close(); }
+    }
+    expect(requests).toHaveLength(3);
+  } finally {
+    await page.close();
+    try { await host?.close(); } finally { rmSync(directory, { recursive: true, force: true }); }
+  }
+});
+
+test('ordinary Team Studio checks and replaces an event workflow from the pinned Core packet', async ({ page }) => {
+  test.setTimeout(60000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const preparation = studioPreparationPacket();
+  const hooks = ['TaskCreated', 'TaskCompleted'], authored = [], receipts = [];
+  let historical, dispatches = 0;
+  const texts = ['Tag intake tasks after save and completion.', 'Use the revised tags for new intake tasks.'];
+  const socket = createServer();
+  await new Promise((resolve, reject) => { socket.once('error', reject); socket.listen(0, '127.0.0.1', resolve); });
+  const { port } = socket.address();
+  await new Promise(resolve => socket.close(resolve));
+  const directory = mkdtempSync(join(process.env.TEMP ?? '.', 'keir-team-events-'));
+  const copy = join(directory, 'recovery');
+  let host;
+  try {
+    const authoring = {
+      config: readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
+        KEIR_AI_MAX_USD: '5', OPENAI_API_KEY: 'offline-fixture' }),
+      async fetchImpl(_, { body }) {
+        dispatches++;
+        const request = JSON.parse(body);
+        assert.equal(request.instructions, `${preparation.skillBytes}\n\n${preparation.referenceBytes}`);
+        assert.deepEqual(request.tools.map(tool => tool.name), ['ask_clarification', 'prepare_candidate']);
+        const { currentUserMessage, currentContext } = JSON.parse(request.input.find(item => item.role === 'user').content);
+        const { snapshot, base, entries, prior } = currentContext;
+        const index = texts.indexOf(currentUserMessage), version = index + 1;
+        assert.equal(index, authored.length);
+        assert.deepEqual(prior?.programs, authored.at(-1)?.programs ?? historical.programs);
+        if (!index) assert.deepEqual(prior.historicalExamples.cases, historical.cases);
+        const programs = hooks.map((entrypoint, hookIndex) => {
+          const { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
+          const tag = `${hookIndex ? 'done' : 'saved'}-${version}`;
+          return { entrypoint, model: model.digest, source: JSON.stringify({ language: 'keir/3', entrypoint, name: 'tag-intake',
+            domain: { ...domain, fingerprint: model.digest },
+            steps: [{ id: 'source', call: 'tasks.get', args: { taskId: { cel: 'input.taskId' } } },
+              { id: 'matches', let: { cel: '"intake" in source.tags' } },
+              { id: 'tag', call: 'tasks.update', when: 'matches', args: { addTag: { literal: tag } } }],
+            return: { record: { status: { cel: 'matches ? "UPDATED" : "NO_OP"' } } },
+          }) };
+        });
+        const cases = [true, false].map(matches => {
+          const id = matches ? 'Intake' : 'Other', tags = matches ? ['intake'] : [];
+          const facts = { priority: 'normal', dueAt: '', message: '', effect: matches ? 'UPDATED' : 'NONE', createdTitle: '', linked: false, createdDetails: {} };
+          return { id, initial: {}, actions: [{ id: 'Save', operation: 'tasks.save', args: { title: id, notes: '', priority: 'normal', tags, dueAt: null } },
+          { id: 'Complete', operation: 'tasks.complete', args: { savedStep: 'Save' } }],
+          expected: [{ step: 'Save', facts: { ...facts, status: 'OPEN', statusCode: 201, tags: matches ? [...tags, `saved-${version}`] : tags } },
+            { step: 'Complete', facts: { ...facts, status: 'COMPLETED', statusCode: 200,
+              tags: matches ? [...tags, `saved-${version}`, `done-${version}`] : tags } }] };
+        });
+        const candidate = { snapshot, base, programs, cases, agreement: { outcomes: [currentUserMessage], exclusions: ['Other tasks are unchanged.'] } };
+        authored.push(candidate);
+        return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
+          output: [{ type: 'function_call', name: 'prepare_candidate', call_id: `event-${version}`,
+            arguments: JSON.stringify({ candidate: JSON.stringify(candidate) }) }] });
+      },
+    };
+    const boot = (data, preparationDirectory) => start({ directory: data, port, preparationDirectory, authoring });
+    host = await boot(directory, process.env.KEIR_PREPARATION_PACKET);
+    host.team = taskService(host.db).createProject('maya', { name: 'Fulfillment Team', mode: 'TEAM' });
+    await enter(page, host, 'TEAM');
+    const projectId = host.team.id, proposal = page.getByRole('region', { name: 'Current proposal' });
+    const saved = page.getByRole('region', { name: 'Saved draft' });
+    const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+    let headers = { origin: host.origin, 'x-session-context': contextToken };
+    const studio = `${host.origin}/api/shared-studio/${encodeURIComponent(`TEAM:${projectId}`)}`;
+    const save = async title => {
+      const reply = await page.request.post(`${host.origin}/api/tasks`, {
+        headers: { ...headers, 'x-task-create-id': randomUUID() }, data: { title, projectId, tags: ['intake'] },
+      });
+      expect(reply.status(), await reply.text()).toBe(201);
+      return (await reply.json()).id;
+    };
+    const native = async (id, hook, revisionId) => {
+      const url = `${host.origin}/api/tasks/${id}/reaction?trigger=${hook}`;
+      await expect.poll(async () => (await (await page.request.get(url, { headers })).json()).state).toBe('FINISHED');
+      const observed = await (await page.request.get(url, { headers })).json();
+      expect(observed).toMatchObject({ revisionId, capability: 'tasks.update', receipt: { effect: 'CONFIRMED' } });
+      const confirmed = await page.request.post(url.replace('/reaction?', '/reaction/reconcile?'), { headers, data: {} });
+      expect((await confirmed.json()).reconciliation.receipt).toEqual(observed.receipt);
+      return observed;
+    };
+    const noPolicy = await save('Before activation');
+    const legacy = createTeamCapability(host.db, { sharedCompiler: createCompiler() });
+    let original;
+    try {
+      const offer = { bindings: { TaskBeforeCreate: null, TaskBeforeComplete: null }, cases: { TaskBeforeCreate: null, TaskBeforeComplete: null } };
+      for (const [index, hook] of hooks.entries()) {
+        const { dcmBytes, pins } = index ? sharedCompletionDefinition('TEAM', '6') : sharedCreatedDefinition('TEAM', '2');
+        const part = sourceUpdateOffer(projectId, { ...JSON.parse(dcmBytes), fingerprint: pins.modelDigest }, hook);
+        offer.bindings[hook] = part.bindings[hook];
+        offer.cases[hook] = part.cases[hook];
+      }
+      const authorize = () => 'maya';
+      const proof = await legacy.confirmTaskBundle('maya', projectId, { expectedDraftVersion: 0, expectedSelectionGeneration: 0,
+        offer, format: COMPOSED_MANIFEST }, authorize);
+      expect(proof.eligible).toBe(true);
+      const prior = legacy.source('maya', projectId, proof.revisionId, authorize).sourceBundle;
+      historical = { cases: prior.cases, programs: Object.entries(offer.bindings).filter(([, source]) => source)
+        .map(([entrypoint]) => ({ entrypoint, source: prior.sources[entrypoint], model: JSON.parse(prior.sources[entrypoint]).domain.fingerprint })) };
+      const decision = { revisionId: proof.revisionId, evidenceId: proof.evidenceId, expectedDraftVersion: proof.draftVersion, cases: prior.cases };
+      const { receipt } = await legacy.approve('maya', projectId, { ...decision, operationId: randomUUID() }, authorize);
+      await legacy.activate('maya', projectId, { ...decision, approvalId: receipt.id, expectedSelectionGeneration: 0,
+        operationId: randomUUID() }, authorize);
+      original = proof.revisionId;
+    } finally { await legacy.close(); }
+    const oldTask = await save('Admitted under earlier workflow');
+    await native(oldTask, hooks[0], original);
+    await page.reload();
+    await expect(page.getByRole('region', { name: 'Saved draft' })).toContainText('Version 1');
+    const selected = () => host.db.prepare('SELECT revision_id,generation FROM team_selections WHERE project_id=?').get(projectId);
+    const taskIds = [], confirmations = [];
+    for (const [index, text] of texts.entries()) {
+      const base = selected();
+      await send(page, text);
+      await expect(proposal.getByText('Expected examples · Not checked')).toBeVisible();
+      const confirmation = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/confirm'));
+      await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+      const reply = await confirmation;
+      expect(reply.status(), await reply.text()).toBe(200);
+      const receipt = (await reply.json()).conversation.confirmation;
+      confirmations.push(reply.request().postDataJSON());
+      expect(receipt).toMatchObject({ status: 'CHECKED', eligible: true, draftVersion: index + 2 });
+      expect(selected()).toEqual(base);
+      await saved.getByRole('button', { name: 'Approve this draft' }).click();
+      await expect(saved.getByRole('button', { name: 'Turn on', exact: true })).toBeEnabled();
+      expect(selected()).toEqual(base);
+      const duringApproval = await save('While replacement is approved');
+      await native(duringApproval, hooks[0], index ? receipts[0].revisionId : original);
+      await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
+      await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+      expect(selected()).toEqual({ revision_id: receipt.revisionId, generation: base.generation + 1 });
+      const id = await save(`Intake ${index + 1}`);
+      await native(id, hooks[0], receipt.revisionId);
+      taskIds.push(id); receipts.push(receipt);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    }
+    const active = selected();
+    const stored = () => receipts.map(({ revisionId, evidenceId }) => ({
+      revision: host.db.prepare('SELECT source_bundle,manifest,artifacts FROM team_revisions WHERE project_id=? AND revision_id=?')
+        .get(projectId, revisionId),
+      proof: host.db.prepare('SELECT * FROM team_evidence WHERE id=?').get(evidenceId),
+    }));
+    const exact = stored();
+    for (const [index, { revision, proof }] of exact.entries()) {
+      expect(JSON.parse(revision.source_bundle)).toMatchObject({ programs: authored[index].programs, cases: authored[index].cases });
+      expect(JSON.parse(proof.report).cases.map(item => item.invocations)).toEqual(authored[index].cases.map(() => [
+        { step: 'Save', entrypoint: hooks[0] }, { step: 'Complete', entrypoint: hooks[1] },
+      ]));
+    }
+    const checkReadback = async () => {
+      expect(selected()).toEqual(active);
+      expect(stored()).toEqual(exact);
+      for (const [index, input] of confirmations.entries()) {
+        const recovered = await page.request.get(`${studio}/discussions/confirmation?${new URLSearchParams(input)}`, { headers });
+        expect(recovered.status(), await recovered.text()).toBe(200);
+        expect((await recovered.json()).recoveredConfirm.receipt).toEqual({ ...receipts[index], offerDigest: input.offerDigest });
+      }
+    };
+    const capability = createTeamCapability(host.db);
+    const guard = createTaskCreateGuard({ db: host.db, teamCapability: capability, commitReserveMs: 100 });
+    let pending;
+    try {
+      // Use the native save transaction without the HTTP dispatch wake to copy an admitted event.
+      const sharedCompletion = createSharedCompletion({ db: host.db, teamCapability: capability, guard });
+      pending = await taskService(host.db, { sharedCompletion, guard }).createTask('maya',
+        { title: 'Awaiting the native dispatcher', projectId, tags: ['intake'] }, { operationId: randomUUID() });
+    } finally { await guard.close(); await capability.close(); }
+    const admitted = host.db.prepare('SELECT state,event_id,original_key FROM team_admissions WHERE source_task_id=?').get(pending.id);
+    expect(admitted.state).toBe('PENDING');
+    mkdirSync(copy);
+    await backup(host.db, join(copy, 'app.sqlite'));
+    await host.close();
+    host = await boot(copy, null);
+    headers = await signIn(page.request, host, 'maya');
+    await checkReadback();
+    const settled = await native(pending.id, hooks[0], receipts[1].revisionId);
+    expect(settled).toMatchObject({ eventId: admitted.event_id, originalKey: admitted.original_key });
+    const disabled = await page.request.post(`${studio}/turn?discussion=new`, { headers, data: {
+      operationId: randomUUID(), expectedVersion: 0, expectedDraftVersion: active.generation, text: 'Change the rule.',
+    } });
+    expect(disabled.status(), await disabled.text()).toBe(503);
+    const paused = await save('Saved while issuance is off');
+    const pausedReceipt = await native(paused, hooks[0], receipts[1].revisionId);
+    for (const [index, id] of taskIds.entries()) {
+      const path = `${host.origin}/api/tasks/${id}`;
+      for (const _ of [1, 2]) expect((await page.request.post(`${path}/complete`, { headers, data: {} })).status()).toBe(200);
+      const completed = await native(id, hooks[1], receipts[index].revisionId);
+      expect(completed.observation.updated.after.tags).toEqual(['intake', `saved-${index + 1}`, `done-${index + 1}`]);
+    }
+    expect((await page.request.post(`${host.origin}/api/tasks/${noPolicy}/complete`, { headers, data: {} })).status()).toBe(200);
+    expect(host.db.prepare('SELECT policy_state FROM team_admissions WHERE source_task_id=?').get(noPolicy).policy_state).toBe('NO_POLICY');
+    expect(host.db.prepare('SELECT count(*) AS n FROM shared_completion_events WHERE source_id=?').get(noPolicy).n).toBe(0);
+    expect((await page.request.post(`${host.origin}/api/tasks/${oldTask}/complete`, { headers, data: {} })).status()).toBe(200);
+    await native(oldTask, hooks[1], original);
+    expect(host.db.prepare('SELECT count(*) AS n FROM shared_completion_events WHERE receipt IS NOT NULL').get().n).toBe(3);
+    await host.close();
+    host = await boot(copy, process.env.KEIR_PREPARATION_PACKET);
+    headers = await signIn(page.request, host, 'maya');
+    const reopened = await page.request.get(`${studio}?discussion=new`, { headers });
+    expect((await reopened.json()).availability.available).toBe(true);
+    await checkReadback();
+    expect((await native(paused, hooks[0], receipts[1].revisionId)).receipt).toEqual(pausedReceipt.receipt);
+    expect(dispatches).toBe(2);
+  } finally {
+    await page.close();
+    try { await host?.close(); } finally { rmSync(directory, { recursive: true, force: true }); }
+  }
+});
+
+test('edition-2 Studio checks and selects a disjoint JVM mini-app', async ({ page }) => {
+  test.setTimeout(75_000);
+  const { KEIR_JVM_LOT_FIXTURE: directory, KEIR_JVM_RUNTIME_JAR: runtimeJar } = process.env;
+  test.skip(!directory && !runtimeJar, 'Stage the Core JVM lot fixture and runtime JAR.');
+  assert.ok(directory && runtimeJar);
+  const preparation = studioPreparationPacket();
+  const adapter = jvmLotHost({ directory, runtimeJar });
+  const discover = adapter.discover;
+  const isolation = adapter.isolation;
+  const validatePlan = adapter.validatePlan;
+  const outsideScope = ['undeclared', 'narrow-input', 'narrow-observation', 'unknown-hook'];
+  let phase = 'initial', outOfScopeValidations = 0;
+  adapter.validatePlan = input => {
+    if (outsideScope.includes(phase)) outOfScopeValidations++;
+    else validatePlan(input);
+  };
+  let isolationOverride;
+  adapter.isolation = () => isolationOverride === undefined ? isolation() : isolationOverride;
+  let withdrawn = false;
+  adapter.discover = () => {
+    const catalog = discover();
+    return withdrawn ? { ...catalog, snapshot: 'withdrawn', entries: catalog.entries.slice(0, 1) } : catalog;
+  };
+  const requests = [];
+  const date = '2026-06-21T12:00:00.000Z';
+  const actions = [
+    { id: 'IntakeA', operation: 'lots.receive', args: { lot: 'LotA', labels: ['review'], receivedAt: date } },
+    { id: 'ReleaseA', operation: 'lots.release', args: { lot: 'LotA' } },
+    { id: 'IntakeB', operation: 'lots.receive', args: { lot: 'LotB', labels: [], receivedAt: date } },
+    { id: 'ReleaseB', operation: 'lots.release', args: { lot: 'LotB' } },
+    { id: 'Missing', operation: 'lots.release', args: { lot: 'MissingLot' } },
+  ];
+  const expected = [
+    ['LotA', 'MARKED', 'CONFIRMED', 'NOT_READ'], ['LotA', 'MARKED', 'DENIED', 'RESTRICTED'],
+    ['LotB', 'RECEIVED', 'NOT_DISPATCHED', 'NOT_READ'], ['LotB', 'RELEASED', 'ALLOWED', 'CLEAR'],
+    ['MissingLot', 'ABSENT', 'UNAVAILABLE', 'NOT_READ'],
+  ].map(([lot, native, result, policyRead], index) => ({ step: actions[index].id, facts: { lot, native, result, policyRead } }));
+  let sent;
+  const host = await startAuthoringFixture({ authoringOverride: { preparation, preparationAdapter: adapter, async fetchImpl(_, { body }) {
+    const request = JSON.parse(body);
+    requests.push(request);
+    assert.equal(request.instructions, `${preparation.skillBytes.toString('utf8')}\n\n${preparation.referenceBytes.toString('utf8')}`);
+    const { currentContext: { snapshot, base, entries, isolation, prior, priorUnavailable }, transcript } = JSON.parse(request.input.at(-1).content);
+    assert.deepEqual(isolation.operations.map(op => op.id), ['lots.receive', 'lots.release']);
+    if (phase === 'withdrawn') {
+      assert.equal(prior, null);
+      assert.equal(priorUnavailable, true);
+      assert.deepEqual(transcript, { messages: [], truncated: true });
+      return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Current models checked.' }] },
+      ] });
+    }
+    const program = (entrypoint, steps, record) => {
+      const { model, domain } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
+      return { model: model.digest, entrypoint, source: JSON.stringify({ language: 'keir/3', name: entrypoint.toLowerCase(),
+        domain: { ...domain, fingerprint: model.digest }, entrypoint, steps, return: { record } }) };
+    };
+    const programs = [
+      program('LotReceived', [
+        { id: 'review', let: { literal: 'review', type: 'Label' } },
+        { id: 'flagged', let: { cel: 'review in input.labels' } },
+        { id: 'mark', when: 'flagged', call: 'lot.mark', args: { lot: { cel: 'input.lot' }, at: { cel: 'input.receivedAt' } } },
+      ], { flagged: { cel: 'flagged' } }),
+      program('BeforeLotRelease', [{ id: 'policy', call: 'policy.get', args: {} }],
+        { decision: { cel: 'policy.restricted ? "DENY" : "ALLOW"' } }),
+    ];
+    sent = { snapshot, base, programs, agreement: { outcomes: ['Mark review lots on receipt and block their release.'],
+      exclusions: ['Unmarked lots can still be released.'] }, cases: [{ id: 'LotSequence', initial: {}, actions, expected }] };
+    if (phase === 'undeclared') sent.cases[0].actions = [{ ...actions[0], operation: 'lots.unpublished' }, ...actions.slice(1)];
+    if (phase === 'missing-hook') {
+      sent.cases[0].actions = [actions[0], actions[4]];
+      sent.cases[0].expected = [expected[0], expected[4]];
+    }
+    return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [
+      { type: 'function_call', name: 'prepare_candidate', call_id: 'lot-proposal', arguments: JSON.stringify({ candidate: JSON.stringify(sent) }) },
+    ] });
+  } } });
+  const team = createTeamCapability(host.db, { miniAppHost: adapter });
+  try {
+    host.team = taskService(host.db).createProject('maya', { name: 'Fulfillment Team', mode: 'TEAM' });
+    await enter(page, host, 'TEAM');
+    await expect(page.getByText('No rule is in use.', { exact: true })).toBeVisible();
+    await send(page, 'Mark lots labelled review on receipt and block release of those lots. Leave unmarked lots alone.');
+    const proposal = page.getByRole('region', { name: 'Current proposal' });
+    const saved = page.getByRole('region', { name: 'Saved draft' });
+    await expect(proposal.getByRole('button', { name: 'Confirm and check' })).toBeEnabled({ timeout: 15_000 });
+    const state = () => team.state('maya', host.team.id, () => 'maya');
+    const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+    const studio = `${host.origin}/api/shared-studio/${encodeURIComponent(`TEAM:${host.team.id}`)}`;
+    const review = async () => {
+      const result = await page.request.get(studio, { headers: { 'x-session-context': contextToken } });
+      expect(result.status(), await result.text()).toBe(200);
+      return (await result.json()).review;
+    };
+    const rejectDecision = async (command, token) => {
+      const result = await page.request.post(`${studio}/${command}`, { data: { token },
+        headers: { origin: host.origin, 'x-session-context': contextToken } });
+      expect(result.status()).toBe(409);
+      expect(await review()).toMatchObject({ eligible: false, token: null });
+    };
+    const changedIsolation = { ...isolation(), operations: isolation().operations.slice(0, 1) };
+    const decisionCount = table => host.db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
+    expect(state().draft).toBeNull();
+    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+    await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeEnabled({ timeout: 20_000 });
+    const checked = state();
+    expect(checked.eligibility.eligible).toBe(true);
+    expect(checked.selection.revisionId).toBeNull();
+    const proof = team.evidence('maya', host.team.id, checked.evidence.id, () => 'maya');
+    expect(proof.report.outcomes).toEqual([{ status: 'PASS' }]);
+    expect(proof.report.cases[0].rows.map(({ facts }) => facts)).toEqual(expected.map(({ facts }) => facts));
+    expect(proof.report.cases[0].invocations).toEqual([
+      { step: 'IntakeA', entrypoint: 'LotReceived' }, { step: 'ReleaseA', entrypoint: 'BeforeLotRelease' },
+      { step: 'IntakeB', entrypoint: 'LotReceived' }, { step: 'ReleaseB', entrypoint: 'BeforeLotRelease' },
+    ]);
+    expect(proof.report.cases[0].invocationDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
+    const savedSource = team.source('maya', host.team.id, checked.draft.revisionId, () => 'maya');
+    expect(savedSource.sourceBundle.programs).toEqual(sent.programs);
+    const approvalToken = (await review()).token;
+    expect(approvalToken).toBeTruthy();
+    isolationOverride = null;
+    await rejectDecision('approve', approvalToken);
+    expect(decisionCount('team_approvals')).toBe(0);
+    expect(team.evidence('maya', host.team.id, checked.evidence.id, () => 'maya')).toEqual(proof);
+    isolationOverride = undefined;
+    expect((await review()).token).toBe(approvalToken);
+    await saved.getByRole('button', { name: 'Approve this draft' }).click();
+    await expect(saved.getByRole('button', { name: 'Turn on', exact: true })).toBeEnabled();
+    expect(state().selection.revisionId).toBeNull();
+    const activationToken = (await review()).token;
+    expect(activationToken).toBeTruthy();
+    isolationOverride = changedIsolation;
+    await rejectDecision('activate', activationToken);
+    expect(decisionCount('team_activations')).toBe(0);
+    isolationOverride = undefined;
+    await saved.getByRole('button', { name: 'Turn on', exact: true }).click();
+    await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+    expect(state().selection.revisionId).toBe(checked.draft.revisionId);
+    for (const value of [null, changedIsolation]) {
+      isolationOverride = value;
+      await assert.rejects(team.observeSelectedMiniApp('maya', host.team.id, { initial: {}, actions }, () => 'maya'), { status: 409 });
+    }
+    isolationOverride = undefined;
+    withdrawn = true;
+    await assert.rejects(team.observeSelectedMiniApp('maya', host.team.id, { initial: {}, actions }, () => 'maya'), { status: 409 });
+    expect(state().eligibility.eligible).toBe(false);
+    withdrawn = false;
+    const observed = await team.observeSelectedMiniApp('maya', host.team.id, { initial: {}, actions }, () => 'maya');
+    expect(observed.bundleDigest).toBe(checked.draft.manifest.bundleDigest);
+    expect(observed.rows.map(({ facts }) => facts)).toEqual(expected.map(({ facts }) => facts));
+    await page.reload();
+    await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+    await saved.getByText('Checked examples', { exact: true }).click();
+    await expect(saved.getByRole('heading', { name: 'LotSequence · PASS' })).toBeVisible();
+    expect(requests).toHaveLength(1);
+    phase = 'withdrawn';
+    withdrawn = true;
+    await send(page, 'Read the current models again.');
+    await expect(page.getByText('Current models checked.', { exact: true })).toBeVisible();
+    expect(team.source('maya', host.team.id, checked.draft.revisionId, () => 'maya').sourceBundle.programs)
+      .toEqual(sent.programs);
+    withdrawn = false;
+    const scopedChanges = [
+      ['undeclared', () => {}],
+      ['narrow-input', operation => { operation.input.properties.lot.const = 'OnlyThisLot'; }],
+      ['narrow-observation', operation => { operation.observation.properties.result.const = 'NOT_DISPATCHED'; }],
+      ['unknown-hook', operation => { operation.entrypoints = ['NotPublished']; }],
+    ];
+    for (const [index, [name, change]] of scopedChanges.entries()) {
+      phase = name;
+      isolationOverride = structuredClone(isolation());
+      change(isolationOverride.operations[0]);
+      await send(page, `Check the current scope: ${name}.`);
+      await expect(page.getByText(/couldn’t prepare a proposal/)).toHaveCount(index + 1);
+      await expect(proposal).toHaveCount(0);
+    }
+    expect(outOfScopeValidations).toBe(0);
+    expect(decisionCount('team_revisions')).toBe(1);
+    phase = 'narrow-input';
+    isolationOverride = structuredClone(isolation());
+    isolationOverride.operations[0].input.properties.lot.const = 'OnlyThisLot';
+    await assert.rejects(team.confirmPreparedMiniApp('maya', host.team.id, {
+      base: { draftVersion: checked.draftVersion, revisionId: checked.draft.revisionId,
+        generation: state().selection.generation, selectionRevisionId: checked.draft.revisionId },
+      source: savedSource.sourceBundle, artifacts: savedSource.artifacts, bundleDigest: checked.draft.manifest.bundleDigest,
+      hostId: adapter.id, isolationDigest: digest(json(isolationOverride)),
+    }, () => 'maya'), { code: 'TYPE_MISMATCH', path: '/cases/0/actions/0/args/lot' });
+    expect(decisionCount('team_revisions')).toBe(1);
+    expect(decisionCount('team_evidence')).toBe(1);
+    expect(outOfScopeValidations).toBe(0);
+    isolationOverride = undefined;
+    phase = 'missing-hook';
+    await send(page, 'Check a sequence that never invokes the release rule.');
+    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+    await expect(saved.getByText('Version 2', { exact: true })).toBeVisible();
+    await expect.poll(() => state().evidence?.passed).toBe(1);
+    expect(state().eligibility.eligible).toBe(false);
+    const partial = team.evidence('maya', host.team.id, state().evidence.id, () => 'maya');
+    expect(partial.report.outcomes).toEqual([{ status: 'PASS' }]);
+    expect(partial.report.cases[0].invocations).toEqual([{ step: 'IntakeA', entrypoint: 'LotReceived' }]);
+    await expect(saved.getByRole('button', { name: 'Approve this draft' })).toHaveCount(0);
+    await expect(saved.getByText('These examples do not qualify the draft for approval.')).toBeVisible();
+    expect(state().selection.revisionId).toBe(checked.draft.revisionId);
+  } finally { await team.close(); await page.close(); await host.close(); }
+});
+
+test('edition-2 Studio receives the real JVM catalog without a preparation lifecycle', async ({ page }) => {
+  const fixture = process.env.KEIR_JVM_FIXTURE;
+  test.skip(!fixture, 'Set KEIR_JVM_FIXTURE to the JVM fixture source root.');
+  const preparation = studioPreparationPacket();
+  const entries = ['conformance/keir-3/dcm-inventory.json', 'examples/node-host/pre-operation/dcm.json'].map(path => {
+    const bytes = readFileSync(join(fixture, path));
+    const { format, domain, types, entrypoints, capabilities } = JSON.parse(bytes);
+    return { format, domain, types, entrypoints, capabilities,
+      model: { digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}` } };
+  });
+  const requests = [], scopes = [];
+  let currentEntries = entries, snapshot = 'jvm-full', unsolicited = false;
+  const host = await startAuthoringFixture({ authoringOverride: { preparation, preparationAdapter: {
+    discover({ actor, target }) {
+      scopes.push({ actor, target });
+      return { snapshot, status: 'COMPLETE', entries: currentEntries };
+    },
+    resolveDefinition() { assert.fail('Read-only publisher must not resolve an authored model'); },
+    validatePlan() { assert.fail('Read-only publisher must not validate an authored plan'); },
+  }, async fetchImpl(_, { body }) {
+    requests.push(JSON.parse(body));
+    return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [unsolicited
+      ? { type: 'function_call', name: 'prepare_candidate', call_id: 'unexpected-write', arguments: '{"candidate":"{}"}' }
+      : { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: `Saw ${snapshot}.` }] }] });
+  } } });
+  try {
+    host.team = taskService(host.db).createProject('maya', { name: 'Fulfillment Team', mode: 'TEAM' });
+    await enter(page, host, 'TEAM');
+    expect(entries.flatMap(({ entrypoints }) => Object.keys(entrypoints))).toEqual(['InventoryArrived', 'BeforeOperation']);
+    for (const [index, item] of [['jvm-full', entries], ['jvm-withdrawn', [entries[0]]], ['jvm-empty', []]].entries()) {
+      [snapshot, currentEntries] = item;
+      await send(page, `What can ${snapshot} observe?`);
+      await expect(page.getByText(`Saw ${snapshot}.`, { exact: true })).toBeVisible();
+      const request = requests[index];
+      expect(request.instructions).toBe(`${preparation.skillBytes.toString('utf8')}\n\n${preparation.referenceBytes.toString('utf8')}`);
+      expect(JSON.parse(request.input.at(-1).content).currentContext).toEqual({
+        snapshot, status: 'COMPLETE', entries: currentEntries, preparation: 'UNAVAILABLE',
+      });
+      expect(request.tools.map(({ name }) => name)).toEqual(['ask_clarification']);
+    }
+    unsolicited = true;
+    await send(page, 'Prepare an inventory rule.');
+    await expect.poll(() => host.db.prepare('SELECT status FROM authoring_conversations').get().status).toBe('BLOCKED');
+    expect(requests).toHaveLength(4);
+    expect(scopes.length).toBeGreaterThanOrEqual(8);
+    expect(scopes).toEqual(scopes.map(() => ({ actor: 'maya', target: `TEAM:${host.team.id}` })));
+    await expect(page.getByRole('region', { name: 'Current proposal' })).toHaveCount(0);
+    for (const table of ['team_revisions', 'team_evidence', 'team_approvals', 'team_activations'])
+      expect(host.db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n).toBe(0);
+  } finally { await page.close(); await host.close(); }
+});
+
+test('Studio receives the authorized Daymark model declarations for feasibility', async ({ page }) => {
+  const feasibility = feasibilityPacket();
+  const reply = 'The completion check can use the linked task status before the original task closes.';
+  const requests = [];
+  const host = await startAuthoringFixture({ authoringOverride: { feasibility, async fetchImpl(_, { body }) {
+    requests.push(JSON.parse(body));
+    return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: reply }] }] });
+  } } });
+  try {
+    host.team = taskService(host.db).createProject('maya', { name: 'Fulfillment Team', mode: 'TEAM' });
+    await enter(page, host, 'TEAM');
+    await send(page, 'Can completing a task depend on whether its linked task is finished?');
+    await expect(page.getByText(reply, { exact: true })).toBeVisible();
+    expect(requests).toHaveLength(1);
+    expect(requests[0].instructions).toBe(feasibility.skillBytes.toString('utf8'));
+    const { currentContext } = JSON.parse(requests[0].input.at(-1).content);
+    expect(Object.keys(currentContext).sort()).toEqual(['entries', 'snapshot', 'status']);
+    expect(currentContext.status).toBe('PARTIAL');
+    const gate = currentContext.entries.find(({ entrypoints }) => entrypoints.TaskBeforeComplete);
+    expect(gate.entrypoints.TaskBeforeComplete).toMatchObject({ placement: 'BEFORE_COMMIT', effectGrant: 0 });
+    expect(gate.capabilities['tasks.linkedTask']).toMatchObject({ effect: 'READ',
+      parameters: { actorId: { binding: 'host' } }, result: 'LinkedTaskSummary' });
+    expect(gate.types.LinkedTaskStatus.values).toEqual(['MISSING', 'OPEN', 'COMPLETED']);
+    expect(gate.capabilities['tasks.create']).toBeUndefined();
+    await expect(page.getByRole('button', { name: 'Confirm and check', exact: true })).toHaveCount(0);
+    expect(host.db.prepare('SELECT count(*) AS n FROM team_revisions').get().n).toBe(0);
+  } finally { await page.close(); await host.close(); }
+});
+
+test('Studio answers feasibility from changing catalogs with one pinned skill and no proposal', async ({ page }) => {
+  const { skillBytes, manifest } = feasibilityPacket(), skill = skillBytes.toString('utf8');
+  const question = 'Can you alert me later if the item is still unresolved?';
+  const deferred = { id: 'wake', kind: 'event', description: 'Runs at the recorded time.' };
+  const read = { id: 'pending', kind: 'query', description: 'Returns whether the item is unresolved at the time of the check.' };
+  const alert = { id: 'alert', kind: 'effect', description: 'Sends a notice to the person.' };
+  const scenarios = [
+    { entries: [deferred, read, alert], output: 'Yes. At the recorded time, the system can check whether the item is unresolved and alert you only if it is.' },
+    { entries: [read, alert], output: 'No timed event is available. I can explain the available checks, but cannot start the requested check later.' },
+    { entries: [], output: 'This catalog has no event, status check or notification for that request.' },
+    { status: 'PARTIAL', entries: [read], output: 'I can see the status check, but this partial catalog cannot tell me whether alerts are available.' },
+    { status: 'UNAVAILABLE', entries: [], output: 'I cannot read the catalog now, so I cannot tell whether the request is possible.' },
+    { entries: [
+      { id: 'round', kind: 'event', description: 'Runs when an inspection round finishes.' },
+      { id: 'verify', kind: 'query', description: 'Returns whether an inspection record is still open.' },
+      { id: 'receipt', kind: 'effect', description: 'Records a notice in either the local log or the shared log.' },
+    ], clarification: 'Would a notice when an inspection round ends meet your need, or must it happen at a specific time?' },
+  ];
+  const lateReply = 'This answer was generated for the earlier scope.';
+  let index = 0, changed = false, unsolicited = false, revokeSession;
+  const discovered = [], requests = [];
+  const catalog = scenario => ({ snapshot: `catalog-${index}${changed ? '-changed' : ''}`,
+    status: scenario.status ?? 'COMPLETE', entries: changed ? [] : scenario.entries });
+  const host = await startAuthoringFixture({ authoringOverride: {
+    feasibility: { skillBytes, manifest, discover({ actor, target }) {
+      discovered.push({ actor, target });
+      return catalog(scenarios[index] ?? scenarios[0]);
+    } },
+    async fetchImpl(_, { body }) {
+      const request = JSON.parse(body), { output = revokeSession || index === scenarios.length ? lateReply
+        : 'We can discuss feasibility, but cannot prepare a proposal here.', clarification } = scenarios[index] ?? {};
+      requests.push(request);
+      if (index === scenarios.length) changed = true;
+      if (revokeSession) await revokeSession();
+      if (index > scenarios.length && !unsolicited) {
+        unsolicited = true;
+        return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
+          output: [{ type: 'function_call', call_id: 'unexpected-offer', name: 'offer_proposal', arguments: '{}' }] });
+      }
+      return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
+        output: [clarification
+          ? { type: 'function_call', call_id: 'scope-choice', name: 'ask_clarification', arguments: JSON.stringify({ question: clarification }) }
+          : { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: output }] }] });
+    },
+  } });
+  try {
+    const team = host.team = taskService(host.db).createProject('maya', { name: 'Fulfillment Team', mode: 'TEAM' });
+    const nativeState = () => Object.fromEntries(['tasks', 'task_events', 'team_drafts', 'team_revisions', 'team_evidence',
+      'team_approvals', 'team_selections', 'team_activations'].map(table => [table, host.db.prepare(`SELECT * FROM ${table}`).all()]));
+    const before = nativeState();
+    await enter(page, host, 'TEAM');
+    for (const scenario of scenarios) {
+      await send(page, question);
+      await expect(page.getByText(scenario.output ?? scenario.clarification, { exact: true })).toBeVisible();
+      const request = requests[index];
+      expect(request.instructions).toBe(skill);
+      expect(request.tools.map(tool => tool.name)).toEqual(['discover_catalog', 'ask_clarification']);
+      expect(request.tools[0].description).toMatch(/complete, partial or unavailable/);
+      expect(request.tools[0].description).not.toMatch(/draft/);
+      const { currentContext, currentUserMessage, transcript } = JSON.parse(request.input.at(-1).content);
+      expect(currentContext).toEqual(catalog(scenario));
+      expect(currentUserMessage).toBe(question);
+      expect(transcript.messages).toHaveLength(index * 2);
+      await expect(page.getByRole('region', { name: 'Current proposal' })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Confirm and check', exact: true })).toHaveCount(0);
+      index++;
+    }
+    expect(discovered).toHaveLength(scenarios.length * 2);
+    expect(discovered.every(value => value.actor === 'maya' && value.target === `TEAM:${team.id}`)).toBe(true);
+    expect(requests).toHaveLength(scenarios.length);
+    expect(nativeState()).toEqual(before);
+    const [discussion] = host.db.prepare('SELECT status,version,view FROM authoring_conversations').all();
+    expect(discussion).toMatchObject({ status: 'AWAITING_USER', version: scenarios.length });
+    expect(JSON.parse(discussion.view)).not.toHaveProperty('proposal');
+    expect(host.db.prepare('SELECT count(DISTINCT run_id) AS n FROM authoring_dispatches WHERE kind=? AND outcome=?')
+      .get('provider', 'SUCCESS').n).toBe(scenarios.length);
+    const readDiscussion = () => host.db.prepare('SELECT status,view FROM authoring_conversations').get();
+    await send(page, 'Check the current catalog once more.');
+    await expect.poll(() => JSON.parse(readDiscussion().view).code).toBe('STALE_CONTEXT');
+    expect(readDiscussion().status).toBe('BLOCKED');
+    index++;
+    changed = false;
+    await send(page, 'Can you prepare something now?');
+    await expect.poll(() => readDiscussion().status).toBe('IDLE');
+    expect(unsolicited).toBe(true);
+    expect(host.db.prepare("SELECT count(*) AS n FROM authoring_dispatches WHERE call_id='unexpected-offer' AND outcome='REJECTED'").get().n).toBe(1);
+    const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+    let logoutStatus;
+    revokeSession = async () => {
+      const logout = await page.request.delete(`${host.origin}/api/session`, {
+        headers: { origin: host.origin, 'x-session-context': contextToken }, data: {},
+      });
+      logoutStatus = logout.status();
+    };
+    await page.getByRole('textbox', { name: 'Message to Daymark assistant' }).fill('What if my access changes?');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect.poll(() => logoutStatus).toBe(200);
+    await expect.poll(() => JSON.parse(readDiscussion().view).code).toBe('CANCELLED');
+    expect(host.db.prepare("SELECT count(*) AS n FROM authoring_messages WHERE json_extract(payload,'$.text')=?")
+      .get(lateReply).n).toBe(0);
+    expect(nativeState()).toEqual(before);
+    expect(host.db.prepare("SELECT count(*) AS n FROM authoring_messages WHERE json_type(payload,'$.offer') IS NOT NULL OR json_type(payload,'$.receipt') IS NOT NULL")
+      .get().n).toBe(0);
+  } finally { await page.close(); await host.close(); }
+});
 
 for (const { scope, width, code, failureText } of [
   { scope: 'PERSONAL', width: 390, code: 'PROVIDER_REPLY_BODY_INTERRUPTED', failureText: 'Daymark couldn’t read the assistant’s full reply.' },

@@ -3,8 +3,10 @@ import { pathToFileURL } from 'node:url';
 import { acquireDataLock, openData } from './data.mjs';
 import { createApp } from './app.mjs';
 import { assertAuthoringSettingsLocation } from './authoring-settings.mjs';
+import { readDaymarkPreparationPacket } from './preparation-packet.mjs';
 
-export async function start({ directory = resolve('.data'), port = 3000, staticRoot = resolve('dist') } = {}) {
+export async function start({ directory = resolve('.data'), port = 3000, staticRoot = resolve('dist'),
+  preparationDirectory = process.env.KEIR_PREPARATION_PACKET, authoring = {} } = {}) {
   const authoringSettingsFile = join(resolve(directory), 'ai-authoring.json');
   assertAuthoringSettingsLocation(authoringSettingsFile, staticRoot);
   const release = acquireDataLock(directory);
@@ -14,7 +16,9 @@ export async function start({ directory = resolve('.data'), port = 3000, staticR
     // A test-owned OS port is selected before app creation so Host checks stay exact.
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Choose a port between 1 and 65535.');
     const origin = `http://127.0.0.1:${port}`;
-    app = await createApp({ db, origin, staticRoot, authoringSettingsFile });
+    const preparation = await readDaymarkPreparationPacket(preparationDirectory);
+    app = await createApp({ db, origin, staticRoot, authoringSettingsFile, daymarkCutover: true,
+      authoring: { config: authoring.config, fetchImpl: authoring.fetchImpl, preparation } });
     await app.listen({ host: '127.0.0.1', port });
     let closed = false;
     return { app, db, origin, async close() {

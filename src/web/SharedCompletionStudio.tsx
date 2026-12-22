@@ -35,6 +35,15 @@ type ConditionGroup<T> = { op: "all" | "any" | "not"; children: ConditionTree<T>
 type ConditionTree<T> = ConditionGroup<T> | T;
 type GateLeaf = { field: string; value: string | boolean | null };
 type GateCondition = ConditionTree<GateLeaf>;
+type MiniAppFacts = Record<string, unknown>;
+type MiniAppBehavior = {
+  agreement: { outcomes: string[]; exclusions: string[] };
+  programs: { entrypoint: string; source: string }[];
+  cases: { id: string; initial: MiniAppFacts; actions: { id: string; operation: string; args: MiniAppFacts }[];
+    expected: { step: string; facts: MiniAppFacts }[] }[];
+  observations?: { step: string; state: "KNOWN" | "UNKNOWN"; facts?: MiniAppFacts }[][];
+  outcomes?: { status: string }[];
+};
 function groupedCondition<T>(node: ConditionTree<T>, leaf: (value: T) => React.ReactNode): React.ReactNode {
   if (typeof node !== "object" || node === null || !("op" in node)) return leaf(node as T);
   if (node.op === "not") return <>not ({groupedCondition(node.children[0], leaf)})</>;
@@ -48,13 +57,13 @@ type Behavior = CompletionBehavior | { gate: { when: GateCondition; linked: bool
     conditions: ((GuardCondition | { field: "openMatch" | "title" | "status" | "dueAbsent"; value: string }) & ReadCondition & { projectRef?: string })[];
    examples: { project: string; projectRef?: string; tags: string[]; priority: string; hasNotes: boolean; hasDueDate: boolean; openTitles?: string[];
      openProjects?: (ProjectLabel & { titles: string[] })[]; referenceTasks?: ReferenceTask[]; expect: Decision }[];
-} } | { stages: Behavior[]; stageHooks?: string[] };
+} } | { stages: Behavior[]; stageHooks?: string[] } | { miniApp: MiniAppBehavior };
 type ConfirmResult = { status: string; draftVersion: number | null; passed: boolean | null; eligible: boolean | null };
 type ConfirmInput = { runId: string; expectedVersion: number; offerDigest: string };
 type PendingConfirm = ConfirmInput & { target: string; rejected?: true };
 type Message = { sequence: number; id: string; role: string; text: string; offer?: Behavior | null;
   orderedExamples?: OrderedExample[]; orderedExamplesOmitted?: boolean;
-  offerCheck?: { status: "CHECKED" | "CHECK_FAILED" | "SAVED_UNCHECKED" | "UNSAVED" | "UNKNOWN"; eligible: boolean };
+  offerCheck?: { status: "CHECKED" | "CHECK_FAILED" | "CHECK_INCONCLUSIVE" | "SAVED_UNCHECKED" | "UNSAVED" | "UNKNOWN"; eligible: boolean };
   receipt?: ConfirmResult & { offerDigest?: string } };
 type Page = { messages: Message[]; before: number | null };
 type OrderedExample = { name: string; actions: {
@@ -65,15 +74,18 @@ type OrderedExample = { name: string; actions: {
   expect: { status?: string; statusCode?: number; receipt?: string; childTitle?: string; childAssigneeId?: string; reportStatus?: string; message?: string; changed?: boolean };
 }[] };
 type Conversation = Page & { id: string; version: number; runId: string; status: string; code?: string | null;
+  blockedBy?: string;
   offer: (Behavior & { digest: string; orderedExamples?: OrderedExample[] }) | null;
   canConfirm: boolean; offerStale?: boolean; confirmation: ConfirmResult | null; baseDraftVersion?: number | null };
 type Check = { known: boolean; task: TaskResult | Decision | null };
-export type ActiveTeam = { status: "off"; generation: number } | { status: "unavailable"; generation: number | null } | {
+export type ActiveTeam = { status: "off"; generation: number; neutral?: boolean } | { status: "unavailable"; generation: number | null } | {
   status: "on"; behavior: Behavior | null; label: string | null; generation: number; version: number | null;
 };
 type Review = { scope: "PERSONAL" | "TEAM"; name: string; draftVersion: number; behavior: Behavior | null; checked: Check[] | Check[][] | null;
   orderedExamples?: OrderedExample[];
   eligible: boolean; approved: boolean; on: boolean; occupied: boolean; occupants: string[]; token: string | null; inUse: string | null; disableToken: string | null;
+  replacesActive?: boolean; selectionChanged?: boolean;
+  neutral?: boolean;
   legacyDraft: boolean; activeTeam: ActiveTeam | null; earlierPersonal?: { behavior: Behavior; version: number | null } };
 type Snapshot = { availability: { available: boolean; code?: string | null }; conversation: Conversation | null; review: Review; savedControls?: boolean; canContinue?: boolean;
   recoveredConfirm?: { runId: string; expectedVersion: number; receipt: (ConfirmResult & { offerDigest: string }) | null } };
@@ -111,7 +123,7 @@ function ExactTitle({ value, quoted = true }: { value: string; quoted?: boolean 
   </span>;
 }
 type ProjectLabeler = (name: string, ref?: string) => React.ReactNode;
-function ruleLabels(value: Exclude<Behavior, { stages: Behavior[] }>) {
+function ruleLabels(value: Exclude<Behavior, { stages: Behavior[] } | { miniApp: MiniAppBehavior }>) {
   const projects = new Map<string, Map<string, string>>();
   const references = new Map<string, string>();
   const add = (name?: string, ref?: string) => {
@@ -225,12 +237,53 @@ const taskResult = (result: TaskResult | Decision | null, example: CompletionBeh
   : update ? `Do not update the ${source}.` : "Create nothing.";
 const historyCheckLabel = {
   CHECKED: "Checked examples", CHECK_FAILED: "Expected examples · Check failed",
+  CHECK_INCONCLUSIVE: "Expected examples · Check inconclusive",
   SAVED_UNCHECKED: "Expected examples · Check unavailable", UNSAVED: "Expected examples · Draft was not saved",
   UNKNOWN: "Expected examples · Check result unknown",
 };
+function miniAppCheckLabel(value: MiniAppBehavior) {
+  if (!value.outcomes) return historyCheckLabel.SAVED_UNCHECKED;
+  if (value.outcomes.some(({ status }) => status === "FAIL")) return "Checked examples · Check failed";
+  if (value.outcomes.some(({ status }) => status === "INCONCLUSIVE")) return "Checked examples · Check inconclusive";
+  return historyCheckLabel.CHECKED;
+}
+function MiniAppRows({ facts }: { facts: MiniAppFacts }) {
+  return <dl>{Object.entries(facts).map(([field, value]) =>
+    <div key={field}><dt>{field}</dt><dd>{typeof value === "string" ? value : JSON.stringify(value)}</dd></div>)}</dl>;
+}
+
 function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" : "Expected examples · Not checked", personal, summary }: {
   value: Behavior; checked?: Review["checked"]; exampleLabel?: string; personal?: boolean; summary?: boolean;
 }) {
+  if ("miniApp" in value) {
+    const { agreement, programs, cases, observations, outcomes } = value.miniApp;
+    return <>
+      <h4>Agreed behavior</h4>
+      <ul>{agreement.outcomes.map((outcome, index) => <li key={index}>{outcome}</li>)}</ul>
+      {agreement.exclusions.length > 0 && <><h4>Outside this rule</h4>
+        <ul>{agreement.exclusions.map((exclusion, index) => <li key={index}>{exclusion}</li>)}</ul></>}
+      {!summary && <>
+        <details><summary>Programs</summary>{programs.map(program =>
+          <section key={program.entrypoint} aria-label={program.entrypoint}>
+            <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{program.source}</pre>
+          </section>)}</details>
+        <details><summary>{outcomes ? miniAppCheckLabel(value.miniApp) : exampleLabel}</summary>
+          {cases.map((example, index) => <section key={example.id} aria-label={example.id}>
+            <h4>{example.id}{outcomes?.[index] && ` · ${outcomes[index].status}`}</h4>
+            {Object.keys(example.initial).length > 0 && <MiniAppRows facts={example.initial} />}
+            <ol>{example.actions.map((action, step) => {
+              const observed = observations?.[index]?.[step];
+              return <li key={action.id}><strong>{action.operation}</strong><MiniAppRows facts={action.args} />
+                <p>Expected</p><MiniAppRows facts={example.expected[step].facts} />
+                {observed && <><p>Observed</p>{observed.state === "KNOWN" && observed.facts
+                  ? <MiniAppRows facts={observed.facts} /> : <p>Could not verify this step.</p>}</>}
+              </li>;
+            })}</ol>
+          </section>)}
+        </details>
+      </>}
+    </>;
+  }
   if ("stages" in value) {
     const hooks = value.stageHooks ?? ["TaskBeforeCreate", "TaskCreated", "TaskCompleted"];
     const labels: Record<string, string> = { TaskBeforeCreate: "Before save", TaskCreated: "After save", TaskBeforeComplete: "Before completion", TaskCompleted: "After completion" };
@@ -387,11 +440,12 @@ function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" 
 const confirmationText: Record<string, string> = {
   PREPARING: "Saving and checking the confirmed offer…", UNSAVED: "No draft was saved.",
   SAVED_UNCHECKED: "Draft saved. Example checks are unavailable.", CHECK_FAILED: "Draft saved. The examples did not pass.",
+  CHECK_INCONCLUSIVE: "Draft saved. Some example outcomes could not be verified.",
   UNKNOWN: "Daymark could not verify whether a draft was saved. Read saved state. Do not confirm again.",
 };
 const running = (conversation?: Conversation | null) => conversation?.status === "RUNNING" || conversation?.status === "CANCELLING";
 const terminalConfirm = (result?: ConfirmResult) =>
-  !!result && ["UNSAVED", "SAVED_UNCHECKED", "CHECK_FAILED", "CHECKED"].includes(result.status);
+  !!result && ["UNSAVED", "SAVED_UNCHECKED", "CHECK_FAILED", "CHECK_INCONCLUSIVE", "CHECKED"].includes(result.status);
 function OrderedExamples({ examples }: { examples?: OrderedExample[] }) {
   if (!examples?.length) return null;
   return examples.map(({ name, actions }, index) => {
@@ -454,11 +508,12 @@ const hasConfirmReceipt = (conversation: Conversation) => conversation.messages.
   message.role === "host" && message.id === `${conversation.runId}-confirm` && terminalConfirm(message.receipt));
 const teamScope = "The rule in use applies only to new tasks people add. Existing tasks keep the rule they started with.";
 function behaviorLabel(behavior: Behavior) {
+  if ("miniApp" in behavior) return "Automation rule";
   const stages = "stages" in behavior ? behavior.stages : [behavior];
   const labels = stages.flatMap(stage => {
     if ("gate" in stage) return [stage.gate.linked ? "Check linked task before completion" : "Check before completion"];
     if ("guard" in stage) return ["Check before saving"];
-    if ("stages" in stage) return [];
+    if ("stages" in stage || "miniApp" in stage) return [];
     if (stage.title) return [stage.title.kind === "literal" ? `Create “${stage.title.value}”` : "Create a follow-up task"];
     if (stage.sourcePriority || stage.sourceDue || stage.sourceTag) return [stage.afterCreate ? "Update task after saving" : "Update task after completion"];
     return [stage.afterCreate ? "Check task after saving" : "Check task after completion"];
@@ -468,6 +523,7 @@ function behaviorLabel(behavior: Behavior) {
 const personalLabel = (review: Review, behavior: Behavior) =>
   review.name.trim() && review.name !== "Untitled customization" ? review.name : behaviorLabel(behavior);
 export function TeamActiveRule({ active }: { active: ActiveTeam | null }) {
+  const generic = active?.status === "on" && active.behavior && "miniApp" in active.behavior;
   const stages = active?.status === "on" && active.behavior ? "stages" in active.behavior ? active.behavior.stages : [active.behavior] : [];
   const creation = stages.find(stage => "title" in stage && stage.title?.kind === "literal");
   const name = creation && "title" in creation ? creation.title?.value
@@ -476,10 +532,11 @@ export function TeamActiveRule({ active }: { active: ActiveTeam | null }) {
   return <section className="customization-empty" aria-label="What’s in use">
     <h2>What’s in use</h2>
     {active?.status === "on" ? <>
-      <h3>{active.label ?? name}</h3>
-      <p>{teamScope}</p>
+      <h3>{active.label ?? (generic ? "Automation rule" : name)}</h3>
+      {!generic && <p>{teamScope}</p>}
       {active.behavior && <Proposal value={active.behavior} summary />}
-    </> : <p>{active?.status === "off" ? "No rule is on for new tasks." : "The current rule could not be verified."}</p>}
+    </> : <p>{active?.status === "off" ? active.neutral ? "No rule is in use." : "No rule is on for new tasks."
+      : "The current rule could not be verified."}</p>}
   </section>;
 }
 
@@ -946,7 +1003,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
     ? { name: activeTeam.label ?? (activeTeam.behavior ? behaviorLabel(activeTeam.behavior) : "Team customization"),
       version: activeTeam.version, generation: activeTeam.generation } : undefined;
   const replacement = !!teamControls && !!review?.approved && !review.on && !!review.behavior;
-  const visibleTeamStop = replacement && earlierTeamStop;
+  const visibleTeamStop = replacement && !review.replacesActive && earlierTeamStop;
+  const savedMiniApp = review?.behavior && "miniApp" in review.behavior ? review.behavior.miniApp : null;
+  const neutral = review?.neutral || !!savedMiniApp;
   const personalStop = review?.disableToken && <div>
     {stopToken === review.disableToken ? <>
       <p>This turns off the Personal rule without undoing saved work. Unfinished actions on this version will not run.</p>
@@ -1020,7 +1079,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
            })}>Confirm and check</button>}
           {!archived && <p className="shared-action-note">Saves this draft and checks the examples.</p>}
         </div>
-        {review?.scope === "TEAM" && <p>{teamScope}</p>}
+        {review?.scope === "TEAM" && !("miniApp" in conversation.offer) && <p>{teamScope}</p>}
         {review?.legacyDraft && <p>Confirm saves this as the current draft. The earlier Team revision stays in saved history. Any active rule stays on.</p>}
          <Proposal value={conversation.offer} personal={review?.scope === "PERSONAL"} />
          {review?.scope === "TEAM" && <TeamExampleCoverage behavior={conversation.offer} ordered={!!conversation.offer.orderedExamples?.length} />}
@@ -1045,38 +1104,46 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
            {teamControls ? <div ref={setTeamStopSlot} /> : review.on && personalStop}
          </div>
          {!earlierRuleClosed && <>
-           {review.scope === "TEAM" && <p>{teamScope}</p>}
-            {!review.on && <p className="shared-action-note">{visibleTeamStop ? "Stop the rule in use before turning on this version."
-              : review.approved ? "The checked rule can be turned on separately."
-             : review.eligible ? "Examples checked and ready for review."
-             : review.checked ? "These examples do not qualify the draft for approval." : "Checked examples are unavailable."}</p>}
+            {review.scope === "TEAM" && !savedMiniApp && <p>{teamScope}</p>}
+             {!review.on && <p className="shared-action-note">{review.selectionChanged ? "The rule in use changed. Send a new request and review it before turning this version on."
+               : visibleTeamStop ? "Stop the rule in use before turning on this version."
+               : review.approved ? review.replacesActive ? "Turn on replaces the version currently in use." : "The checked rule can be turned on separately."
+              : review.eligible ? "Examples checked and ready for review."
+              : savedMiniApp && miniAppCheckLabel(savedMiniApp) !== historyCheckLabel.CHECKED ? miniAppCheckLabel(savedMiniApp)
+              : review.checked || savedMiniApp?.outcomes
+                ? "These examples do not qualify the draft for approval." : "Checked examples are unavailable."}</p>}
            {review.occupied && <p>A rule already uses one or more of these hooks. {review.scope === "PERSONAL"
              ? <>Turn off {review.occupants.length ? review.occupants.map(name => `“${name}”`).join(", ") : "the current rule"} before turning this one on.</>
              : "This Studio will not replace it automatically."}</p>}
-            <Proposal value={review.behavior} checked={review.checked} personal={review.scope === "PERSONAL"} />
+             <Proposal value={review.behavior} checked={review.checked}
+               exampleLabel={savedMiniApp ? miniAppCheckLabel(savedMiniApp) : undefined} personal={review.scope === "PERSONAL"} />
             {review.scope === "TEAM" && <TeamExampleCoverage behavior={review.behavior} ordered={!!review.orderedExamples?.length}
               saved eligible={review.eligible} />}
            <OrderedExamples examples={review.orderedExamples} />
          </>}
       </section>}
-        {review && !review.on && !visibleTeamStop && <p className="shared-current-use">{review.scope === "TEAM"
-        ? review.activeTeam?.status === "on" ? "Another rule is on for new tasks." : review.activeTeam?.status === "off"
-          ? "No rule is on for new tasks." : "The current Team rule could not be verified."
+         {review && !review.on && !visibleTeamStop && (review.scope === "TEAM" || review.behavior || review.inUse)
+           && !conversation?.blockedBy && <p className="shared-current-use">{review.scope === "TEAM"
+         ? review.activeTeam?.status === "on" ? neutral ? "Another rule is in use." : "Another rule is on for new tasks."
+          : review.activeTeam?.status === "off" ? neutral ? "No rule is in use." : "No rule is on for new tasks."
+          : "The current Team rule could not be verified."
          : review.inUse ? `In use now: ${review.inUse}` : "No rule is on for this slot."}</p>}
        {review?.earlierPersonal && <section className="shared-proposal" aria-label="Earlier version in use">
          <h3>{personalLabel(review, review.earlierPersonal.behavior)}</h3>
          <p className="shared-decision-state">{review.earlierPersonal.version !== null && <>Version {review.earlierPersonal.version} · </>}In use now</p>
          {personalStop}
        </section>}
-       {!discussionId && !conversation && review && !review.behavior && <p>Describe what should happen when you save or complete a task.</p>}
-       {review?.legacyDraft && !conversation?.offer && <p>Open More to read or continue the earlier Team draft.</p>}
+        {!discussionId && !conversation && review && !review.behavior &&
+          <p>{neutral ? "Describe the behavior you want to add or change." : "Describe what should happen when you save or complete a task."}</p>}
+         {conversation?.blockedBy && <p role="status">“{conversation.blockedBy}” is already in use for this hook. Open it from Customizations to revise it or turn it off, then send a new request.</p>}
+         {review?.legacyDraft && !conversation?.offer && <p>Open More to read or continue the earlier Team draft.</p>}
         {teamControls && !archived && <details className="shared-studio-tools" onToggle={event => {
          if (event.currentTarget.open) setShowControls(true);
        }}>
          <summary>More</summary>
          {snapshot?.canContinue && <button type="button" className="quiet-button" onClick={teamControls.openEarlier}>Open earlier Team work</button>}
             {(showControls || teamRuleOn || replacement) && snapshot?.savedControls && <TeamCapability project={teamControls.project} request={request} scopeControl={null}
-              back={back} backToTasks={back} openShared={back} operationScope={teamControls.operationScope} controlsOnly onStopPending={setTeamStopPending}
+               back={back} backToTasks={back} openShared={back} operationScope={teamControls.operationScope} controlsOnly neutral={neutral} onStopPending={setTeamStopPending}
               stopIn={teamStopSlot && review ? { element: teamStopSlot, version: review.draftVersion, replacement,
                 generation: (review.on || visibleTeamStop) && activeTeam?.status === "on" ? activeTeam.generation : undefined } : undefined}
              earlierStop={earlierTeamStop}

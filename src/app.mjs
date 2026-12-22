@@ -17,6 +17,10 @@ import { authoringChoices } from './authoring-config.mjs';
 import { assertAuthoringSettingsLocation, createAuthoringSettings } from './authoring-settings.mjs';
 import { createSharedCompletion } from './shared-completion.mjs';
 import { BUNDLE_MANIFEST, COMPOSED_MANIFEST } from './shared-task-bundle.mjs';
+import { loadPreparationPacket } from './preparation-packet.mjs';
+import { daymarkFeasibilityCatalog, daymarkPublishedDefinition, daymarkTeamMembers } from './feasibility-catalog.mjs';
+import { personalGuardIsolation, personalMiniAppIsolation, teamEventIsolation, teamMiniAppIsolation, validateTeamMiniAppSize } from './mini-app-native-check.mjs';
+import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
 
 const nonce = () => randomBytes(32).toString('hex');
 const COOKIE = 'keir_demo_session';
@@ -24,7 +28,7 @@ const COOKIE = 'keir_demo_session';
 const routePath = request => request.routeOptions.url ?? request.url.split('?')[0];
 
 export async function createApp({ db, origin, staticRoot = resolve('dist'), compiler, guard, authoring = {}, authoringSettingsFile,
-  sharedCompletionWriteReply }) {
+  sharedCompletionWriteReply, daymarkCutover = false }) {
   assertAuthoringSettingsLocation(authoringSettingsFile, staticRoot);
   const url = new URL(origin);
   const app = Fastify({ logger: false, bodyLimit: 24 * 1024, requestTimeout: 10_000, connectionTimeout: 10_000, ajv: { customOptions: { removeAdditional: false } } });
@@ -35,7 +39,10 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     catch { /* Missing compiler assets never prevent native or stored advice startup. */ }
   }
   const lifecycle = createLifecycle(db, { compiler });
-  const capability = createTeamCapability(db, { sharedCompiler: compiler });
+  const alternate = authoring.preparationAdapter;
+  const miniAppHost = typeof alternate?.id === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(alternate.id)
+    && typeof alternate.observeCase === 'function' ? alternate : undefined;
+  const capability = createTeamCapability(db, { sharedCompiler: compiler, miniAppHost });
   guard ??= createTaskCreateGuard({ db, lifecycle, commitReserveMs: 100,
     teamCapability: capability, sharedPersonalBinding: lifecycle.sharedBeforeCreateBinding });
   const shared = createSharedCompletion({ db, lifecycle, teamCapability: capability, guard, writeReply: sharedCompletionWriteReply });
@@ -44,8 +51,47 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
   const teamProjects = teamProjectService(db);
   const effects = createTaskDispatcher({ db, lifecycle, guard });
   const settings = createAuthoringSettings({ file: authoringSettingsFile, config: authoring.config });
+  const preparationPacket = !daymarkCutover && authoring.preparation === undefined ? undefined
+    : await loadPreparationPacket(authoring.preparation ?? {});
+  const confirmMiniApp = ({ actor, target, proposal, authorize, controls }) => target.startsWith('TEAM:')
+    ? capability.confirmPreparedMiniApp(actor, target.slice('TEAM:'.length), proposal, authorize, controls)
+    : lifecycle.confirmPreparedMiniApp(actor, target.slice('PERSONAL:'.length), proposal, authorize, controls);
+  const readPrior = ({ actor, target, authorize }) => {
+    if (target.startsWith('PERSONAL:')) {
+      const id = target.slice('PERSONAL:'.length), state = lifecycle.state(actor, id);
+      if (!state.draft) return null;
+      if (state.draft.pins.format !== PREPARED_MINI_APP) return { unavailable: true };
+      const { agreement, programs, cases } = lifecycle.source(actor, state.draft.id, id).sourceBundle;
+      return { draftVersion: state.draftVersion, agreement, programs, cases };
+    }
+    return capability.preparedPrior(actor, target.slice('TEAM:'.length), authorize);
+  };
+  const preparationAdapter = alternate === undefined ? {
+    discover: daymarkFeasibilityCatalog,
+    isolation: ({ target, legacyPrepared }) => target.startsWith('TEAM:') ? legacyPrepared ? teamMiniAppIsolation
+      : { ...teamEventIsolation, members: daymarkTeamMembers(db, target.slice('TEAM:'.length)) }
+      : daymarkCutover ? legacyPrepared ? personalGuardIsolation : personalMiniAppIsolation : null,
+    resolveDefinition: ({ target, model, entrypoint }) => daymarkPublishedDefinition(target, model, entrypoint),
+    validatePlan: ({ actor, target, programs, cases, base }) => target.startsWith('TEAM:')
+       ? capability.validatePreparedPlan(actor, target.slice('TEAM:'.length), programs, cases, base)
+      : lifecycle.validatePreparedPlan(actor, target.slice('PERSONAL:'.length), programs, cases),
+    readPrior,
+    confirm: confirmMiniApp,
+  } : alternate && {
+    ...alternate,
+    ...(typeof alternate.isolation === 'function' && {
+      isolation: scope => scope.target.startsWith('TEAM:') ? alternate.isolation(scope) : null,
+    }),
+    readPrior,
+    confirm: miniAppHost ? confirmMiniApp : undefined,
+    ...(miniAppHost && typeof alternate.validatePlan === 'function' && { validatePlan(input) {
+      validateTeamMiniAppSize(input.cases, input.base);
+      alternate.validatePlan(input);
+    } }),
+  };
   const ai = createAuthoringService({ db, lifecycle, ...authoring, config: settings.config, teamCapability: capability, teamProjects,
-    sharedCompletionCompiler: compiler ?? null });
+    sharedCompletionCompiler: compiler ?? null, preparationPacket, preparationAdapter, daymarkCutover });
+  const closedLegacyIssuance = () => { throw new AppError(409, 'Start or revise a customization in Shared Studio. Earlier work is still available to read.'); };
   let sharedDrain, sharedAfter = 0, createdAfter = 0, sharedRequested = false, closing = false;
   function wakeShared() {
     if (closing) return;
@@ -55,8 +101,8 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
       sharedRequested = false;
       while (!closing) {
         const created = db.prepare(`SELECT rowid AS sequence,event_id FROM task_events WHERE hook_id='TaskCreated'
-          AND state='PENDING' AND json_extract(pins,'$.format') IN (?,?) AND rowid>? ORDER BY rowid LIMIT 1`)
-          .get(BUNDLE_MANIFEST, COMPOSED_MANIFEST, createdAfter);
+           AND state='PENDING' AND json_extract(pins,'$.format') IN (?,?,?) AND rowid>? ORDER BY rowid LIMIT 1`)
+           .get(BUNDLE_MANIFEST, COMPOSED_MANIFEST, PREPARED_MINI_APP, createdAfter);
         if (created) {
           createdAfter = created.sequence;
           try { await shared.run(created.event_id); } catch { /* Unavailable exact attempts never fall back. */ }
@@ -243,6 +289,7 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     const session = authorize(request), input = request.body;
     noQuery(request);
     if (operation !== 'disable') lifecycle.assertWritable(session.userId, request.params.extensionId);
+    if (daymarkCutover && operation === 'restart') closedLegacyIssuance();
     if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== fields.length
         || !fields.every(field => Object.hasOwn(input, field) && (['draftVersion', 'generation'].includes(field)
           ? Number.isSafeInteger(input[field]) && input[field] >= 0
@@ -259,6 +306,7 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     const session = authorize(request), input = request.body;
     noQuery(request);
     lifecycle.assertWritable(session.userId, request.params.extensionId, { earlierOnly: true });
+    if (daymarkCutover) closedLegacyIssuance();
     const fields = operation === 'compile' ? ['hookId', 'source', 'draftVersion'] : ['revisionId', 'cases', 'draftVersion'];
     const allowed = operation === 'compile' ? [...fields, 'label', 'modelDigest'] : fields;
     if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(field => !allowed.includes(field))
@@ -395,6 +443,10 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
   for (const [path, method, bodyLimit] of [['proposals', 'propose', 16384], ['simulations', 'simulate', 32768]]) {
     app.post(`/api/projects/:id/capability/${path}`, { bodyLimit }, async (request, reply) => {
       noQuery(request); const actor = authorize(request).userId;
+      if (method === 'propose' && daymarkCutover) {
+        capability.state(actor, request.params.id, () => authorize(request).userId);
+        closedLegacyIssuance();
+      }
       if (method === 'propose' && !ai.team.savedWork(actor, request.params.id, authoringLease(request)).canContinue)
         throw new AppError(409, 'Start a new customization in Shared Studio.');
       const result = await withSignal(request, reply, signal => capability[method](

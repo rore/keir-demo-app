@@ -88,7 +88,7 @@ function diagnostics(bytes) {
     }
     const safe = Object.freeze({ code: item.code, path, message: messages[item.code] });
     const collection = sourceCollection.exec(item.path);
-    if (collection?.[4]) collectionPointers.set(safe, collection.slice(3));
+    if (collection?.[3]) collectionPointers.set(safe, collection.slice(3));
     return Object.freeze([safe]);
   } catch { throw failure('COMPILER_FAILED'); }
 }
@@ -100,6 +100,23 @@ function agentParameterType(model, entrypoint, capability, parameter) {
       || policy?.maxCalls?.[capability] === 0 || call.effect === 'WRITE' && (hook.trigger !== 'EVENT' || hook.effectGrant === 0)) return null;
   const slot = Object.hasOwn(call.parameters, parameter) && call.parameters[parameter];
   return slot?.binding === 'agent' ? slot.type : null;
+}
+
+export function sourceLiteralRepair(item, source, definition) {
+  if (!['TYPE_MISMATCH', 'NOMINAL_MISMATCH'].includes(item.code)) return null;
+  const [name, leaf] = collectionPointers.get(item) ?? [];
+  if (!name || leaf && !['type', 'literal'].includes(leaf)) return null;
+  const model = JSON.parse(definition.dcmBytes);
+  const hook = model.entrypoints[definition.pins.hook];
+  const match = /^\/source\/steps\/(\d+)\/args(?:\/|$)/.exec(item.path);
+  const index = match && Number(match[1]);
+  const call = index === null ? null : source.steps?.[index]?.call;
+  const path = index === null ? ['return', 'record', name] : ['steps', index, 'args', name];
+  if (index === null && !item.path.startsWith('/source/return/record')) return null;
+  const expectedType = index === null && Object.hasOwn(model.types[hook.output]?.fields ?? {}, name)
+    ? model.types[hook.output].fields[name] : agentParameterType(model, definition.pins.hook, call, name);
+  const value = path.reduce((value, key) => Object.hasOwn(value ?? {}, key) ? value[key] : null, source);
+  return expectedType && Object.hasOwn(value ?? {}, 'literal') ? { path, expectedType } : null;
 }
 
 export function nominalStringParameter(model, entrypoint, capability, parameter) {
@@ -244,7 +261,7 @@ export function createCompiler({ modelBytes, javaExecutable } = {}, {
     && Number.isInteger(killGraceMs) && killGraceMs > 0 && killGraceMs <= 250;
   let active = false;
   return Object.freeze({
-    async compile(sourceBytes, { signal, definition } = {}) {
+    async compile(sourceBytes, { signal, definition, resolveTrustedDefinition } = {}) {
       if (signal !== undefined && !(signal instanceof AbortSignal)) throw failure('COMPILER_FAILED');
       if (signal?.aborted) throw failure('COMPILER_CANCELLED');
       if (active) throw failure('COMPILER_BUSY');
@@ -267,9 +284,11 @@ export function createCompiler({ modelBytes, javaExecutable } = {}, {
         if (requestedDefinition !== undefined) {
           try {
             const { definitionForPins } = await import('./extension-catalog.mjs');
-            const trusted = definitionForPins(requestedDefinition.pins);
+            const trusted = (resolveTrustedDefinition ?? definitionForPins)(requestedDefinition.pins);
             if (requestedDefinition.definitionId !== trusted.definitionId || !(requestedDefinition.dcmBytes instanceof Uint8Array)
-                || !Buffer.from(requestedDefinition.dcmBytes).equals(trusted.dcmBytes)) throw 0;
+                 || !Buffer.from(requestedDefinition.dcmBytes).equals(trusted.dcmBytes)
+                 || trusted.dcmBytes.length > SOURCE_LIMIT || trusted.pins.compiler !== IDENTITY
+                 || trusted.pins.modelRef.digest !== 'sha256:' + hash(trusted.dcmBytes)) throw 0;
             selectedModel = Buffer.from(trusted.dcmBytes);
           } catch { check(); throw failure('COMPILER_UNAVAILABLE'); }
         }

@@ -412,6 +412,23 @@ test('unknown host read failure is a safe blocker; duplicate IDs and false retur
   assert.equal((await bad.run()).code, 'HOST_RESULT_INVALID');
 });
 
+test('a capped Send stops before preflight, reservation or dispatch of a third provider call', async () => {
+  const f = fixture([call('discover_catalog'), call('discover_catalog')]);
+  const dispatches = [];
+  let preflights = 0;
+  f.provider.preflight = () => { preflights++; };
+  f.context.checkpoint = ({ checkpoint }) => {
+    if (checkpoint.phase === 'DISPATCH' && checkpoint.kind === 'provider') dispatches.push(checkpoint.ordinal);
+  };
+  assert.deepEqual(await f.run({ maxProviderCalls: 2 }), { status: 'BLOCKED', code: 'BUDGET_EXHAUSTED' });
+  assert.equal(preflights, 2);
+  assert.equal(f.requests.length, 2);
+  assert.deepEqual(dispatches, [1, 3]);
+  assert.equal(f.context.budget.remainingMicros, 980);
+  assert.equal((await f.run({ maxProviderCalls: 2 })).status, 'IDLE');
+  assert.equal(f.requests.length, 3);
+});
+
 test('productive reads continue beyond eight calls and tools', async () => {
   const f = fixture(Array.from({ length: 27 }, () => call('discover_catalog')));
   assert.equal((await f.run()).status, 'IDLE');

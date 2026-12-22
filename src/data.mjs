@@ -10,6 +10,7 @@ import { normalizeTaskTag, normalizeTaskTags, parseWorkflowTagsText, validOpenMa
 import { addTeamProjects, addTeamCapabilities, addTeamLifecycle, addTeamControls, teamTables, projectAccess, taskAccess, admitTeamRoot, teamCreateSelection } from './team-native.mjs';
 import { addSharedCompletion, addSharedPriorityFence, addSharedTaskBundles, addSharedPersonalCompletionPins, addSharedCreatedUpdates, armOwnedCreatedUpdate, sharedCompletionTables } from './shared-completion-schema.mjs';
 import { BUNDLE_MANIFEST, COMPOSED_MANIFEST, isTaskBundle } from './shared-task-bundle.mjs';
+import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
 
 const lifecycleTables = ['extension_conversation_links', 'extension_approvals', 'extension_evidence', 'extension_history', 'extension_selections',
   'legacy_extension_selections', 'extension_authored', 'extension_revision_links', 'extensions', 'extension_revisions'];
@@ -614,7 +615,7 @@ function captureTaskEvent(db, owner, hookId, taskId, occurredAt, { override, ver
     ON l.revision_id=s.revision_id AND l.owner_id=s.owner_id WHERE s.owner_id=? AND s.hook_id=?`).get(owner, hookId);
   const pins = JSON.parse(selected?.binding_pins ?? 'null');
   let completionPin;
-  if (isTaskBundle(pins?.format)) {
+  if (isTaskBundle(pins?.format) || pins?.format === PREPARED_MINI_APP) {
     if (hookId === createdHook) {
       if (!verify) throw createGuardError('The task rule could not be checked. Your entries are kept.');
       completionPin = verify(selected);
@@ -631,7 +632,7 @@ function captureTaskEvent(db, owner, hookId, taskId, occurredAt, { override, ver
   return { eventId, completionPin };
 }
 
-function normalizeCreate(input, automation = false) {
+export function normalizeCreate(input, automation = false) {
   fields(input, automation ? ['projectId', 'title', 'notes', 'tagsText', 'priority', 'dueAt'] : ['projectId', 'title', 'notes', 'tags', 'priority', 'dueAt']);
   if (typeof input.projectId !== 'string') throw new AppError(400, 'Choose a project.');
   if (automation && input.dueAt === null) throw new AppError(400, 'Choose a valid due time.');
@@ -1014,10 +1015,11 @@ export function taskService(db, { guard, team, sharedCompletion } = {}) {
           const pins = JSON.parse(anchor?.pins ?? 'null');
           const separate = anchor && db.prepare('SELECT * FROM shared_personal_completion_pins WHERE event_id=?').get(anchor.event_id);
           const requiresPin = pins?.completionPin === true;
-          if (requiresPin && (!separate || pins.format !== COMPOSED_MANIFEST || !pins.lifetimeCompletion
-              || separate.item_id !== anchor.item_id || separate.revision_id !== anchor.revision_id
-              || sharedCompletion?.personalCompletionPins(anchor) !== separate.pins)
-              || separate && (separate.owner_id !== owner || pins?.format === BUNDLE_MANIFEST || pins?.lifetimeCompletion && !requiresPin))
+           if (requiresPin && (!separate || ![COMPOSED_MANIFEST, PREPARED_MINI_APP].includes(pins.format) || !pins.lifetimeCompletion
+               || separate.item_id !== anchor.item_id || separate.revision_id !== anchor.revision_id
+               || sharedCompletion?.personalCompletionPins(anchor) !== separate.pins)
+               || separate && (separate.owner_id !== owner || pins?.format === BUNDLE_MANIFEST || pins?.lifetimeCompletion && !requiresPin)
+               || pins?.format === PREPARED_MINI_APP && pins.lifetimeCompletion && !requiresPin)
             throw new AppError(503, 'The pinned task policy is unavailable.');
           const admission = separate ? { ...separate, hook_id: TASK_HOOK } : pins?.format === BUNDLE_MANIFEST
             || pins?.format === COMPOSED_MANIFEST && pins.lifetimeCompletion ? anchor : null;
@@ -1037,8 +1039,8 @@ export function taskService(db, { guard, team, sharedCompletion } = {}) {
 // Called inside the lifecycle transaction; revocation never erases settled native evidence.
 export function revokeTaskAdmissions(db, owner, itemId) {
   db.prepare(`UPDATE task_events SET revoked_at=? WHERE owner_id=? AND item_id=? AND revoked_at IS NULL
-     AND (state IN ('PENDING','STARTED') OR hook_id='TaskCreated' AND json_extract(pins,'$.format') IN (?,?))`)
-    .run(Date.now(), owner, itemId, BUNDLE_MANIFEST, COMPOSED_MANIFEST);
+     AND (state IN ('PENDING','STARTED') OR hook_id='TaskCreated' AND json_extract(pins,'$.format') IN (?,?,?))`)
+     .run(Date.now(), owner, itemId, BUNDLE_MANIFEST, COMPOSED_MANIFEST, PREPARED_MINI_APP);
   db.prepare('UPDATE shared_personal_completion_pins SET revoked_at=? WHERE owner_id=? AND item_id=? AND revoked_at IS NULL')
     .run(Date.now(), owner, itemId);
   db.prepare(`UPDATE extension_selections SET revision_id=NULL,binding_pins=NULL,generation=generation+1

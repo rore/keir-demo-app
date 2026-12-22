@@ -10,6 +10,7 @@ import { createScopedAuthoringTurns, createTeamAuthoringTurns } from './team-aut
 import { sharedCompletionAuthoring } from './shared-completion-authoring.mjs';
 import { projectAccess } from './team-native.mjs';
 import { authoringTranscript } from './authoring-transcript.mjs';
+import { daymarkFeasibilityCatalog } from './feasibility-catalog.mjs';
 
 export const AUTHORING_CODES = Object.freeze(['AI_NOT_CONFIGURED', 'AI_CONFIG_INVALID', 'AI_CREDENTIALS_MISSING', 'HOST_UNAVAILABLE', 'LEGACY_CUSTOMIZATION_RETIRED',
   'AUTHORING_GUIDE_UNAVAILABLE',
@@ -56,7 +57,28 @@ const readableDefinition = id => id === TASK_DEFINITION || id === 'daymark.task-
 
 // One app/data owner. The database journals work; the map contains only live cancellation/settlement handles.
 export function createAuthoringService({ db, lifecycle, teamCapability, teamProjects, config = readAuthoringConfig(), fetchImpl,
-   checkpointFault = () => {}, providerFactory = value => createAuthoringProvider(value, { fetchImpl }), sharedCompletionCompiler }) {
+   checkpointFault = () => {}, providerFactory = value => createAuthoringProvider(value, { fetchImpl }), sharedCompletionCompiler,
+   feasibility, preparationPacket, preparationAdapter, daymarkCutover = false }) {
+  // This isolated composer path requires explicit transport and the exact independently pinned skill.
+  let feasibilityPlan;
+  if (preparationPacket !== undefined) {
+    const enabled = (daymarkCutover || typeof fetchImpl === 'function') && !!preparationPacket && typeof preparationAdapter?.discover === 'function';
+    feasibilityPlan = { instructions: enabled ? preparationPacket.instructions : null,
+      ...(enabled && { preparationPacket, compiler: sharedCompletionCompiler, adapter: preparationAdapter }) };
+  } else if (feasibility !== undefined) {
+    const { skillBytes, manifest, discover = daymarkFeasibilityCatalog } = feasibility ?? {};
+    let instructions = null;
+    if (typeof fetchImpl === 'function' && typeof discover === 'function' && skillBytes instanceof Uint8Array
+        && manifest?.protocol === 'keir-authoring-discussion/1' && manifest.edition === 1
+        && skillBytes.length > 0 && skillBytes.length <= 65536 && manifest.bytes === skillBytes.length) {
+      const bytes = Buffer.from(skillBytes);
+      if (digest(bytes) === `sha256:${manifest.sha256}`) {
+        try { instructions = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
+        catch { /* An unreadable packet never falls back to the historical guide. */ }
+      }
+    }
+    feasibilityPlan = { instructions, discover };
+  }
   const live = new Map(); let closing = false; const definitions = new Map();
   for (const hook of TASK_HOOKS) {
     try { definitions.set(hook, loadHost(hook)); } catch { /* AI setup failure never disables native tasks. */ }
@@ -543,7 +565,7 @@ export function createAuthoringService({ db, lifecycle, teamCapability, teamProj
       if (link) lifecycle.assertAvailable(owner, link.extension_id, true);
       return { duplicate: { operation: operation(priorOperation.id, priorOperation.runId, priorOperation.version), conversation: dto(row) } };
     }
-    if (continueOnly && input.target.kind === 'create')
+    if (daymarkCutover || continueOnly && input.target.kind === 'create')
       throw new AppError(409, 'Start a new customization in Shared Studio.');
     if (row && prior.state.definitionId !== TASK_DEFINITION) throw error(410, 'LEGACY_CUSTOMIZATION_RETIRED');
     if (row && db.prepare('SELECT 1 FROM authoring_messages WHERE conversation_id=? AND message_id=?').get(row.id, input.operationId)) throw error(409, 'STALE_CONVERSATION');
@@ -763,18 +785,24 @@ export function createAuthoringService({ db, lifecycle, teamCapability, teamProj
   };
   const team = teamCapability && createTeamAuthoringTurns({
     ...scopedTurns, capability: teamCapability, projects: teamProjects,
+    issuanceClosed: daymarkCutover,
+    ...(daymarkCutover && { availability: () => ({ available: false, code: 'LEGACY_CUSTOMIZATION_RETIRED' }) }),
     access(actor, projectId, lease) {
       if (closing || !lease || !token(lease.sessionId) || lease.current() !== true) throw error(401, 'STALE_CONTEXT');
       if (projectAccess(db, actor, projectId, true).mode !== 'TEAM') throw error(404, 'STALE_CONTEXT');
     },
   });
    const shared = sharedCompletionCompiler !== undefined && sharedCompletionAuthoring({ db, lifecycle, teamCapability, live, compiler: sharedCompletionCompiler,
+     preparationAdapter: feasibilityPlan?.compiler ? feasibilityPlan.adapter : undefined,
      projects: readProjects,
     assertLease: lease => { if (closing) stop('STALE_CONTEXT'); assertLease(lease); }, fault: checkpointFault });
   return {
     list, read, turn, confirm, cancel, availability, allowance, messages: messagePage, transcript, team,
     ...(shared && { sharedCompletion: { ...createScopedAuthoringTurns({ ...scopedTurns, access: shared.access, shared,
-      availability: guideReady => sharedCompletionCompiler ? availability(guideReady, true) : { available: false, code: 'HOST_UNAVAILABLE' } }),
+      feasibility: feasibilityPlan,
+      ...(feasibilityPlan && { provider: () => createAuthoringProvider(config, { fetchImpl }) }),
+      availability: guideReady => feasibilityPlan ? availability(!!feasibilityPlan.instructions, true)
+        : sharedCompletionCompiler ? availability(guideReady, true) : { available: false, code: 'HOST_UNAVAILABLE' } }),
       review: shared.review, decide: shared.decide } }),
     assertItemIdle(owner, extensionId) {
       if ([...live.values()].some(ctx => ctx.owner === owner && ctx.extensionId === extensionId)) {

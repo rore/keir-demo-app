@@ -325,9 +325,11 @@ export function definitionForPins(pins) {
 }
 
 // This adapter only admits bytes. Business operations are bound separately.
-export function admissionModel(artifactBytes, host) {
-  const trusted = definitionForPins(host.pins);
-  if (digest(host.dcmBytes) !== trusted.pins.modelDigest) throw new Error('Host definition mismatch');
+export function admissionModel(artifactBytes, host, resolveTrustedDefinition) {
+  const trusted = resolveTrustedDefinition ? resolveTrustedDefinition(host.pins) : definitionForPins(host.pins);
+  if (resolveTrustedDefinition) verifyRuntimePackage();
+  if (!trusted || host.definitionId !== trusted.definitionId || digest(host.dcmBytes) !== trusted.pins.modelRef.digest
+      || !Buffer.from(host.dcmBytes).equals(Buffer.from(trusted.dcmBytes))) throw new Error('Host definition mismatch');
   const artifact = JSON.parse(Buffer.from(artifactBytes).toString('utf8'));
   if (artifact.entrypoint !== trusted.pins.hook) throw new Error('Artifact trigger mismatch');
   if (artifact.compiler !== trusted.pins.compiler) throw new Error('Artifact compiler mismatch');

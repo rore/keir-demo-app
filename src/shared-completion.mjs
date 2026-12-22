@@ -14,8 +14,9 @@ import { taskRuleDescription } from './task-rule-description.mjs';
 import { createSequenceTeamRuntime } from './team-runtime.mjs';
 import { rootRef, sequenceCompletion, sequenceEffect, sequenceRow, sequenceRoot, sequenceUpdateChanged, teamSequenceMatches } from './team-sequence-proof.mjs';
 import { addSequenceCompletion } from './shared-completion-schema.mjs';
+import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
 
-const sharedFormat = format => format === SHARED_MANIFEST || isTaskBundle(format);
+const sharedFormat = format => format === SHARED_MANIFEST || format === PREPARED_MINI_APP || isTaskBundle(format);
 import { createTaskCreateGuard } from './task-create-guard.mjs';
 
 const reject = (code, write) => ({ kind: 'BUSINESS_REJECTION', code, ...(write && { effect: 'NONE' }) });
@@ -125,8 +126,11 @@ export function createSharedCompletion({ lifecycle, teamCapability, ...options }
   const receiptOrigin = (admission, row) => db.prepare(`SELECT 1 FROM shared_completion_roots p JOIN team_activations a ON a.id=p.activation_id
     WHERE p.root_id=? AND a.project_id=? AND a.revision_id=?`).get(row.root_id, row.project_id, admission.revision_id);
   return Object.freeze({
-    ...completionExecutor({ ...options, personalBinding: row => isTaskBundle(JSON.parse(row.pins)?.format)
-      ? lifecycle.pinnedTaskBundle(row) : lifecycle.sharedCompletionBinding(row), pinnedTeamBinding: teamBinding, receiptOrigin }),
+    ...completionExecutor({ ...options, personalBinding: row => {
+      const format = JSON.parse(row.pins)?.format;
+      if (format === PREPARED_MINI_APP) return lifecycle.pinnedPreparedEvent(row).bindings[row.hook_id];
+      return isTaskBundle(format) ? lifecycle.pinnedTaskBundle(row) : lifecycle.sharedCompletionBinding(row);
+    }, pinnedTeamBinding: teamBinding, receiptOrigin }),
     teamBinding,
     beforeTeamComplete: (actor, root, binding, context) => beforeTeamComplete(db, actor, root, binding, context),
     personalCompletionPins: event => lifecycle.completionBundlePins(event),
@@ -136,6 +140,7 @@ export function createSharedCompletion({ lifecycle, teamCapability, ...options }
     },
     verifyPersonalAdmission(selected) {
       const active = JSON.parse(selected.binding_pins);
+      if (active.format === PREPARED_MINI_APP) return lifecycle.preparedCompletionAdmission(selected.owner_id, selected);
       if (active.format === COMPOSED_MANIFEST && active.lifetimeCompletion)
         return lifecycle.completionAdmission(selected.owner_id, selected);
       lifecycle.selectedTaskBundle(selected.owner_id, selected);
@@ -152,7 +157,7 @@ export function createSharedCompletion({ lifecycle, teamCapability, ...options }
 }
 
 async function beforeTeamComplete(db, actor, root, binding, { authority, deadline }) {
-      const tasks = taskService(db), hasCreated = JSON.parse(root.manifest).hooks.TaskCreated !== null;
+       const tasks = taskService(db), manifest = JSON.parse(root.manifest), hasCreated = !!manifest.hooks.TaskCreated;
       const candidate = (status = 'open') => {
         authority(status);
         const { id, projectId, title, tags, priority, notes, dueAt } = tasks.getTask(actor, root.source_task_id);
@@ -163,8 +168,16 @@ async function beforeTeamComplete(db, actor, root, binding, { authority, deadlin
         authority(status);
         try {
           const fresh = db.prepare('SELECT state,claim,receipt,outcome,child_id FROM team_admissions WHERE event_id=?').get(root.event_id);
-          if (!fresh.receipt && !fresh.child_id) {
-            const outcome = fresh.outcome && JSON.parse(fresh.outcome);
+           if (!fresh.receipt && !fresh.child_id) {
+             const outcome = fresh.outcome && JSON.parse(fresh.outcome);
+             const definitionId = manifest.hooks.TaskCreated?.definitionId;
+             if (manifest.format === PREPARED_MINI_APP && createdSourceUpdate(definitionId)
+                 && ['STARTED', 'CLOSED'].includes(fresh.state) && fresh.claim) {
+               const raw = db.prepare('SELECT receipt FROM shared_created_updates WHERE event_id=? AND valid=0').get(root.event_id)?.receipt;
+               if (raw && verifiedUpdate({ id: root.event_id, original_key: root.original_key, project_id: root.project_id,
+                 source_id: root.source_task_id, created_task_id: null, state: fresh.state === 'CLOSED' ? 'FINISHED' : fresh.state },
+                 JSON.parse(raw), definitionId)) return { status: 'MISSING' };
+             }
             if (!hasCreated && fresh.state === 'NO_HOOK' && !fresh.claim && !fresh.outcome
                 || hasCreated && fresh.state === 'CLOSED' && fresh.claim && outcome?.classification === 'COMPLETED'
                   && outcome.result?.status === 'NO_OP' && Array.isArray(outcome.effects) && !outcome.effects.length)
@@ -209,7 +222,7 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, rec
   function createdEvent(id) {
     const personal = personalEvent(id);
     const pins = JSON.parse(personal?.pins ?? 'null');
-    if (personal?.hook_id === TASK_CREATED && isTaskBundle(pins?.format)) {
+    if (personal?.hook_id === TASK_CREATED && (pins?.format === PREPARED_MINI_APP || isTaskBundle(pins?.format))) {
       const task = db.prepare('SELECT project_id FROM tasks WHERE id=?').get(personal.source_task_id);
       const saved = db.prepare('SELECT * FROM shared_personal_created_receipts WHERE event_id=?').get(id);
       return { id, hook: TASK_CREATED, source_id: personal.source_task_id, project_id: task?.project_id,
@@ -220,7 +233,7 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, rec
     }
     const team = db.prepare('SELECT * FROM team_admissions WHERE event_id=?').get(id);
     const manifest = JSON.parse(team?.manifest ?? 'null');
-    if (!isTaskBundle(manifest?.format) || manifest.hooks.TaskCreated === null) return null;
+     if (!(isTaskBundle(manifest?.format) || manifest?.format === PREPARED_MINI_APP) || !manifest.hooks.TaskCreated) return null;
     return { id, hook: TASK_CREATED, source_id: team.source_task_id, project_id: team.project_id,
       occurred_at: team.created_at, actor_id: team.initiator_id, original_key: team.original_key,
       personal_event_id: null, root_id: id, state: team.state === 'CLOSED' ? 'FINISHED' : team.state, outcome: team.outcome,
@@ -250,7 +263,7 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, rec
     const team = project.mode === 'TEAM', attached = team ? root(taskId) : null;
     const personal = !team && db.prepare("SELECT * FROM task_events WHERE owner_id=? AND source_task_id=? AND hook_id='TaskCompleted'").get(actor, taskId);
     const manifest = JSON.parse((team ? attached?.manifest : personal?.pins) ?? 'null');
-    if ((manifest?.format !== SHARED_MANIFEST && !isTaskBundle(manifest?.format)) || team && manifest.hooks?.TaskCompleted === null) return;
+     if (!sharedFormat(manifest?.format) || team && !manifest.hooks?.TaskCompleted) return;
     const identity = sequence?.complete(attached);
     db.prepare(`INSERT INTO ${ledger}(id,original_key,source_id,actor_id,project_id,occurred_at,personal_event_id,root_id,state)
       VALUES (?,?,?,?,?,?,?,?,'PENDING')`).run(personal?.event_id ?? identity?.eventId ?? randomUUID(), personal?.original_key ?? identity?.originalKey ?? randomUUID(),
@@ -263,7 +276,7 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, rec
     if (!row) return false;
     if (row?.hook === TASK_CREATED && row.root_id) {
       const admission = root(row.source_id);
-      if (JSON.parse(admission?.manifest ?? 'null')?.format === TEAM_GATE_MANIFEST) return verifiedGateChild(admission, task);
+       if ([TEAM_GATE_MANIFEST, PREPARED_MINI_APP].includes(JSON.parse(admission?.manifest ?? 'null')?.format)) return verifiedGateChild(admission, task);
     }
     const receipt = receiptOf(row);
     if (receipt?.eventId !== row.id || receipt.originalKey !== row.original_key || receipt.capability !== 'tasks.create'
@@ -287,7 +300,8 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, rec
     if (completed) return verifiesReceipt(completed, task);
     const saved = db.prepare('SELECT event_id FROM shared_personal_created_receipts WHERE task_id=?').get(task.id)
       ?? db.prepare('SELECT event_id,manifest FROM team_admissions WHERE child_id=?').get(task.id);
-    if (!saved || saved.manifest && !isTaskBundle(JSON.parse(saved.manifest).format)) return false;
+     if (!saved || saved.manifest && !(isTaskBundle(JSON.parse(saved.manifest).format)
+         || JSON.parse(saved.manifest).format === PREPARED_MINI_APP)) return false;
     if (!verifiesReceipt(createdEvent(saved.event_id), task)) throw unavailable();
     return true;
   }
@@ -299,7 +313,8 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, rec
     const row = hook === TASK_CREATED ? admission && createdEvent(admission.event_id)
       : db.prepare(`SELECT * FROM ${ledger} WHERE source_id=?`).get(taskId);
     if (!row) {
-      if (JSON.parse(personal?.pins ?? 'null')?.format === SHARED_MANIFEST) throw unavailable();
+      const format = JSON.parse(personal?.pins ?? 'null')?.format;
+      if (format === SHARED_MANIFEST || format === PREPARED_MINI_APP) throw unavailable();
       return null;
     }
     if (row.project_id !== project.id || (hook === TASK_CREATED ? row.occurred_at !== source.created_at
@@ -466,8 +481,9 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, rec
         // The existing Personal gate uses its own exact model key type, not the shared event's dispatch key.
         const bundle = exampleBundle ?? (admitted.bindings ? admitted : null);
         const mutation = await prepareSharedTaskCreate(db, actor, target, args, guard, { deadline,
-          ...(nativeCreated && team && admitted.manifest.format === TEAM_GATE_MANIFEST && args.parentTaskId && { originEventId: id }),
-          ...(bundle && { pinnedBeforeCreate: bundle.manifest.hooks.TaskBeforeCreate === null ? null : () => {
+           ...(nativeCreated && team && [TEAM_GATE_MANIFEST, PREPARED_MINI_APP].includes(admitted.manifest.format)
+             && args.parentTaskId && { originEventId: id }),
+           ...(bundle && { pinnedBeforeCreate: !bundle.manifest.hooks.TaskBeforeCreate ? null : () => {
             authority();
             return (exampleBundle ?? binding(event(id))).bindings.TaskBeforeCreate;
           } }),
@@ -569,13 +585,27 @@ export async function observeNativeTeamBusinessCase(bundle, revisionId, scenario
   return checkNativeSequenceCase(bundle, revisionId, scenario, check, lease, true);
 }
 
+export function observeNativeTeamMiniApp(bundle, scenario, check, signal) {
+  const now = () => Math.floor(performance.now()), expires = now() + 15000;
+  return checkNativeSequenceCase({ ...bundle, miniApp: true }, randomUUID(), scenario, () => {
+    signal?.throwIfAborted(); check();
+    if (now() >= expires) throw unavailable();
+  }, { now, signal, remaining: () => expires - now() }, true);
+}
+
 async function checkNativeSequenceCase(bundle, revisionId, scenario, check, lease, business = false) {
   const { manifest } = bundle;
   const projectId = manifest.subject, manifestBytes = json(manifest);
   const clock = () => { check(); return lease.now(); };
   const db = openData(':memory:', { seed: false });
   db.exec(addSequenceCompletion);
-  const guard = createTaskCreateGuard({ db, commitReserveMs: 100 });
+  const nativeGuard = createTaskCreateGuard({ db, commitReserveMs: 100 });
+  let guardDecision, gateInvoked;
+  const guard = bundle.miniApp ? { ...nativeGuard, async check(input) {
+    const decision = await nativeGuard.check(input);
+    guardDecision = decision.status;
+    return decision;
+  } } : nativeGuard;
   const staged = new Map(), receipts = new Map(), completionReceipts = new Map(), creators = new Map(), aliases = new Map(), completers = new Map(), rows = [];
   const actors = new Map(scenario.actors.map(actor => [actor.id, actor.userId]));
   const admin = scenario.actors.find(actor => actor.role === 'ADMIN').userId;
@@ -596,12 +626,17 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
       receiptOrigin: root => !!validate(root) }, undefined, undefined, {
       complete(root) {
         validate(root);
-        return sequenceCompletion(bundle, revisionId, scenario.id, aliases.get(root.source_task_id));
+        const ref = aliases.get(root.source_task_id);
+        return miniAppCompletion.get(ref) ?? sequenceCompletion(bundle, revisionId, scenario.id, ref);
       },
       effect: event => sequenceEffect(bundle, revisionId, scenario.id, event),
     }),
     teamBinding: root => { validate(root); return bundle; },
-    beforeTeamComplete: (actor, root, binding, context) => beforeTeamComplete(db, actor, root, binding, context),
+    async beforeTeamComplete(actor, root, binding, context) {
+      const result = await beforeTeamComplete(db, actor, root, binding, context);
+      gateInvoked = true;
+      return result;
+    },
   });
   stagedTeamRuntimes.set(executor, { db, clock, admissionIdentity: id => validate(read(id)) });
   const team = createSequenceTeamRuntime(executor);
@@ -630,7 +665,7 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
           || (fromCompletion ? producer?.created_task_id : producer?.child_id) !== target) throw unavailable();
       return { capture: { kind: 'generated-task', originEventId: fromCompletion ? producer.id : producer.event_id }, effect: { kind: 'none' } };
     }
-    const identity = created ? origin : sequenceCompletion(bundle, revisionId, scenario.id, action.ref);
+    const identity = created ? origin : miniAppCompletion.get(action.ref) ?? sequenceCompletion(bundle, revisionId, scenario.id, action.ref);
     if (!bundle.bindings[hook]) {
       if (created ? capture?.state !== 'NO_HOOK' : capture) throw unavailable();
       return { capture: { kind: 'no-hook' }, effect: { kind: 'none' } };
@@ -680,6 +715,7 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
       effect: { kind: 'create', title: made.title, linked, assigneeId: made.assigneeId ?? null,
         priority: made.priority, tags: made.tags, dueAt: made.dueAt, notes: made.notes } };
   }
+  const miniAppRoots = new Map(), miniAppCompletion = new Map();
   try {
     transaction(db, () => {
       check();
@@ -694,10 +730,15 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
     });
     for (const [index, action] of scenario.actions.entries()) {
       check();
+      guardDecision = null; gateInvoked = false;
       if (business && !['create', 'complete'].includes(action.op)) throw unavailable();
       const startingIds = business && taskIds();
       const ref = business ? action.ref.replace(/\.(?:child|followup)$/, '') : rootRef(action.ref);
-      const origin = sequenceRoot(bundle, revisionId, scenario.id, ref);
+      let origin = miniAppRoots.get(ref) ?? sequenceRoot(bundle, revisionId, scenario.id, ref);
+      if (bundle.miniApp && action.op === 'create') {
+        origin = { parentId: randomUUID(), eventId: randomUUID(), originalKey: randomUUID(), rootOperationId: randomUUID() };
+        miniAppRoots.set(ref, origin);
+      }
       const afterCompletion = action.op === 'dispatch' && action.hook === TASK_HOOK;
       const actor = action.op === 'dispatch' ? (afterCompletion ? completers : creators).get(ref) : actors.get(action.actor);
       let target = origin.parentId, result, completionReceipt;
@@ -752,6 +793,8 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
           Object.assign(result, { children: 1, receipt: 'CONFIRMED', childTitle: child.title, childAssigneeId: child.assigneeId ?? '' });
         } else if (root.receipt || root.child_id || outcome.effects.length) throw unavailable();
       } else {
+        if (bundle.miniApp && action.ref === ref && !miniAppCompletion.has(ref))
+          miniAppCompletion.set(ref, { eventId: randomUUID(), originalKey: randomUUID() });
         if (action.ref !== ref) {
           const fromCompletion = business && action.ref.endsWith('.followup');
           const current = executor.reaction(actor, origin.parentId, false, fromCompletion ? TASK_HOOK : TASK_CREATED)?.receipt;
@@ -776,8 +819,14 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
         }
       }
       if (business) {
+        const guardInvoked = ['ALLOWED', 'DENIED'].includes(guardDecision);
+        const settled = await observeBusinessEvent(action, target, origin, actor, result, startingIds);
         rows.push({ scenario: scenario.id, index, actor, target, origin, human: result,
-          ...await observeBusinessEvent(action, target, origin, actor, result, startingIds) });
+          ...settled, ...(bundle.miniApp && {
+            revisionId,
+            task: result.statusCode === 201 || action.op === 'complete' ? taskFields(tasks.getTask(admin, target)) : null,
+            guardInvoked, gateInvoked,
+          }) });
         continue;
       }
       const observed = Object.fromEntries(Object.keys(action.expect).map(key => [key, result[key] ?? null]));

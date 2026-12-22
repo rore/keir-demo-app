@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { AppError, notFound, transaction } from './data.mjs';
 import { SHARED_MANIFEST } from './shared-completion-contract.mjs';
 import { isTaskBundle } from './shared-task-bundle.mjs';
+import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
 
 export const teamTables = ['team_controls', 'team_activations', 'team_approvals', 'team_evidence', 'team_drafts', 'team_admissions', 'team_selections', 'team_revisions', 'project_members'];
 export const addTeamControls = `
@@ -176,7 +177,8 @@ export function admitTeamRoot(db, actor, taskId, operationId, now, sharedAdmissi
   if (revision) {
     manifest = JSON.parse(revision.manifest);
     if (Object.hasOwn(manifest, 'format')) {
-      if (manifest.format !== SHARED_MANIFEST && !isTaskBundle(manifest.format) || !sharedAdmission) throw new AppError(503, 'The selected Team policy is unavailable.');
+      if (manifest.format !== SHARED_MANIFEST && manifest.format !== PREPARED_MINI_APP
+          && !isTaskBundle(manifest.format) || !sharedAdmission) throw new AppError(503, 'The selected Team policy is unavailable.');
       activation = sharedAdmission(project.id, revision, selected.generation);
     } else if (!Object.hasOwn(manifest, 'TaskCreated') || !Object.hasOwn(manifest, 'TaskBeforeComplete'))
       throw new AppError(503, 'The selected Team policy is incomplete.');
@@ -187,7 +189,8 @@ export function admitTeamRoot(db, actor, taskId, operationId, now, sharedAdmissi
     revision_id,policy_state,manifest,state,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
     .run(event, project.id, row.id, actor, operationId, randomUUID(), revision?.revision_id ?? null,
       revision ? 'PINNED' : 'NO_POLICY', revision?.manifest ?? null,
-      revision && (isTaskBundle(manifest.format) ? manifest.hooks.TaskCreated !== null : !activation && manifest.TaskCreated !== null) ? 'PENDING' : 'NO_HOOK', now);
+       revision && (isTaskBundle(manifest.format) || manifest.format === PREPARED_MINI_APP
+         ? !!manifest.hooks.TaskCreated : !activation && manifest.TaskCreated !== null) ? 'PENDING' : 'NO_HOOK', now);
   if (activation) db.prepare('INSERT INTO shared_completion_roots VALUES (?,?)').run(event, activation);
 }
 

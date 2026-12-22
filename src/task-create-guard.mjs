@@ -6,6 +6,7 @@ import { createTaskDecisionConsumer } from './task-effect-simulation.mjs';
 import { projectAccess, teamCreateSelection } from './team-native.mjs';
 import { validOpenMatchInput } from './task-workflow-values.mjs';
 import { SHARED_MANIFEST } from './shared-completion-contract.mjs';
+import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
 import { isTaskBundle } from './shared-task-bundle.mjs';
 
 const hook = 'TaskBeforeCreate';
@@ -122,7 +123,7 @@ export function createTaskCreateGuard({ db, lifecycle, teamCapability, sharedPer
           || deadline.expiresAtMs > operationDeadline.expiresAtMs - commitReserveMs) return blocked;
       let execution;
        const format = JSON.parse(selected.binding_pins ?? 'null')?.format;
-       if (pinned || teamRoot || format === SHARED_MANIFEST || isTaskBundle(format)) {
+        if (pinned || teamRoot || format === SHARED_MANIFEST || format === PREPARED_MINI_APP || isTaskBundle(format)) {
         context = { owner, projectId: input.projectId, teamRoot, scoped: true, pinned, signal, deadline, operationDeadline,
           selectionIdentity: json(selected), lastNow: -1, reads: [], calls: 0 };
         const exact = pinned ? pinned() : sharedExecution(context, selected);

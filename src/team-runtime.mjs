@@ -8,6 +8,7 @@ import { digest, json } from './extension-catalog.mjs';
 import { SHARED_MANIFEST } from './shared-completion-contract.mjs';
 import { isTaskBundle } from './shared-task-bundle.mjs';
 import { stagedTeamRuntimeState } from './shared-completion.mjs';
+import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
 
 export let teamModelBytes, teamModel;
 try {
@@ -79,9 +80,10 @@ function teamRuntime({ db, clock = () => Math.floor(performance.now()),
     if (!saved || saved.revoked_at !== null || saved.manifest !== row.manifest) throw unavailable();
     const manifest = JSON.parse(saved.manifest);
     if (Object.hasOwn(manifest, 'format')) {
-      if (isTaskBundle(manifest.format) && sharedCompletion) {
-        if ((manifest.hooks.TaskCreated === null) !== (row.state === 'NO_HOOK')) throw unavailable();
-        return { manifest: manifest.hooks, exact: sharedCompletion.teamBinding(row) };
+      if ((isTaskBundle(manifest.format) || manifest.format === PREPARED_MINI_APP) && sharedCompletion) {
+        if (!!manifest.hooks.TaskCreated === (row.state === 'NO_HOOK')) throw unavailable();
+        return { manifest: { ...manifest.hooks, TaskBeforeComplete: manifest.hooks.TaskBeforeComplete ?? null },
+          exact: sharedCompletion.teamBinding(row) };
       }
       if (manifest.format !== SHARED_MANIFEST || !sharedCompletion || row.state !== 'NO_HOOK') throw unavailable();
       sharedCompletion.teamBinding(row);
@@ -225,7 +227,8 @@ function teamRuntime({ db, clock = () => Math.floor(performance.now()),
     }
   }
   async function attempt(row) {
-    if (isTaskBundle(JSON.parse(row.manifest ?? 'null')?.format)) {
+     const format = JSON.parse(row.manifest ?? 'null')?.format;
+     if (isTaskBundle(format) || format === PREPARED_MINI_APP) {
       try { await sharedCompletion?.run(row.event_id); } catch { /* Unavailable exact attempts never bypass the shared binding. */ }
       return;
     }
@@ -279,9 +282,19 @@ function teamRuntime({ db, clock = () => Math.floor(performance.now()),
       return taskService(db).getTask(actor, taskId);
     });
     const row = admission(taskId);
-    const bundled = isTaskBundle(JSON.parse(row?.manifest ?? 'null')?.format);
+    const format = JSON.parse(row?.manifest ?? 'null')?.format;
+    const bundled = isTaskBundle(format) || format === PREPARED_MINI_APP;
     const pin = bundled && bundleAdmission(taskId);
     let evaluated;
+    const completionRevision = fresh => {
+      const selected = revision(fresh);
+      if (format !== PREPARED_MINI_APP || fresh.state === 'NO_HOOK' || fresh.state === 'CLOSED') return selected;
+      // A crash can leave a committed effect in STARTED. Read its exact receipt without claiming the attempt.
+      const committed = fresh.state === 'STARTED' && sharedCompletion.reaction(actor, taskId, false, 'TaskCreated');
+      if (committed?.receipt?.effect !== 'CONFIRMED' || committed.eventId !== fresh.event_id
+          || committed.originalKey !== fresh.original_key || committed.revisionId !== fresh.revision_id) throw unavailable();
+      return selected;
+    };
     const gateAuthority = (status = 'open') => {
       within(lease);
       if (context.authorize && context.authorize() !== actor) throw new AppError(401, 'Your demo session changed. Sign in again.');
@@ -290,14 +303,14 @@ function teamRuntime({ db, clock = () => Math.floor(performance.now()),
       if (!pin || !fresh || project.id !== row.project_id || project.mode !== 'TEAM' || task.status !== status
           || task.created_at !== row.created_at || task.creator_id !== row.initiator_id
           || json(bundleAdmission(taskId)) !== json(pin) || json(taskIdentity(task)) !== json(taskIdentity(initial.row))) throw stale();
-      revision(fresh);
+      completionRevision(fresh);
       return { task, project };
     };
     const sharedCreated = sharedCompletion?.verifiedCreatedTask(initial.row) === true;
     if (!sharedCreated && !initial.row.parent_task_id) {
       if (!row) throw unavailable();
       if (row.policy_state !== 'NO_POLICY') {
-        const selected = revision(row);
+        const selected = completionRevision(row);
         if (selected.manifest.TaskBeforeComplete !== null) evaluated = bundled
           ? await sharedCompletion.beforeTeamComplete(actor, row, selected.exact.bindings.TaskBeforeComplete,
             { authority: gateAuthority, deadline: lease.deadline })
@@ -321,7 +334,7 @@ function teamRuntime({ db, clock = () => Math.floor(performance.now()),
         if (fresh.policy_state === 'NO_POLICY') {
           if (fresh.revision_id !== null || fresh.manifest !== null) throw unavailable();
         } else {
-          const selected = revision(fresh);
+          const selected = completionRevision(fresh);
           if (selected.manifest.TaskBeforeComplete !== null) {
             if (!evaluated) throw unavailable();
             if (bundled) {

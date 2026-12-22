@@ -12,7 +12,40 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLifecycle } from '../src/extension-lifecycle.mjs';
+import { digest } from '../src/extension-catalog.mjs';
 import { admitTaskDraft, seedEarlierTeamDiscussion } from './fixtures/task-authoring.mjs';
+
+test('The isolated feasibility path disables readiness and Send for an incompatible packet', async t => {
+  const db = openData(':memory:');
+  const { id } = taskService(db).createProject('maya', { name: 'Feasibility team', mode: 'TEAM' });
+  const origin = 'http://127.0.0.1:32089', base = `/api/shared-studio/${encodeURIComponent(`TEAM:${id}`)}`;
+  const config = readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
+    KEIR_AI_MAX_USD: '2', OPENAI_API_KEY: 'offline-fixture' });
+  const skillBytes = Buffer.from('Synthetic test bytes');
+  const manifest = { edition: 1, protocol: 'unsupported/1', bytes: skillBytes.length, sha256: digest(skillBytes).slice(7) };
+  let calls = 0;
+  const app = await createApp({ db, origin, authoring: {
+    config, feasibility: { skillBytes, manifest, discover() { calls++; } }, fetchImpl() { calls++; },
+  } });
+  t.after(async () => { await app.close(); db.close(); });
+  const headers = { origin, host: new URL(origin).host };
+  const request = (url, payload) => app.inject({ url, headers, method: payload ? 'POST' : 'GET', payload });
+  headers['x-session-context'] = (await request('/api/session')).json().contextToken;
+  const login = await request('/api/session', { userId: 'maya' });
+  assert.equal(login.statusCode, 200);
+  headers.cookie = `keir_demo_session=${login.cookies[0].value}`;
+  headers['x-session-context'] = login.json().contextToken;
+  const read = await request(`${base}?discussion=new`);
+  assert.equal(read.statusCode, 200);
+  assert.equal(read.json().availability.available, false);
+  assert.equal(read.json().availability.code, 'AUTHORING_GUIDE_UNAVAILABLE');
+  const send = await request(`${base}/turn?discussion=new`, {
+    operationId: randomUUID(), expectedVersion: 0, expectedDraftVersion: 0, text: 'What is possible?',
+  });
+  assert.equal(send.statusCode, 503);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM authoring_operations').get().n, 0);
+  assert.equal(calls, 0);
+});
 
 test('Studio history stays within 64 KiB for combined presentation and examples', t => {
   const db = openData(':memory:');

@@ -6,6 +6,7 @@ import { hostBindings, json, loadHost, definitionForPins, digest, TASK_HOOK, TAS
 import { consumeTaskEffect } from './task-effect-simulation.mjs';
 import { SHARED_MANIFEST } from './shared-completion-contract.mjs';
 import { isTaskBundle } from './shared-task-bundle.mjs';
+import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
 
 const denied = effect => ({ kind: 'BUSINESS_REJECTION', code: 'ACCESS_DENIED', ...(effect ? { effect: 'NONE' } : {}) });
 
@@ -97,7 +98,7 @@ export function createTaskDispatcher({ db, lifecycle, guard, clock = () => Math.
     let host, boundModel;
     try {
       const pins = JSON.parse(row.pins);
-       if (pins?.format === SHARED_MANIFEST || isTaskBundle(pins?.format)) return; // The shared attempt owns this transition.
+        if (pins?.format === SHARED_MANIFEST || pins?.format === PREPARED_MINI_APP || isTaskBundle(pins?.format)) return; // The shared attempt owns this transition.
       host = definitionForPins(pins);
       if (host.pins.hook !== row.hook_id) return;
       boundModel = bindingFor(host);

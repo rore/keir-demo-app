@@ -1,0 +1,50 @@
+import { digest, json } from './extension-catalog.mjs';
+import { open } from 'node:fs/promises';
+import { join } from 'node:path';
+
+const DAYMARK_PACKET_PIN = 'sha256:c79c5b162ecdfb27c8b55e0b1f0809c95c7f3634399bfa9c3c5998cd8eeb47b6';
+const profile = { language: 'keir/3', model: 'keir-dcm/4', producer: 'keir-compiler-java/0.5.0', bundle: 'keir-mini-app/1' };
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const matches = (bytes, pin) => bytes instanceof Uint8Array && bytes.length > 0 && bytes.length <= 65536
+  && bytes.length === pin?.bytes && digest(bytes) === `sha256:${pin.sha256}`;
+
+export async function readDaymarkPreparationPacket(directory) {
+  if (!directory) return null;
+  const read = async (path, limit = 65536) => {
+    const file = await open(join(directory, path), 'r');
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || stat.size > limit) throw new Error('Invalid packet file');
+      const bytes = Buffer.alloc(limit + 1);
+      let size = 0;
+      while (size < bytes.length) {
+        const { bytesRead } = await file.read(bytes, size, bytes.length - size, null);
+        if (!bytesRead) break;
+        size += bytesRead;
+      }
+      if (size > limit) throw new Error('Invalid packet file');
+      return bytes.subarray(0, size);
+    } finally { await file.close(); }
+  };
+  try {
+    const [manifestBytes, skillBytes, referenceBytes, toolBytes] = await Promise.all([
+      read('docs/agents/keir-authoring-skill-v2.json', 4096), read('docs/agents/keir-authoring-skill-v2.md'),
+      read('docs/specs/language.md'), read('authoring/prepare-candidate.mjs'),
+    ]);
+    return { manifestBytes, skillBytes, referenceBytes, toolBytes, manifestDigest: DAYMARK_PACKET_PIN };
+  } catch { return null; }
+}
+
+// The trusted manifest digest is selected by the host, outside the packet.
+export async function loadPreparationPacket({ manifestBytes, manifestDigest, skillBytes, referenceBytes, toolBytes }) {
+  try {
+    if (!(manifestBytes instanceof Uint8Array) || manifestBytes.length > 4096 || digest(manifestBytes) !== manifestDigest) return null;
+    const manifest = JSON.parse(utf8.decode(manifestBytes));
+    if (manifest.edition !== 2 || manifest.protocol !== 'keir-authoring-preparation/1' || json(manifest.profile) !== json(profile)
+        || !matches(skillBytes, manifest) || !matches(referenceBytes, manifest.reference) || !matches(toolBytes, manifest.tools)) return null;
+    const instructions = `${utf8.decode(skillBytes)}\n\n${utf8.decode(referenceBytes)}`;
+    const { parseCandidate, prepareCandidateTool } = await import(`data:text/javascript;base64,${Buffer.from(toolBytes).toString('base64')}`);
+    if (typeof parseCandidate !== 'function' || prepareCandidateTool?.name !== 'prepare_candidate') return null;
+    return { instructions, parseCandidate, prepareCandidateTool, manifestDigest };
+  } catch { return null; }
+}

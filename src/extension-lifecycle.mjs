@@ -1,27 +1,33 @@
 import { randomUUID } from 'node:crypto';
 import { AppError, notFound, transaction, revokeTaskAdmissions } from './data.mjs';
-import { loadHost, readCurrentDefinition, readDefinitionForPins, definitionForPins, authoringDefinition, admitArtifact, digest, json, definitionKey, TASK_HOOK, TASK_HOOKS, TASK_DEFINITION } from './extension-catalog.mjs';
+import { loadHost, readCurrentDefinition, readDefinitionForPins, definitionForPins, authoringDefinition, admitArtifact, digest, json, definitionKey, BEFORE_CREATE, TASK_CREATED, TASK_HOOK, TASK_HOOKS, TASK_DEFINITION } from './extension-catalog.mjs';
 import { runTaskEffectSimulation, taskEffectProofMatches, preflightTaskEffectScenarios, taskEffectExpected, taskEffectVersions } from './task-effect-simulation.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
 import { evidenceSummary } from './authoring-example.mjs';
 import { SHARED_MANIFEST, completionOffer, completionProofMatches, completionReportMatches, readCompletionManifest, scopedCompletionManifest, sharedHook, sharedHost } from './shared-completion-contract.mjs';
 import { checkSharedCompletion } from './shared-completion.mjs';
 import { BUNDLE_MANIFEST, COMPOSED_MANIFEST, isTaskBundle, bundleDescriptionOptions, bundleHooks, presentHooks, primaryHook, cachedBundleProof, cachedTaskBundle, checkTaskBundle, compileTaskBundle } from './shared-task-bundle.mjs';
+import { checkMiniApp, miniAppEligible, miniAppReportMatches, preparedPersonalPins, readPersonalMiniApp, validatePersonalMiniAppPlan } from './mini-app-native-check.mjs';
+import { PREPARED_MINI_APP, PreparationError } from './mini-app-preparation.mjs';
 
 const conflict = () => { throw new AppError(409, 'This extension changed. Review the current version before trying again.'); };
 const deleted = () => { const error = new AppError(410, 'This customization was deleted. Return to your customizations.'); error.code = 'CUSTOMIZATION_DELETED'; throw error; };
 const retired = () => { throw Object.assign(new AppError(410, 'This earlier customization is read-only. Start a new customization to change task behavior.'), { code: 'LEGACY_CUSTOMIZATION_RETIRED' }); };
 const abort = signal => { if (signal?.aborted) throw new AppError(499, 'Preparation stopped. Check saved state before trying again.'); };
 export const sharedStudioCreationHash = operationId => digest('shared-studio-personal:' + operationId);
+const preparedPrimary = manifest => [TASK_HOOK, TASK_CREATED, BEFORE_CREATE].find(hook => Object.hasOwn(manifest.hooks, hook));
 function sharedStudioItem(state, revision) {
   if (!revision) return !!state.creation_operation_id && state.creation_hash === sharedStudioCreationHash(state.creation_operation_id);
   try {
     const format = JSON.parse(revision.identity)?.format;
-    return format === SHARED_MANIFEST || isTaskBundle(format);
+    return format === PREPARED_MINI_APP || format === SHARED_MANIFEST || isTaskBundle(format);
   } catch { return false; }
 }
 export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulation, compiler } = {}) {
   const readTaskBundle = cachedTaskBundle(), verifiedBundleProof = cachedBundleProof();
+  // Live guards recheck the same artifact several times within the native save deadline.
+  // Cache only exact admitted bytes, including the item link and persisted metadata.
+  const preparedReads = new Map();
   const hosts = new Map(), savedDefinitions = new Map(), availableDefinitions = new Set();
   for (const hook of TASK_HOOKS) {
     try {
@@ -87,6 +93,30 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       const value = content(row);
       if (!value) return null;
       const savedPins = JSON.parse(row.identity), legacy = savedPins.modelRef?.format === 'keir-dcm/1';
+      if (savedPins.format === PREPARED_MINI_APP) {
+        const extension = db.prepare('SELECT extension_id FROM extension_revision_links WHERE owner_id=? AND revision_id=?').get(row.owner_id, row.id);
+        const primary = preparedPrimary(savedPins);
+        const parts = { [primary]: value };
+        for (const part of db.prepare('SELECT hook_id,source,artifact FROM shared_personal_hook_payloads WHERE owner_id=? AND revision_id=?').all(row.owner_id, row.id)) {
+          if (Object.hasOwn(parts, part.hook_id)) conflict();
+          parts[part.hook_id] = part;
+        }
+        const key = json([row.owner_id, extension.extension_id, row.id, row.identity, value.label, digest(value.suite),
+          Object.fromEntries(Object.entries(parts).map(([hook, part]) => [hook, [digest(part.source), digest(part.artifact)]]))]);
+        if (preparedReads.has(key)) return preparedReads.get(key);
+        const { model, programs, ...metadata } = JSON.parse(value.suite);
+        const decode = bytes => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+        const source = decode(value.source);
+        const sourceBundle = { ...metadata, programs: (programs ?? [{ model, entrypoint: BEFORE_CREATE }])
+          .map(program => ({ ...program, source: decode(parts[program.entrypoint].source) })) };
+        const miniApp = readPersonalMiniApp(extension.extension_id, sourceBundle,
+          Object.fromEntries(Object.entries(parts).map(([hook, part]) => [hook, part.artifact])), savedPins);
+        const binding = miniApp.bindings[primary], pins = preparedPersonalPins(miniApp, primary);
+        const result = { label: value.label, identity: row.identity, source, artifactBytes: binding.artifact, sourceBundle, miniApp, binding, pins };
+        if (preparedReads.size === 8) preparedReads.delete(preparedReads.keys().next().value);
+        preparedReads.set(key, result);
+        return result;
+      }
       if (isTaskBundle(savedPins.format)) {
         const bundle = personalBundle(row, value, savedPins);
         const primary = primaryHook(savedPins);
@@ -122,7 +152,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     return row;
   }
   function valid(row) {
-    try { const item = stored(row); return !!item && !item.legacy && availableDefinitions.has(definitionKey(item.pins)); }
+    try { const item = stored(row); return !!item && !item.legacy && (!!item.miniApp || availableDefinitions.has(definitionKey(item.pins))); }
     catch { return false; }
   }
   function description(row, item) {
@@ -130,7 +160,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     try {
       if (item) {
         const manifest = item.bundle?.manifest;
-        const primary = taskRuleDescription(JSON.parse(item.artifactBytes.toString('utf8')), definition(row),
+        const primary = taskRuleDescription(JSON.parse(item.artifactBytes.toString('utf8')), item.miniApp ? item.binding.host : definition(row),
            manifest && bundleDescriptionOptions(manifest));
         if (manifest && presentHooks(manifest).length > 1 && primary.coverage !== 'unavailable')
           return { ...primary, coverage: 'partial', reason: 'PRIMARY_HOOK_ONLY' };
@@ -164,7 +194,8 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       try {
         const pins = JSON.parse(revision(owner, item.draft_id, extensionId).identity);
         if (pins.format === SHARED_MANIFEST && item.hook_id === sharedHook(pins)
-            || isTaskBundle(pins.format) && item.hook_id === primaryHook(pins)) return true;
+            || isTaskBundle(pins.format) && item.hook_id === primaryHook(pins)
+            || pins.format === PREPARED_MINI_APP && item.hook_id === preparedPrimary(pins)) return true;
         if (pins.hook === item.hook_id && pins.definitionId === TASK_DEFINITION && ['keir-dcm/2', 'keir-dcm/3', 'keir-dcm/4'].includes(pins.modelRef?.format)) return true;
       } catch { /* The original conversation can still identify a repairable current draft. */ }
     }
@@ -198,6 +229,13 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
   function sharedEvidenceStatus(row, proof, exactBinding) {
     try {
       const manifest = JSON.parse(row.identity);
+      if (manifest.format === PREPARED_MINI_APP) {
+        const miniApp = stored(row)?.miniApp;
+        const report = proof?.owner_id === row.owner_id && proof.revision_id === row.id && proof.identity === row.identity
+          && proof.suite_identity === manifest.caseDigest && JSON.parse(proof.payload);
+        const passed = proof?.passed === 1 && report?.passed === true && !!miniApp && miniAppReportMatches(miniApp, report);
+        return { passed, eligible: passed && miniAppEligible(miniApp, report) };
+      }
       if (isTaskBundle(manifest.format)) {
         const bundle = exactBinding?.bindings ? exactBinding : stored(row)?.bundle;
         const report = proof?.owner_id === row.owner_id && proof.revision_id === row.id && proof.identity === row.identity
@@ -245,22 +283,39 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
   function commit(owner, extensionId, authorize, action, taskOnly = true) {
     return transaction(db, () => { authorize(); draft(owner, extensionId); if (taskOnly) requireTask(owner, extensionId); const result = action(); authorize(); return result; });
   }
-  function change(owner, generation, row, operation, hookId = TASK_HOOK, expectedEvidenceId) {
+  function change(owner, generation, row, operation, hookId = TASK_HOOK, expectedEvidenceId, recordHistory = true) {
     const selected = selection(owner, hookId), outgoing = selected.revision_id;
     if (outgoing && isTaskBundle(JSON.parse(revision(owner, outgoing).identity).format)
         || row && isTaskBundle(JSON.parse(row.identity).format)) conflict();
     if (selected.generation !== generation || selected.generation === Number.MAX_SAFE_INTEGER) conflict();
-    if (row && (!eligible(row) || stored(row).pins.hook !== hookId)) conflict();
+    const item = row && stored(row);
+    if (row && (!eligible(row) || !(item.miniApp ? item.miniApp.bindings[hookId] : item.pins.hook === hookId))) conflict();
     let pins = null;
     if (row) {
-      const item = stored(row), approved = db.prepare('SELECT evidence_id FROM extension_approvals WHERE owner_id=? AND revision_id=?').get(owner, row.id);
+      const approved = db.prepare('SELECT evidence_id FROM extension_approvals WHERE owner_id=? AND revision_id=?').get(owner, row.id);
       const approvedEvidenceId = approved?.evidence_id ?? null;
       if (operation === 'activate' && expectedEvidenceId !== approvedEvidenceId) conflict();
-      pins = json({ ...item.pins, approvedEvidenceId });
+      pins = json(item.miniApp ? preparedPersonalPins(item.miniApp, hookId, approvedEvidenceId) : { ...item.pins, approvedEvidenceId });
     }
     if (db.prepare('UPDATE extension_selections SET revision_id=?,generation=generation+1,binding_pins=? WHERE owner_id=? AND hook_id=? AND generation=?')
       .run(row?.id ?? null, pins, owner, hookId, generation).changes !== 1) conflict();
-    db.prepare('INSERT INTO extension_history(owner_id,revision_id,generation,operation) VALUES (?,?,?,?)').run(owner, row?.id ?? outgoing, generation + 1, operation);
+    if (recordHistory) db.prepare('INSERT INTO extension_history(owner_id,revision_id,generation,operation) VALUES (?,?,?,?)')
+      .run(owner, row?.id ?? outgoing, generation + 1, operation);
+  }
+  function exactPreparedSelection(owner, extensionId, base) {
+    const bases = Object.hasOwn(base, 'generation') ? { [BEFORE_CREATE]: base } : base;
+    const hooks = Object.keys(bases).sort();
+    if (!hooks.length || hooks.some(hook => !TASK_HOOKS.includes(hook))) conflict();
+    for (const hook of hooks) {
+      const current = api.preparedSelection(owner, hook);
+      if (json(current) !== json(bases[hook])) conflict();
+      if (current.revisionId !== null) {
+        const outgoing = JSON.parse(revision(owner, current.revisionId, extensionId).identity);
+        if (isTaskBundle(outgoing.format) || outgoing.format === PREPARED_MINI_APP && json(Object.keys(outgoing.hooks).sort()) !== json(hooks)
+            || hooks.length > 1 && hooks.some(other => bases[other].revisionId !== current.revisionId)) conflict();
+      }
+    }
+    return bases;
   }
   function switchBundle(owner, row, generations, evidenceId) {
     const item = stored(row), bundle = item?.bundle, proof = evidence(owner, evidenceId);
@@ -421,6 +476,10 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
   }
   const api = {
     assertAvailable(owner, extensionId, terminal = false) { draft(owner, extensionId, terminal); },
+    assertSharedStudio(owner, extensionId) {
+      const state = draft(owner, extensionId);
+      if (!sharedStudioItem(state, state.draft_id && revision(owner, state.draft_id, extensionId))) conflict();
+    },
     assertWritable(owner, extensionId, { earlierOnly = false } = {}) {
       if (earlierOnly) {
         const item = draft(owner, extensionId);
@@ -663,6 +722,86 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       });
       return result;
     },
+    preparedSelection(owner, hook = BEFORE_CREATE) {
+      const { revision_id: revisionId, generation, binding_pins: pins } = selection(owner, hook);
+      return { revisionId, generation, pinsDigest: pins === null ? null : digest(pins) };
+    },
+    preparedSelections(owner) {
+      return Object.fromEntries(TASK_HOOKS.map(hook => [hook, api.preparedSelection(owner, hook)]));
+    },
+    preparedSelectionCurrent(owner, extensionId, bases) {
+      try { exactPreparedSelection(owner, extensionId, bases); return true; } catch { return false; }
+    },
+    validatePreparedPlan(owner, extensionId, programs, cases) {
+      validatePersonalMiniAppPlan(programs, cases);
+      if (Buffer.byteLength(json(cases)) > 32768) throw new PreparationError('CANDIDATE_TOO_LARGE', '/cases');
+      const state = draft(owner, extensionId);
+      const models = Object.fromEntries(programs.map(({ entrypoint, model }) => [entrypoint, model]));
+      const primary = preparedPrimary({ hooks: models });
+      if (state.hook_id !== null && state.hook_id !== primary)
+        throw new PreparationError('CASE_COVERAGE_UNAVAILABLE', '/programs');
+      if (state.draft_id) {
+        const prior = stored(revision(owner, state.draft_id, extensionId));
+        // A narrower native check cannot replace a composed rule or switch the saved model's grants.
+        const original = prior?.miniApp
+          ? Object.fromEntries(prior.sourceBundle.programs.map(({ entrypoint, model }) => [entrypoint, model]))
+          : prior && !prior.bundle ? { [prior.pins.hook]: prior.pins.modelRef?.digest } : null;
+        if (json(original) !== json(models))
+          throw new PreparationError('BASE_MODEL_UNSUPPORTED', '/programs/0/model');
+      }
+      const active = Object.fromEntries(Object.keys(models).map(hook => [hook, api.preparedSelection(owner, hook)]));
+      try { exactPreparedSelection(owner, extensionId, active); }
+      catch {
+        const occupied = Object.keys(active).find(hook => active[hook].revisionId !== null);
+        throw new PreparationError('SELECTION_OCCUPIED', occupied ? `/selection/${occupied}` : '/base');
+      }
+    },
+    async confirmPreparedMiniApp(owner, extensionId, { base, source, artifacts, bundleDigest }, authorize, { signal, saved, checked } = {}) {
+      if (!base.hookSelections && (source.programs.length !== 1 || source.programs[0].entrypoint !== BEFORE_CREATE)) conflict();
+      const selectionBase = base.hookSelections
+        ? Object.fromEntries(source.programs.map(({ entrypoint }) => [entrypoint, base.hookSelections[entrypoint]]))
+        : { [BEFORE_CREATE]: { revisionId: base.selectionRevisionId, generation: base.generation, pinsDigest: base.selectionPinsDigest } };
+      const exact = (version, id) => {
+        authorize(); abort(signal);
+        const state = draft(owner, extensionId);
+        if (state.draft_version !== version || state.draft_id !== id) conflict();
+        exactPreparedSelection(owner, extensionId, selectionBase);
+      };
+      const before = () => exact(base.draftVersion, base.revisionId);
+      before();
+      api.validatePreparedPlan(owner, extensionId, source.programs, source.cases);
+      const sourceBundle = { ...source, selectionBase, proofVersion: 2 };
+      const miniApp = readPersonalMiniApp(extensionId, sourceBundle, artifacts);
+      if (miniApp.bundleDigest !== bundleDigest) conflict();
+      const { programs, ...metadata } = sourceBundle;
+      const primary = preparedPrimary(miniApp.manifest), binding = miniApp.bindings[primary];
+      const id = commit(owner, extensionId, authorize, () => {
+        before();
+        const id = saveAuthored(owner, extensionId, { label: primary === BEFORE_CREATE ? 'Task save rule' : 'Task workflow',
+          source: Buffer.from(programs.find(program => program.entrypoint === primary).source),
+          artifact: binding.artifact, suite: json({ ...metadata, programs: programs.map(({ source, ...program }) => program) }) }, binding.host, miniApp.manifest);
+        for (const { entrypoint, source } of programs.filter(program => program.entrypoint !== primary)) {
+          db.prepare('INSERT INTO shared_personal_hook_payloads VALUES (?,?,?,?,?)')
+            .run(owner, id, entrypoint, Buffer.from(source), miniApp.bindings[entrypoint].artifact);
+        }
+        saved?.({ revisionId: id, draftVersion: base.draftVersion + 1 });
+        exact(base.draftVersion + 1, id);
+        return id;
+      }, false);
+      const after = () => exact(base.draftVersion + 1, id);
+      const checkSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000);
+      const report = await checkMiniApp(miniApp, owner, () => { abort(checkSignal); after(); }, checkSignal);
+      if (!miniAppReportMatches(miniApp, report)) conflict();
+      const result = { revisionId: id, draftVersion: base.draftVersion + 1, evidenceId: randomUUID(),
+        passed: report.passed, eligible: miniAppEligible(miniApp, report),
+        status: report.passed ? 'CHECKED' : report.outcomes.some(({ status }) => status === 'FAIL') ? 'CHECK_FAILED' : 'CHECK_INCONCLUSIVE' };
+      commit(owner, extensionId, () => { abort(checkSignal); after(); }, () => {
+        db.prepare('INSERT INTO extension_evidence VALUES (?,?,?,?,?,?,?)')
+          .run(result.evidenceId, owner, id, json(miniApp.manifest), miniApp.manifest.caseDigest, json(report), Number(report.passed));
+        checked?.(result);
+      });
+      return result;
+    },
     activateTaskBundle(owner, input, authorize) {
       return commit(owner, input.extensionId, authorize, () =>
         switchBundle(owner, currentDraft(owner, input), input.generations, input.evidenceId));
@@ -703,7 +842,9 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       const row = revision(owner, id, extensionId), item = stored(row);
       if (!item || item.identity !== row.identity) throw notFound();
       return { extensionId, revisionId: id, source: item.source, artifact: item.artifactBytes.toString('utf8'), pins: JSON.parse(row.identity),
-        cases: item.suite ? JSON.parse(item.suite) : [], suiteDigest: item.pins.suiteDigest, hostCases: [], ruleDescription: description(row, item) };
+        cases: item.sourceBundle?.cases ?? (item.suite ? JSON.parse(item.suite) : []),
+        ...(item.sourceBundle && { sourceBundle: item.sourceBundle }),
+        suiteDigest: item.pins.suiteDigest, hostCases: [], ruleDescription: description(row, item) };
     },
     async simulate(owner, input, authorize, { signal, checked } = {}) {
       authorize(); abort(signal); const row = currentDraft(owner, input), item = stored(row);
@@ -732,15 +873,25 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     approve(owner, input, authorize) {
       commit(owner, input.extensionId, authorize, () => {
         const row = currentDraft(owner, input), proof = evidence(owner, input.evidenceId, input.extensionId);
-        if (!passing(row, proof) || stored(row)?.binding && latestEvidence(row)?.id !== proof.id) conflict();
+        const item = stored(row);
+        if (item.miniApp) exactPreparedSelection(owner, input.extensionId, item.sourceBundle.selectionBase);
+        if (!passing(row, proof) || item.binding && latestEvidence(row)?.id !== proof.id) conflict();
         db.prepare('INSERT INTO extension_approvals VALUES (?,?,?) ON CONFLICT(owner_id,revision_id) DO UPDATE SET evidence_id=excluded.evidence_id').run(owner, row.id, proof.id);
       }); return api.state(owner, input.extensionId);
     },
     activate(owner, input, authorize) {
       commit(owner, input.extensionId, authorize, () => {
         const row = currentDraft(owner, input);
-        if (stored(row)?.binding && latestEvidence(row)?.id !== input.evidenceId) conflict();
-        change(owner, input.generation, row, 'activate', definition(row).pins.hook, input.evidenceId);
+        const item = stored(row);
+        if (item.binding && latestEvidence(row)?.id !== input.evidenceId) conflict();
+        if (item.miniApp) {
+          const bases = exactPreparedSelection(owner, input.extensionId, item.sourceBundle.selectionBase);
+          if (input.generation !== bases[item.pins.hook].generation) conflict();
+          for (const [hook, base] of Object.entries(bases))
+            change(owner, base.generation, row, 'activate', hook, input.evidenceId, hook === item.pins.hook);
+          return;
+        }
+        change(owner, input.generation, row, 'activate', item.pins.hook, input.evidenceId);
       });
       return api.state(owner, input.extensionId);
     },
@@ -893,6 +1044,12 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       return bundle;
     },
     completionBundlePins(event) {
+      const saved = JSON.parse(event.pins);
+      if (saved.format === PREPARED_MINI_APP) {
+        const miniApp = api.pinnedPreparedEvent(event);
+        if (!miniApp.bindings[TASK_HOOK] || !saved.lifetimeCompletion) conflict();
+        return json(preparedPersonalPins(miniApp, TASK_HOOK, saved.approvedEvidenceId));
+      }
       const bundle = api.pinnedTaskBundle(event);
       if (!bundle.bindings[TASK_HOOK]) conflict();
       return json(bundlePins(bundle, TASK_HOOK, JSON.parse(event.pins).approvedEvidenceId));
@@ -902,6 +1059,28 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       if (bundle.bindings.TaskCreated && anchor.hook_id !== 'TaskCreated') conflict();
       const selected = selection(owner, TASK_HOOK);
       return { revisionId: selected.revision_id, generation: selected.generation, pins: selected.binding_pins };
+    },
+    preparedCompletionAdmission(owner, anchor) {
+      const { revision_id: id, extension_id: item } = anchor;
+      const selected = selection(owner, TASK_HOOK);
+      const pins = JSON.parse(anchor.binding_pins);
+      const miniApp = api.pinnedPreparedEvent({ owner_id: owner, revision_id: id, item_id: item, hook_id: TASK_CREATED,
+        pins: anchor.binding_pins, revoked_at: null });
+      if (!pins.lifetimeCompletion) return null;
+      if (selected.revision_id !== id || json(preparedPersonalPins(miniApp, TASK_HOOK, pins.approvedEvidenceId)) !== selected.binding_pins) conflict();
+      return { revisionId: id, generation: selected.generation, pins: selected.binding_pins };
+    },
+    pinnedPreparedEvent(event) {
+      const { owner_id: owner, revision_id: id, item_id: item, hook_id: hook } = event;
+      const row = revision(owner, id, item), miniApp = stored(row)?.miniApp, pins = JSON.parse(event.pins);
+      draft(owner, item);
+      if (!miniApp?.bindings[hook] || event.revoked_at !== null) conflict();
+      const proof = evidence(owner, pins.approvedEvidenceId, item);
+      const expected = preparedPersonalPins(miniApp, hook, proof.id);
+      if (hook === TASK_CREATED && expected.lifetimeCompletion && pins.completionPin === true) expected.completionPin = true;
+      if (json(expected) !== event.pins || !passing(row, proof)
+          || !db.prepare('SELECT 1 FROM extension_approvals WHERE owner_id=? AND revision_id=? AND evidence_id=?').get(owner, id, proof.id)) conflict();
+      return miniApp;
     },
     sharedCompletionBinding(event) {
       const { owner_id: owner, revision_id: id, item_id: item } = event;
