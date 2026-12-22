@@ -18,7 +18,7 @@ Normal builds use the independently packaged vendored archive, not a sibling Cor
 
 ## Replacement companion 9
 
-The vendored authoring guides and companion archives are historical records. New authoring loads only the separately staged [Core edition-2 packet](../README.md#how-it-works).
+The vendored authoring guides and companion archives are historical records. New authoring loads only the separately staged [Core edition-2 packet](../README.md#turn-on-the-ai-assistant).
 
 The working tree retains the corrected archive from [companion-only run 43451868303](https://github.com/rore/keir-core/actions/runs/43451868303), source `9435dfef2ade61af2d7617754c761775502d68b5`. It replaces the earlier candidate that omitted a guide-linked offline index. This packet passed its 23 recipe checks, archive build, offline verification and exact-package checks upstream. Local adoption checks verify bytes and relative guide links; they do not establish Daymark execution.
 

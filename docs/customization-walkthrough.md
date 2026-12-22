@@ -48,7 +48,7 @@ The AI only helped write the rule. Running it doesn't use AI, so it does the sam
 ## Try it yourself
 
 1. [Run Daymark](../README.md#run-locally). Install Java 21 too; it's needed to check rules.
-2. [Add the Keir authoring files](../README.md#how-it-works). Without them, the assistant is switched off.
+2. [Turn on the assistant](../README.md#turn-on-the-ai-assistant). Without them, the assistant is switched off.
 3. [Connect an AI provider](ai-authoring.md#configure-a-provider). It may charge you for messages.
 
 Here are two more rules to ask for:

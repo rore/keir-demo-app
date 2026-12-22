@@ -1,10 +1,14 @@
-# Daymark · A Keir Demo
+# Daymark: a Keir demo
 
-Daymark demonstrates Keir in a working application: describe a rule, check examples, then run the approved extension through the host's own services. A small task app supplies the example domain—a completed task can trigger a follow-up.
+Daymark is a small task app where you can add your own rules by asking for them. For example: "when I complete a task tagged ready, create a follow-up".
+
+It shows what [Keir](https://github.com/rore/keir-core) can do inside a real app. An AI assistant writes the rule, Keir checks it, you approve it, and the app runs it.
+
+**[See it with screenshots](docs/customization-walkthrough.md)**, no installation needed.
 
 ## Run locally
 
-Use **Node.js 24.14.1** with npm. Keir packages are pinned in this checkout. The basic workspace runs without AI or Java; customization authoring uses the setup below.
+You need [Node.js](https://nodejs.org) 24.14.1.
 
 ```sh
 git clone https://github.com/rore/keir-demo-app.git
@@ -14,33 +18,41 @@ npm run build
 npm start
 ```
 
-Open the exact address printed in the terminal (by default `http://127.0.0.1:3000`). Choose Maya for the walkthrough. The other fictional accounts demonstrate separate customer state. See [running Daymark](docs/running.md) for ports, isolated data directories and recovery.
+Open the address it prints, usually `http://127.0.0.1:3000`, and choose **Maya**. You can add and complete tasks right away.
 
-## Try a customization
+Maya, Leo and Sam are made-up people. Signing in is just picking one, so don't use Daymark for real data.
 
-[Follow the Personal screenshot walkthrough](docs/customization-walkthrough.md) to see a follow-up rule go from request to a saved task without running the app. The preview uses scripted assistant replies and the real compiler, checks and native task lifecycle. For a shared project, see [Team Studio](docs/native-task-app-design.md#author-a-team-customization).
+## Turn on the AI assistant
 
-1. With **Java 21** available, choose a Personal scope and open **Customizations** → **New customization**. Use **Configure** to set up a provider, API key and an optional spending allowance. Sending a request to the provider can incur charges. See [AI authoring setup](docs/ai-authoring.md#configure-a-provider).
-2. In Maya's workspace, describe “When I complete a task tagged ready, create a task titled Follow up in the same project” and choose **Send**. The assistant can ask a question before it makes a proposal. Read the agreed behavior and expected examples, then choose **Confirm and check**. The checks run in an isolated copy and leave your tasks alone.
-3. Choose **Approve this draft** when the checked examples match your intent. Separately choose **Turn on**. If a different customization already uses the same event, turn that one off first.
-4. Return to **Tasks** and complete a new task tagged **ready**. Check its **Customization outcome** for the real result. Earlier completions stay as they were.
+To create your own rules you also need three things.
 
-An unknown outcome may already have changed a task. Use [saved-result recovery](docs/customization-walkthrough.md#changes-and-recovery) before retrying.
+**1. Java 21.** Keir uses it to check rules.
 
-The walkthrough also shows a [conditional follow-up](docs/customization-walkthrough.md#avoid-another-follow-up) and a [before-save check](docs/customization-walkthrough.md#require-notes-for-many-tags).
+**2. The Keir repository, at one fixed version.** It contains the instructions the assistant needs. Get it once, next to the `keir-demo-app` folder:
 
-## How it works
+```sh
+git -c core.autocrlf=false clone https://github.com/rore/keir-core.git ../keir-core-authoring
+git -C ../keir-core-authoring checkout 8ec7fb335b915a66ceca0795ac24d89aa5407851
+```
 
-A business request becomes a Keir program using only the capabilities Daymark exposes. Daymark's assistant clarifies the request and prepares a compiled program with independent examples. When you confirm it, Daymark checks those examples against the exact compiled extension. You review the expected and observed behavior, approve that revision and separately turn it on. Daymark then executes the approved compiled extension when the chosen trigger occurs; execution needs no further AI request.
+Then start Daymark with them:
 
-Daymark owns data, permissions, services, saved checks and activation. Keir supplies the language, compiler and runtime. The assistant cannot approve or activate its proposal. Each execution can make at most one change through the exposed services; task dates do not schedule execution. Keir does not supply arbitrary API access or automatic retries.
+```sh
+KEIR_PREPARATION_PACKET=../keir-core-authoring npm start
+```
 
-The three fictional accounts demonstrate separate customer state. Local sign-in deliberately impersonates them; it is not production authentication. For the host boundary and implementation, see [Daymark integration](docs/read-extension-lifecycle.md) and the [source map](src/README.md).
+In PowerShell, run `$env:KEIR_PREPARATION_PACKET = "../keir-core-authoring"` first, then `npm start`.
 
-This checkout vendors pinned Keir compiler and runtime packages. It also keeps earlier authoring guides for provenance; the app does not load them. [Package provenance](docs/package-provenance.md) records their versions, hashes and compatibility. See the [documentation](docs/README.md) for setup and integration, or [Contributing](CONTRIBUTING.md) for development and testing.
+Use this exact version. If the files Daymark needs are different, the assistant is switched off. Tasks and existing rules still work.
 
-To send a new request in Shared Studio, set `KEIR_PREPARATION_PACKET` to the root of the staged Core edition‑2 packet before starting Daymark. Keep the packet's `docs/agents/`, `docs/specs/`, and `authoring/` paths as published. Daymark verifies the packet against its own manifest pin at startup. Personal Studio checks rules that decide whether a task can be saved, or workflows that run after saving or completing a task. A workflow with both event hooks keeps the same version for that task from save through completion. If the packet is missing or invalid, Studio keeps saved work readable and disables Send.
+**3. An AI provider key**, from OpenAI or Anthropic. In Daymark, open **Customizations** → **New customization** → **Configure**. The provider may charge you, and you can set a spending limit. [More about AI setup](docs/ai-authoring.md#configure-a-provider)
 
-[Keir Core](https://github.com/rore/keir-core) provides the compiler, runtimes and embedding guides.
+Now [make your first rule](docs/customization-walkthrough.md).
+
+## More
+
+- [All Daymark documentation](docs/README.md)
+- [How Keir works](https://github.com/rore/keir-core/blob/main/docs/guided-tour.md)
+- [Contributing](CONTRIBUTING.md)
 
 Licensed under the [Apache License 2.0](LICENSE).
