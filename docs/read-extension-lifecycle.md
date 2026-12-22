@@ -67,12 +67,22 @@ Things to know:
 - Each text value written in a rule is limited to 256 UTF-8 bytes. Daymark's own title and tag limits also apply.
 - A task created by a rule doesn't start another rule for new tasks. If a person later completes it, a completion rule runs as usual.
 
+<a id="what-the-operations-mean"></a>
+## Telling the assistant what the operations mean
+
+The published model lists events and operations. It doesn't say, for example, that a blocked completion never starts the rule for completed tasks. Daymark states such facts in [`src/host-semantics.mjs`](../src/host-semantics.mjs), in Keir's [host semantics](https://github.com/rore/keir-core/blob/main/docs/specs/host-semantics.md) format. It has one document for Personal and one for Team.
+
+- **Facts only.** It never suggests a rule or tells the assistant how to answer.
+- **Not described, not offered.** An event or operation without a description is hidden from the assistant.
+- **Saved with each proposal.** Daymark keeps the version and a digest of the exact text.
+- **When a guarantee changes,** raise the version and say which earlier versions still hold. Daymark then refuses to approve or turn on an affected version, and [lists those still in use](running.md#upgrade-when-a-rules-meaning-changed) at startup. Rules that are already on keep running.
+
 ## From a request to a running rule
 
 <a id="authoring-service"></a>
 Personal and Team projects use the same assistant.
 
-1. **Send.** Daymark sends the message to the AI provider with the discussion so far, the published operations, and the saved draft it may build on. A proposal that wasn't saved is included as `unsavedProposal`, for reference only.
+1. **Send.** Daymark sends the message to the AI provider with the discussion so far, the published operations and [what they mean](#what-the-operations-mean), and the saved draft it may build on. A proposal that wasn't saved is included as `unsavedProposal`, for reference only.
 2. **Answer or propose.** The assistant can ask a question (`ask_clarification`) or offer a proposal (`prepare_candidate`). A proposal contains the agreed behavior, the complete source and the examples. Daymark compiles the source and validates the examples straight away. It allows one correction of a mistyped value, which can't change the behavior or the examples.
 3. **Confirm and check.** Daymark saves those exact compiled rules as one revision, then runs the examples against synthetic tasks. It doesn't call the AI or compile again. If the membership, draft, selection or published operations changed since the proposal, nothing is saved. A failed check doesn't undo the save.
 4. **Approve.** The person approves that revision and its results.

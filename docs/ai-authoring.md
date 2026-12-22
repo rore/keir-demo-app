@@ -57,9 +57,10 @@ Check that the examples show each condition making a difference by itself. For a
 | A sent message got no reply | **Check saved result** or **Check saved work** |
 | **Confirm and check** got no reply | **Read saved state**. The draft can be saved even if its check couldn't run |
 | Turning off or revoking a Team rule got no reply | **Check saved action** |
+| Studio says that what this version relies on has changed | Send a new request, then review and check the new proposal. A rule that is already on keeps running |
 | A rule ran, but its result is uncertain | Open the original task, then **Check result** (Personal) or **Check again** (Team) |
 
-These only read what was saved. They don't send your message or run the rule again, and they don't confirm what the provider charged.
+Apart from sending a new request, these only read what was saved. They don't send your message or run the rule again, and they don't confirm what the provider charged.
 
 ## Work from earlier versions
 

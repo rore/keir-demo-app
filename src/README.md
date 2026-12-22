@@ -12,6 +12,7 @@ The Personal customization path uses the independently packaged Node runtime and
 | Exact-artifact simulation and decision consumption | [task-effect-simulation.mjs](task-effect-simulation.mjs) |
 | Source compilation | [compiler.mjs](compiler.mjs) |
 | Pinned Core packet, published operations and preparation | [preparation-packet.mjs](preparation-packet.mjs), [feasibility-catalog.mjs](feasibility-catalog.mjs), [mini-app-authoring.mjs](mini-app-authoring.mjs), [mini-app-preparation.mjs](mini-app-preparation.mjs) |
+| What Daymark's events and operations mean, its version, and the saved versions a change affects | [host-semantics.mjs](host-semantics.mjs) |
 | Turns, Confirm, accounting and provider transport | [authoring-service.mjs](authoring-service.mjs), [team-authoring-turns.mjs](team-authoring-turns.mjs), [shared-completion-authoring.mjs](shared-completion-authoring.mjs), [authoring-provider.mjs](authoring-provider.mjs) |
 | Saved revisions, evidence, approval and selection | [extension-lifecycle.mjs](extension-lifecycle.mjs) |
 | Host UI and customization conversation | [web/main.tsx](web/main.tsx), [web/Customizations.tsx](web/Customizations.tsx), [web/Studio.tsx](web/Studio.tsx) |
