@@ -17,7 +17,15 @@ These are separate decisions. A draft that fails its check can't be approved.
 
 To stop a rule, choose **Turn off**. If the rule in use changed after you checked a draft, send a new request before turning that draft on. This also applies if you turned that draft off yourself.
 
-Team projects work the same way, with a few more controls for admins. See [Rules in a Team project](team-rules.md).
+<a id="team-projects"></a>
+### In a Team project
+
+A Team rule applies to everyone's tasks in the project. The steps are the same, but only project admins can take them. If the project already has a draft, discussion or rule, the button says **Open Studio**.
+
+- **Each task keeps the rule that was on when it was created.** Turning a rule on or off affects only tasks created later.
+- **To block a rule for existing tasks too, revoke it:** in Studio, open **More → Advanced: emergency revocation**. Match the version with **Rule version for this task** in an affected task's details.
+
+> **Revoking can't be undone.** Unfinished tasks that use that version can no longer be completed.
 
 ## What a new rule can do
 

@@ -66,7 +66,20 @@ Never copy over the database while Daymark is running.
 For a separate copy, add `--data-dir`, for example `npm run reset -- --confirm --data-dir .data/try-daymark`. To add the sample data without starting the app, use `npm run seed`. It never overwrites your changes.
 
 <a id="keir-1-cutover"></a>
-**Upgrading an older database?** Follow [these steps](read-extension-lifecycle.md#upgrade-an-earlier-database) on a copy first.
+<a id="upgrade-an-earlier-database"></a>
+### Upgrade an older database
+
+Back up first, keep the matching old app with that backup, and practise on a copy.
+
+**From an earlier Keir 2 version:** rules that run after an event stay turned on. The check before saving is added, turned off.
+
+**From Keir 1:**
+
+1. Use the old app until its waiting work has finished. The upgrade refuses to run while a waiting event hasn't been permanently cancelled.
+2. Upgrade. All rules start turned off, and the old selections can no longer be used.
+3. Create, check, approve and turn on new versions.
+
+Old source, results, events and receipts stay readable. Started or uncertain work can still be looked up. To go back, open the backup with the old app in a separate folder. Anything saved after the backup isn't in it, so review that before replacing a newer database.
 
 <a id="http-and-dependencies"></a>
 ## Security

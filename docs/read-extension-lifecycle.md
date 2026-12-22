@@ -3,7 +3,7 @@
 
 This page is for developers. It shows how a real application, Daymark, connects Keir to its own data, permissions and screens. Read [Inside Keir](https://github.com/rore/keir-core/blob/main/docs/inside-keir.md) first if you want to know how Keir itself works.
 
-It describes Personal customizations. Team projects add membership and saved rule versions; see [Rules in a Team project](team-rules.md) and [Inside the app](native-task-app-design.md#team-projects).
+It describes Personal customizations. [Team projects](#team-projects) add a few rules of their own.
 
 ## Who does what
 
@@ -108,30 +108,31 @@ The whole operation has one second. A check that runs inside another rule's writ
 
 Passing the examples and being approved don't prove that Daymark's real services work. Those guarantees have their own [tests](../tests/README.md).
 
+<a id="team-projects"></a>
+### Rules shared by a team
+
+- Only project admins can create, approve and turn on rules.
+- Each task is saved with the rule version that applied when it was created, or with "no rule". Later changes affect only new tasks.
+- If a task's rule can't run when someone completes the task, completion is blocked.
+- An admin can revoke a version permanently. It then can't act again, even for tasks that already use it.
+- If Daymark can't tell whether a follow-up was created, the original task stays unresolved until the receipt answers it.
+
 <a id="expected-observed-and-real-effects"></a>
 ## Example results and real results
 
 These are different records and are never mixed.
 
-**Example results** compare what should happen with what the simulator did:
+**Example results** compare what should happen with what the simulator did. The expected result is written before the run and saved separately from the actual one.
 
-| Field | Meaning |
-| --- | --- |
-| `reports[].report.scenario.proposal` | The made-up task before saving: project, priority, tags, and whether it has notes and a due date |
-| `reports[].report.scenario.task` | The made-up task that triggered the rule: title, status and project, when available |
-| `reports[].expected.consumption`, `reports[].report.consumption` | Expected and actual result of a check: `ALLOWED`, `DENIED` or `BLOCKED`, with its decision and message when available |
-| `reports[].expected.createdTasks` | Tasks that should be created. An empty list means none. `null` means the result is expected to be unknown. If it's missing, the example can't support an approval |
-| `reports[].report.observed` | What the simulator did. `CONFIRMED` supports a preview of the task. `NONE` with an empty list means nothing was created. `UNKNOWN` or missing means it isn't certain |
-| `reports[].report.status`, `mismatches` | The result, and any differences |
-| `approvedEvidenceId` | The results that the current approval is based on, even if newer ones exist |
-| `selection.approvedEvidenceId` | The same for the rule in use, or `null` if there are none |
+- `CONFIRMED` means the simulator created or changed the task.
+- `NONE` means nothing was changed.
+- `UNKNOWN`, or no result, means that it isn't certain.
 
 An example can pass when it expects an unavailable check or an unknown write. That never allows a real save, and the write is still shown as unconfirmed.
 
-**Real results** come from Daymark's own receipts:
+An approval stays tied to the exact results it was based on (`approvedEvidenceId`), even after a newer check.
 
-- `GET /api/tasks/:id/reaction` reads the status. It never starts or repeats a rule.
-- `POST /api/tasks/:id/reaction/reconcile`, with an empty object, reads the saved receipt again. It records when it looked. It doesn't change the original outcome or retry the write.
+**Real results** come from Daymark's own receipts. Looking at a result never runs the rule or retries the write.
 
 A rule that returns `CREATED` isn't proof of a task. Daymark links to a task only when the receipt says `SUCCESS` with effect `CONFIRMED` and the person can open that task. If a later look confirms the task, both records stay visible: the original `UNKNOWN` and the later confirmation.
 
@@ -145,58 +146,18 @@ If the result is unknown, a task may exist. Don't complete the original task aga
 - Daymark compiles only against models it holds itself. It doesn't guess the format or fall back to another compiler.
 - Older rules and receipts keep their original versions. They aren't recompiled. [Package versions](package-provenance.md) lists what each one uses.
 - Editing starts from the saved draft. The rule in use doesn't change until its replacement is turned on.
-- Renaming changes only the name. A rename based on an old name is refused.
-- If rules can't run at the moment, `executionAvailability` says why. Turning on and going back to an earlier version are disabled, but discussing, checking and approving still work. `selection.eligible` reflects this too.
+- If rules can't run at the moment, no rule can be turned on. Discussing, checking and approving still work.
 - Older advice conversations, scripted examples and their approvals can be read but not continued.
 
 A new message to an earlier-format discussion is refused, and its unconfirmed proposal can't be confirmed. Start a new customization instead.
 
-<a id="delete-and-recover"></a>
-## Deleting a customization
-
-Deleting asks for the exact name, draft version and selection.
-
-| Case | Result |
-| --- | --- |
-| It is the rule in use | It is turned off in the same step |
-| The assistant is still working | `409 CUSTOMIZATION_BUSY`. Stop it, wait, then confirm again |
-| The confirmation is out of date | `409` |
-| It belongs to someone else | `404` |
-| The same delete is sent again | The first receipt is returned |
-| An old create or message request is retried | `410 CUSTOMIZATION_DELETED`. Nothing is created or sent |
-
-The item disappears from the app. Its records stay in the database, including discussions and spending. Deleting isn't a permanent wipe or a refund.
-
-## Conversations and unsent text
-
-- Each customization has one conversation. Opening it or reading older messages never contacts the AI.
-- Unsent text stays with its customization in the same browser tab and sign-in. It's never sent automatically. If the tab can't store it, Studio keeps it in memory and says that it won't survive a reload.
-- Long discussions can leave out older messages when sending. They aren't deleted.
-- Every request to the provider passes a check and a spending reservation. One turn renews its context at most four times, and stops earlier if nothing changes.
-
 ## Limits and recovery
 
-- Source, examples, results and provider requests all have size limits. Results that are too large or incomplete are rejected, not shortened.
-- Compiling, simulating, authoring and running have separate limits on time and parallel work.
-- After a restart, interrupted authoring is marked as interrupted. Nothing is sent, compiled or run again.
-- Cancelling can't undo something that was already saved.
-- After a lost reply, read the original request's result before trying again. Reloading the page never repeats a paid message, a compile or a write.
+- Source, examples, results and AI requests have size limits. Results that are too large or incomplete are rejected, not shortened.
+- After a restart, nothing is sent, compiled or run again by itself.
+- After a lost reply, read the first result before trying again.
+- Cancelling can't undo something that was already saved. Deleting a rule turns it off, but keeps its receipts.
 - The tests cover a crash of the process. They don't prove that data survives a power failure.
-
-<a id="upgrade-an-earlier-database"></a>
-## Upgrading an older database
-
-Back up first, keep the matching old app with that backup, and practise on a copy. [Back up and restore](running.md#reset-and-restoration) explains how.
-
-**From an earlier Keir 2 version:** rules that run after an event stay turned on. The check before saving is added, turned off.
-
-**From Keir 1:**
-
-1. Use the old app until its waiting work has finished. The upgrade refuses to run while a waiting event hasn't been permanently cancelled.
-2. Upgrade. All rules start turned off, and the old selections can no longer be used.
-3. Create, check, approve and turn on new versions.
-
-Old source, results, events and receipts stay readable. Started or uncertain work can still be looked up. To go back, open the backup with the old app in a separate folder. Anything saved after the backup isn't in it, so review that before replacing a newer database.
 
 <a id="package-and-verification"></a>
 ## Related
