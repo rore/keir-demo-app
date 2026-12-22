@@ -179,10 +179,10 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
         const catalog = readCatalog();
         if (catalogAtDiscovery !== undefined && catalogAtDiscovery !== catalog) throw new AuthoringError('STALE_CONTEXT');
         catalogAtDiscovery = catalog;
-        const declarations = JSON.parse(catalog);
+        const declarations = JSON.parse(catalog), notes = adapter.notes?.(hostScope);
         const saved = packet && adapter.readPrior?.(hostScope);
          const priorUnavailable = !!saved && (saved.unavailable === true || !canExport(saved, declarations.entries));
-        const facts = { ...declarations,
+        const facts = { ...declarations, ...(notes && { notes }),
           ...(isolationDeclarations && { isolation: isolationDeclarations }),
           ...(packet ? { base: baseRef, prior: priorUnavailable ? null : saved ?? null, ...(priorUnavailable && { priorUnavailable }) }
             : { preparation: 'UNAVAILABLE' }) };
@@ -230,7 +230,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     };
     const prepareTool = packet && miniAppAuthoringHandler(packet, {
       compiler: authoring.compiler, target: projectId, base, hostId: adapter.id,
-      snapshot: () => digest(catalogAtDiscovery), isolationDigest: digest(isolation),
+      snapshot: () => digest(catalogAtDiscovery), isolation: isolationDeclarations, isolationDigest: digest(isolation),
       check(candidate) {
         if (!current() || !catalogAtDiscovery || !catalogCurrent() || candidate.base !== baseRef
             || candidate.snapshot !== JSON.parse(catalogAtDiscovery).snapshot || json(base) !== json(scoped.base()))
@@ -289,7 +289,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
            if (!catalogCurrent()) throw new AuthoringError('STALE_CONTEXT');
            return native.complete(value);
          }) },
-           host: scoped, tools: [clarificationTool, ...(packet ? [packet.prepareCandidateTool] : [])],
+           host: scoped, tools: [clarificationTool, ...(packet ? [packet.prepareCandidateTool(isolationDeclarations)] : [])],
            maxProviderCalls: 2, requireDiagnosedRepair: true,
            hostTools: packet ? { prepare_candidate: prepareTool } : {}, context, state,
            instructions, discoverBeforeReply: true, transcript,

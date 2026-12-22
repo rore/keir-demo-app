@@ -6,7 +6,7 @@ import { BEFORE_COMPLETE, BEFORE_CREATE, TASK_CREATED, TASK_HOOK, digest, json }
 import { daymarkPublishedDefinition } from './feasibility-catalog.mjs';
 import { admitPublishedMiniApp, PREPARED_MINI_APP, PreparationError } from './mini-app-preparation.mjs';
 import { createTaskCreateGuard } from './task-create-guard.mjs';
-import { createSharedCompletion, observeNativeTeamMiniApp } from './shared-completion.mjs';
+import { CHECK_ADDED_AT, CHECK_COMPLETED_AT, createSharedCompletion, observeNativeTeamMiniApp } from './shared-completion.mjs';
 
 const record = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
 const taskCreate = {
@@ -369,7 +369,7 @@ async function observePersonalEventCase(bundle, { actor, actions, caseDigest, ch
     authority();
     transaction(db, () => {
       db.prepare('INSERT INTO users VALUES (?,?)').run(actor, 'Example actor');
-      const at = '2026-01-02T03:04:05.678Z';
+      const at = CHECK_ADDED_AT;
       db.prepare("INSERT INTO projects(id,owner_id,name,created_at,updated_at,mode) VALUES (?,?,'Example project',?,?,'PERSONAL')")
         .run(projectId, actor, at, at);
       // Private staging references let native capture write the real event envelope.
@@ -393,10 +393,12 @@ async function observePersonalEventCase(bundle, { actor, actions, caseDigest, ch
         return json(pins[TASK_HOOK]);
       },
     } });
-    const service = taskService(db, { guard, sharedCompletion: shared }), saved = new Map(), rows = [], invocations = [], nativeEvents = [];
+    let at = CHECK_ADDED_AT;
+    const service = taskService(db, { guard, sharedCompletion: shared, now: () => at }), saved = new Map(), rows = [], invocations = [], nativeEvents = [];
     for (const { id: step, operation, args } of actions) {
       authority();
       const create = operation === taskSave.id, hook = create ? TASK_CREATED : TASK_HOOK;
+      at = create ? CHECK_ADDED_AT : CHECK_COMPLETED_AT;
       const task = create ? await service.createTask(actor, { ...args, projectId }, { operationId: randomUUID(), authorize: authority, signal })
         : await service.completeTask(actor, saved.get(args.savedStep), { authorize: authority, signal });
       if (create) saved.set(step, task.id);
@@ -433,7 +435,7 @@ async function observeTaskCreateCase({ binding, projectId, actor, actions, check
   const guard = createTaskCreateGuard({ db, commitReserveMs: 100 });
   try {
     check();
-    const at = '2026-01-02T03:04:05.678Z';
+    const at = CHECK_ADDED_AT;
     transaction(db, () => {
       db.prepare('INSERT INTO users VALUES (?,?)').run(actor, 'Example actor');
       db.prepare("INSERT INTO projects(id,owner_id,name,created_at,updated_at,mode) VALUES (?,?,'Example project',?,?,?)")

@@ -21,6 +21,7 @@ import { jvmLotHost } from '../fixtures/jvm-lot-host.mjs';
 import { createTeamCapability } from '../../src/team-capability.mjs';
 import { createTaskCreateGuard } from '../../src/task-create-guard.mjs';
 import { createSharedCompletion } from '../../src/shared-completion.mjs';
+import { candidateArgs, programSource, requestTool } from '../fixtures/candidate-wire.mjs';
 import { digest, json, sharedCompletionDefinition, sharedCreatedDefinition } from '../../src/extension-catalog.mjs';
 import { sourceUpdateOffer } from '../fixtures/shared-task-bundle.mjs';
 
@@ -55,9 +56,9 @@ function studioPreparationPacket() {
   test.skip(!directory && !manifestDigest, 'Stage the reviewed Core preparation packet.');
   assert.ok(directory && manifestDigest);
   const read = path => readFileSync(join(directory, path));
-  return { manifestDigest, manifestBytes: read('docs/agents/keir-authoring-skill-v2.json'),
-    skillBytes: read('docs/agents/keir-authoring-skill-v2.md'), referenceBytes: read('docs/specs/language.md'),
-    toolBytes: read('authoring/prepare-candidate.mjs') };
+  return { manifestDigest, manifestBytes: read('docs/agents/keir-authoring-skill-v3.json'),
+    skillBytes: read('docs/agents/keir-authoring-skill-v3.md'), referenceBytes: read('docs/specs/language.md'),
+    toolBytes: read('authoring/prepare-candidate-v3.mjs') };
 }
 
 test('Personal Studio checks and replaces a native task save rule from the pinned Core packet', async ({ page }) => {
@@ -95,16 +96,16 @@ test('Personal Studio checks and replaces a native task save rule from the pinne
           return { id, initial: {}, actions: [{ id: 'Save', operation: 'tasks.add', args: { title: id, priority, notes, tags: [], dueAt: null } }],
             expected: [{ step: 'Save', facts: { statusCode: denied ? 422 : 201, taskSaved: !denied, message: denied ? message : '' } }] };
         }).filter(item => !index || item.id === 'HighWithNotes');
-      const source = JSON.stringify({ language: 'keir/3', name: 'intake-notes', entrypoint,
+      const source = programSource({ name: 'intake-notes', entrypoint,
         domain: { ...declaration.domain, fingerprint: model },
         steps: [{ id: 'blocked', let: { cel: index ? 'input.priority != "low" && !input.hasNotes' : 'input.priority == "high" && !input.hasNotes' } }],
         return: { record: { decision: { cel: 'blocked ? "DENY" : "ALLOW"' }, message: { literal: message } } },
-      }, null, 2) + '\n';
+      });
       const candidate = { snapshot, base, agreement: { outcomes: [currentUserMessage], exclusions: ['Low-priority tasks are unchanged.'] },
         programs: [{ model, entrypoint, source }], cases };
       if (!occupied) candidates.push(candidate);
       return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
-        output: [{ type: 'function_call', name: 'prepare_candidate', call_id: `personal-${index}`, arguments: JSON.stringify({ candidate: JSON.stringify(candidate) }) }] });
+        output: [{ type: 'function_call', name: 'prepare_candidate', call_id: `personal-${index}`, arguments: JSON.stringify(candidateArgs(candidate, requestTool(request))) }] });
     },
   };
   const socket = createServer();
@@ -288,12 +289,12 @@ test('Studio prepares, checks, and replaces a Team mini-app from the pinned Core
       const candidate = { snapshot, base,
         agreement: { outcomes: [`Require handoff notes for ${revision ? 'high- and normal-priority' : 'high-priority'} tasks.`],
           exclusions: [revision ? 'Low-priority tasks are unchanged.' : 'Normal- and low-priority tasks are unchanged.'] },
-        programs: [{ model, entrypoint, source: JSON.stringify(source, null, 2) + '\n' }], cases };
+        programs: [{ model, entrypoint, source: programSource(source) }], cases };
       authored.push(candidate);
       if (!revision) {
         source.return.record.message.type = 'ProjectId';
-        args = { candidate: JSON.stringify({ ...candidate, programs: [{ ...candidate.programs[0], source: JSON.stringify(source) }] }) };
-      } else args = { candidate: JSON.stringify(candidate) };
+        args = candidateArgs({ ...candidate, programs: [{ ...candidate.programs[0], source: JSON.stringify(source) }] }, requestTool(request));
+      } else args = candidateArgs(candidate, requestTool(request));
     } else {
       const output = JSON.parse(previous.output);
       assert.equal(previous.call_id, 'initial-candidate');
@@ -304,7 +305,7 @@ test('Studio prepares, checks, and replaces a Team mini-app from the pinned Core
       assert.match(output.next, /requires String.*Remove the type annotation/);
       assert.deepEqual(request.tools.map(tool => tool.name), ['prepare_candidate']);
       assert.equal(host.db.prepare('SELECT count(*) AS n FROM team_revisions').get().n, 0);
-      args = { candidate: JSON.stringify(authored[0]) };
+      args = candidateArgs(authored[0], requestTool(request));
     }
     return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
       output: [{ type: 'function_call', name: 'prepare_candidate',
@@ -450,7 +451,7 @@ test('ordinary Team Studio checks and replaces an event workflow from the pinned
         const programs = hooks.map((entrypoint, hookIndex) => {
           const { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
           const tag = `${hookIndex ? 'done' : 'saved'}-${version}`;
-          return { entrypoint, model: model.digest, source: JSON.stringify({ language: 'keir/3', entrypoint, name: 'tag-intake',
+          return { entrypoint, model: model.digest, source: programSource({ entrypoint, name: 'tag-intake',
             domain: { ...domain, fingerprint: model.digest },
             steps: [{ id: 'source', call: 'tasks.get', args: { taskId: { cel: 'input.taskId' } } },
               { id: 'matches', let: { cel: '"intake" in source.tags' } },
@@ -471,7 +472,7 @@ test('ordinary Team Studio checks and replaces an event workflow from the pinned
         authored.push(candidate);
         return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
           output: [{ type: 'function_call', name: 'prepare_candidate', call_id: `event-${version}`,
-            arguments: JSON.stringify({ candidate: JSON.stringify(candidate) }) }] });
+            arguments: JSON.stringify(candidateArgs(candidate, requestTool(request))) }] });
       },
     };
     const boot = (data, preparationDirectory) => start({ directory: data, port, preparationDirectory, authoring });
@@ -627,7 +628,7 @@ test('ordinary Team Studio checks and replaces an event workflow from the pinned
   }
 });
 
-test('edition-2 Studio checks and selects a disjoint JVM mini-app', async ({ page }) => {
+test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ page }) => {
   test.setTimeout(75_000);
   const { KEIR_JVM_LOT_FIXTURE: directory, KEIR_JVM_RUNTIME_JAR: runtimeJar } = process.env;
   test.skip(!directory && !runtimeJar, 'Stage the Core JVM lot fixture and runtime JAR.');
@@ -669,7 +670,7 @@ test('edition-2 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     const request = JSON.parse(body);
     requests.push(request);
     assert.equal(request.instructions, `${preparation.skillBytes.toString('utf8')}\n\n${preparation.referenceBytes.toString('utf8')}`);
-    const { currentContext: { snapshot, base, entries, isolation, prior, priorUnavailable }, transcript } = JSON.parse(request.input.at(-1).content);
+    const { currentContext: { snapshot, base, entries, isolation, prior, priorUnavailable }, transcript } = JSON.parse(request.input.find(item => item.role === 'user').content);
     assert.deepEqual(isolation.operations.map(op => op.id), ['lots.receive', 'lots.release']);
     if (phase === 'withdrawn') {
       assert.equal(prior, null);
@@ -681,7 +682,7 @@ test('edition-2 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     }
     const program = (entrypoint, steps, record) => {
       const { model, domain } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
-      return { model: model.digest, entrypoint, source: JSON.stringify({ language: 'keir/3', name: entrypoint.toLowerCase(),
+      return { model: model.digest, entrypoint, source: programSource({ name: entrypoint.toLowerCase(),
         domain: { ...domain, fingerprint: model.digest }, entrypoint, steps, return: { record } }) };
     };
     const programs = [
@@ -701,7 +702,7 @@ test('edition-2 Studio checks and selects a disjoint JVM mini-app', async ({ pag
       sent.cases[0].expected = [expected[0], expected[4]];
     }
     return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [
-      { type: 'function_call', name: 'prepare_candidate', call_id: 'lot-proposal', arguments: JSON.stringify({ candidate: JSON.stringify(sent) }) },
+      { type: 'function_call', name: 'prepare_candidate', call_id: `lot-proposal-${requests.length}`, arguments: JSON.stringify(candidateArgs(sent, requestTool(request))) },
     ] });
   } } });
   const team = createTeamCapability(host.db, { miniAppHost: adapter });
@@ -833,7 +834,7 @@ test('edition-2 Studio checks and selects a disjoint JVM mini-app', async ({ pag
   } finally { await team.close(); await page.close(); await host.close(); }
 });
 
-test('edition-2 Studio receives the real JVM catalog without a preparation lifecycle', async ({ page }) => {
+test('edition-3 Studio receives the real JVM catalog without a preparation lifecycle', async ({ page }) => {
   const fixture = process.env.KEIR_JVM_FIXTURE;
   test.skip(!fixture, 'Set KEIR_JVM_FIXTURE to the JVM fixture source root.');
   const preparation = studioPreparationPacket();

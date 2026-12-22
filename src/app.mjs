@@ -18,7 +18,7 @@ import { assertAuthoringSettingsLocation, createAuthoringSettings } from './auth
 import { createSharedCompletion } from './shared-completion.mjs';
 import { BUNDLE_MANIFEST, COMPOSED_MANIFEST } from './shared-task-bundle.mjs';
 import { loadPreparationPacket } from './preparation-packet.mjs';
-import { daymarkFeasibilityCatalog, daymarkPublishedDefinition, daymarkTeamMembers } from './feasibility-catalog.mjs';
+import { daymarkCatalogNotes, daymarkFeasibilityCatalog, daymarkPublishedDefinition, daymarkTeamMembers } from './feasibility-catalog.mjs';
 import { personalGuardIsolation, personalMiniAppIsolation, teamEventIsolation, teamMiniAppIsolation, validateTeamMiniAppSize } from './mini-app-native-check.mjs';
 import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
 
@@ -67,6 +67,7 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
   };
   const preparationAdapter = alternate === undefined ? {
     discover: daymarkFeasibilityCatalog,
+    notes: daymarkCatalogNotes,
     isolation: ({ target, legacyPrepared }) => target.startsWith('TEAM:') ? legacyPrepared ? teamMiniAppIsolation
       : { ...teamEventIsolation, members: daymarkTeamMembers(db, target.slice('TEAM:'.length)) }
       : legacyPrepared ? personalGuardIsolation : personalMiniAppIsolation,

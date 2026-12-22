@@ -584,6 +584,9 @@ export async function observeNativeTeamBusinessCase(bundle, revisionId, scenario
   return checkNativeSequenceCase(bundle, revisionId, scenario, check, lease, true);
 }
 
+// Every isolated case adds and completes tasks at these times, so a relative due date has one exact expected value.
+export const CHECK_ADDED_AT = '2026-01-02T03:04:05.678Z', CHECK_COMPLETED_AT = '2026-01-02T04:04:05.678Z';
+
 export function observeNativeTeamMiniApp(bundle, scenario, check, signal) {
   const now = () => Math.floor(performance.now()), expires = now() + 15000;
   return checkNativeSequenceCase({ ...bundle, preparedCheck: true }, randomUUID(), scenario, () => {
@@ -638,7 +641,7 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
     },
   });
   stagedTeamRuntimes.set(executor, { db, clock, admissionIdentity: id => validate(read(id)) });
-  const team = createSequenceTeamRuntime(executor);
+  const team = createSequenceTeamRuntime(executor, bundle.preparedCheck && (() => CHECK_COMPLETED_AT));
   const tasks = taskService(db, { team, sharedCompletion: executor });
   const taskIds = () => db.prepare('SELECT id FROM tasks ORDER BY id').all().map(row => row.id);
   const taskFields = ({ priority, dueAt, tags }) => ({ priority, dueAt, tags });
@@ -718,7 +721,7 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
   try {
     transaction(db, () => {
       check();
-      const timestamp = '2026-01-02T03:04:05.678Z';
+      const timestamp = CHECK_ADDED_AT;
       for (const { userId } of scenario.actors) db.prepare('INSERT INTO users VALUES (?,?)').run(userId, userId);
       db.prepare("INSERT INTO projects(id,owner_id,name,created_at,updated_at,mode) VALUES (?,?,'Check',?,?,'TEAM')")
         .run(projectId, admin, timestamp, timestamp);
@@ -742,7 +745,7 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
       const actor = action.op === 'dispatch' ? (afterCompletion ? completers : creators).get(ref) : actors.get(action.actor);
       let target = origin.parentId, result, completionReceipt;
       if (action.op === 'create') {
-        const at = action.occurredAt ?? '2026-01-02T03:04:05.678Z';
+        const at = action.occurredAt ?? CHECK_ADDED_AT;
         const { title, notes, tags, priority, dueAt } = action;
         const proposal = Object.fromEntries(Object.entries({ projectId, title, notes, tags, priority, dueAt }).filter(([, value]) => value !== undefined));
         const beforeCreate = bundle.bindings.TaskBeforeCreate;

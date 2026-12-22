@@ -57,13 +57,13 @@ export function createTeamRuntime(options) {
 }
 
 // Only the private checker can supply a staged completion service.
-export function createSequenceTeamRuntime(sharedCompletion) {
+export function createSequenceTeamRuntime(sharedCompletion, now) {
   const { db, clock, admissionIdentity } = stagedTeamRuntimeState(sharedCompletion);
-  return teamRuntime({ db, clock, sharedCompletion }, admissionIdentity);
+  return teamRuntime({ db, clock, sharedCompletion, ...(now && { now }) }, admissionIdentity);
 }
 
 function teamRuntime({ db, clock = () => Math.floor(performance.now()),
-  beforeCompleteCommit, beforeEffectCommit, effectReply, sharedCompletion } = {}, stagedIdentity) {
+  beforeCompleteCommit, beforeEffectCommit, effectReply, sharedCompletion, now: timestamp = () => new Date().toISOString() } = {}, stagedIdentity) {
   const keys = new WeakMap(), running = new Set();
   let closing = false, draining, requested = false;
   const admission = id => db.prepare('SELECT * FROM team_admissions WHERE source_task_id=?').get(id);
@@ -352,7 +352,7 @@ function teamRuntime({ db, clock = () => Math.floor(performance.now()),
           }
         }
       }
-      const now = new Date().toISOString();
+      const now = timestamp();
       const changed = db.prepare("UPDATE tasks SET status='completed',completed_at=?,updated_at=? WHERE id=? AND status='open'").run(now, now, taskId).changes;
       if (evaluated?.ctx) authority(evaluated.ctx);
       if (row?.policy_state === 'PINNED') revision(admission(taskId));

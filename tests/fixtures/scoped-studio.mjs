@@ -6,23 +6,24 @@ import { digest } from '../../src/extension-catalog.mjs';
 
 // A synthetic packet with its own pin. It exercises Studio's turn, accounting and access rules
 // without a staged Core packet. Tests of the published packet use KEIR_PREPARATION_PACKET.
-const packet = parse => {
+const packet = read => {
   const bytes = {
     skillBytes: Buffer.from('Synthetic authoring instructions.'),
     referenceBytes: Buffer.from('Synthetic language reference.'),
-    toolBytes: Buffer.from(`export const parseCandidate = ${parse};
-export const prepareCandidateTool = { name: 'prepare_candidate', description: 'Synthetic preparation.',
-  parameters: { type: 'object', properties: { candidate: { type: 'string' } }, required: ['candidate'], additionalProperties: false } };`),
+    toolBytes: Buffer.from(`export const readCandidate = ${read};
+export const correctsOnly = () => false;
+export const prepareCandidateTool = () => ({ name: 'prepare_candidate', description: 'Synthetic preparation.',
+  parameters: { type: 'object', properties: { candidate: { type: 'string' } }, required: ['candidate'], additionalProperties: false } });`),
   };
   const pin = value => ({ bytes: value.length, sha256: digest(value).slice(7) });
-  const manifestBytes = Buffer.from(JSON.stringify({ edition: 2, protocol: 'keir-authoring-preparation/1', ...pin(bytes.skillBytes),
+  const manifestBytes = Buffer.from(JSON.stringify({ edition: 3, protocol: 'keir-authoring-preparation/1', ...pin(bytes.skillBytes),
     reference: pin(bytes.referenceBytes), tools: pin(bytes.toolBytes),
     profile: { language: 'keir/3', model: 'keir-dcm/4', producer: 'keir-compiler-java/0.5.0', bundle: 'keir-mini-app/1' } }));
   return { ...bytes, manifestBytes, manifestDigest: digest(manifestBytes) };
 };
-export const syntheticPacket = packet('() => null');
+export const syntheticPacket = packet("() => ({ problem: { path: '/candidate', expected: 'a candidate' } })");
 // Passes a scripted candidate to Daymark's real compiler, validation and isolated checks.
-export const preparingPacket = packet('({ candidate }) => JSON.parse(candidate)');
+export const preparingPacket = packet('({ candidate }) => ({ candidate: JSON.parse(candidate) })');
 
 export const origin = 'http://127.0.0.1:32089';
 export const textReply = (text = 'Ready.', usage = { input_tokens: 100, output_tokens: 10 }) => Response.json({ status: 'completed',

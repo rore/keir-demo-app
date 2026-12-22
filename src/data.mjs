@@ -799,7 +799,8 @@ export function readOpenTaskMatch(db, scope, exactTitle, check) {
   return { matches: Boolean(row.matches) };
 }
 
-export function taskService(db, { guard, team, sharedCompletion } = {}) {
+// Isolated checks supply a fixed now so expected times stay exact. The application uses the real clock.
+export function taskService(db, { guard, team, sharedCompletion, now: timestamp = () => new Date().toISOString() } = {}) {
   function operationId(value) {
     if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value))
       throw new AppError(400, 'Use a valid task creation ID.');
@@ -951,7 +952,7 @@ export function taskService(db, { guard, team, sharedCompletion } = {}) {
           db.exec('SAVEPOINT interactive_task_create');
           try {
             gate.validate();
-            const now = new Date().toISOString();
+            const now = timestamp();
             const current = projectAccess(db, owner, proposal.projectId);
             const taskId = insertTask(db, current.owner_id, proposal.projectId, proposal.title, proposal.notes, JSON.stringify(proposal.tags), proposal.priority, proposal.dueAt, now, current.mode === 'TEAM' ? owner : null);
             if (current.mode === 'TEAM') admitTeamRoot(db, owner, taskId, id, now, sharedCompletion?.teamAdmission);
@@ -1007,7 +1008,7 @@ export function taskService(db, { guard, team, sharedCompletion } = {}) {
         if (sharedCompletion && context.authorize && context.authorize() !== owner)
           throw new AppError(401, 'Your demo session changed. Sign in again.');
         task(owner, id);
-        const now = new Date().toISOString();
+        const now = timestamp();
         const changed = db.prepare("UPDATE tasks SET status = 'completed', completed_at = ?, updated_at = ? WHERE owner_id = ? AND id = ? AND status = 'open'").run(now, now, owner, id).changes;
         if (changed) {
           // Generated inserts have no creation anchor; a later human completion is its own event.

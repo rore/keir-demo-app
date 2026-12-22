@@ -2,7 +2,7 @@ import { digest, json } from './extension-catalog.mjs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 
-const DAYMARK_PACKET_PIN = 'sha256:c79c5b162ecdfb27c8b55e0b1f0809c95c7f3634399bfa9c3c5998cd8eeb47b6';
+const DAYMARK_PACKET_PIN = 'sha256:f9193ac088a576d67d86a35f0bb4c9afad60ddaae0a42b5d4325926cc7ec59aa';
 const profile = { language: 'keir/3', model: 'keir-dcm/4', producer: 'keir-compiler-java/0.5.0', bundle: 'keir-mini-app/1' };
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const matches = (bytes, pin) => bytes instanceof Uint8Array && bytes.length > 0 && bytes.length <= 65536
@@ -28,8 +28,8 @@ export async function readDaymarkPreparationPacket(directory) {
   };
   try {
     const [manifestBytes, skillBytes, referenceBytes, toolBytes] = await Promise.all([
-      read('docs/agents/keir-authoring-skill-v2.json', 4096), read('docs/agents/keir-authoring-skill-v2.md'),
-      read('docs/specs/language.md'), read('authoring/prepare-candidate.mjs'),
+      read('docs/agents/keir-authoring-skill-v3.json', 4096), read('docs/agents/keir-authoring-skill-v3.md'),
+      read('docs/specs/language.md'), read('authoring/prepare-candidate-v3.mjs'),
     ]);
     return { manifestBytes, skillBytes, referenceBytes, toolBytes, manifestDigest: DAYMARK_PACKET_PIN };
   } catch { return null; }
@@ -40,11 +40,11 @@ export async function loadPreparationPacket({ manifestBytes, manifestDigest, ski
   try {
     if (!(manifestBytes instanceof Uint8Array) || manifestBytes.length > 4096 || digest(manifestBytes) !== manifestDigest) return null;
     const manifest = JSON.parse(utf8.decode(manifestBytes));
-    if (manifest.edition !== 2 || manifest.protocol !== 'keir-authoring-preparation/1' || json(manifest.profile) !== json(profile)
+    if (manifest.edition !== 3 || manifest.protocol !== 'keir-authoring-preparation/1' || json(manifest.profile) !== json(profile)
         || !matches(skillBytes, manifest) || !matches(referenceBytes, manifest.reference) || !matches(toolBytes, manifest.tools)) return null;
     const instructions = `${utf8.decode(skillBytes)}\n\n${utf8.decode(referenceBytes)}`;
-    const { parseCandidate, prepareCandidateTool } = await import(`data:text/javascript;base64,${Buffer.from(toolBytes).toString('base64')}`);
-    if (typeof parseCandidate !== 'function' || prepareCandidateTool?.name !== 'prepare_candidate') return null;
-    return { instructions, parseCandidate, prepareCandidateTool, manifestDigest };
+    const { correctsOnly, prepareCandidateTool, readCandidate } = await import(`data:text/javascript;base64,${Buffer.from(toolBytes).toString('base64')}`);
+    if (typeof readCandidate !== 'function' || typeof correctsOnly !== 'function' || prepareCandidateTool?.(null)?.name !== 'prepare_candidate') return null;
+    return { instructions, correctsOnly, prepareCandidateTool, readCandidate, manifestDigest };
   } catch { return null; }
 }

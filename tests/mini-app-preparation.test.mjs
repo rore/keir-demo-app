@@ -7,9 +7,10 @@ import { backup } from 'node:sqlite';
 import { setImmediate } from 'node:timers/promises';
 import { compareMiniApp } from '@keir/runtime-node/mini-app';
 import { createCompiler } from '../src/compiler.mjs';
-import { daymarkFeasibilityCatalog, daymarkPublishedDefinition } from '../src/feasibility-catalog.mjs';
+import { daymarkCatalogNotes, daymarkFeasibilityCatalog, daymarkPublishedDefinition } from '../src/feasibility-catalog.mjs';
 import { PREPARED_MINI_APP, PreparationError, preparePublishedMiniApp, validateScopedOperations } from '../src/mini-app-preparation.mjs';
-import { checkMiniApp, miniAppEligible, observeTeamMiniAppCase, readPersonalMiniApp, validateTeamMiniAppPlan } from '../src/mini-app-native-check.mjs';
+import { checkMiniApp, miniAppEligible, observeTeamMiniAppCase, personalMiniAppIsolation, readPersonalMiniApp, teamMiniAppIsolation,
+  validatePersonalMiniAppPlan, validateTeamMiniAppPlan } from '../src/mini-app-native-check.mjs';
 import { loadPreparationPacket } from '../src/preparation-packet.mjs';
 import { beforeCreateOffer, correction } from './fixtures/shared-before-create.mjs';
 import { createApp } from '../src/app.mjs';
@@ -23,6 +24,8 @@ import { createTeamRuntime } from '../src/team-runtime.mjs';
 import { sourceUpdateOffer } from './fixtures/shared-task-bundle.mjs';
 import { admitTaskDraft, seedEarlierTeamDiscussion } from './fixtures/task-authoring.mjs';
 import { digest, json } from '../src/extension-catalog.mjs';
+import { CHECK_ADDED_AT, CHECK_COMPLETED_AT } from '../src/shared-completion.mjs';
+import { candidateArgs, programSource, requestTool } from './fixtures/candidate-wire.mjs';
 import { miniAppAuthoringHandler } from '../src/mini-app-authoring.mjs';
 import { estimateAuthoringMicros, readAuthoringConfig } from '../src/authoring-config.mjs';
 
@@ -102,9 +105,9 @@ function preparationInput(t) {
   }
   assert.ok(directory && /^sha256:[a-f0-9]{64}$/.test(manifestDigest ?? ''));
   const bytes = path => readFileSync(join(directory, path));
-  return { manifestDigest, manifestBytes: bytes('docs/agents/keir-authoring-skill-v2.json'),
-    skillBytes: bytes('docs/agents/keir-authoring-skill-v2.md'), referenceBytes: bytes('docs/specs/language.md'),
-    toolBytes: bytes('authoring/prepare-candidate.mjs') };
+  return { manifestDigest, manifestBytes: bytes('docs/agents/keir-authoring-skill-v3.json'),
+    skillBytes: bytes('docs/agents/keir-authoring-skill-v3.md'), referenceBytes: bytes('docs/specs/language.md'),
+    toolBytes: bytes('authoring/prepare-candidate-v3.mjs') };
 }
 
 test('Personal selection diagnostics use captured and current native catalog keys', async t => {
@@ -141,12 +144,12 @@ test('Personal selection diagnostics use captured and current native catalog key
       calls++;
       const { currentContext: { snapshot, base } } = JSON.parse(JSON.parse(body).input.find(item => item.role === 'user').content);
       const candidate = { snapshot, base, agreement: { outcomes: ['Save parcel'], exclusions: [] },
-        programs: [{ model, entrypoint: renamed, source: 'fixture stops at native plan validation' }],
+        programs: [{ model, entrypoint: renamed, source: JSON.stringify({ domain: { id: 'parcel', version: '1' }, name: 'fixture', steps: [{ id: 'stop', let: { literal: true } }], return: { record: {} } }) }],
         cases: [{ id: 'Example', initial: {}, actions: [{ id: 'Save', operation: 'parcel.save', args: {} }],
           expected: [{ step: 'Save', facts: { saved: true } }] }] };
       return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
         output: [{ type: 'function_call', name: 'prepare_candidate', call_id: `request-${calls}`,
-          arguments: JSON.stringify({ candidate: JSON.stringify(candidate) }) }] });
+          arguments: JSON.stringify(candidateArgs(candidate, requestTool(JSON.parse(body)))) }] });
     },
   });
   t.after(async () => { await service.close(); db.close(); });
@@ -234,11 +237,11 @@ test('prepared Personal lifecycle events settle exact V1 and V2 admissions throu
       const programs = hooks.map(entrypoint => {
         const { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
         const tag = `${entrypoint === hooks[0] ? 'saved' : 'completed'}-${label}`;
-        return { entrypoint, model: model.digest, source: JSON.stringify({ language: 'keir/3', entrypoint, name: 'classify-intake',
+        return { entrypoint, model: model.digest, source: programSource({ entrypoint, name: 'classify-intake',
           domain: { ...domain, fingerprint: model.digest },
           steps: [{ id: 'source', call: 'tasks.get', args: { taskId: { cel: 'input.taskId' } } },
             { id: 'eligible', let: { cel: '"intake" in source.tags' } },
-            { id: 'mark', call: 'tasks.update', when: 'eligible', args: { addTag: { literal: tag } } }],
+            { id: 'mark', call: 'tasks.update', args: { addTag: { literal: tag } }, when: 'eligible' }],
           return: { record: { status: { cel: 'eligible ? "UPDATED" : "NO_OP"' } } },
         }) };
       });
@@ -255,7 +258,7 @@ test('prepared Personal lifecycle events settle exact V1 and V2 admissions throu
       const candidate = { snapshot, base, programs, cases, agreement: { outcomes: ['Tag intake tasks at save and completion.'], exclusions: ['Other tasks stay unchanged.'] } };
       candidates.push(candidate);
       return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
-        output: [{ type: 'function_call', name: 'prepare_candidate', call_id: label, arguments: JSON.stringify({ candidate: JSON.stringify(candidate) }) }] });
+        output: [{ type: 'function_call', name: 'prepare_candidate', call_id: label, arguments: JSON.stringify(candidateArgs(candidate, requestTool(JSON.parse(body)))) }] });
     },
   } });
   let app = await open(preparation);
@@ -417,30 +420,31 @@ test('standalone prepared Personal hooks keep independent selection timing', asy
   assert.equal(shared.reaction(actor, saved.id).receipt.effect, 'CONFIRMED');
 });
 
-test('loads the exact Core preparation tool only with the independently pinned edition-2 packet', async t => {
+test('loads the exact Core preparation tool only with the independently pinned edition-3 packet', async t => {
   const input = preparationInput(t);
   if (!input) return;
   const packet = await loadPreparationPacket(input);
   assert.equal(packet.instructions, `${input.skillBytes.toString('utf8')}\n\n${input.referenceBytes.toString('utf8')}`);
-  assert.deepEqual(packet.prepareCandidateTool.parameters.required, ['candidate']);
-  assert.equal(packet.parseCandidate({ candidate: '{}' }), null);
+  assert.deepEqual(packet.prepareCandidateTool(teamMiniAppIsolation).parameters.required, ['candidate']);
+  assert.equal(packet.readCandidate({ candidate: '{}' }, teamMiniAppIsolation).problem.path, '/candidate');
   for (const part of ['manifestBytes', 'skillBytes', 'referenceBytes', 'toolBytes'])
     assert.equal(await loadPreparationPacket({ ...input, [part]: Buffer.concat([input[part], Buffer.from('\n')]) }), null);
   assert.equal(await loadPreparationPacket({ ...input, manifestDigest: `sha256:${'0'.repeat(64)}` }), null);
 
-  const handler = miniAppAuthoringHandler(packet, { check() {}, validatePlan: validateTeamMiniAppPlan });
+  const handler = miniAppAuthoringHandler(packet, { check() {}, isolation: teamMiniAppIsolation, validatePlan: validateTeamMiniAppPlan });
   const candidate = { snapshot: 'snapshot', base: 'base', agreement: { outcomes: ['Check the new task.'], exclusions: [] },
-    programs: [{ model: `sha256:${'0'.repeat(64)}`, entrypoint: 'TaskBeforeCreate', source: '{}' }],
+    programs: [{ model: `sha256:${'0'.repeat(64)}`, entrypoint: 'TaskBeforeCreate', source: JSON.stringify({ domain: { id: 'example', version: '1' },
+      name: 'example', steps: [{ id: 'stop', let: { literal: true } }], return: { record: {} } }) }],
     cases: [{ id: 'Match', initial: {}, actions: [{ id: 'Save', operation: 'tasks.add',
       args: { title: 'Example', notes: 123, priority: 'high', tags: [], dueAt: null } }],
     expected: [{ step: 'Save', facts: { taskSaved: false, statusCode: 422, message: 'Add notes.' } }] }] };
-  await assert.rejects(handler.run(null, { candidate: JSON.stringify(candidate) }, {}), {
+  await assert.rejects(handler.run(null, candidateArgs(candidate, packet.prepareCandidateTool(teamMiniAppIsolation)), {}), {
     code: 'INVALID_TOOL_ARGUMENTS', diagnostics: [{ code: 'TYPE_MISMATCH', path: '/cases/0/actions/0/args/notes' }],
-    stopRepair: true,
+    stopRepair: false, repairHint: /was rejected: TYPE_MISMATCH.*only that case and keep its expected behavior/,
   });
 });
 
-test('edition-2 rejects malformed and unknown calls without another dispatch', async t => {
+test('edition-3 rejects malformed and unknown calls without another dispatch', async t => {
   const preparation = preparationInput(t);
   if (!preparation) return;
   const db = openData(':memory:');
@@ -488,7 +492,7 @@ test('edition-2 rejects malformed and unknown calls without another dispatch', a
       if (conversation.status !== 'RUNNING') return conversation;
       await setImmediate();
     }
-    assert.fail('Edition-2 Send did not settle.');
+    assert.fail('Edition-3 Send did not settle.');
   };
   let discussion = 'new', version = 0;
   for (const text of ['Missing candidate', 'Wrong type', 'Extra authority', 'Invalid candidate', 'Unknown tool']) {
@@ -538,7 +542,7 @@ test('a diagnosed literal annotation cannot be used to change the candidate', as
       { id: 'NearMiss', initial: {}, actions: [{ id: 'Save', operation: 'tasks.add', args: { ...args, notes: 'Ready.' } }],
         expected: [{ step: 'Save', facts: { statusCode: 201, taskSaved: true, message: '' } }] },
     ] };
-  const run = (handler, value) => handler.run(null, { candidate: JSON.stringify(value) }, {});
+  const run = (handler, value) => handler.run(null, candidateArgs(value, packet.prepareCandidateTool(teamMiniAppIsolation)), {});
   for (const change of [
     (_, expression) => { expression.literal = 'A different message.'; },
     value => { value.cases[0].actions[0].args.title = 'Other intake'; },
@@ -547,7 +551,7 @@ test('a diagnosed literal annotation cannot be used to change the candidate', as
     value => { value.agreement.exclusions.push('Only on Mondays.'); },
   ]) {
     let compiles = 0;
-    const handler = miniAppAuthoringHandler(packet, { base, target, check() {}, resolveDefinition: () => definition,
+    const handler = miniAppAuthoringHandler(packet, { base, target, isolation: teamMiniAppIsolation, check() {}, resolveDefinition: () => definition,
       validatePlan: (programs, cases) => validateTeamMiniAppPlan(programs, cases, base),
       compiler: { async compile() { assert.equal(++compiles, 1); return compiled; } } });
     await assert.rejects(run(handler, candidate), {
@@ -562,6 +566,57 @@ test('a diagnosed literal annotation cannot be used to change the candidate', as
       stopRepair: true, diagnostics: [{ code: 'REPAIR_CHANGED_CANDIDATE', path: '/programs' }],
     });
     assert.equal(compiles, 1);
+  }
+});
+
+test('one correction may change only the program or case that was rejected', async t => {
+  const input = preparationInput(t);
+  if (!input) return;
+  const packet = await loadPreparationPacket(input);
+  const target = 'PERSONAL:example', entrypoint = 'TaskCreated', { snapshot, entries } = daymarkFeasibilityCatalog({ target });
+  const { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
+  const facts = { status: 'OPEN', priority: 'high', tags: [], createdTitle: '' };
+  const save = (id, dueAt, expected) => ({ id, initial: {}, actions: [{ id: 'Save', operation: 'tasks.save',
+    args: { title: id, notes: '', priority: 'high', tags: [], dueAt } }], expected: [{ step: 'Save', facts: { ...facts, ...expected } }] });
+  const candidate = { snapshot, base: 'opaque', agreement: { outcomes: ['Give new high-priority tasks two days.'], exclusions: [] },
+    programs: [{ model: model.digest, entrypoint, source: JSON.stringify({ domain, name: 'two-days', steps: [
+      { id: 'task', call: 'tasks.get', args: { taskId: { cel: 'input.taskId' } } },
+      { id: 'due', let: { cel: "task.priority == 'high' && !has(task.dueAt)" } },
+      { id: 'set', call: 'tasks.update', args: { dueAt: { cel: "input.occurredAt + duration('172800s')" } }, when: 'due' },
+    ], return: { record: { status: { cel: "due ? 'UPDATED' : 'NO_OP'" } } } }) }],
+    // The isolated check adds every task at one fixed time.
+    cases: [save('Undated', null, { dueAt: '2026-01-04T03:04:05.678Z', effect: 'UPDATED' }),
+      save('Dated', '2026-02-01T09:00:00.000Z', { dueAt: '2026-02-01T09:00:00.000Z', effect: 'NONE' })] };
+  const good = candidateArgs(candidate, packet.prepareCandidateTool(personalMiniAppIsolation));
+  const changed = (args, mutate) => { const copy = structuredClone(args); mutate(copy.candidate); return copy; };
+  const handler = () => miniAppAuthoringHandler(packet, { target, base: {}, isolation: personalMiniAppIsolation, snapshot: () => snapshot, check() {},
+    resolveDefinition: (digest, hook) => daymarkPublishedDefinition(target, digest, hook), validatePlan: validatePersonalMiniAppPlan, compiler: createCompiler() });
+  const rejected = async (tool, args) => {
+    try { await tool.run(null, args, {}); } catch (error) { return error; }
+    assert.fail('Expected a rejected candidate.');
+  };
+  const badProgram = changed(good, value => value.programs[0].return[0].value.cel = "due ? 'UPDATED' : 'NO_OP");
+  const badCase = changed(good, value => value.cases[1].id = 'not-allowed');
+  for (const [first, path, hint, other] of [
+    [badProgram, '/programs/0/source/return/record', /compiler rejected .*only that program and keep its entrypoint, model/, value => value.cases[0].actions[0].facts.effect = 'NONE'],
+    [badProgram, '/programs/0/source/return/record', /./, value => Object.assign(value.programs[0], { entrypoint: 'TaskCompleted' })],
+    [badCase, '/candidate/cases/1/id', /needs a letter.*only that case/, value => value.programs[0].name = 'renamed'],
+  ]) {
+    let tool = handler();
+    const error = await rejected(tool, first);
+    assert.equal(error.stopRepair, false);
+    assert.equal(error.diagnostics[0].path, path);
+    assert.match(error.repairHint, hint);
+    assert.equal((await rejected(tool, changed(good, other))).diagnostics[0].code, 'REPAIR_CHANGED_CANDIDATE');
+    tool = handler();
+    await rejected(tool, first);
+    const { event } = await tool.run(null, good, {});
+    const { source, artifacts } = event.terminal.proposal;
+    const bundle = readPersonalMiniApp('example', source, artifacts), report = await checkMiniApp(bundle, 'maya', () => {});
+    assert.equal(miniAppEligible(bundle, report), true, JSON.stringify(report.cases.map(({ rows }) => rows)));
+    tool = handler();
+    await rejected(tool, first);
+    assert.equal((await rejected(tool, first)).stopRepair, true);
   }
 });
 
@@ -835,4 +890,18 @@ test('prepared Team linked work checks native ordering and recovers only confirm
     assert.equal(copy.prepare('SELECT count(*) AS n FROM tasks WHERE origin_event_id=?').get(confirmedEvent).n, 1);
     assert.equal(copy.prepare('SELECT count(*) AS n FROM tasks WHERE origin_event_id=?').get(unresolvedEvent).n, 0);
   } finally { await copiedTeam.close(); await copiedCapability.close(); copy.close(); }
+});
+
+test('host notes match the isolated checks they describe', async () => {
+  const notes = target => daymarkCatalogNotes({ target });
+  const team = notes('TEAM:x'), personal = notes('PERSONAL:x');
+  for (const [scope, target] of [[team, 'TEAM:x'], [personal, 'PERSONAL:x']]) {
+    const { entries } = daymarkFeasibilityCatalog({ target });
+    const hooks = new Set(entries.flatMap(({ entrypoints }) => Object.keys(entrypoints)));
+    const capabilities = new Set(entries.flatMap(entry => Object.keys(entry.capabilities)));
+    assert.deepEqual(new Set(Object.keys(scope.events).filter(name => name !== 'timing')), hooks);
+    assert.deepEqual(new Set(Object.keys(scope.capabilities)), capabilities);
+    assert.ok(scope.cases.times.includes(CHECK_ADDED_AT) && scope.cases.times.includes(CHECK_COMPLETED_AT));
+    assert.match(scope.revision, /exactly the entrypoints of prior.programs/);
+  }
 });

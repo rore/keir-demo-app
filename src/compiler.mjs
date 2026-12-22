@@ -37,6 +37,7 @@ const messages = {
   TYPE_MISMATCH: 'The value does not match the required type.',
 };
 export const isCompilerDiagnosticCode = code => Object.hasOwn(messages, code);
+export const compilerDiagnosticMessage = code => messages[code];
 const structural = new Set(('domain id version fingerprint entrypoint name language steps return record args call let cel literal type when onError '
   + 'capabilities parameters types fields consumer kind grants capabilityPolicy format effect input output errors values binding').split(' '));
 const sourceCollection = /^\/source(\/steps\/(0|[1-9][0-9]?)\/args|\/return\/record)(?:\/([A-Za-z][A-Za-z0-9_]{0,99})(?:\/(cel|literal|type))?)?$/;

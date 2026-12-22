@@ -1,4 +1,5 @@
 import { AuthoringError } from './authoring-provider.mjs';
+import { compilerDiagnosticMessage, isCompilerDiagnosticCode } from './compiler.mjs';
 import { digest, json } from './extension-catalog.mjs';
 import { PREPARED_MINI_APP, PreparationError, preparePublishedMiniApp } from './mini-app-preparation.mjs';
 export function readAuthoringCatalog(publisher, scope) {
@@ -50,16 +51,21 @@ function repairIdentity(candidate, { index, path }) {
   return digest(json(copy));
 }
 
-export function miniAppAuthoringHandler(packet, { compiler, check, resolveDefinition, validatePlan, target, base, snapshot, isolationDigest, hostId }) {
+const caseProblems = {
+  TYPE_MISMATCH: 'The value does not match the declared case schema.',
+  OPERATION_ARGUMENTS_INVALID: 'The action arguments are not valid for that operation, such as a time outside the declared UTC form.',
+};
+
+export function miniAppAuthoringHandler(packet, { compiler, check, resolveDefinition, validatePlan, target, base, snapshot, isolation, isolationDigest, hostId }) {
   let retry;
   return {
     invalidOfferCode: 'SHARED_OFFER_INVALID',
     retainOfferDiagnostic: target?.startsWith('PERSONAL:') === true,
     async run(_host, args, { signal }) {
-      const candidate = packet.parseCandidate(args);
+      const { candidate, problem } = packet.readCandidate(args, isolation);
       try {
-        if (!candidate) throw new PreparationError('INVALID_CANDIDATE', '/candidate');
-        if (retry && repairIdentity(candidate, retry.slot) !== retry.identity)
+        if (!candidate) throw Object.assign(new PreparationError('INVALID_CANDIDATE', problem.path), { expected: problem.expected });
+        if (retry && !(retry.slot ? repairIdentity(candidate, retry.slot) === retry.identity : packet.correctsOnly(retry.path, retry.args, args)))
           throw new PreparationError('REPAIR_CHANGED_CANDIDATE', '/programs');
         const { programs, agreement, cases } = candidate;
         const prepared = await preparePublishedMiniApp(candidate, { compiler, resolveDefinition, validatePlan, signal, check, useHostRegistry: !!hostId });
@@ -75,16 +81,27 @@ export function miniAppAuthoringHandler(packet, { compiler, check, resolveDefini
       } catch (cause) {
         if (!(cause instanceof PreparationError)) throw cause;
         const slot = !retry && cause.repair;
+        const path = slot ? `/programs/${slot.index}/source/${slot.path.join('/')}` : cause.path;
+        let hint;
         if (slot) {
           const identity = repairIdentity(candidate, slot);
-          if (identity) retry = { slot, identity };
+          if (identity) {
+            retry = { slot, identity };
+            const annotation = slot.expectedType === 'String' ? 'Remove the type annotation.' : `Use the declared type ${slot.expectedType}.`;
+            hint = `The literal at ${path} requires ${slot.expectedType}. ${annotation} Keep its value, all other source, cases and scope unchanged.`;
+          }
+        } else if (!retry && (cause.expected || isCompilerDiagnosticCode(cause.code) && /^\/programs\/\d+\/source/.test(path)
+              || caseProblems[cause.code] && /^\/cases\/\d+\/actions\//.test(path))
+            && packet.correctsOnly(path, args, args)) {
+          // The compiler, the case declarations or the wire rejected one part. Only that program or case may change.
+          retry = { path, args: structuredClone(args) };
+          hint = `${cause.expected ? `${path} needs ${cause.expected}.` : path.startsWith('/cases/')
+            ? `${path} was rejected: ${cause.code}. ${caseProblems[cause.code]}`
+            : `The compiler rejected ${path}: ${cause.code}. ${compilerDiagnosticMessage(cause.code)}`} Correct only that ${
+            path.includes('/cases/') ? 'case and keep its expected behavior' : 'program and keep its entrypoint, model and agreed behavior'}. Send everything else unchanged.`;
         }
-        const path = slot ? `/programs/${slot.index}/source/${slot.path.join('/')}` : cause.path;
-        const annotation = slot?.expectedType === 'String' ? 'Remove the type annotation.' : `Use the declared type ${slot?.expectedType}.`;
         throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), {
-          diagnostics: [{ code: cause.code, path }],
-          repairHint: slot && `The literal at ${path} requires ${slot.expectedType}. ${annotation} Keep its value, all other source, cases and scope unchanged.`,
-          stopRepair: !slot || !retry,
+          diagnostics: [{ code: cause.code, path }], repairHint: hint, stopRepair: !hint,
         });
       }
     },
