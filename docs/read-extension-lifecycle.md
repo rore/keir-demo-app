@@ -83,14 +83,19 @@ The published model lists events and operations. It doesn't say, for example, th
 Personal and Team projects use the same assistant.
 
 1. **Send.** Daymark sends the message to the AI provider with the discussion so far, the published operations and [what they mean](#what-the-operations-mean), and the saved draft it may build on. A proposal that wasn't saved is included as `unsavedProposal`, for reference only.
-2. **Answer or propose.** The assistant can ask a question (`ask_clarification`) or offer a proposal (`prepare_candidate`). A proposal contains the agreed behavior, the complete source and the examples. Daymark compiles the source and validates the examples straight away. It allows one correction of a mistyped value, which can't change the behavior or the examples.
+2. **Answer or propose.** The assistant can ask a question (`ask_clarification`) or offer a proposal (`prepare_candidate`). A proposal contains the agreed behavior, the complete source and the examples. Daymark checks it before showing it, and saves nothing:
+   - It compiles the source and writes what the rules do, from the source and [the declared meanings](#what-the-operations-mean). If it can't describe a rule completely, there is no proposal.
+   - It runs the examples on synthetic tasks. If one gives another result, the assistant may correct a program or an example's inputs once. It can never change an expected result.
+   - It runs the examples again on altered copies of the rules, such as one that never refuses. An example must notice each copy. If none does, the assistant may add examples once. A refusal or an action that still no example shows stops the proposal. Any other gap is shown to the person.
+
+   One message uses at most three AI requests.
 3. **Confirm and check.** Daymark saves those exact compiled rules as one revision, then runs the examples against synthetic tasks. It doesn't call the AI or compile again. If the membership, draft, selection or published operations changed since the proposal, nothing is saved. A failed check doesn't undo the save.
 4. **Approve.** The person approves that revision and its results.
 5. **Turn on.** This is a separate choice. From then on, matching task events use the rule, with no AI request.
 
 The assistant has no tool to save, simulate, approve, turn on or change a task. A valid proposal doesn't prove that it matches what the person meant. That's why the examples and the approval exist.
 
-Descriptions of a proposal come from the compiled rule and Daymark's model. Parts that can't be described are marked partial or unavailable.
+Studio shows the assistant's own text as a summary, and next to it what Daymark derived from the rules. The derived text is the one to rely on.
 
 Repeating a request reads its first result. It doesn't call the AI or save again.
 

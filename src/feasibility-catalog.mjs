@@ -33,6 +33,17 @@ export function daymarkTeamMembers(db, projectId) {
   return db.prepare('SELECT user_id AS id,role FROM project_members WHERE project_id=? ORDER BY user_id LIMIT 33').all(projectId);
 }
 
+// The names a person sees in place of the exact IDs a rule can hold.
+export function daymarkNames(db, { actor, target }) {
+  const team = target.startsWith('TEAM:'), id = target.slice(target.indexOf(':') + 1);
+  const named = rows => Object.fromEntries(rows.map(({ id, name }) => [id, name]));
+  return {
+    UserId: named(team ? db.prepare('SELECT u.id,u.name FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=?').all(id) : []),
+    ProjectId: named(team ? db.prepare('SELECT id,name FROM projects WHERE id=?').all(id)
+      : db.prepare("SELECT id,name FROM projects WHERE owner_id=? AND mode='PERSONAL'").all(actor)),
+  };
+}
+
 // How the isolated examples run. These facts describe the check, not the application.
 export function daymarkCaseFacts({ target }) {
   const team = target.startsWith('TEAM:');
@@ -41,13 +52,12 @@ export function daymarkCaseFacts({ target }) {
     start: `Each case starts with an empty project${team ? ' and its current members' : ''}. Tasks saved by earlier actions in the same case are present for later ones.`,
     programs: 'Only the programs in this proposal run. Without a TaskCreated program, saving a task has effect NONE; the same holds for completing.',
     times: 'Every task is added at 2026-01-02T03:04:05.678Z and completed at 2026-01-02T04:04:05.678Z. An exact relative due date follows from these. Times have this UTC form.',
-    facts: `Facts describe the task after the rule has finished, so tasks.save and tasks.complete show any change the rule made to it. A completed task still shows the priority, tags and due date it had before, whether or not a rule covers it.${
-      team ? '' : ' For a task the rule created they show only its title; its other fields are an unverified limit.'}`,
+    facts: `Facts describe the task after the rule has finished, so tasks.save and tasks.complete show any change the rule made to it. A completed task still shows the priority, tags and due date it had before, whether or not a rule covers it.`,
     failures: 'Every write is confirmed, so a failed or uncertain write is an unverified limit.',
     message: 'An empty text when the action succeeds. When a rule declines it, exactly the message that rule returns.',
+    createdDetails: `Describes only a task that the rule created during this action. If the rule created none, createdDetails has no fields and createdTitle is an empty text. If it created one, all fields are present, with an empty text for no ${team ? 'notes, due date or assignee. linked is true only when the program supplied parentTaskId' : 'notes or due date'}.`,
     ...(team && {
       statusCode: '201 for a saved task, 200 for a completed task, 422 when a rule declines the action, 403 when that member may not complete the task. A declined save has status NOT_SAVED, an empty dueAt and the tags exactly as written in args; a declined completion leaves the task OPEN.',
-      createdDetails: 'Describes only a task that the rule created during this action. If the rule created none, createdDetails has no fields and createdTitle is an empty text. If it created one, all five fields are present, with an empty text for no notes, due date or assignee. linked is true only when the program supplied parentTaskId.',
     }),
   };
 }

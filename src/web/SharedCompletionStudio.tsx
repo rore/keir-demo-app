@@ -36,7 +36,17 @@ type ConditionTree<T> = ConditionGroup<T> | T;
 type GateLeaf = { field: string; value: string | boolean | null };
 type GateCondition = ConditionTree<GateLeaf>;
 type MiniAppFacts = Record<string, unknown>;
+type Phrase = string | { all: Phrase[] } | { any: Phrase[] };
+type Labelled = { label: string; value: string }[];
+type Refusal = { when: Phrase; shows: Labelled };
+type MiniAppReview = {
+  rules: { entrypoint: string; event: string; refuses?: Refusal; ifFails: string; notes: string[];
+    actions: { does: string; when: Phrase; values: Labelled; unset: string[]; ifNot: string; ifUnknown: string; later: { in: string; sees: string }[] }[];
+    handled: { does: string; code: string; refuses?: Refusal }[] }[];
+  gaps: { rule: string; what: string; checked: boolean }[];
+};
 type MiniAppBehavior = {
+  review?: MiniAppReview;
   agreement: { outcomes: string[]; exclusions: string[] };
   programs: { entrypoint: string; source: string }[];
   cases: { id: string; initial: MiniAppFacts; actions: { id: string; operation: string; args: MiniAppFacts }[];
@@ -247,6 +257,46 @@ function miniAppCheckLabel(value: MiniAppBehavior) {
   if (value.outcomes.some(({ status }) => status === "INCONCLUSIVE")) return "Checked examples · Check inconclusive";
   return historyCheckLabel.CHECKED;
 }
+function phrase(value: Phrase, inner = false): string {
+  if (typeof value === "string") return value;
+  const text = "all" in value ? value.all.map(part => phrase(part, true)).join(" and ") : value.any.map(part => phrase(part, true)).join(" or ");
+  return inner ? `(${text})` : text;
+}
+const when = (value: Phrase) => value === "always" ? "every time" : value === "never" ? "never" : `when ${phrase(value)}`;
+function Values({ items }: { items: Labelled }) {
+  return items.length ? <dl>{items.map(({ label, value }) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl> : null;
+}
+function MiniAppRules({ review: { rules, gaps } }: { review: MiniAppReview }) {
+  const groups = [["Not shown by the examples", "No example would notice if these parts were missing or different.", gaps.filter(gap => gap.checked)],
+    ["Not tested", "Daymark could not test whether the examples show these parts.", gaps.filter(gap => !gap.checked)]] as const;
+  return <section aria-label="What it does">
+    <h4>What it does</h4>
+    <p>Daymark wrote this from the rules themselves, not from the assistant’s words.</p>
+    {rules.map(rule => <section key={rule.entrypoint} aria-label={rule.event}>
+      <h5>{rule.event}</h5>
+      {rule.refuses && (rule.refuses.when === "never" ? <p>Never stops the action.</p>
+        : <><p>Stops the action {when(rule.refuses.when)}.</p><Values items={rule.refuses.shows} /></>)}
+      {rule.actions.map((action, index) => <div key={index}>
+        <p>{action.does} {when(action.when)}.</p>
+        <Values items={action.values} />
+        {action.unset.length > 0 && <p>Not set by this rule: {action.unset.join(", ")}.</p>}
+        <ul>
+          <li>If this does not happen: {action.ifNot}</li>
+          <li>If nobody can tell whether it happened: {action.ifUnknown}</li>
+          {action.later.map((link, at) => <li key={at}>{link.in}, if this did not happen: {link.sees}</li>)}
+        </ul>
+      </div>)}
+      {rule.handled.map(item => <p key={`${item.does}-${item.code}`}>If “{item.does}” is rejected ({item.code}), {item.refuses
+        ? item.refuses.when === "never" ? "the action goes ahead." : `the action is stopped ${when(item.refuses.when)}.` : "the rule ends without a failure."}</p>)}
+      <p>If the rule itself fails: {rule.ifFails}</p>
+      {rule.notes.map(note => <p key={note}>{note}</p>)}
+    </section>)}
+    {groups.map(([title, text, items]) => items.length > 0 && <section key={title} aria-label={title}>
+      <h5>{title}</h5><p>{text}</p>
+      <ul>{items.map(({ rule, what }) => <li key={`${rule}-${what}`}>{rule}. {what}.</li>)}</ul>
+    </section>)}
+  </section>;
+}
 function MiniAppRows({ facts }: { facts: MiniAppFacts }) {
   return <dl>{Object.entries(facts).map(([field, value]) =>
     <div key={field}><dt>{field}</dt><dd>{typeof value === "string" ? value : JSON.stringify(value)}</dd></div>)}</dl>;
@@ -256,12 +306,13 @@ function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" 
   value: Behavior; checked?: Review["checked"]; exampleLabel?: string; personal?: boolean; summary?: boolean;
 }) {
   if ("miniApp" in value) {
-    const { agreement, programs, cases, observations, outcomes } = value.miniApp;
+    const { agreement, programs, cases, observations, outcomes, review } = value.miniApp;
     return <>
-      <h4>Agreed behavior</h4>
+      <h4>{review ? "The assistant’s summary" : "Agreed behavior"}</h4>
       <ul>{agreement.outcomes.map((outcome, index) => <li key={index}>{outcome}</li>)}</ul>
       {agreement.exclusions.length > 0 && <><h4>Outside this rule</h4>
         <ul>{agreement.exclusions.map((exclusion, index) => <li key={index}>{exclusion}</li>)}</ul></>}
+      {review && <MiniAppRules review={review} />}
       {!summary && <>
         <details><summary>Programs</summary>{programs.map(program =>
           <section key={program.entrypoint} aria-label={program.entrypoint}>

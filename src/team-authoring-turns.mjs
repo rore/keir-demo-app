@@ -4,6 +4,7 @@ import { digest, json } from './extension-catalog.mjs';
 import { AuthoringError } from './authoring-provider.mjs';
 import { clarificationTool, createAuthoringState, runAuthoringTurn } from './keir-authoring-agent.mjs';
 import { authoringTranscript } from './authoring-transcript.mjs';
+import { examineExamples } from './mini-app-examples.mjs';
 import { authorizedSelectionHook, canPrepareWith, miniAppAuthoringHandler, readAuthoringCatalog, resolvePublishedDefinition } from './mini-app-authoring.mjs';
 import { PREPARED_MINI_APP, validateScopedOperations } from './mini-app-preparation.mjs';
 
@@ -173,7 +174,8 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
       }
       return null;
     };
-    let catalogAtDiscovery, unsavedIncluded = false, omitUnsaved = false;
+    let catalogAtDiscovery, describedAtDiscovery, unsavedIncluded = false, omitUnsaved = false;
+    const meaningOf = described => json(described?.semantics ?? null);
     const scoped = {
       omitOptionalContext() {
         if (!unsavedIncluded || omitUnsaved) return false;
@@ -189,13 +191,17 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
         if (catalogAtDiscovery !== undefined && catalogAtDiscovery !== catalog) throw new AuthoringError('STALE_CONTEXT');
         catalogAtDiscovery = catalog;
         const declarations = JSON.parse(catalog), described = preparationPacket && describe(declarations.entries), caseFacts = adapter.caseFacts?.(hostScope);
+        if (describedAtDiscovery && meaningOf(describedAtDiscovery) !== meaningOf(described)) throw new AuthoringError('STALE_CONTEXT');
+        describedAtDiscovery = described || undefined;
         const incomplete = described && (described.undescribed.events.length > 0 || described.undescribed.operations.length > 0);
         const saved = packet && adapter.readPrior?.(hostScope);
-         const priorUnavailable = !!saved && (saved.unavailable === true || !canExport(saved, declarations.entries));
+        // The examples of an older draft can lack facts that are observed now. Its rules are still the base to revise.
+        const prior = !saved || saved.unavailable === true ? null : [saved, { ...saved, cases: [], casesUnavailable: true }]
+          .find(item => canExport(item, declarations.entries)) ?? null, priorUnavailable = !!saved && !prior;
         const facts = { ...declarations,
           ...(described && { entries: described.entries, semantics: described.semantics, ...(incomplete && { status: 'PARTIAL' }) }),
           ...(isolationDeclarations && { isolation: { ...isolationDeclarations, ...(caseFacts && { facts: caseFacts }) } }),
-          ...(packet ? { base: baseRef, prior: priorUnavailable ? null : saved ?? null, ...(priorUnavailable && { priorUnavailable }) }
+          ...(packet ? { base: baseRef, prior, ...(priorUnavailable && { priorUnavailable }) }
             : { preparation: 'UNAVAILABLE' }) };
         const unsavedProposal = packet && !priorUnavailable && readUnsaved(declarations.entries);
         if (!unsavedProposal) return facts;
@@ -236,13 +242,21 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     };
     const catalogCurrent = () => {
       if (catalogAtDiscovery === undefined) return true;
-      try { return readCatalog() === catalogAtDiscovery && readIsolation() === isolation; }
+      try {
+        return readCatalog() === catalogAtDiscovery && readIsolation() === isolation
+          && (!describedAtDiscovery || meaningOf(describe(JSON.parse(catalogAtDiscovery).entries)) === meaningOf(describedAtDiscovery));
+      }
       catch { return false; }
     };
     const prepareTool = packet && miniAppAuthoringHandler(packet, {
       compiler: authoring.compiler, target: projectId, base, hostId: adapter.id,
       snapshot: () => digest(catalogAtDiscovery), isolation: isolationDeclarations, isolationDigest: digest(isolation),
-      described: () => describe(JSON.parse(catalogAtDiscovery).entries),
+      // The proposal rests on what the assistant was shown, and catalogCurrent stops the turn when that changes.
+      described: () => describedAtDiscovery,
+      names: () => adapter.names?.(hostScope),
+      examine: (prepared, altered, { signal }) => examineExamples(prepared, altered, { target: projectId, actor, adapter, isolation: isolationDeclarations,
+        compiler: authoring.compiler, signal, resolveDefinition: (model, entrypoint) => adapter.resolveDefinition({ ...hostScope, model, entrypoint }),
+        check() { if (!current()) throw new AuthoringError('STALE_CONTEXT'); } }),
       check(candidate) {
         if (!current() || !catalogAtDiscovery || !catalogCurrent() || candidate.base !== baseRef
             || candidate.snapshot !== JSON.parse(catalogAtDiscovery).snapshot || json(base) !== json(scoped.base()))
@@ -302,7 +316,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
            return native.complete(value);
          }) },
            host: scoped, tools: [clarificationTool, ...(packet ? [packet.prepareCandidateTool(isolationDeclarations, publishedEntries(), { snapshot: publishedSnapshot(), base: baseRef })] : [])],
-           maxProviderCalls: 2, requireDiagnosedRepair: true,
+           maxProviderCalls: 3, maxRepairs: 2, requireDiagnosedRepair: true,
            hostTools: packet ? { prepare_candidate: prepareTool } : {}, context, state,
            instructions, discoverBeforeReply: true, transcript,
            input: { id: input.operationId, expectedVersion: input.expectedVersion, text: input.text }, signal: controller.signal });

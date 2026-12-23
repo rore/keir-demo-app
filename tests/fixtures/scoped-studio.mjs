@@ -16,10 +16,11 @@ export const prepareCandidateTool = () => ({ name: 'prepare_candidate', descript
   parameters: { type: 'object', properties: { candidate: { type: 'string' } }, required: ['candidate'], additionalProperties: false } });`),
     semanticsBytes: Buffer.from(`export const readHostSemantics = (semantics, entries) => ({ semantics, entries, undescribed: { events: [], operations: [] } });
 export const undescribedUse = () => null;`),
+    reviewBytes: Buffer.from('export const reviewPrograms = () => ({ rules: [] });\nexport const alteredPrograms = () => [];'),
   };
   const pin = value => ({ bytes: value.length, sha256: digest(value).slice(7) });
   const manifestBytes = Buffer.from(JSON.stringify({ edition: 3, protocol: 'keir-authoring-preparation/1', ...pin(bytes.skillBytes),
-    reference: pin(bytes.referenceBytes), tools: pin(bytes.toolBytes), semantics: pin(bytes.semanticsBytes),
+    reference: pin(bytes.referenceBytes), tools: pin(bytes.toolBytes), semantics: pin(bytes.semanticsBytes), review: pin(bytes.reviewBytes),
     profile: { language: 'keir/3', model: 'keir-dcm/4', producer: 'keir-compiler-java/0.5.0', bundle: 'keir-mini-app/1' } }));
   return { ...bytes, manifestBytes, manifestDigest: digest(manifestBytes) };
 };
@@ -49,7 +50,7 @@ export async function openStudio(db, { authoring, ...options }) {
 }
 export const studioPath = target => `/api/shared-studio/${encodeURIComponent(target)}`;
 export async function until(read, description = 'The scripted turn') {
-  for (const deadline = Date.now() + 20_000; Date.now() < deadline;) {
+  for (const deadline = Date.now() + 60_000; Date.now() < deadline;) {
     const value = await read();
     if (value) return value;
     await setTimeout(5); // A real compile can take a few seconds.

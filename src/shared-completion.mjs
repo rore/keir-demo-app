@@ -808,6 +808,8 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
             break;
           }
         }
+        // A refused save leaves nothing to complete, so this step and the later ones cannot be observed.
+        if (bundle.preparedCheck && action.ref === ref && !staged.has(target)) throw unavailable();
         const before = tasks.getTask(admin, target);
         try {
           const completed = await tasks.completeTask(actor, target, { authorize: () => { check(); return actor; },

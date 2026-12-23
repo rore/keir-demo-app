@@ -7,6 +7,7 @@ import { backup } from 'node:sqlite';
 import { setImmediate } from 'node:timers/promises';
 import { compareMiniApp } from '@keir/runtime-node/mini-app';
 import { createCompiler } from '../src/compiler.mjs';
+import { daymarkSemantics } from '../src/host-semantics.mjs';
 import { describeCatalog } from './fixtures/host-semantics.mjs';
 import { daymarkCaseFacts, daymarkFeasibilityCatalog, daymarkPublishedDefinition } from '../src/feasibility-catalog.mjs';
 import { PREPARED_MINI_APP, PreparationError, preparePublishedMiniApp, validateScopedOperations } from '../src/mini-app-preparation.mjs';
@@ -29,6 +30,8 @@ import { CHECK_ADDED_AT, CHECK_COMPLETED_AT } from '../src/shared-completion.mjs
 import { candidateArgs, programSource, requestTool } from './fixtures/candidate-wire.mjs';
 import { miniAppAuthoringHandler } from '../src/mini-app-authoring.mjs';
 import { estimateAuthoringMicros, readAuthoringConfig } from '../src/authoring-config.mjs';
+
+const describedBy = (packet, target) => () => packet.readHostSemantics(daymarkSemantics({ target }), daymarkFeasibilityCatalog({ target }).entries);
 
 test('scoped boolean schemas accept or reject at the declared field', () => {
   const cases = [{ initial: {}, actions: [{ operation: 'example.check', args: {} }], expected: [{ facts: { ready: true } }] }];
@@ -108,7 +111,8 @@ function preparationInput(t) {
   const bytes = path => readFileSync(join(directory, path));
   return { manifestDigest, manifestBytes: bytes('docs/agents/keir-authoring-skill-v3.json'),
     skillBytes: bytes('docs/agents/keir-authoring-skill-v3.md'), referenceBytes: bytes('docs/specs/language.md'),
-    toolBytes: bytes('authoring/prepare-candidate-v3.mjs'), semanticsBytes: bytes('authoring/host-semantics.mjs') };
+    toolBytes: bytes('authoring/prepare-candidate-v3.mjs'), semanticsBytes: bytes('authoring/host-semantics.mjs'),
+    reviewBytes: bytes('authoring/review.mjs') };
 }
 
 test('Personal selection diagnostics use captured and current native catalog keys', async t => {
@@ -253,7 +257,7 @@ test('prepared Personal lifecycle events settle exact V1 and V2 admissions throu
       });
       const cases = [true, false].map(match => {
         const id = match ? 'Intake' : 'Unrelated', tags = match ? ['intake'] : [];
-        const facts = { priority: 'normal', dueAt: '', createdTitle: '', effect: match ? 'UPDATED' : 'NONE' };
+        const facts = { priority: 'normal', dueAt: '', createdTitle: '', createdDetails: {}, effect: match ? 'UPDATED' : 'NONE' };
         return { id, initial: {}, actions: [{ id: 'Save', operation: 'tasks.save',
           args: { title: id, notes: '', priority: 'normal', tags, dueAt: null } },
         { id: 'Complete', operation: 'tasks.complete', args: { savedStep: 'Save' } }],
@@ -287,7 +291,7 @@ test('prepared Personal lifecycle events settle exact V1 and V2 admissions throu
   const { extensionId } = await request('/api/shared-studio/new-personal', { operationId: randomUUID() });
   const path = `/api/shared-studio/PERSONAL:${extensionId}`;
   async function until(read, ready) {
-    const limit = performance.now() + 18000;
+    const limit = performance.now() + 60_000;
     do {
       const found = await read();
       if (ready(found)) return found;
@@ -388,7 +392,7 @@ test('standalone prepared Personal hooks keep independent selection timing', asy
     const programs = [{ entrypoint: hook, model, source: bindings[hook] }];
     const cases = ['intake', 'unrelated'].map(tag => {
       const matches = tag === 'intake', atSave = matches && hook === 'TaskCreated';
-      const original = { priority: 'low', tags: [tag], dueAt: '', effect: 'NONE', createdTitle: '' };
+      const original = { priority: 'low', tags: [tag], dueAt: '', effect: 'NONE', createdTitle: '', createdDetails: {} };
       const updated = { ...original, priority: 'high', tags: [tag, 'ready'], effect: 'UPDATED' };
       return { id: tag, initial: {}, actions: [{ id: 'Save', operation: 'tasks.save',
         args: { title: 'File receipt', notes: '', tags: [tag], priority: 'low', dueAt: null } },
@@ -433,7 +437,7 @@ test('loads the exact Core preparation tool only with the independently pinned e
   assert.equal(packet.instructions, `${input.skillBytes.toString('utf8')}\n\n${input.referenceBytes.toString('utf8')}`);
   assert.deepEqual(packet.prepareCandidateTool(teamMiniAppIsolation).parameters.required, ['candidate']);
   assert.equal(packet.readCandidate({ candidate: '{}' }, teamMiniAppIsolation).problem.path, '/candidate');
-  for (const part of ['manifestBytes', 'skillBytes', 'referenceBytes', 'toolBytes', 'semanticsBytes'])
+  for (const part of ['manifestBytes', 'skillBytes', 'referenceBytes', 'toolBytes', 'semanticsBytes', 'reviewBytes'])
     assert.equal(await loadPreparationPacket({ ...input, [part]: Buffer.concat([input[part], Buffer.from('\n')]) }), null);
   assert.equal(await loadPreparationPacket({ ...input, manifestDigest: `sha256:${'0'.repeat(64)}` }), null);
 
@@ -447,7 +451,7 @@ test('loads the exact Core preparation tool only with the independently pinned e
     expected: [{ step: 'Save', facts: { taskSaved: false, statusCode: 422, message: 'Add notes.' } }] }] };
   await assert.rejects(handler.run(null, candidateArgs(candidate, packet.prepareCandidateTool(teamMiniAppIsolation)), {}), {
     code: 'INVALID_TOOL_ARGUMENTS', diagnostics: [{ code: 'TYPE_MISMATCH', path: '/cases/0/actions/0/args/notes' }],
-    stopRepair: false, repairHint: /was rejected: TYPE_MISMATCH.*only that case and keep its expected behavior/,
+    stopRepair: false, repairHint: /was rejected: TYPE_MISMATCH.*only that case and keep its expected results/,
   });
 });
 
@@ -558,7 +562,7 @@ test('a diagnosed literal annotation cannot be used to change the candidate', as
     value => { value.agreement.exclusions.push('Only on Mondays.'); },
   ]) {
     let compiles = 0;
-    const handler = miniAppAuthoringHandler(packet, { described: () => ({ entries: daymarkFeasibilityCatalog({ target: target }).entries }), base, target, isolation: teamMiniAppIsolation, check() {}, resolveDefinition: () => definition,
+    const handler = miniAppAuthoringHandler(packet, { described: describedBy(packet, target), examine: async () => ({ gaps: [] }), base, target, isolation: teamMiniAppIsolation, check() {}, resolveDefinition: () => definition,
       validatePlan: (programs, cases) => validateTeamMiniAppPlan(programs, cases, base),
       compiler: { async compile() { assert.equal(++compiles, 1); return compiled; } } });
     await assert.rejects(run(handler, candidate), {
@@ -582,7 +586,7 @@ test('one correction may change only the program or case that was rejected', asy
   const packet = await loadPreparationPacket(input);
   const target = 'PERSONAL:example', entrypoint = 'TaskCreated', { snapshot, entries } = daymarkFeasibilityCatalog({ target });
   const { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
-  const facts = { status: 'OPEN', priority: 'high', tags: [], createdTitle: '' };
+  const facts = { status: 'OPEN', priority: 'high', tags: [], createdTitle: '', createdDetails: {} };
   const save = (id, dueAt, expected) => ({ id, initial: {}, actions: [{ id: 'Save', operation: 'tasks.save',
     args: { title: id, notes: '', priority: 'high', tags: [], dueAt } }], expected: [{ step: 'Save', facts: { ...facts, ...expected } }] });
   const candidate = { snapshot, base: 'opaque', agreement: { outcomes: ['Give new high-priority tasks two days.'], exclusions: [] },
@@ -596,7 +600,7 @@ test('one correction may change only the program or case that was rejected', asy
       save('Dated', '2026-02-01T09:00:00.000Z', { dueAt: '2026-02-01T09:00:00.000Z', effect: 'NONE' })] };
   const good = candidateArgs(candidate, packet.prepareCandidateTool(personalMiniAppIsolation));
   const changed = (args, mutate) => { const copy = structuredClone(args); mutate(copy.candidate); return copy; };
-  const handler = () => miniAppAuthoringHandler(packet, { described: () => ({ entries: daymarkFeasibilityCatalog({ target: target }).entries }), target, base: {}, isolation: personalMiniAppIsolation, snapshot: () => snapshot, check() {},
+  const handler = () => miniAppAuthoringHandler(packet, { described: describedBy(packet, target), examine: async () => ({ gaps: [] }), target, base: {}, isolation: personalMiniAppIsolation, snapshot: () => snapshot, check() {},
     resolveDefinition: (digest, hook) => daymarkPublishedDefinition(target, digest, hook), validatePlan: validatePersonalMiniAppPlan, compiler: createCompiler() });
   const rejected = async (tool, args) => {
     try { await tool.run(null, args, {}); } catch (error) { return error; }

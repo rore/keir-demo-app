@@ -57,8 +57,26 @@ const caseProblems = {
   OPERATION_ARGUMENTS_INVALID: 'The action arguments are not valid for that operation, such as a time outside the declared UTC form.',
 };
 
-export function miniAppAuthoringHandler(packet, { compiler, check, resolveDefinition, validatePlan, target, base, snapshot, isolation, isolationDigest, hostId, described }) {
-  let retry;
+const shown = value => { const text = json(value); return text.length > 160 ? `${text.slice(0, 160)}…` : text; };
+function failureHint(failures) {
+  const lines = failures.slice(0, 4).map(({ id, step, expected, observed }) => observed === null ? `- Example ${id}, action ${step}: the result could not be observed.`
+    : `- Example ${id}, action ${step}: ${Object.keys(expected).filter(name => json(expected[name]) !== json(observed[name]))
+      .map(name => `expected ${name} ${shown(expected[name])}, got ${shown(observed[name])}`).join('; ')}.`);
+  return `The examples ran in isolation and gave other results than expected.\n${lines.join('\n')}\nIf a program does not do what was agreed, correct that program and send everything else unchanged. Expected results stay as they are. If a program already does what was agreed, do not change it to fit: reply that the expected result was wrong.`;
+}
+const missing = { never: 'nothing shows this happening', always: 'nothing shows this not happening', condition: 'nothing shows what happens when only this is not met',
+  value: 'nothing shows this value', handler: 'nothing shows this rejection' };
+const gapHint = gaps => `The examples pass, but they do not show every part of the programs:\n${gaps.slice(0, 16)
+  .map(({ kind, rule, what }) => `- ${rule}. ${what}: ${missing[kind]}.`).join('\n')}\nAdd examples after the existing ones to show these parts. Keep the existing examples, the programs and everything else unchanged. Leave out a part that the declared actions and facts cannot show.`;
+
+const partOf = ({ kind, rule, what }) => json([kind, rule, what]);
+
+export function miniAppAuthoringHandler(packet, { compiler, check, resolveDefinition, validatePlan, target, base, snapshot, isolation, isolationDigest, hostId, described, examine, names }) {
+  // One correction of a program or case, and one addition of examples.
+  let retry, tested, corrected = false, extended = false;
+  const refuse = (cause, path, hint, fallback) => Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), {
+    diagnostics: [{ code: cause.code, path }], repairHint: hint, stopRepair: !hint, ...(fallback !== undefined && { fallback }),
+  });
   return {
     invalidOfferCode: 'SHARED_OFFER_INVALID',
     retainOfferDiagnostic: target?.startsWith('PERSONAL:') === true,
@@ -72,18 +90,36 @@ export function miniAppAuthoringHandler(packet, { compiler, check, resolveDefini
         const { semantics, entries } = described(), hidden = packet.undescribedUse(programs, entries);
         if (hidden) throw new PreparationError('CAPABILITY_UNAVAILABLE', hidden);
         const prepared = await preparePublishedMiniApp(candidate, { compiler, resolveDefinition, validatePlan, signal, check, useHostRegistry: !!hostId });
+        const artifacts = Object.fromEntries(Object.entries(prepared.artifacts).map(([hook, bytes]) => [hook, Buffer.from(bytes).toString('utf8')]));
+        const labels = names?.(), review = packet.reviewPrograms(programs, entries, semantics, labels);
+        if (review.problem) throw Object.assign(new PreparationError('REVIEW_UNAVAILABLE', review.problem.path), { expected: review.problem.expected });
+        // Added examples cannot hide what the earlier ones already showed, so only the open parts of the same programs run again.
+        const open = tested?.programs === json(programs) && new Set(tested.gaps.map(partOf));
+        const altered = packet.alteredPrograms(programs, entries, semantics), named = packet.alteredPrograms(programs, entries, semantics, labels);
+        const { failures, gaps } = await examine({ programs, cases, artifacts }, altered.filter(copy => !open || open.has(partOf(copy))), { signal });
+        // The person sees names. The provider is sent only the identities it already has.
+        const shown = new Map(altered.map((copy, index) => [partOf(copy), named[index]]));
+        if (failures) throw Object.assign(new PreparationError('EXAMPLES_FAILED', '/programs'), { hint: failureHint(failures) });
         const proposal = { kind: PREPARED_MINI_APP, target, base, snapshot: snapshot(), isolationDigest,
            ...(hostId && { hostId }),
-          source: { parameters: { kind: PREPARED_MINI_APP }, programs, agreement, cases, ...(semantics && { semantics: semanticsIdentity(semantics) }) },
-          artifacts: Object.fromEntries(Object.entries(prepared.artifacts).map(([hook, bytes]) => [hook, Buffer.from(bytes).toString('utf8')])),
-          bundleDigest: prepared.bundleDigest };
+          source: { parameters: { kind: PREPARED_MINI_APP }, programs, agreement, cases, review: { rules: review.rules, gaps: gaps.map(gap => ({ ...gap, rule: shown.get(partOf(gap)).rule, what: shown.get(partOf(gap)).what })) },
+            ...(semantics && { semantics: semanticsIdentity(semantics) }) },
+          artifacts, bundleDigest: prepared.bundleDigest };
         if (Buffer.byteLength(json(proposal)) > 65536) throw new PreparationError('CANDIDATE_TOO_LARGE', '/candidate');
-        return { event: { result: { saved: false }, terminal: {
-          status: 'AWAITING_USER', proposal, message: 'Review the proposed behavior and expected examples before confirming.',
-        } } };
+        const terminal = { status: 'AWAITING_USER', proposal, message: 'Review the proposed behavior and expected examples before confirming.' };
+        // A refusal or an action that no example shows happening stops the proposal. Any other gap is shown to the person.
+        const unproved = gaps.some(({ kind, checked }) => kind === 'never' && checked), unshown = gaps.filter(({ checked }) => checked);
+        if (unshown.length && !extended && cases.length < 16) {
+          extended = true;
+          tested = { programs: json(programs), gaps };
+          retry = { path: '/cases', args: structuredClone(args) };
+          throw refuse({ code: 'EXAMPLES_INCOMPLETE' }, '/cases', gapHint(unshown), !unproved && terminal);
+        }
+        if (unproved) throw new PreparationError('EXAMPLES_INCOMPLETE', '/cases');
+        return { event: { result: { saved: false }, terminal } };
       } catch (cause) {
         if (!(cause instanceof PreparationError)) throw cause;
-        const slot = !retry && cause.repair;
+        const slot = !corrected && cause.repair;
         const path = slot ? `/programs/${slot.index}/source/${slot.path.join('/')}` : cause.path;
         let hint;
         if (slot) {
@@ -93,19 +129,22 @@ export function miniAppAuthoringHandler(packet, { compiler, check, resolveDefini
             const annotation = slot.expectedType === 'String' ? 'Remove the type annotation.' : `Use the declared type ${slot.expectedType}.`;
             hint = `The literal at ${path} requires ${slot.expectedType}. ${annotation} Keep its value, all other source, cases and scope unchanged.`;
           }
-        } else if (!retry && (cause.expected || isCompilerDiagnosticCode(cause.code) && /^\/programs\/\d+\/source/.test(path)
+        } else if (!corrected && cause.hint) {
+          retry = { path, args: structuredClone(args) };
+          hint = cause.hint;
+        } else if (!corrected && (cause.expected || isCompilerDiagnosticCode(cause.code) && /^\/programs\/\d+\/source/.test(path)
               || caseProblems[cause.code] && /^\/cases\/\d+\/actions\//.test(path))
             && packet.correctsOnly(path, args, args)) {
-          // The compiler, the case declarations or the wire rejected one part. Only that program or case may change.
+          // The compiler, the review, the case declarations or the wire rejected one part. Only that program or case may change.
           retry = { path, args: structuredClone(args) };
           hint = `${cause.expected ? `${path} needs ${cause.expected}.` : path.startsWith('/cases/')
             ? `${path} was rejected: ${cause.code}. ${caseProblems[cause.code]}`
             : `The compiler rejected ${path}: ${cause.code}. ${compilerDiagnosticMessage(cause.code)}`} Correct only that ${
-            path.includes('/cases/') ? 'case and keep its expected behavior' : 'program and keep its entrypoint, model and agreed behavior'}. Send everything else unchanged.`;
+            path.includes('/cases/') ? 'case and keep its expected results' : 'program and keep its entrypoint, model and agreed behavior'}. Send everything else unchanged.`;
         }
-        throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), {
-          diagnostics: [{ code: cause.code, path }], repairHint: hint, stopRepair: !hint,
-        });
+        if (hint) corrected = true;
+        // A failing example also counts against an earlier proposal, so that one is no longer offered.
+        throw refuse(cause, path, hint, cause.code === 'EXAMPLES_FAILED' ? false : undefined);
       }
     },
   };

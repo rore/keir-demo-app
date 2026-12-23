@@ -60,7 +60,7 @@ function diagnostics(value) {
 // State, budget and synchronous checkpoints are host-owned; current is the live owner/session/run fence.
 export async function runAuthoringTurn({ provider, host, context, state, input, transcript, signal,
   instructions, tools, hostTools = {}, discoverBeforeReply = false,
-  maxProviderCalls = Infinity, requireDiagnosedRepair = false }) {
+  maxProviderCalls = Infinity, maxRepairs = 1, requireDiagnosedRepair = false }) {
   if (!instructions) return { status: 'BLOCKED', code: 'AUTHORING_GUIDE_UNAVAILABLE' };
   if (!object(context) || !object(state) || !integer(state.version) || !object(state.counts) || !object(state.usage)
       || !['inputTokens', 'outputTokens', 'reservedMicros'].every(key => integer(state.usage[key]))
@@ -72,7 +72,7 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
   const elapsed = () => Math.max(0, Math.ceil(performance.now() - start));
   let admitted = false, registered = false, journalOpen = false, checkpointFailed = false, recordedMs = 0;
   let renewals = 0, lastRenewal = '', lastTool = null;
-  let repairOffer = null;
+  let repairOffer = null, repairs = 0;
   const settledFacts = new Map();
   const identity = Object.fromEntries(['ownerId', 'sessionId', 'conversationId', 'runId'].map(key => [key, state[key]]));
   const ownState = () => Object.entries(identity).every(([key, value]) => state[key] === value);
@@ -239,8 +239,8 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
       state.continuation = response.continuation; state.pending = undefined; message = undefined;
       resultCheckpoint('SUCCESS', response.estimatedMicros);
       if (repairOffer && response.calls[0]?.name !== repairOffer.name) {
-        const { code, diagnostics } = repairOffer;
-        return terminal({ status: 'BLOCKED', code, ...(diagnostics && { diagnostics }) });
+        const { code, diagnostics, fallback } = repairOffer;
+        return terminal(fallback ?? { status: 'BLOCKED', code, ...(diagnostics && { diagnostics }) });
       }
       if (!response.calls.length) return terminal({ status: 'IDLE', message: response.text });
       const call = response.calls[0];
@@ -278,12 +278,15 @@ export async function runAuthoringTurn({ provider, host, context, state, input, 
         const offerCode = offer?.invalidOfferCode;
          const next = typeof error.repairHint === 'string' && error.repairHint.isWellFormed()
            && Buffer.byteLength(error.repairHint) <= 4096 && error.repairHint;
-         const remaining = offerCode && !repairOffer && !error.stopRepair && (!requireDiagnosedRepair || next) ? 1 : 0;
+         const remaining = offerCode && repairs < maxRepairs && !error.stopRepair && (!requireDiagnosedRepair || next) ? 1 : 0;
          const issues = offerCode && diagnostics(error.diagnostics ?? [{ code: 'INVALID_TOOL_ARGUMENTS', path: '/arguments' }]);
          if (offerCode) {
           const retained = offer.retainOfferDiagnostic ? { diagnostics: issues } : {};
-          repairOffer = { name: call.name, code: offerCode, ...retained };
-           if (!remaining) event = { status: 'BLOCKED', code: offerCode, ...retained };
+          // A usable proposal stays available when the attempt to improve it comes to nothing, unless the tool withdraws it.
+          const fallback = error.fallback ?? repairOffer?.fallback;
+          repairOffer = { name: call.name, code: offerCode, ...retained, ...(fallback && { fallback }) };
+          if (remaining) repairs++;
+          else event = fallback || { status: 'BLOCKED', code: offerCode, ...retained };
          } else if (requireDiagnosedRepair) event = { status: 'BLOCKED', code: 'INVALID_TOOL_ARGUMENTS' };
         state.pending = { id: call.id, output: JSON.stringify({ ok: false, code: error.code,
            ...(offerCode && { saved: false, diagnostics: issues,

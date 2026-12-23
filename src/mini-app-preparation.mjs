@@ -14,6 +14,14 @@ export class PreparationError extends Error {
   }
 }
 
+// The compiler runs one job at a time and refuses a second one, so callers wait for their turn.
+const turns = new WeakMap();
+export function compileInTurn(compiler, source, options) {
+  const turn = (turns.get(compiler) ?? Promise.resolve()).then(() => compiler.compile(source, options));
+  turns.set(compiler, turn.catch(() => {}));
+  return turn;
+}
+
 const schemas = new Ajv({ ownProperties: true, addUsedSchema: false });
 function compileScopedSchema(schema) {
   if (typeof schema !== 'boolean' && (!schema || typeof schema !== 'object' || Array.isArray(schema)))
@@ -69,7 +77,7 @@ export async function preparePublishedMiniApp(candidate, { compiler, resolveDefi
   for (const [index, { source, entrypoint }] of candidate.programs.entries()) {
     check(candidate);
     const definition = definitions[index];
-    const result = await compiler.compile(Buffer.from(source), { definition, signal,
+    const result = await compileInTurn(compiler, Buffer.from(source), { definition, signal,
       ...(useHostRegistry && { resolveTrustedDefinition: pins => resolveDefinition(pins.modelRef.digest, pins.hook) }) });
     check(candidate);
     if (!result.artifact) {

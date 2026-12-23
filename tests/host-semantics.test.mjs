@@ -25,7 +25,7 @@ function candidate({ snapshot, base, entries, isolation }, programs) {
   const only = programs.length === 1 && programs[0][0] === 'TaskBeforeCreate', team = entries.some(entry => entry.entrypoints.TaskBeforeComplete);
   const args = { title: 'Plain', notes: '', priority: 'normal', tags: [], dueAt: null };
   const quiet = { status: 'OPEN', priority: 'normal', tags: [], dueAt: '', effect: 'NONE', createdTitle: '',
-    ...(team && { statusCode: 201, message: '', linked: false, createdDetails: {} }) };
+    ...(team && { statusCode: 201, message: '', linked: false }), createdDetails: {} };
   return { snapshot, base, agreement: { outcomes: ['Exercise the declared guarantees.'], exclusions: ['Other tasks stay as they are.'] },
     programs: programs.map(([entrypoint, steps, record]) => {
       const { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
@@ -95,7 +95,7 @@ test('Daymark describes everything it offers in both scopes', async t => {
   for (const target of ['TEAM:x', 'PERSONAL:x']) {
     const { entries } = daymarkFeasibilityCatalog({ target }), described = readHostSemantics(daymarkSemantics({ target }), entries);
     assert.equal(described.problem, undefined, JSON.stringify(described.problem));
-    assert.deepEqual(described.undescribed, { events: [], operations: [] });
+    assert.deepEqual(described.undescribed, { events: [], operations: [], fields: [] });
     assert.deepEqual(described.entries, entries);
   }
 });
@@ -271,7 +271,7 @@ test('an operation Daymark has not described is not offered to the assistant and
   if (!directory) return t.skip('Stage the Core preparation packet.');
   const bytes = path => readFileSync(join(directory, path));
   const packet = { manifestDigest, manifestBytes: bytes('docs/agents/keir-authoring-skill-v3.json'), skillBytes: bytes('docs/agents/keir-authoring-skill-v3.md'),
-    referenceBytes: bytes('docs/specs/language.md'), toolBytes: bytes('authoring/prepare-candidate-v3.mjs'), semanticsBytes: bytes('authoring/host-semantics.mjs') };
+    referenceBytes: bytes('docs/specs/language.md'), toolBytes: bytes('authoring/prepare-candidate-v3.mjs'), semanticsBytes: bytes('authoring/host-semantics.mjs'), reviewBytes: bytes('authoring/review.mjs') };
   assert.ok(await loadPreparationPacket(packet));
   const db = openData(':memory:'), requests = [], projectId = taskService(db).createProject('maya', { name: 'Partial', mode: 'TEAM' }).id;
   const uses = [['TaskCreated', [source, { id: 'open', call: 'tasks.openMatch', args: { projectId: cel('task.projectId'), title: quote('Shared') } }],

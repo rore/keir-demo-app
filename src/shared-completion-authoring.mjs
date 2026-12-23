@@ -247,7 +247,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     if (row.status !== 'AWAITING_USER' || row.cancel_requested || proposal?.target !== key) return null;
     const prior = JSON.parse(row.state);
     // Earlier offers belong to a session that ended with the previous app. They stay readable as history.
-    if (proposal.kind !== PREPARED_MINI_APP) return null;
+    // Nobody can confirm a proposal without the review of what it does.
+    if (proposal.kind !== PREPARED_MINI_APP || !proposal.source.review) return null;
     const { base } = proposal;
     if (prior.sessionId !== lease.sessionId || prior.targetKey !== key || json(prior.base) !== json(base)) return null;
     const authorize = () => { access(actor, key, lease); return actor; };
@@ -314,6 +315,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
   }
   function miniAppPresentation(source, report) {
     return { miniApp: { agreement: source.agreement, programs: source.programs, cases: source.cases,
+      ...(source.review && { review: source.review }),
       ...(report && { observations: report.cases.map(({ rows }) => rows), outcomes: report.outcomes }) } };
   }
   function authoringBase(actor, key, authorize, prepared = false) {

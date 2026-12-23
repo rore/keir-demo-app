@@ -22,12 +22,13 @@ export function followUpCandidate({ snapshot, base, entries, isolation }, title,
       { id: 'followup', call: 'tasks.create', when: 'matches', args: { projectId: cel('source.projectId'), title: { literal: title } } }],
     return: { record: { status: cel('matches ? "CREATED" : "NO_OP"') } } };
   const declaredFacts = step => new Set(isolation.operations.find(item => item.id === (step === 'Save' ? 'tasks.save' : 'tasks.complete')).observation.required);
+  const team = declaredFacts('Save').has('statusCode');
   const quiet = { statusCode: 201, status: 'OPEN', priority: 'normal', dueAt: '', message: '', effect: 'NONE', createdTitle: '', linked: false, createdDetails: {} };
   const cases = [['Ready', ['ready']], ['Other', ['later']]].map(([id, tags]) => ({ id, initial: {},
     actions: [{ id: 'Save', operation: 'tasks.save', args: { title: id, notes: '', priority: 'normal', tags, dueAt: null } },
       { id: 'Complete', operation: 'tasks.complete', args: { savedStep: 'Save' } }],
     expected: [{ step: 'Save', facts: { ...quiet, tags } }, { step: 'Complete', facts: { ...quiet, tags, statusCode: 200, status: 'COMPLETED',
-      ...(id === 'Ready' && { effect: 'CREATED', createdTitle: expectedTitle, createdDetails: { notes: '', priority: 'normal', tags: [], dueAt: '', assigneeId: '' } }) } }]
+      ...(id === 'Ready' && { effect: 'CREATED', createdTitle: expectedTitle, createdDetails: { notes: '', priority: 'normal', tags: [], dueAt: '', ...(team && { assigneeId: '' }) } }) } }]
       .map(row => ({ ...row, facts: Object.fromEntries(Object.entries(row.facts).filter(([name]) => declaredFacts(row.step).has(name))) })) }));
   return { snapshot, base, agreement: { outcomes: [`Create “${title}” after a ready task is completed.`], exclusions: ['Other tasks are unchanged.'] },
     programs: [{ entrypoint: hook, model: declared ? model.digest : `sha256:${'0'.repeat(64)}`, source: JSON.stringify(source) }], cases };

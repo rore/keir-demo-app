@@ -10,40 +10,69 @@ import { daymarkFeasibilityCatalog } from './feasibility-catalog.mjs';
 const VERSION = 1, COMPATIBLE = [0], INCOMPATIBLE = [];
 
 const writeOutcomes = (confirmed, none, unknown) => ({ CONFIRMED: confirmed, NONE: none, UNKNOWN: unknown });
-const relationship = (kind, from, to, fact, sameObject, condition, holds) => ({ kind, from, to, fact, sameObject, condition, holds });
+const relationship = (kind, from, to, fact, sameObject, condition, holds, otherwise, scope) => ({ kind, from, to, fact, sameObject, condition, holds, ...(otherwise && { otherwise }), ...scope });
+
+const priorities = { values: { low: 'low', normal: 'normal', high: 'high' } };
+const tags = { label: 'the task’s tags', means: 'Tags are saved in lowercase without surrounding spaces, and must match exactly.' };
+const presence = {
+  hasNotes: { label: 'whether the task has notes', means: 'Notes that contain only spaces or line breaks count as no notes.', values: { true: 'the task has notes', false: 'the task has no notes' } },
+  hasDueDate: { label: 'whether the task has a due date', values: { true: 'the task has a due date', false: 'the task has no due date' } },
+};
+// How each field reads to a person, and what it means where the name does not say it.
+function taskFields(team) {
+  const under = (id, fields) => Object.fromEntries(Object.entries(fields).map(([name, field]) => [`${id}.${name}`, typeof field === 'string' ? { label: field } : field]));
+  const task = { projectId: 'the task’s project', priority: { label: 'the task’s priority', ...priorities }, tags, ...presence, message: 'message' };
+  return {
+    ...under('TaskBeforeCreate', task),
+    ...under('TaskCreated', { taskId: 'this task', occurredAt: 'the time the task was added' }),
+    ...(team && under('TaskBeforeComplete', { ...task, title: 'the task’s title', taskId: 'this task', creationEventId: 'the moment this task was added' })),
+    ...under('TaskCompleted', { taskId: 'this task', occurredAt: 'the time the task was completed' }),
+    ...under('tasks.get', { taskId: 'task', id: 'this task', title: 'the task’s title', projectId: 'the task’s project', priority: { label: 'the task’s priority', ...priorities },
+      status: { label: 'the task’s status', values: { OPEN: 'open', COMPLETED: 'completed' } }, tags, dueAt: 'the task’s due date' }),
+    ...under('tasks.openMatch', { projectId: 'project', title: 'title',
+      matches: { label: 'whether an open task has the title {title}', means: 'The title must match exactly, including letter case. Completed tasks do not count.',
+        values: { true: 'an open task has the title {title}', false: 'no open task has the title {title}' } } }),
+    ...under('tasks.create', { projectId: 'project', title: 'title', notes: 'notes', tagsText: 'tags', priority: { label: 'priority', ...priorities }, dueAt: 'due', id: 'the new task',
+      ...(team && { assigneeId: 'assigned to', parentTaskId: 'linked to' }) }),
+    ...under('tasks.update', { priority: { label: 'priority', ...priorities }, dueAt: 'due date', clearDue: 'remove the due date', addTag: 'add the tag', id: 'this task' }),
+    ...(team && under('tasks.linkedTask', { parentTaskId: 'task', originEventId: 'created when',
+      status: { label: 'the linked task', means: 'The task that a rule created and linked when this one was added.', values: { OPEN: 'open', COMPLETED: 'completed', MISSING: 'missing' } } })),
+  };
+}
 
 export function daymarkSemantics({ target }) {
   const team = target.startsWith('TEAM:');
   const domains = [...new Map(daymarkFeasibilityCatalog({ target }).entries.map(({ domain: { id, version } }) => [`${id}/${version}`, { id, version }])).values()];
   const report = 'The result is only a report and cannot undo the action. CREATED means tasks.create ran, UPDATED means tasks.update ran, and NO_OP means neither ran.';
-  const unedited = 'Until a person or a rule changes it.';
+  const unedited = 'Until a person or a rule changes it.', unchanged = 'The task still has the values from before the change.';
   return {
     format: 'keir-host-semantics/1', version: VERSION, compatibleWith: COMPATIBLE, incompatibleWith: INCOMPATIBLE, domains,
     events: {
-      TaskBeforeCreate: { when: 'Runs before a task is saved.', startedBy: 'A person adding a task, or a rule creating one.',
+      TaskBeforeCreate: { label: 'Before a task is saved', failure: 'The task is not saved.', when: 'Runs before a task is saved.', startedBy: 'A person adding a task, or a rule creating one.',
         input: 'It describes the proposed task, which does not exist yet and has no ID. It does not include the title.',
         result: 'DENY stops the save. A person sees the returned message. ALLOW saves the task and shows no message. If the rule fails, the task is not saved.' },
-      TaskCreated: { when: 'Runs once after a task is saved.', startedBy: 'A person adding a task.',
+      TaskCreated: { label: 'After a task is saved', failure: 'The task stays saved. The rule does not run again for it.', when: 'Runs once after a task is saved.', startedBy: 'A person adding a task.',
         input: 'taskId is the task that was added and occurredAt is when.', result: report },
-      ...(team && { TaskBeforeComplete: { when: 'Runs before a task is completed.', startedBy: 'A person completing a task that a person added.',
+      ...(team && { TaskBeforeComplete: { label: 'Before a task is completed', failure: 'The task stays open.', when: 'Runs before a task is completed.', startedBy: 'A person completing a task that a person added.',
         input: 'It describes the task being completed. taskId is that task and creationEventId is the event that added it.',
         result: 'DENY keeps the task open and shows the person the returned message. ALLOW completes it and shows no message. If the rule fails, the task stays open.' } }),
-      TaskCompleted: { when: 'Runs once after a task is completed.', startedBy: `A person completing a task${team ? ' that a person added' : ''}.`,
+      TaskCompleted: { label: 'After a task is completed', failure: 'The task stays completed. The rule does not run again for it.', when: 'Runs once after a task is completed.', startedBy: `A person completing a task${team ? ' that a person added' : ''}.`,
         input: 'taskId is the task that was completed and occurredAt is when.', result: report },
     },
     operations: {
-      'tasks.get': { does: 'Reads a task as it is now, including the project it is in. dueAt is absent when there is no due date.', appliesTo: 'The task that started the event, named by input.taskId.' },
-      'tasks.openMatch': { does: 'Says whether the project has at least one open task with exactly this title, including letter case. Completed tasks do not count.',
+      'tasks.get': { label: 'Read the task', does: 'Reads a task as it is now, including the project it is in. dueAt is absent when there is no due date.', appliesTo: 'The task that started the event, named by input.taskId.' },
+      'tasks.openMatch': { label: 'Look for an open task by title', does: 'Says whether the project has at least one open task with exactly this title, including letter case. Completed tasks do not count.',
         appliesTo: 'Every task in the named project, including the one that started the event once it is saved.' },
-      'tasks.create': { does: `Creates one open task. Omitted fields use the defaults: empty notes, no tags, normal priority, no due date${team ? ', no assignee and no parent' : ''}. tagsText is a comma-separated list.`,
+      'tasks.create': { label: 'Create a task', does: `Creates one open task. Omitted fields use the defaults: empty notes, no tags, normal priority, no due date${team ? ', no assignee and no parent' : ''}. tagsText is a comma-separated list.`,
         appliesTo: `A new task in the same project as the task that started the event.${team ? ' assigneeId is the exact ID of a project member. parentTaskId is optional and may only be the task that started the event. With it, people see the two tasks as linked. Without it, the new task is independent.' : ''}`,
-        outcomes: writeOutcomes('The new task exists, even if the rule fails afterwards.', `No task was created. The task that started the event stays as it is.${team ? ' If TaskCreated failed this way, every later tasks.linkedTask read for that task fails, so a rule that makes the read keeps the task open.' : ''}`, 'The new task may or may not exist.') },
-      'tasks.update': { does: 'Changes the named fields. Omitted fields stay as they are. addTag keeps the existing tags, and adding a tag the task already has changes nothing. clearDue accepts only true and cannot be combined with dueAt.',
+        outcomes: writeOutcomes('The new task exists, even if the rule fails afterwards.', 'No task was created. The task that started this stays as it is.', 'The new task may or may not exist.') },
+      'tasks.update': { label: 'Change this task', does: 'Changes the named fields. Omitted fields stay as they are. addTag keeps the existing tags, and adding a tag the task already has changes nothing. clearDue accepts only true and cannot be combined with dueAt.',
         appliesTo: 'Only the task that started the event.',
         outcomes: writeOutcomes('The task has the new values, even if the rule fails afterwards.', 'The task stays saved without the change.', 'The change may or may not have been made.') },
-      ...(team && { 'tasks.linkedTask': { does: 'Finds the task that TaskCreated linked to this one, and reads its status now. MISSING means TaskCreated finished and linked no task. While TaskCreated is still running, or when its create failed or is uncertain, the read fails and the task stays open.',
+      ...(team && { 'tasks.linkedTask': { label: 'Look up the linked task', does: 'Finds the task that TaskCreated linked to this one, and reads its status now. MISSING means TaskCreated finished and linked no task. While TaskCreated is still running, or when its create failed or is uncertain, the read fails and the task stays open.',
         appliesTo: 'The task being completed, named by input.taskId and input.creationEventId.' } }),
     },
+    fields: taskFields(team),
     relationships: [
       relationship('causality', 'tasks.create', 'TaskBeforeCreate', 'A before-save rule also checks a task that a rule creates. DENY makes that create fail with NONE.', 'The task being created.',
         'A before-save rule is on for the project.', 'While the task is being created.'),
@@ -55,13 +84,15 @@ export function daymarkSemantics({ target }) {
       ]),
       relationship('causality', 'TaskBeforeCreate', 'TaskCreated', 'A denied task is never saved, so TaskCreated does not run for it.', 'The proposed task is the task that would have been added.', 'The decision is DENY.', 'Always.'),
       ...(team ? [relationship('causality', 'TaskBeforeComplete', 'TaskCompleted', 'A denied completion leaves the task open, so TaskCompleted does not run for it.', 'The task being completed.', 'The decision is DENY.', 'Until a later attempt is allowed.')] : []),
-      relationship('visibility', 'tasks.update', 'tasks.get', 'A later event for the same task reads the updated priority, tags and due date.', 'The task that started both events.', 'The update was confirmed.', unedited),
+      relationship('visibility', 'tasks.update', 'tasks.get', 'A later event for the same task reads the updated priority, tags and due date.', 'The task that started both events.', 'The update was confirmed.', unedited, unchanged),
       ...(team ? [
-        relationship('visibility', 'tasks.update', 'TaskBeforeComplete', 'The input shows the updated priority and tags, and whether there is a due date.', 'The updated task is the task being completed.', 'The update was confirmed.', unedited),
-        relationship('visibility', 'tasks.create', 'tasks.linkedTask.status', 'status is OPEN while the linked task is open and COMPLETED once it is completed.', 'The task created with parentTaskId is the one linked to the task being completed.',
-          'TaskCreated created it with parentTaskId, and the create was confirmed.', 'From the create, for the life of both tasks.'),
+        relationship('visibility', 'tasks.update', 'TaskBeforeComplete', 'The input shows the updated priority and tags, and whether there is a due date.', 'The updated task is the task being completed.', 'The update was confirmed.', unedited, unchanged),
+        relationship('visibility', 'tasks.create.parentTaskId', 'tasks.linkedTask.status', 'status is OPEN while the linked task is open and COMPLETED once it is completed.', 'The task created with parentTaskId is the one linked to the task being completed.',
+          'TaskCreated created it with parentTaskId, and the create was confirmed.', 'From the create, for the life of both tasks.',
+          'The linked task cannot be looked up, so the task that is waiting for it stays open.', { during: 'TaskCreated' }),
       ] : []),
-      relationship('visibility', 'tasks.create', 'tasks.openMatch.matches', 'matches is true for the title of the new task.', 'A task in the same project with exactly that title.', 'The create was confirmed.', 'While that task is open and keeps that title.'),
+      relationship('visibility', 'tasks.create', 'tasks.openMatch.matches', 'matches is true for the title of the new task.', 'A task in the same project with exactly that title.', 'The create was confirmed.', 'While that task is open and keeps that title.',
+        'No open task has that title because of this, so a check for the title finds one only if another task has it.', { match: { title: 'title' } }),
     ],
     limits: [
       'No event runs at a later time or on a schedule.',

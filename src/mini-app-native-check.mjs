@@ -31,20 +31,23 @@ const eventFacts = record({
   tags: taskCreate.input.properties.tags, dueAt: { type: 'string' },
   effect: { enum: ['NONE', 'UPDATED', 'CREATED'] }, createdTitle: { type: 'string', maxLength: 120 },
 });
-const taskSave = { id: 'tasks.save', entrypoints: [TASK_CREATED], input: taskCreate.input, observation: eventFacts,
-  description: 'Save a task as its owner and settle its native after-save event. The action ID identifies the saved task for later completion. Facts describe the source after settlement and any confirmed effect. Use empty dueAt or createdTitle when absent.' };
+// Either empty or complete, so an expectation cannot leave out a value that will be observed.
+const createdDetails = extra => ({ anyOf: [record({}), record({
+  notes: { type: 'string' }, tags: eventFacts.properties.tags, priority: eventFacts.properties.priority, dueAt: { type: 'string' }, ...extra,
+})] });
+const personalEventFacts = record({ ...eventFacts.properties, createdDetails: createdDetails() });
+// Drafts saved earlier may lack these details. They stay readable, and their check already ran.
+const readable = facts => ({ ...facts, properties: { ...facts.properties, createdDetails: { type: 'object' } } });
+const taskSave = { id: 'tasks.save', entrypoints: [TASK_CREATED], input: taskCreate.input, observation: personalEventFacts,
+  description: 'Save a task as its owner and settle its native after-save event. The action ID identifies the saved task for later completion. Facts describe the source after settlement and any confirmed effect. Use empty dueAt or createdTitle when absent, and an empty createdDetails object if no task was created.' };
 const taskComplete = { id: 'tasks.complete', entrypoints: [TASK_HOOK], input: record({ savedStep: { type: 'string' } }),
-  observation: eventFacts, description: 'Complete the task saved by the earlier action named by savedStep, then settle its native completion event. Facts describe the completed source and any confirmed effect. Use empty dueAt or createdTitle when absent.' };
+  observation: personalEventFacts, description: 'Complete the task saved by the earlier action named by savedStep, then settle its native completion event. Facts describe the completed source and any confirmed effect. Use empty dueAt or createdTitle when absent, and an empty createdDetails object if no task was created.' };
 export const personalMiniAppIsolation = Object.freeze({ initial: personalGuardIsolation.initial,
   operations: [...personalGuardIsolation.operations, taskSave, taskComplete] });
 const teamEventFacts = record({ ...eventFacts.properties,
   status: { enum: ['OPEN', 'COMPLETED', 'NOT_SAVED'] }, statusCode: { enum: [200, 201, 403, 422] },
   message: taskCreate.observation.properties.message, linked: { type: 'boolean' },
-  // Either empty or complete, so an expectation cannot leave out a value that will be observed.
-  createdDetails: { anyOf: [record({}), record({
-    notes: { type: 'string' }, tags: eventFacts.properties.tags, priority: eventFacts.properties.priority,
-    dueAt: { type: 'string' }, assigneeId: { type: 'string' },
-  })] },
+  createdDetails: createdDetails({ assigneeId: { type: 'string' } }),
 });
 const teamSave = { ...taskSave, entrypoints: [BEFORE_CREATE, TASK_CREATED], observation: teamEventFacts,
   description: 'Save in the isolated Team project and settle the native after-save event. The action ID identifies the saved task. Use empty dueAt or createdTitle when absent, and an empty createdDetails object if no task was created.' };
@@ -81,9 +84,8 @@ const ajv = new Ajv();
 const validInitial = ajv.compile(teamMiniAppIsolation.initial);
 const validArgs = ajv.compile(taskCreate.input);
 const validFacts = ajv.compile(taskCreate.observation);
-const validEventFacts = ajv.compile(eventFacts);
-// Drafts saved earlier may hold incomplete details. They stay readable, and their check already failed.
-const validTeamEventFacts = ajv.compile({ ...teamEventFacts, properties: { ...teamEventFacts.properties, createdDetails: { type: 'object' } } });
+const validEventFacts = ajv.compile({ ...readable(personalEventFacts), required: eventFacts.required });
+const validTeamEventFacts = ajv.compile(readable(teamEventFacts));
 
 const hasEventHooks = programs => programs.some(({ entrypoint }) => entrypoint !== BEFORE_CREATE);
 export function validatePersonalMiniAppPlan(programs, cases) {
@@ -421,9 +423,10 @@ async function observePersonalEventCase(bundle, { actor, actions, caseDigest, ch
       const row = db.prepare('SELECT status,priority,tags,due_at FROM tasks WHERE id=?').get(task.id);
       const updated = reaction?.capability === 'tasks.update' && !!reaction.receipt;
       const created = !updated && reaction?.receipt?.value?.id;
+      const made = created && db.prepare('SELECT title,notes,tags,priority,due_at FROM tasks WHERE owner_id=? AND id=?').get(actor, created);
       rows.push({ step, state: 'KNOWN', facts: { status: row.status.toUpperCase(), priority: row.priority,
         tags: JSON.parse(row.tags), dueAt: row.due_at ?? '', effect: updated ? 'UPDATED' : created ? 'CREATED' : 'NONE',
-        createdTitle: created ? db.prepare('SELECT title FROM tasks WHERE owner_id=? AND id=?').get(actor, created).title : '' } });
+        createdTitle: made?.title ?? '', createdDetails: made ? { notes: made.notes, tags: JSON.parse(made.tags), priority: made.priority, dueAt: made.due_at ?? '' } : {} } });
     }
     return { bundleDigest: bundle.bundleDigest, caseDigest, rows, invocations, nativeEvents };
   } finally { await guard.close(); db.close(); }

@@ -11,6 +11,7 @@ import { readAuthoringConfig } from '../../src/authoring-config.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { COMPOSED_MANIFEST } from '../../src/shared-task-bundle.mjs';
 import { taskService } from '../../src/data.mjs';
+import { readTeamMiniApp } from '../../src/mini-app-native-check.mjs';
 import { teamProjectService } from '../../src/team-native.mjs';
 import { installTeamRevision } from '../../src/team-runtime.mjs';
 import { seedTaskEffectBinding } from '../fixtures/task-effect-schema.mjs';
@@ -44,6 +45,8 @@ async function enter(page, host, scope) {
   await expect(page.getByRole('region', { name: 'Customization Studio' })).toBeVisible();
   await expect(page.getByText(scope === 'TEAM' ? 'Fulfillment Team · Team admin' : 'Personal · Untitled customization')).toBeVisible();
 }
+// Daymark compiles a proposal and tries its examples before showing it.
+const proposed = { timeout: 45_000 };
 async function send(page, text) {
   const box = page.getByRole('textbox', { name: 'Message to Daymark assistant' });
   await box.fill(text);
@@ -59,11 +62,12 @@ function studioPreparationPacket() {
   const read = path => readFileSync(join(directory, path));
   return { manifestDigest, manifestBytes: read('docs/agents/keir-authoring-skill-v3.json'),
     skillBytes: read('docs/agents/keir-authoring-skill-v3.md'), referenceBytes: read('docs/specs/language.md'),
-    toolBytes: read('authoring/prepare-candidate-v3.mjs'), semanticsBytes: read('authoring/host-semantics.mjs') };
+    toolBytes: read('authoring/prepare-candidate-v3.mjs'), semanticsBytes: read('authoring/host-semantics.mjs'),
+    reviewBytes: read('authoring/review.mjs') };
 }
 
 test('Personal Studio checks and replaces a native task save rule from the pinned Core packet', async ({ page }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(120_000);
   const preparation = studioPreparationPacket();
   const requests = [], candidates = [], receipts = [];
   const message = 'Add intake notes before saving.';
@@ -91,12 +95,12 @@ test('Personal Studio checks and replaces a native task save rule from the pinne
       const declaration = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
       assert.equal(declaration.domain.id, 'daymark.shared-before-create.personal');
       const model = declaration.model.digest;
-      const cases = [['HighBlank', 'high', ''], ['HighWithNotes', 'high', 'Notes attached.'], ['NormalBlank', 'normal', '']]
+      const cases = [['HighBlank', 'high', ''], ['NormalBlank', 'normal', ''], ['LowBlank', 'low', ''], ['HighWithNotes', 'high', 'Notes attached.']]
         .map(([id, priority, notes]) => {
-          const denied = !notes && (priority === 'high' || index === 1);
+          const denied = !notes && (priority === 'high' || priority === 'normal' && index === 1);
           return { id, initial: {}, actions: [{ id: 'Save', operation: 'tasks.add', args: { title: id, priority, notes, tags: [], dueAt: null } }],
             expected: [{ step: 'Save', facts: { statusCode: denied ? 422 : 201, taskSaved: !denied, message: denied ? message : '' } }] };
-        }).filter(item => !index || item.id === 'HighWithNotes');
+        });
       const source = programSource({ name: 'intake-notes', entrypoint,
         domain: { ...declaration.domain, fingerprint: model },
         steps: [{ id: 'blocked', let: { cel: index ? 'input.priority != "low" && !input.hasNotes' : 'input.priority == "high" && !input.hasNotes' } }],
@@ -137,7 +141,7 @@ test('Personal Studio checks and replaces a native task save rule from the pinne
     for (const [index, text] of texts.entries()) {
       const base = selected();
       await send(page, text);
-      await expect(proposal.getByText('Expected examples · Not checked')).toBeVisible({ timeout: 15_000 });
+      await expect(proposal.getByText('Expected examples · Not checked')).toBeVisible(proposed);
       const taskCount = host.db.prepare('SELECT count(*) AS n FROM tasks').get().n;
       const confirmed = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/confirm'));
       await proposal.getByRole('button', { name: 'Confirm and check' }).click();
@@ -241,7 +245,7 @@ test('Personal Studio checks and replaces a native task save rule from the pinne
 });
 
 test('Studio prepares, checks, and replaces a Team mini-app from the pinned Core packet', async ({ page, browser }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(120_000);
   const preparation = studioPreparationPacket();
   const instructions = `${preparation.skillBytes.toString('utf8')}\n\n${preparation.referenceBytes.toString('utf8')}`;
   const first = 'In this Team project, require notes when someone adds a high-priority task. If the notes are blank, don’t save the task and show “Add handoff notes before saving.” Leave other priorities alone.';
@@ -345,7 +349,7 @@ test('Studio prepares, checks, and replaces a Team mini-app from the pinned Core
       const base = selected();
       const nativeCounts = [count('tasks'), count('team_admissions')];
       await send(page, text);
-      await expect(proposal.getByText('Expected examples · Not checked')).toBeVisible({ timeout: 15_000 });
+      await expect(proposal.getByText('Expected examples · Not checked')).toBeVisible(proposed);
       expect(count('team_revisions')).toBe(index);
       const confirmation = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/confirm'));
       await proposal.getByRole('button', { name: 'Confirm and check' }).click();
@@ -407,7 +411,7 @@ test('Studio prepares, checks, and replaces a Team mini-app from the pinned Core
         await expect(panel).toContainText('Version 2');
         await panel.getByText('Checked examples', { exact: true }).click();
         await expect(panel.getByRole('heading', { name: 'NormalBlank · PASS' })).toBeVisible();
-        expect(await panel.locator('section').evaluateAll(sections => sections.map(section => section.getAttribute('aria-label')).filter(id => id !== 'TaskBeforeCreate')))
+        expect(await panel.getByText('Checked examples', { exact: true }).locator('xpath=ancestor::details[1]').locator('section').evaluateAll(sections => sections.map(section => section.getAttribute('aria-label')).filter(id => id !== 'TaskBeforeCreate')))
           .toEqual(examples.map(([id]) => id));
         expect(await reopened.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
         expect(writes).toEqual([]);
@@ -421,7 +425,7 @@ test('Studio prepares, checks, and replaces a Team mini-app from the pinned Core
 });
 
 test('ordinary Team Studio checks and replaces an event workflow from the pinned Core packet', async ({ page }) => {
-  test.setTimeout(60000);
+  test.setTimeout(120_000);
   await page.setViewportSize({ width: 390, height: 844 });
   const preparation = studioPreparationPacket();
   const hooks = ['TaskCreated', 'TaskCompleted'], authored = [], receipts = [];
@@ -534,7 +538,7 @@ test('ordinary Team Studio checks and replaces an event workflow from the pinned
     for (const [index, text] of texts.entries()) {
       const base = selected();
       await send(page, text);
-      await expect(proposal.getByText('Expected examples · Not checked')).toBeVisible();
+      await expect(proposal.getByText('Expected examples · Not checked')).toBeVisible(proposed);
       const confirmation = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/confirm'));
       await proposal.getByRole('button', { name: 'Confirm and check' }).click();
       const reply = await confirmation;
@@ -630,7 +634,7 @@ test('ordinary Team Studio checks and replaces an event workflow from the pinned
 });
 
 test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ page }) => {
-  test.setTimeout(75_000);
+  test.setTimeout(150_000);
   const { KEIR_JVM_LOT_FIXTURE: directory, KEIR_JVM_RUNTIME_JAR: runtimeJar } = process.env;
   test.skip(!directory && !runtimeJar, 'Stage the Core JVM lot fixture and runtime JAR.');
   assert.ok(directory && runtimeJar);
@@ -717,7 +721,7 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     await send(page, 'Mark lots labelled review on receipt and block release of those lots. Leave unmarked lots alone.');
     const proposal = page.getByRole('region', { name: 'Current proposal' });
     const saved = page.getByRole('region', { name: 'Saved draft' });
-    await expect(proposal.getByRole('button', { name: 'Confirm and check' })).toBeEnabled({ timeout: 15_000 });
+    await expect(proposal.getByRole('button', { name: 'Confirm and check' })).toBeEnabled(proposed);
     const state = () => team.state('maya', host.team.id, () => 'maya');
     const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
     const studio = `${host.origin}/api/shared-studio/${encodeURIComponent(`TEAM:${host.team.id}`)}`;
@@ -836,7 +840,17 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     isolationOverride = undefined;
     phase = 'missing-hook';
     await send(page, 'Check a sequence that never invokes the release rule.');
-    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+    await expect(page.getByText(/couldn’t prepare a proposal/)).toHaveCount(scopedChanges.length + 1);
+    await expect(proposal).toHaveCount(0);
+    // Confirm keeps its own check: a draft whose examples never reach a rule cannot be approved.
+    const partialSource = { ...savedSource.sourceBundle, cases: sent.cases };
+    await team.confirmPreparedMiniApp('maya', host.team.id, {
+      base: { draftVersion: checked.draftVersion, revisionId: checked.draft.revisionId,
+        generation: state().selection.generation, selectionRevisionId: checked.draft.revisionId },
+      source: partialSource, artifacts: savedSource.artifacts, hostId: adapter.id, isolationDigest: digest(json(isolation())),
+      bundleDigest: readTeamMiniApp(host.team.id, partialSource, savedSource.artifacts, undefined, adapter).bundleDigest,
+    }, () => 'maya');
+    await page.reload();
     await expect(saved.getByText('Version 2', { exact: true })).toBeVisible();
     await expect.poll(() => state().evidence?.passed).toBe(1);
     expect(state().eligibility.eligible).toBe(false);
@@ -844,7 +858,9 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     expect(partial.report.outcomes).toEqual([{ status: 'PASS' }]);
     expect(partial.report.cases[0].invocations).toEqual([{ step: 'IntakeA', entrypoint: 'LotReceived' }]);
     await expect(saved.getByRole('button', { name: 'Approve this draft' })).toHaveCount(0);
-    await expect(saved.getByText('These examples do not qualify the draft for approval.')).toBeVisible();
+    await saved.getByRole('button', { name: 'Open saved rule' }).click();
+    await expect(page.getByText('These examples do not qualify the draft for approval.')).toBeVisible();
+    expect(await review()).toMatchObject({ eligible: false, token: null });
     expect(state().selection.revisionId).toBe(checked.draft.revisionId);
   } finally { await team.close(); await page.close(); await host.close(); }
 });
@@ -2122,13 +2138,24 @@ test('ordinary HTTP completion with the provider off keeps legacy pins and reade
   } finally { await host.app.close(); host.db.close(); }
 });
 
-test('a stale Confirm is a known rejection; a failed check cannot be approved', async ({ page }) => {
+test('a proposal whose examples give another result is never offered', async ({ page }) => {
   const host = await sharedStudioHost({ wrongExpectation: true });
   try {
     await enter(page, host, 'PERSONAL');
     await send(page, followUpRequest);
+    await expect(page.getByText('Daymark couldn’t prepare a proposal. Nothing was saved.')).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Current proposal' })).toHaveCount(0);
+    expect(host.db.prepare("SELECT count(*) n FROM extension_revisions WHERE provenance='customer'").get().n).toBe(0);
+  } finally { await host.app.close(); host.db.close(); }
+});
+
+test('a stale Confirm is a known rejection; a failed check cannot be approved', async ({ page }) => {
+  const host = await sharedStudioHost();
+  try {
+    await enter(page, host, 'PERSONAL');
+    await send(page, followUpRequest);
     const card = page.getByRole('region', { name: 'Current proposal' });
-    await expect(card).toBeVisible();
+    await expect(card).toBeVisible(proposed);
     const target = host.db.prepare(`SELECT json_extract(state,'$.targetKey') target FROM authoring_conversations
       WHERE json_extract(state,'$.targetKey') IS NOT NULL`).get().target;
     const headers = { 'x-session-context': (await (await page.request.get(host.origin + '/api/session')).json()).contextToken };
@@ -2140,6 +2167,11 @@ test('a stale Confirm is a known rejection; a failed check cannot be approved', 
     await expect(card).toHaveCount(0);
     expect(host.compilations()).toBe(1);
     await send(page, followUpRequest);
+    await expect(card).toBeVisible(proposed);
+    // Studio runs the examples before it offers a proposal. Change the stored offer, so that only the later check can fail.
+    for (const [table, column] of [['authoring_conversations', 'view'], ['authoring_messages', 'payload']])
+      host.db.prepare(`UPDATE ${table} SET ${column}=replace(${column},'"createdTitle":"Initial check"','"createdTitle":"A different title"')`).run();
+    await page.reload();
     await card.getByText('Expected examples · Not checked').click();
     await expect(card.getByRole('region', { name: 'Ready' })).toContainText('A different title');
     await card.getByRole('button', { name: 'Confirm and check' }).click();

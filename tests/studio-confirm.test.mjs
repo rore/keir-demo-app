@@ -190,7 +190,7 @@ test('a proposal too large to repeat never blocks a later message', async t => {
   const large = user => {
     const candidate = followUpCandidate(user.currentContext, 'Large proposal'), [ready, other] = candidate.cases;
     candidate.cases = [ready, other, ...Array.from({ length: 14 }, (_, index) => ({ ...structuredClone(other), id: `Other${index}` }))];
-    for (const { actions: [save] } of candidate.cases) save.args.notes = '"'.repeat(300); // Quotes grow when the request is encoded.
+    for (const { actions: [save] } of candidate.cases) save.args.notes = '"'.repeat(250); // Quotes grow when the request is encoded.
     return candidate;
   };
   const { app, login } = await openStudio(db, { authoring: { ...authoring, async fetchImpl(_, { body }) {
