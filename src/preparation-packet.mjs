@@ -2,7 +2,7 @@ import { digest, json } from './extension-catalog.mjs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 
-const DAYMARK_PACKET_PIN = 'sha256:9bbb8e99b210c8251be4ace4fb01eb73c3c4eb371c36f6f7c3b06328810e1993';
+const DAYMARK_PACKET_PIN = 'sha256:2fb36a916a569c83ddb0a261369f5ac32b836a55493ce8bf56a8bc00ef3e6d20';
 const profile = { language: 'keir/3', model: 'keir-dcm/4', producer: 'keir-compiler-java/0.5.0', bundle: 'keir-mini-app/1' };
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const matches = (bytes, pin) => bytes instanceof Uint8Array && bytes.length > 0 && bytes.length <= 65536
@@ -46,12 +46,12 @@ export async function loadPreparationPacket({ manifestBytes, manifestDigest, ski
         || !matches(semanticsBytes, manifest.semantics) || !matches(reviewBytes, manifest.review)) return null;
     const instructions = `${utf8.decode(skillBytes)}\n\n${utf8.decode(referenceBytes)}`;
     const load = bytes => import(`data:text/javascript;base64,${Buffer.from(bytes).toString('base64')}`);
-    const { correctsOnly, prepareCandidateTool, readCandidate } = await load(toolBytes);
+    const { correctsOnly, replacesOnly, prepareCandidateTool, readCandidate } = await load(toolBytes);
     const { readHostSemantics, undescribedUse } = await load(semanticsBytes);
-    const { alteredPrograms, reviewPrograms } = await load(reviewBytes);
+    const { alteredPrograms, changedExamples, reviewPrograms } = await load(reviewBytes);
     if (typeof readCandidate !== 'function' || typeof correctsOnly !== 'function' || prepareCandidateTool?.(null)?.name !== 'prepare_candidate'
         || typeof readHostSemantics !== 'function' || typeof undescribedUse !== 'function'
-        || typeof alteredPrograms !== 'function' || typeof reviewPrograms !== 'function') return null;
-    return { instructions, correctsOnly, prepareCandidateTool, readCandidate, readHostSemantics, undescribedUse, reviewPrograms, alteredPrograms, manifestDigest };
+        || typeof alteredPrograms !== 'function' || typeof changedExamples !== 'function' || typeof replacesOnly !== 'function' || typeof reviewPrograms !== 'function') return null;
+    return { instructions, correctsOnly, replacesOnly, changedExamples, prepareCandidateTool, readCandidate, readHostSemantics, undescribedUse, reviewPrograms, alteredPrograms, manifestDigest };
   } catch { return null; }
 }

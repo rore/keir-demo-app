@@ -44,6 +44,7 @@ type MiniAppReview = {
     actions: { does: string; when: Phrase; values: Labelled; unset: string[]; ifNot: string; ifUnknown: string; later: { in: string; sees: string }[] }[];
     handled: { does: string; code: string; refuses?: Refusal }[] }[];
   gaps: { rule: string; what: string; checked: boolean }[];
+  examples?: { id: string; kept: boolean; changes: { step: number; added?: boolean; removed?: boolean; part?: string; name?: string; before?: unknown; after?: unknown }[] }[];
 };
 type MiniAppBehavior = {
   review?: MiniAppReview;
@@ -297,6 +298,21 @@ function MiniAppRules({ review: { rules, gaps } }: { review: MiniAppReview }) {
     </section>)}
   </section>;
 }
+const factText = (value: unknown) => value === undefined ? "not set" : value === "" ? "empty" : typeof value === "string" ? `“${value}”` : JSON.stringify(value);
+function ChangedExamples({ examples }: { examples: NonNullable<MiniAppReview["examples"]> }) {
+  const parts: Record<string, string> = { initial: "Starting state", action: "Action", args: "What is entered", facts: "Expected result" };
+  return <section aria-label="Changed examples">
+    <h4>Changed examples</h4>
+    <p>Daymark compared these with the examples of the version this one was based on. Check that each change follows from what you asked. The full examples are listed below.</p>
+    {examples.map(({ id, kept, changes }) => <section key={id} aria-label={id}>
+      <h5>{id}</h5>
+      {kept ? <ul>{changes.map(({ step, added, removed, part, name, before, after }) => <li key={`${step}-${part}-${name}`}>
+        {added ? `Step ${step} was added.` : removed ? `Step ${step} was removed.`
+          : `${step > 0 ? `Step ${step}. ` : ""}${parts[part!]}, ${name}: was ${factText(before)}, now ${factText(after)}`}</li>)}</ul>
+        : <p>This example is no longer included.</p>}
+    </section>)}
+  </section>;
+}
 function MiniAppRows({ facts }: { facts: MiniAppFacts }) {
   return <dl>{Object.entries(facts).map(([field, value]) =>
     <div key={field}><dt>{field}</dt><dd>{typeof value === "string" ? value : JSON.stringify(value)}</dd></div>)}</dl>;
@@ -313,6 +329,7 @@ function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" 
       {agreement.exclusions.length > 0 && <><h4>Outside this rule</h4>
         <ul>{agreement.exclusions.map((exclusion, index) => <li key={index}>{exclusion}</li>)}</ul></>}
       {review && <MiniAppRules review={review} />}
+      {!!review?.examples?.length && <ChangedExamples examples={review.examples} />}
       {!summary && <>
         <details><summary>Programs</summary>{programs.map(program =>
           <section key={program.entrypoint} aria-label={program.entrypoint}>

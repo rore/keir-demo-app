@@ -12,11 +12,12 @@ const packet = read => {
     referenceBytes: Buffer.from('Synthetic language reference.'),
     toolBytes: Buffer.from(`export const readCandidate = ${read};
 export const correctsOnly = () => false;
+export const replacesOnly = () => false;
 export const prepareCandidateTool = () => ({ name: 'prepare_candidate', description: 'Synthetic preparation.',
   parameters: { type: 'object', properties: { candidate: { type: 'string' } }, required: ['candidate'], additionalProperties: false } });`),
     semanticsBytes: Buffer.from(`export const readHostSemantics = (semantics, entries) => ({ semantics, entries, undescribed: { events: [], operations: [] } });
 export const undescribedUse = () => null;`),
-    reviewBytes: Buffer.from('export const reviewPrograms = () => ({ rules: [] });\nexport const alteredPrograms = () => [];'),
+    reviewBytes: Buffer.from('export const reviewPrograms = () => ({ rules: [] });\nexport const alteredPrograms = () => [];\nexport const changedExamples = () => [];'),
   };
   const pin = value => ({ bytes: value.length, sha256: digest(value).slice(7) });
   const manifestBytes = Buffer.from(JSON.stringify({ edition: 3, protocol: 'keir-authoring-preparation/1', ...pin(bytes.skillBytes),

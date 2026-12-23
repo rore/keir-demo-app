@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { AuthoringError } from './authoring-provider.mjs';
 import { compilerDiagnosticMessage, isCompilerDiagnosticCode } from './compiler.mjs';
 import { digest, json } from './extension-catalog.mjs';
@@ -59,11 +60,13 @@ const caseProblems = {
 };
 
 const shown = value => { const text = json(value); return text.length > 160 ? `${text.slice(0, 160)}…` : text; };
-function failureHint(failures) {
+function failureHint(failures, replaceable) {
   const lines = failures.slice(0, 4).map(({ id, step, expected, observed }) => observed === null ? `- Example ${id}, action ${step}: the result could not be observed.`
     : `- Example ${id}, action ${step}: ${Object.keys(expected).filter(name => json(expected[name]) !== json(observed[name]))
       .map(name => `expected ${name} ${shown(expected[name])}, got ${shown(observed[name])}`).join('; ')}.`);
-  return `The examples ran in isolation and gave other results than expected.\n${lines.join('\n')}\nIf a program does not do what was agreed, correct that program and send everything else unchanged. Expected results stay as they are. If a program already does what was agreed, do not change it to fit: reply that the expected result was wrong.`;
+  const first = `The examples ran in isolation and gave other results than expected.\n${lines.join('\n')}\n`;
+  if (replaceable) return `${first}These examples are unchanged from the saved version: ${failures.map(({ id }) => id).join(', ')}. For each one, decide from the person's request alone. If the request changes the result, replace only that example, under the same ID and in the same place, and send everything else unchanged. If the request does not change it, the program is wrong: correct the program and send every example unchanged. Do not change both.`;
+  return `${first}If a program does not do what was agreed, correct that program and send everything else unchanged. Expected results stay as they are. If a program already does what was agreed, do not change it to fit: reply that the expected result was wrong.`;
 }
 const missing = { never: 'nothing shows this happening', always: 'nothing shows this not happening', condition: 'nothing shows what happens when only this is not met',
   value: 'nothing shows this value', handler: 'nothing shows this rejection' };
@@ -72,7 +75,7 @@ const gapHint = gaps => `The examples pass, but they do not show every part of t
 
 const partOf = ({ kind, rule, what }) => json([kind, rule, what]);
 
-export function miniAppAuthoringHandler(packet, { compiler, check, resolveDefinition, validatePlan, target, base, snapshot, isolation, isolationDigest, hostId, described, examine, names }) {
+export function miniAppAuthoringHandler(packet, { compiler, check, resolveDefinition, validatePlan, target, base, snapshot, isolation, isolationDigest, hostId, described, examine, names, saved }) {
   // One correction of a program or case, and one addition of examples.
   let retry, tested, corrected = false, extended = false;
   const refuse = (cause, path, hint, fallback) => Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), {
@@ -85,7 +88,7 @@ export function miniAppAuthoringHandler(packet, { compiler, check, resolveDefini
       const { candidate, problem } = packet.readCandidate(args, isolation);
       try {
         if (!candidate) throw Object.assign(new PreparationError('INVALID_CANDIDATE', problem.path), { expected: problem.expected });
-        if (retry && !(retry.slot ? repairIdentity(candidate, retry.slot) === retry.identity : packet.correctsOnly(retry.path, retry.args, args)))
+        if (retry && !(retry.slot ? repairIdentity(candidate, retry.slot) === retry.identity : packet.correctsOnly(retry.path, retry.args, args) || retry.replace && packet.replacesOnly(retry.replace, retry.args, args)))
           throw new PreparationError('REPAIR_CHANGED_CANDIDATE', '/programs');
         const { programs, agreement, cases } = candidate;
         const { semantics, entries } = described(), hidden = packet.undescribedUse(programs, entries);
@@ -100,10 +103,17 @@ export function miniAppAuthoringHandler(packet, { compiler, check, resolveDefini
         const { failures, gaps } = await examine({ programs, cases, artifacts }, altered.filter(copy => !open || open.has(partOf(copy))), { signal });
         // The person sees names. The provider is sent only the identities it already has.
         const shown = new Map(altered.map((copy, index) => [partOf(copy), named[index]]));
-        if (failures) throw Object.assign(new PreparationError('EXAMPLES_FAILED', '/programs'), { hint: failureHint(failures) });
+        const earlier = saved?.() ?? [];
+        if (failures) {
+          // An example of the saved version can contradict what the person now asks for. Only such an example may get a new expected result.
+          const replace = failures.map(({ id }) => id), carried = failures.every(({ observed }) => observed) && replace.every(id =>
+            isDeepStrictEqual(cases.find(scenario => scenario.id === id), earlier.find(scenario => scenario.id === id)));
+          throw Object.assign(new PreparationError('EXAMPLES_FAILED', '/programs'), { hint: failureHint(failures, carried), ...(carried && { replace }) });
+        }
+        const examples = packet.changedExamples(earlier, cases);
         const proposal = { kind: PREPARED_MINI_APP, target, base, snapshot: snapshot(), isolationDigest,
            ...(hostId && { hostId }),
-          source: { parameters: { kind: PREPARED_MINI_APP }, programs, agreement, cases, review: { rules: review.rules, gaps: gaps.map(gap => ({ ...gap, rule: shown.get(partOf(gap)).rule, what: shown.get(partOf(gap)).what })) },
+          source: { parameters: { kind: PREPARED_MINI_APP }, programs, agreement, cases, review: { rules: review.rules, gaps: gaps.map(gap => ({ ...gap, rule: shown.get(partOf(gap)).rule, what: shown.get(partOf(gap)).what })), ...(examples.length && { examples }) },
             ...(semantics && { semantics: semanticsIdentity(semantics) }) },
           artifacts, bundleDigest: prepared.bundleDigest };
         if (Buffer.byteLength(json(proposal)) > 65536) throw new PreparationError('CANDIDATE_TOO_LARGE', '/candidate');
@@ -131,7 +141,7 @@ export function miniAppAuthoringHandler(packet, { compiler, check, resolveDefini
             hint = `The literal at ${path} requires ${slot.expectedType}. ${annotation} Keep its value, all other source, cases and scope unchanged.`;
           }
         } else if (!corrected && cause.hint) {
-          retry = { path, args: structuredClone(args) };
+          retry = { path, args: structuredClone(args), replace: cause.replace };
           hint = cause.hint;
         } else if (!corrected && (cause.expected || isCompilerDiagnosticCode(cause.code) && /^\/programs\/\d+\/source/.test(path)
               || caseProblems[cause.code] && /^\/cases\/\d+\/actions\//.test(path))

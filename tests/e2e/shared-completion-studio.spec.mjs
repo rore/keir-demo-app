@@ -705,6 +705,11 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     sent = { snapshot, base, programs, agreement: { outcomes: ['Mark review lots on receipt and block their release.'],
       exclusions: ['Unmarked lots can still be released.'] }, cases: [{ id: 'LotSequence', initial: {}, actions, expected }] };
     if (phase === 'undeclared') sent.cases[0].actions = [{ ...actions[0], operation: 'lots.unpublished' }, ...actions.slice(1)];
+    if (phase === 'changed-examples') {
+      const [first] = sent.cases;
+      sent.cases = [{ ...first, actions: actions.slice(0, 4).map((action, at) => at === 1 || at === 0 ? { ...action, args: { ...action.args, lot: 'LotC' } } : action),
+        expected: expected.slice(0, 4).map((row, at) => at === 1 || at === 0 ? { ...row, facts: { ...row.facts, lot: 'LotC' } } : row) }];
+    }
     if (phase === 'missing-hook') {
       sent.cases[0].actions = [actions[0], actions[4]];
       sent.cases[0].expected = [expected[0], expected[4]];
@@ -842,6 +847,16 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     await send(page, 'Check a sequence that never invokes the release rule.');
     await expect(page.getByText(/couldn’t prepare a proposal/)).toHaveCount(scopedChanges.length + 1, proposed);
     await expect(proposal).toHaveCount(0);
+    phase = 'changed-examples';
+    await send(page, 'Use another lot in the example and leave out the missing lot.');
+    const changedExamples = proposal.getByRole('region', { name: 'Changed examples' });
+    await expect(changedExamples).toBeVisible(proposed);
+    await expect(changedExamples.getByRole('listitem')).toHaveText([
+      'Step 1. What is entered, lot: was “LotA”, now “LotC”', 'Step 1. Expected result, lot: was “LotA”, now “LotC”',
+      'Step 2. What is entered, lot: was “LotA”, now “LotC”', 'Step 2. Expected result, lot: was “LotA”, now “LotC”', 'Step 5 was removed.']);
+    phase = 'missing-hook';
+    await send(page, 'Check a sequence that never invokes the release rule.');
+    await expect(page.getByText(/couldn’t prepare a proposal/)).toHaveCount(scopedChanges.length + 2, proposed);
     // Confirm keeps its own check: a draft whose examples never reach a rule cannot be approved.
     const partialSource = { ...savedSource.sourceBundle, cases: sent.cases };
     await team.confirmPreparedMiniApp('maya', host.team.id, {
