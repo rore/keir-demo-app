@@ -53,6 +53,7 @@ function repairIdentity(candidate, { index, path }) {
 }
 
 const caseProblems = {
+  OPERATION_NOT_AVAILABLE: 'This action does not start any of the proposed programs.',
   TYPE_MISMATCH: 'The value does not match the declared case schema.',
   OPERATION_ARGUMENTS_INVALID: 'The action arguments are not valid for that operation, such as a time outside the declared UTC form.',
 };
@@ -139,8 +140,8 @@ export function miniAppAuthoringHandler(packet, { compiler, check, resolveDefini
           retry = { path, args: structuredClone(args) };
           hint = `${cause.expected ? `${path} needs ${cause.expected}.` : path.startsWith('/cases/')
             ? `${path} was rejected: ${cause.code}. ${caseProblems[cause.code]}`
-            : `The compiler rejected ${path}: ${cause.code}. ${compilerDiagnosticMessage(cause.code)}`} Correct only that ${
-            path.includes('/cases/') ? 'case and keep its expected results' : 'program and keep its entrypoint, model and agreed behavior'}. Send everything else unchanged.`;
+            : `The compiler rejected ${path}: ${cause.code}. ${compilerDiagnosticMessage(cause.code)}`} ${path.endsWith('/operation') ? 'Leave out only that case' : `Correct only that ${
+            path.includes('/cases/') ? 'case and keep its expected results' : 'program and keep its entrypoint, model and agreed behavior'}`}. Send everything else unchanged.`;
         }
         if (hint) corrected = true;
         // A failing example also counts against an earlier proposal, so that one is no longer offered.

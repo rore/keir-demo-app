@@ -608,9 +608,13 @@ test('one correction may change only the program or case that was rejected', asy
   };
   const badProgram = changed(good, value => value.programs[0].return[0].value.cel = "due ? 'UPDATED' : 'NO_OP");
   const badCase = changed(good, value => value.cases[1].id = 'not-allowed');
+  // An example for another kind of rule can only be left out.
+  const foreign = changed(good, value => value.cases.push({ id: 'Unrelated', initial: value.cases[0].initial, actions: [{ id: 'Add', operation: 'tasks.add',
+    args: value.cases[0].actions[0].args, facts: { statusCode: 201, taskSaved: true, message: '' } }] }));
   for (const [first, path, hint, other] of [
     [badProgram, '/programs/0/source/return/record', /compiler rejected .*only that program and keep its entrypoint, model/, value => value.cases[0].actions[0].facts.effect = 'NONE'],
     [badProgram, '/programs/0/source/return/record', /./, value => Object.assign(value.programs[0], { entrypoint: 'TaskCompleted' })],
+    [foreign, '/cases/2/actions/0/operation', /does not start any of the proposed programs.*Leave out only that case/, value => value.cases.pop()],
     [badCase, '/candidate/cases/1/id', /needs a letter.*only that case/, value => value.programs[0].name = 'renamed'],
   ]) {
     let tool = handler();

@@ -107,6 +107,7 @@ function validateEventPlan(programs, cases, team, members) {
     if (!validInitial(initial)) throw new PreparationError('INITIAL_STATE_UNSUPPORTED', `${path}/initial`);
     const saved = new Set();
     for (const [step, { id, operation, args }] of actions.entries()) {
+      if (!operations.some(op => op.id === operation)) throw new PreparationError('OPERATION_NOT_AVAILABLE', `${path}/actions/${step}/operation`);
       const { by, ...fields } = args;
       if (Object.hasOwn(args, 'by') && (!team || typeof by !== 'string' || members && !members.some(member => member.id === by)))
         throw new PreparationError('OPERATION_ARGUMENTS_INVALID', `${path}/actions/${step}/args/by`);

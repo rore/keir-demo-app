@@ -840,7 +840,7 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     isolationOverride = undefined;
     phase = 'missing-hook';
     await send(page, 'Check a sequence that never invokes the release rule.');
-    await expect(page.getByText(/couldn’t prepare a proposal/)).toHaveCount(scopedChanges.length + 1);
+    await expect(page.getByText(/couldn’t prepare a proposal/)).toHaveCount(scopedChanges.length + 1, proposed);
     await expect(proposal).toHaveCount(0);
     // Confirm keeps its own check: a draft whose examples never reach a rule cannot be approved.
     const partialSource = { ...savedSource.sourceBundle, cases: sent.cases };
