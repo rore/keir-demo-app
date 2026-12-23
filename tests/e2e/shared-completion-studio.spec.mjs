@@ -852,8 +852,8 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     const changedExamples = proposal.getByRole('region', { name: 'Changed examples' });
     await expect(changedExamples).toBeVisible(proposed);
     await expect(changedExamples.getByRole('listitem')).toHaveText([
-      'Step 1. What is entered, lot: was “LotA”, now “LotC”', 'Step 1. Expected result, lot: was “LotA”, now “LotC”',
-      'Step 2. What is entered, lot: was “LotA”, now “LotC”', 'Step 2. Expected result, lot: was “LotA”, now “LotC”', 'Step 5 was removed.']);
+      'Step 1. What is entered, lot number: was “LotA”, now “LotC”', 'Step 1. Expected result, lot number: was “LotA”, now “LotC”',
+      'Step 2. What is entered, lot number: was “LotA”, now “LotC”', 'Step 2. Expected result, lot number: was “LotA”, now “LotC”', 'Step 5 was removed.']);
     phase = 'missing-hook';
     await send(page, 'Check a sequence that never invokes the release rule.');
     await expect(page.getByText(/couldn’t prepare a proposal/)).toHaveCount(scopedChanges.length + 2, proposed);
@@ -1880,7 +1880,7 @@ for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390]) {
       }
       await expect(card.getByText('Create “Initial check” after a ready task is completed.')).toBeVisible();
       await card.getByText('Expected examples · Not checked').click();
-      await expect(card.getByRole('region', { name: 'Other' })).toContainText('NONE');
+      await expect(card.getByRole('region', { name: 'Other' })).toContainText('what the rule didnothing');
       expect(host.compilations()).toBe(1);
       expect(host.db.prepare('SELECT (SELECT count(*) FROM extension_revisions)+(SELECT count(*) FROM team_revisions) AS n').get().n).toBe(0);
       expect(await card.evaluate(node => node.innerText)).not.toMatch(/keir\/3|sha256:/);

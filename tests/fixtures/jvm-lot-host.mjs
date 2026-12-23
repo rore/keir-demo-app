@@ -28,6 +28,11 @@ const caseFacts = {
   policyRead: 'NOT_READ unless policy.get ran during the action. Then RESTRICTED or CLEAR.',
   failures: 'A valid mark is always confirmed, so a failed or uncertain mark is an unverified limit.',
 };
+const exampleWords = {
+  operations: { 'lots.receive': 'Receive a lot', 'lots.release': 'Release a lot' },
+  fields: { lot: 'lot number', labels: 'labels', receivedAt: 'received', native: 'the lot is', result: 'result', policyRead: 'policy' },
+  values: { native: { RECEIVED: 'in stock', MARKED: 'marked', RELEASED: 'released', ABSENT: 'not in stock' } },
+};
 const ajv = new Ajv(), initialValid = ajv.compile(isolation.initial), factsValid = ajv.compile(observations);
 const validArgs = new Map(isolation.operations.map(operation => [operation.id, ajv.compile(operation.input)]));
 const compilerJar = fileURLToPath(new URL('../../vendor/keir-compiler-java-0.5.0-cli.jar', import.meta.url));
@@ -71,6 +76,7 @@ export function jvmLotHost({ directory, runtimeJar, java = process.env.KEIR_JAVA
     isolation: () => isolation,
     semantics: () => semantics,
     caseFacts: () => caseFacts,
+    exampleWords: () => exampleWords,
     resolveDefinition: ({ model, entrypoint }) =>
       definitions.find(({ pins }) => pins.modelDigest === model && pins.hook === entrypoint),
     validatePlan({ programs, cases }) {

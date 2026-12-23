@@ -88,7 +88,7 @@ Personal and Team projects use the same assistant.
    - It runs the examples on synthetic tasks. If one gives another result, the assistant may correct a program or an example's inputs once. It can't change an expected result, with one exception: if only unchanged examples of the saved version fail, it may replace those and nothing else.
    - It runs the examples again on altered copies of the rules, such as one that never refuses. An example must notice each copy. If none does, the assistant may add examples once. A refusal or an action that still no example shows stops the proposal. Any other gap is shown to the person.
 
-   - It compares the examples with those of the saved version. The proposal lists every saved example that changed or is gone under **Changed examples**.
+   - It compares the examples with those of the saved version. The proposal lists every saved example that changed or is gone under **Changed examples**. The page shows examples with the readable names from `daymarkExampleWords` in [`src/feasibility-catalog.mjs`](../src/feasibility-catalog.mjs). The saved examples and the assistant keep the exact names.
 
    One message uses at most three AI requests.
 3. **Confirm and check.** Daymark saves those exact compiled rules as one revision, then runs the examples against synthetic tasks. It doesn't call the AI or compile again. If the membership, draft, selection or published operations changed since the proposal, nothing is saved. A failed check doesn't undo the save.

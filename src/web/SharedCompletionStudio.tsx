@@ -46,7 +46,9 @@ type MiniAppReview = {
   gaps: { rule: string; what: string; checked: boolean }[];
   examples?: { id: string; kept: boolean; changes: { step: number; added?: boolean; removed?: boolean; part?: string; name?: string; before?: unknown; after?: unknown }[] }[];
 };
+type ExampleWords = { operations: Record<string, string>; fields: Record<string, string>; values: Record<string, Record<string, string>> };
 type MiniAppBehavior = {
+  words?: ExampleWords;
   review?: MiniAppReview;
   agreement: { outcomes: string[]; exclusions: string[] };
   programs: { entrypoint: string; source: string }[];
@@ -298,8 +300,24 @@ function MiniAppRules({ review: { rules, gaps } }: { review: MiniAppReview }) {
     </section>)}
   </section>;
 }
-const factText = (value: unknown) => value === undefined ? "not set" : value === "" ? "empty" : typeof value === "string" ? `“${value}”` : JSON.stringify(value);
-function ChangedExamples({ examples }: { examples: NonNullable<MiniAppReview["examples"]> }) {
+const isRecord = (value: unknown): value is MiniAppFacts => typeof value === "object" && value !== null && !Array.isArray(value);
+const own = (table: Record<string, string> | undefined, name: string) => table && Object.hasOwn(table, name) ? table[name] : undefined;
+const fieldName = (name: string, words?: ExampleWords) => own(words?.fields, name) ?? name;
+// Without the host's words, values stay exactly as they were recorded.
+function factText(value: unknown, name: string, words?: ExampleWords): string {
+  if (!words) return typeof value === "string" ? value : JSON.stringify(value);
+  if (value === null || value === undefined || value === "" || Array.isArray(value) && !value.length || isRecord(value) && !Object.keys(value).length) return "none";
+  const known = own(own(words.fields, name) ? words.values[name] : undefined, String(value));
+  if (known) return known;
+  if (typeof value === "boolean") return value ? "yes" : "no";
+  if (isRecord(value)) return Object.entries(value).map(([part, item]) => `${fieldName(`${name}.${part}`, words)}: ${factText(item, `${name}.${part}`, words)}`).join("; ");
+  if (Array.isArray(value)) return value.map(item => factText(item, name, words)).join(", ");
+  if (typeof value === "string") return /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value) ? offerTime(value) : `“${value}”`;
+  return JSON.stringify(value);
+}
+function ChangedExamples({ examples, words }: { examples: NonNullable<MiniAppReview["examples"]>; words?: ExampleWords }) {
+  const text = (value: unknown, name: string, part?: string) => value === undefined ? "none"
+    : part === "action" ? `“${own(words?.operations, String(value)) ?? value}”` : words || typeof value !== "string" ? factText(value, name, words) : `“${value}”`;
   const parts: Record<string, string> = { initial: "Starting state", action: "Action", args: "What is entered", facts: "Expected result" };
   return <section aria-label="Changed examples">
     <h4>Changed examples</h4>
@@ -308,28 +326,30 @@ function ChangedExamples({ examples }: { examples: NonNullable<MiniAppReview["ex
       <h5>{id}</h5>
       {kept ? <ul>{changes.map(({ step, added, removed, part, name, before, after }) => <li key={`${step}-${part}-${name}`}>
         {added ? `Step ${step} was added.` : removed ? `Step ${step} was removed.`
-          : `${step > 0 ? `Step ${step}. ` : ""}${parts[part!]}, ${name}: was ${factText(before)}, now ${factText(after)}`}</li>)}</ul>
+          : `${step > 0 ? `Step ${step}. ` : ""}${parts[part!]}${part === "action" ? "" : `, ${fieldName(name!, words)}`}: was ${text(before, name!, part)}, now ${text(after, name!, part)}`}</li>)}</ul>
         : <p>This example is no longer included.</p>}
     </section>)}
   </section>;
 }
-function MiniAppRows({ facts }: { facts: MiniAppFacts }) {
-  return <dl>{Object.entries(facts).map(([field, value]) =>
-    <div key={field}><dt>{field}</dt><dd>{typeof value === "string" ? value : JSON.stringify(value)}</dd></div>)}</dl>;
+function MiniAppRows({ facts, words }: { facts: MiniAppFacts; words?: ExampleWords }) {
+  const rows = Object.entries(facts).flatMap(([field, value]): [string, unknown][] => words && isRecord(value) && Object.keys(value).length
+    ? Object.entries(value).map(([part, item]) => [`${field}.${part}`, item]) : [[field, value]]);
+  return <dl>{rows.map(([field, value]) =>
+    <div key={field}><dt>{fieldName(field, words)}</dt><dd>{factText(value, field, words)}</dd></div>)}</dl>;
 }
 
 function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" : "Expected examples · Not checked", personal, summary }: {
   value: Behavior; checked?: Review["checked"]; exampleLabel?: string; personal?: boolean; summary?: boolean;
 }) {
   if ("miniApp" in value) {
-    const { agreement, programs, cases, observations, outcomes, review } = value.miniApp;
+    const { agreement, programs, cases, observations, outcomes, review, words } = value.miniApp;
     return <>
       <h4>{review ? "The assistant’s summary" : "Agreed behavior"}</h4>
       <ul>{agreement.outcomes.map((outcome, index) => <li key={index}>{outcome}</li>)}</ul>
       {agreement.exclusions.length > 0 && <><h4>Outside this rule</h4>
         <ul>{agreement.exclusions.map((exclusion, index) => <li key={index}>{exclusion}</li>)}</ul></>}
       {review && <MiniAppRules review={review} />}
-      {!!review?.examples?.length && <ChangedExamples examples={review.examples} />}
+      {!!review?.examples?.length && <ChangedExamples examples={review.examples} words={words} />}
       {!summary && <>
         <details><summary>Programs</summary>{programs.map(program =>
           <section key={program.entrypoint} aria-label={program.entrypoint}>
@@ -338,13 +358,13 @@ function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" 
         <details><summary>{outcomes ? miniAppCheckLabel(value.miniApp) : exampleLabel}</summary>
           {cases.map((example, index) => <section key={example.id} aria-label={example.id}>
             <h4>{example.id}{outcomes?.[index] && ` · ${outcomes[index].status}`}</h4>
-            {Object.keys(example.initial).length > 0 && <MiniAppRows facts={example.initial} />}
+            {Object.keys(example.initial).length > 0 && <MiniAppRows facts={example.initial} words={words} />}
             <ol>{example.actions.map((action, step) => {
               const observed = observations?.[index]?.[step];
-              return <li key={action.id}><strong>{action.operation}</strong><MiniAppRows facts={action.args} />
-                <p>Expected</p><MiniAppRows facts={example.expected[step].facts} />
+              return <li key={action.id}><strong>{own(words?.operations, action.operation) ?? action.operation}</strong> · {action.id}<MiniAppRows facts={action.args} words={words} />
+                <p>Expected</p><MiniAppRows facts={example.expected[step].facts} words={words} />
                 {observed && <><p>Observed</p>{observed.state === "KNOWN" && observed.facts
-                  ? <MiniAppRows facts={observed.facts} /> : <p>Could not verify this step.</p>}</>}
+                  ? <MiniAppRows facts={observed.facts} words={words} /> : <p>Could not verify this step.</p>}</>}
               </li>;
             })}</ol>
           </section>)}

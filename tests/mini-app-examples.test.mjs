@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { readAuthoringConfig } from '../src/authoring-config.mjs';
 import { openData, taskService } from '../src/data.mjs';
+import { daymarkExampleWords } from '../src/feasibility-catalog.mjs';
+import { personalMiniAppIsolation, teamEventIsolation } from '../src/mini-app-native-check.mjs';
 import { compileInTurn } from '../src/mini-app-preparation.mjs';
 import { candidateArgs, requestTool } from './fixtures/candidate-wire.mjs';
 import { openStudio, studioInput, studioPath, until } from './fixtures/scoped-studio.mjs';
@@ -197,4 +199,23 @@ test('one compiler does one job at a time, and a failed job does not stop the ne
   } };
   assert.deepEqual((await Promise.allSettled(['a', 'bad', 'b'].map(source => compileInTurn(compiler, source)))).map(({ value, reason }) => value ?? reason.message),
     ['a', 'failed', 'b']);
+});
+
+test('every action, field and fixed value that an example can show has a readable name', () => {
+  const db = openData(':memory:'), { id } = taskService(db).createProject('maya', { name: 'Orders', mode: 'TEAM' });
+  const words = daymarkExampleWords(db, { actor: 'maya', target: `TEAM:${id}` });
+  assert.equal(words.values.by.maya, 'Maya');
+  const check = (schema, prefix = '') => {
+    for (const [name, value] of Object.entries(schema.properties)) {
+      assert.ok(words.fields[prefix + name], prefix + name);
+      for (const item of value.enum ?? []) assert.ok(words.values[prefix + name]?.[item], `${prefix}${name} ${item}`);
+      for (const part of value.anyOf ?? []) check(part, `${prefix}${name}.`);
+    }
+  };
+  for (const { operations } of [personalMiniAppIsolation, teamEventIsolation]) for (const { id: operation, input, observation } of operations) {
+    assert.ok(words.operations[operation], operation);
+    check(input);
+    check(observation);
+  }
+  db.close();
 });

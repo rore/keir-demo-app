@@ -44,6 +44,22 @@ export function daymarkNames(db, { actor, target }) {
   };
 }
 
+// Readable names for what the examples show. They only change how a page reads: the examples, their check and the assistant keep the exact names.
+export function daymarkExampleWords(db, scope) {
+  const people = daymarkNames(db, scope).UserId, priority = { low: 'low', normal: 'normal', high: 'high' };
+  const status = { OPEN: 'open', COMPLETED: 'completed', NOT_SAVED: 'not saved' };
+  return {
+    operations: { 'tasks.add': 'Add a task', 'tasks.save': 'Add a task', 'tasks.complete': 'Complete a task' },
+    fields: { title: 'title', notes: 'notes', priority: 'priority', tags: 'tags', dueAt: 'due date', by: 'done by', savedStep: 'task from step',
+      statusCode: 'result', taskSaved: 'task saved', message: 'message shown', status: 'task is', effect: 'what the rule did', linked: 'new task is linked',
+      createdTitle: 'new task', createdDetails: 'new task details', 'createdDetails.assigneeId': 'new task, assigned to', 'createdDetails.dueAt': 'new task, due date',
+      'createdDetails.notes': 'new task, notes', 'createdDetails.priority': 'new task, priority', 'createdDetails.tags': 'new task, tags' },
+    values: { by: people, 'createdDetails.assigneeId': people, priority, 'createdDetails.priority': priority, status,
+      statusCode: { 200: 'accepted', 201: 'accepted', 403: 'not allowed', 422: 'stopped by a rule' },
+      effect: { NONE: 'nothing', UPDATED: 'changed this task', CREATED: 'created a task' } },
+  };
+}
+
 // How the isolated examples run. These facts describe the check, not the application.
 export function daymarkCaseFacts({ target }) {
   const team = target.startsWith('TEAM:');

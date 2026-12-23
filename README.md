@@ -30,7 +30,7 @@ To create customizations you also need three things.
 
 ```sh
 git -c core.autocrlf=false clone https://github.com/rore/keir-core.git ../keir-core-authoring
-git -C ../keir-core-authoring checkout a19fdf119a3088241ef86a90dddc237f17fe2c2c
+git -C ../keir-core-authoring checkout d03e40f2d9ee72f1f011ff3d1f814fbb33c203c7
 ```
 
 Then start Daymark with it:
