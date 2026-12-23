@@ -97,7 +97,7 @@ export function daymarkSemantics({ target }) {
     limits: [
       'No event runs at a later time or on a schedule.',
       'Editing a task starts no event.',
-      'Finding out whether a new task duplicates another one is not supported, because TaskBeforeCreate receives no title.',
+      'TaskBeforeCreate receives no title, so a before-save rule cannot compare the title of the new task with other tasks. It can look for an open task with a title that the rule itself names.',
       'Tags are saved in lowercase without surrounding spaces. Comparisons and results see the lowercase form.',
       'A rule that fails after a task was saved or completed is not repeated.',
       ...(team ? [
