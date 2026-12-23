@@ -100,6 +100,43 @@ test('Daymark describes everything it offers in both scopes', async t => {
   }
 });
 
+test('Daymark shows a later effect only for a later event and the same task title and project', async t => {
+  const input = process.env.KEIR_PREPARATION_PACKET;
+  if (!input) return t.skip('Stage the Core preparation packet.');
+  const { reviewPrograms } = await import(`data:text/javascript;base64,${readFileSync(join(input, 'authoring/review.mjs')).toString('base64')}`);
+  const project = value => ({ literal: value, type: 'ProjectId' }), status = { status: quote('NO_OP') };
+  for (const target of ['TEAM:x', 'PERSONAL:x']) {
+    const { entries } = daymarkFeasibilityCatalog({ target }), semantics = daymarkSemantics({ target });
+    const later = programs => {
+      const { rules, problem } = reviewPrograms(programs.map(([entrypoint, steps, record]) => {
+        const { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
+        return { entrypoint, model: model.digest, source: JSON.stringify({ domain, name: 'later', steps, return: { record } }) };
+      }), entries, semantics);
+      assert.equal(problem, undefined, JSON.stringify(problem));
+      return Object.fromEntries(rules.map(rule => [rule.entrypoint, rule.actions.flatMap(action => action.later.map(item => item.in))]));
+    };
+    const update = { id: 'set', call: 'tasks.update', args: { addTag: quote('seen') } }, saved = ['TaskCreated', [source, update], status], done = ['TaskCompleted', [source, update], status];
+    for (const programs of [[saved, done], [done, saved]]) assert.deepEqual(later(programs), { TaskCreated: ['After a task is completed'], TaskCompleted: [] });
+    const decision = { decision: cel("open.matches ? 'DENY' : 'ALLOW'"), message: quote('') };
+    const create = (title, from) => ['TaskCompleted', [source, { id: 'next', call: 'tasks.create', args: { projectId: from, title: quote(title) } }], status];
+    const check = ['TaskBeforeCreate', [{ id: 'open', call: 'tasks.openMatch', args: { projectId: project('one'), title: quote('Next') } }], decision];
+    const effects = (title, from) => later([create(title, from), check]).TaskCompleted.length;
+    assert.deepEqual([effects('Next', project('one')), effects('Other', project('one')), effects('Next', project('two')), effects('Next', cel('task.projectId'))], [1, 0, 0, 0]);
+  }
+});
+
+test('the published domains are reused within a kind of scope and never cross to the other', () => {
+  const [team, personal] = ['TEAM:a', 'PERSONAL:a'].map(target => daymarkSemantics({ target }).domains);
+  assert.notDeepEqual(team, personal);
+  for (const [target, domains] of [['TEAM:b', team], ['PERSONAL:b', personal], ['TEAM:a', team]]) {
+    assert.equal(daymarkSemantics({ target }).domains, domains);
+    const published = daymarkFeasibilityCatalog({ target }).entries.map(({ domain: { id, version } }) => `${id}/${version}`);
+    assert.deepEqual(domains.map(({ id, version }) => `${id}/${version}`), [...new Set(published)]);
+  }
+  assert.throws(() => team.push({}), TypeError);
+  assert.throws(() => { team[0].id = 'other'; }, TypeError);
+});
+
 test('a Team before-save rule also checks tasks that a rule creates, and a created task starts no event', async t => {
   const f = await daymark(t, 'TEAM');
   await f.turnOn([

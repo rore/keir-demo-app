@@ -7,6 +7,7 @@ import { readAuthoringConfig } from '../src/authoring-config.mjs';
 import { openData, taskService } from '../src/data.mjs';
 import { daymarkExampleWords } from '../src/feasibility-catalog.mjs';
 import { personalMiniAppIsolation, teamEventIsolation } from '../src/mini-app-native-check.mjs';
+import { createCompiler } from '../src/compiler.mjs';
 import { compileInTurn } from '../src/mini-app-preparation.mjs';
 import { candidateArgs, requestTool } from './fixtures/candidate-wire.mjs';
 import { openStudio, studioInput, studioPath, until } from './fixtures/scoped-studio.mjs';
@@ -16,12 +17,12 @@ const { KEIR_PREPARATION_PACKET: directory, KEIR_PREPARATION_MANIFEST_DIGEST: ma
 const skip = !directory && 'Stage the Core preparation packet.';
 const cel = text => ({ cel: text }), refusal = 'Add notes for a rush order.';
 
-function reply({ snapshot, base, entries }, projectId, { rule = 'input.priority == "high" && "order" in input.tags && !input.hasNotes', project, examples }) {
+function reply({ snapshot, base, entries }, projectId, { rule = 'input.priority == "high" && "order" in input.tags && !input.hasNotes', project, inline, examples }) {
   const entrypoint = 'TaskBeforeCreate', { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
   return { snapshot, base, agreement: { outcomes: ['Refuse a rush order without notes.'], exclusions: ['Other tasks can be saved.'] },
     programs: [{ entrypoint, model: model.digest, source: JSON.stringify({ domain, name: 'rush-order-notes',
-      steps: [...(project ? [{ id: 'project', let: { literal: projectId, type: 'ProjectId' } }] : []), { id: 'blocked', let: cel(rule) }],
-      return: { record: { decision: cel('blocked ? "DENY" : "ALLOW"'), message: { literal: refusal } } } }) }],
+      steps: [...(project ? [{ id: 'project', let: { literal: projectId, type: 'ProjectId' } }] : []), inline ? { id: 'ready', let: { literal: true } } : { id: 'blocked', let: cel(rule) }],
+      return: { record: { decision: cel(`${inline ? rule : 'blocked'} ? "DENY" : "ALLOW"`), message: { literal: refusal } } } }) }],
     cases: examples.map(([id, priority, tags, notes, refused]) => ({ id, initial: {},
       actions: [{ id: 'Save', operation: 'tasks.add', args: { title: id, priority, tags, notes, dueAt: null } }],
       expected: [{ step: 'Save', facts: { statusCode: refused ? 422 : 201, taskSaved: !refused, message: refused ? refusal : '' } }] })) };
@@ -31,10 +32,10 @@ const normal = ['NormalOrder', 'normal', ['order'], '', false], otherTask = ['Ot
 const complete = [refused, withNotes, normal, otherTask];
 
 // Sends one request and answers each provider call with the next scripted proposal.
-async function propose(t, replies, revise = []) {
+async function propose(t, replies, revise = [], compiler) {
   const bytes = path => readFileSync(join(directory, path)), db = openData(':memory:'), requests = [];
   const projectId = taskService(db).createProject('maya', { name: 'Orders', mode: 'TEAM' }).id;
-  const { app, login } = await openStudio(db, { authoring: {
+  const { app, login } = await openStudio(db, { ...(compiler && { compiler }), authoring: {
     config: readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra', KEIR_AI_MAX_USD: '50', OPENAI_API_KEY: 'synthetic' }),
     preparation: { manifestDigest, manifestBytes: bytes('docs/agents/keir-authoring-skill-v3.json'), skillBytes: bytes('docs/agents/keir-authoring-skill-v3.md'),
       referenceBytes: bytes('docs/specs/language.md'), toolBytes: bytes('authoring/prepare-candidate-v3.mjs'),
@@ -43,8 +44,9 @@ async function propose(t, replies, revise = []) {
       const request = JSON.parse(body), { currentContext } = JSON.parse(request.input.find(item => item.role === 'user').content);
       const next = [...replies, ...revise][requests.push(request) - 1];
       assert.ok(next, 'The assistant was asked once more than expected.');
+      await next.before?.({ call, path });
       return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [{ type: 'function_call', call_id: randomUUID(),
-        name: 'prepare_candidate', arguments: JSON.stringify(candidateArgs(reply(currentContext, projectId, next), requestTool(request))) }] });
+        name: 'prepare_candidate', arguments: JSON.stringify(candidateArgs((next.write ?? reply)(currentContext, projectId, next), requestTool(request))) }] });
     } } });
   t.after(async () => { await app.close(); db.close(); });
   const call = await login('maya'), path = studioPath(`TEAM:${projectId}`);
@@ -68,7 +70,7 @@ async function propose(t, replies, revise = []) {
     requests.splice(0, replies.length);
   }
   const told = requests.slice(1).map(({ input }) => JSON.parse(input.findLast(item => item.type === 'function_call_output').output));
-  return { conversation, told, offered: conversation.offer?.miniApp, path, call, projectId };
+  return { conversation, told, offered: conversation.offer?.miniApp, path, call, projectId, db, send, requests };
 }
 const ids = offered => offered.cases.map(({ id }) => id);
 
@@ -120,17 +122,91 @@ for (const [name, second] of [
 });
 
 const wrong = 'input.priority != "low" && "order" in input.tags && !input.hasNotes';
-test('a rule that fails its own example is corrected once, and its expected results stay as they are', { skip }, async t => {
-  const { offered, told } = await propose(t, [{ rule: wrong, examples: complete }, { examples: complete }]);
-  assert.match(told[0].next, /Example NormalOrder, action Save: expected .*statusCode 201, got 422/);
-  assert.deepEqual(offered.review.gaps, []);
-});
-
-test('an expected result cannot be changed to match a wrong rule', { skip }, async t => {
-  const { conversation } = await propose(t, [{ rule: wrong, examples: complete },
-    { rule: wrong, examples: [refused, withNotes, ['NormalOrder', 'normal', ['order'], '', true], otherTask] }]);
+test('a rule that fails its own example is not offered, and no second request is made to fit one to the other', { skip }, async t => {
+  const { conversation, requests } = await propose(t, [{ rule: wrong, examples: complete }]);
+  assert.equal(requests.length, 1);
   assert.equal(conversation.status, 'BLOCKED');
   assert.equal(conversation.offer, null);
+});
+
+// A copy is the original with one part changed. This compiler behaves differently for the copy that never refuses, and only for that one.
+const forNever = change => {
+  const compiler = createCompiler(), seen = [];
+  return { seen, async compile(source, options) {
+    const program = JSON.parse(source), decision = program.return?.record.decision?.cel;
+    if (!/\? 'ALLOW' : "ALLOW"$/.test(decision ?? '')) return compiler.compile(source, options);
+    seen.push(decision);
+    return change(program) ? compiler.compile(Buffer.from(JSON.stringify(program)), options) : { artifact: null, diagnostics: [{ code: 'SYNTAX_INVALID', path: '/source', message: 'Unavailable.' }] };
+  } };
+};
+for (const [name, change] of [
+  ['does not compile', () => false],
+  // Past the last supported date the rule fails, so nobody can tell what it would have decided.
+  ['gives an unknown result', program => program.steps.unshift({ id: 'late', let: cel('timestamp("9999-12-31T23:59:59.999Z") + duration("1s") == timestamp("2026-01-01T00:00:00.000Z")') })],
+]) test(`a refusal is not offered when the copy without it ${name}`, { skip }, async t => {
+  const compiler = forNever(change), { conversation, requests } = await propose(t, [{ examples: complete }], [], compiler);
+  assert.equal(compiler.seen.length, 1);
+  assert.equal(requests.length, 1);
+  assert.equal(conversation.status, 'BLOCKED');
+  assert.equal(conversation.offer, null);
+});
+
+test('any other part that could not be tested is shown as such', { skip }, async t => {
+  const real = createCompiler(), compiler = { compile: (source, options) => String(source).includes("'DENY'") ? { artifact: null, diagnostics: [] } : real.compile(source, options) };
+  const { offered, requests } = await propose(t, [{ examples: complete }], [], compiler);
+  assert.equal(requests.length, 1, 'More examples cannot help here.');
+  assert.deepEqual(offered.review.gaps.map(({ kind, checked }) => [kind, checked]), [['always', false]]);
+});
+
+test('a condition written in place leaves the same gap as a named one', { skip }, async t => {
+  const examples = [refused, withNotes, normal], again = [...examples, ['Low', 'low', ['order'], '', false]];
+  const gaps = [];
+  for (const inline of [false, true]) gaps.push((await propose(t, [{ inline, examples }, { inline, examples: again }])).offered.review.gaps);
+  assert.equal(gaps[0].length, 1);
+  assert.deepEqual(gaps[1], gaps[0]);
+});
+
+test('an action that always runs is proved by its effect, also when the rule keeps reporting it', { skip }, async t => {
+  const write = ({ snapshot, base, entries }) => {
+    const entrypoint = 'TaskCreated', { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
+    return { snapshot, base, agreement: { outcomes: ['Tag every new task.'], exclusions: [] },
+      programs: [{ entrypoint, model: model.digest, source: JSON.stringify({ domain, name: 'tag-all',
+        steps: [{ id: 'tag', call: 'tasks.update', args: { addTag: { literal: 'new' } } }], return: { record: { status: { literal: 'UPDATED' } } } }) }],
+      cases: [{ id: 'Any', initial: {}, actions: [{ id: 'Save', operation: 'tasks.save', args: { title: 'Any', notes: '', priority: 'low', tags: [], dueAt: null } }],
+        expected: [{ step: 'Save', facts: { status: 'OPEN', statusCode: 201, message: '', priority: 'low', tags: ['new'], dueAt: '', effect: 'UPDATED', createdTitle: '', linked: false, createdDetails: {} } }] }] };
+  };
+  const { offered } = await propose(t, [{ write }]);
+  assert.deepEqual(offered.review.gaps, []);
+  assert.equal(offered.review.rules[0].startedBy, 'A person adding a task.');
+});
+
+test('one message makes at most two requests, and the next message has its own two', { skip }, async t => {
+  const short = { examples: [refused, withNotes, normal] }, still = { examples: [...short.examples, ['Low', 'low', ['order'], '', false]] };
+  const script = [short, still], { conversation, requests, send, db, call } = await propose(t, script);
+  const providers = runId => db.prepare("SELECT outcome,reserved_micros AS held FROM authoring_dispatches WHERE run_id=? AND kind='provider'").all(runId);
+  assert.deepEqual(providers(conversation.runId).map(({ outcome }) => outcome), ['SUCCESS', 'SUCCESS']);
+  const { heldMicros } = (await call('/api/authoring/setup')).json().allowance;
+  assert.equal(heldMicros, 0);
+  script.push(short, still);
+  const next = await send(studioInput({ expectedVersion: conversation.version, text: 'Again, please.' }));
+  assert.equal(requests.length, 4);
+  assert.notEqual(next.runId, conversation.runId);
+  assert.equal(providers(next.runId).length, 2);
+  assert.ok(next.offer);
+});
+
+test('Stop during the follow-up keeps one hold, offers nothing and repeats nothing', { skip }, async t => {
+  let runId;
+  const stop = async ({ call, path }) => {
+    const { conversation } = (await call(path)).json();
+    runId = conversation.runId;
+    assert.equal((await call(path + '/cancel', { runId, expectedVersion: conversation.version })).statusCode, 200);
+  };
+  const { conversation, requests, db } = await propose(t, [{ examples: [refused, withNotes, normal] }, { before: stop, examples: complete }]);
+  assert.equal(conversation.status, 'CANCELLED');
+  assert.equal(conversation.offer ?? null, null);
+  assert.equal(requests.length, 2);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM authoring_dispatches WHERE run_id=? AND kind='provider'").get(runId).n, 2);
 });
 
 // The saved version refuses only high-priority orders. The revision also refuses normal ones, so the saved NormalOrder contradicts it.
@@ -152,6 +228,25 @@ test('a saved example that contradicts the request can be replaced once, and the
   assert.deepEqual(review.behavior.miniApp.review, offered.review);
 });
 
+test('an unknown second action prevents replacing a saved example with a known mismatch', { skip }, async t => {
+  const write = (...args) => {
+    const candidate = reply(...args), scenario = candidate.cases.find(item => item.id === 'NormalOrder');
+    const first = scenario.actions[0];
+    scenario.actions.push({ ...first, id: 'Later', args: { ...first.args, priority: 'low' } });
+    scenario.expected.push({ ...scenario.expected[0], step: 'Later' });
+    if (args[2].rule) {
+      const program = JSON.parse(candidate.programs[0].source);
+      program.steps.unshift({ id: 'late', let: cel('input.priority == "low" ? timestamp("9999-12-31T23:59:59.999Z") + duration("1s") : timestamp("2026-01-01T00:00:00.000Z")') });
+      candidate.programs[0].source = JSON.stringify(program);
+    }
+    return candidate;
+  };
+  const { conversation, requests } = await propose(t, [{ write, examples: complete }], [{ write, rule: wrong, examples: complete }]);
+  assert.equal(requests.length, 1);
+  assert.equal(conversation.status, 'BLOCKED');
+  assert.equal(conversation.offer, null);
+});
+
 test('a revision that updates or drops a saved example at once shows that too', { skip }, async t => {
   const { offered } = await propose(t, [{ examples: complete }], [{ rule: wrong, examples: [refused, withNotes, nowRefused, low, ['Other', 'high', [], '', false]] }]);
   assert.deepEqual(byName(offered.review.examples), [...changedOrder, { id: 'OtherTask', kept: false, changes: [] }]);
@@ -162,19 +257,14 @@ test('a revision that keeps every saved example says nothing about changes', { s
   assert.equal(offered.review.examples, undefined);
 });
 
-test('a wrong rule is corrected against the saved examples', { skip }, async t => {
-  const { offered } = await propose(t, [{ examples: complete }], [{ rule: wrong, examples: complete }, { examples: complete }]);
-  assert.equal(offered.review.examples, undefined);
-  assert.ok(offered.programs[0].source.includes('== \\"high'));
-});
 
 for (const [name, first, second] of [
-  ['a new example', { rule: wrong, examples: [refused, withNotes, otherTask, ['NewOrder', 'normal', ['order'], '', false]] },
-    { rule: wrong, examples: [refused, withNotes, otherTask, ['NewOrder', 'normal', ['order'], '', true]] }],
+  ['a new example', { rule: wrong, examples: [refused, withNotes, otherTask, ['NewOrder', 'normal', ['order'], '', false]] }],
+  ['a saved example by changing the rule instead', { rule: wrong, examples: complete }, { examples: complete }],
   ['the rule together with a saved example', { rule: wrong, examples: [...complete, low] }, { rule: 'input.priority != "low" && !input.hasNotes', examples: revised }],
   ['another example', { rule: wrong, examples: [...complete, low] }, { rule: wrong, examples: [refused, withNotes, nowRefused, otherTask, ['LowOrder', 'low', ['order'], '', true]] }],
 ]) test(`a revision may not change the expected result of ${name}`, { skip }, async t => {
-  const { conversation } = await propose(t, [{ examples: complete }], [first, second]);
+  const { conversation } = await propose(t, [{ examples: complete }], [first, second].filter(Boolean));
   assert.equal(conversation.status, 'BLOCKED');
   assert.equal(conversation.offer, null);
 });
@@ -182,8 +272,7 @@ for (const [name, first, second] of [
 test('an added example that fails withdraws the earlier proposal', { skip }, async t => {
   const first = { rule: wrong, examples: [refused, withNotes, otherTask] };
   const added = { rule: wrong, examples: [...first.examples, normal] };
-  const { conversation, told } = await propose(t, [first, added, added]);
-  assert.match(told[1].next, /Example NormalOrder/);
+  const { conversation } = await propose(t, [first, added]);
   assert.equal(conversation.status, 'BLOCKED');
   assert.equal(conversation.offer, null);
 });

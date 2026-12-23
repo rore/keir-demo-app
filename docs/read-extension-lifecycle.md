@@ -85,12 +85,12 @@ Personal and Team projects use the same assistant.
 1. **Send.** Daymark sends the message to the AI provider with the discussion so far, the published operations and [what they mean](#what-the-operations-mean), and the saved draft it may build on. A proposal that wasn't saved is included as `unsavedProposal`, for reference only.
 2. **Answer or propose.** The assistant can ask a question (`ask_clarification`) or offer a proposal (`prepare_candidate`). A proposal contains the agreed behavior, the complete source and the examples. Daymark checks it before showing it, and saves nothing:
    - It compiles the source and writes what the rules do, from the source and [the declared meanings](#what-the-operations-mean). If it can't describe a rule completely, there is no proposal.
-   - It runs the examples on synthetic tasks. If one gives another result, the assistant may correct a program or an example's inputs once. It can't change an expected result, with one exception: if only unchanged examples of the saved version fail, it may replace those and nothing else.
-   - It runs the examples again on altered copies of the rules, such as one that never refuses. An example must notice each copy. If none does, the assistant may add examples once. A refusal or an action that still no example shows stops the proposal. Any other gap is shown to the person.
+   - It runs the examples on synthetic tasks. Expected results stay fixed. If the only failures are known differences in unchanged examples of the saved version, the assistant may replace just those examples to reflect the new request.
+   - It runs the examples on altered copies of the rules, such as one that never refuses. At least one example must show a different result when a refusal or action is removed. If Daymark can't establish that difference, it withholds the proposal. It shows any other gaps, including checks that could not finish.
 
    - It compares the examples with those of the saved version. The proposal lists every saved example that changed or is gone under **Changed examples**. The page shows examples with the readable names from `daymarkExampleWords` in [`src/feasibility-catalog.mjs`](../src/feasibility-catalog.mjs). The saved examples and the assistant keep the exact names.
 
-   One message uses at most three AI requests.
+   Each **Send** uses at most two AI requests. The second can correct a specific error, add missing examples or replace the conflicting saved examples. It can do only one of these.
 3. **Confirm and check.** Daymark saves those exact compiled rules as one revision, then runs the examples against synthetic tasks. It doesn't call the AI or compile again. If the membership, draft, selection or published operations changed since the proposal, nothing is saved. A failed check doesn't undo the save.
 4. **Approve.** The person approves that revision and its results.
 5. **Turn on.** This is a separate choice. From then on, matching task events use the rule, with no AI request.

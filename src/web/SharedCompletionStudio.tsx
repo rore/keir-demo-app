@@ -40,9 +40,9 @@ type Phrase = string | { all: Phrase[] } | { any: Phrase[] };
 type Labelled = { label: string; value: string }[];
 type Refusal = { when: Phrase; shows: Labelled };
 type MiniAppReview = {
-  rules: { entrypoint: string; event: string; refuses?: Refusal; ifFails: string; notes: string[];
+  rules: { entrypoint: string; event: string; startedBy?: string; refuses?: Refusal; ifFails: string; notes: string[];
     actions: { does: string; when: Phrase; values: Labelled; unset: string[]; ifNot: string; ifUnknown: string; later: { in: string; sees: string }[] }[];
-    handled: { does: string; code: string; refuses?: Refusal }[] }[];
+    handled: { does: string; code: string }[] }[];
   gaps: { rule: string; what: string; checked: boolean }[];
   examples?: { id: string; kept: boolean; changes: { step: number; added?: boolean; removed?: boolean; part?: string; name?: string; before?: unknown; after?: unknown }[] }[];
 };
@@ -271,13 +271,14 @@ function Values({ items }: { items: Labelled }) {
 }
 function MiniAppRules({ review: { rules, gaps } }: { review: MiniAppReview }) {
   const groups = [["Not shown by the examples", "No example would notice if these parts were missing or different.", gaps.filter(gap => gap.checked)],
-    ["Not tested", "Daymark could not test whether the examples show these parts.", gaps.filter(gap => !gap.checked)]] as const;
+    ["Not tested", "Daymark could not tell whether the examples show these parts.", gaps.filter(gap => !gap.checked)]] as const;
   return <section aria-label="What it does">
     <h4>What it does</h4>
     <p>Daymark wrote this from the rules themselves, not from the assistant’s words.</p>
     {rules.map(rule => <section key={rule.entrypoint} aria-label={rule.event}>
       <h5>{rule.event}</h5>
-      {rule.refuses && (rule.refuses.when === "never" ? <p>Never stops the action.</p>
+      {rule.startedBy && <p>Started by: {rule.startedBy}</p>}
+      {rule.refuses && (rule.refuses.when === "never" ? <p>If the check completes, the action can continue.</p>
         : <><p>Stops the action {when(rule.refuses.when)}.</p><Values items={rule.refuses.shows} /></>)}
       {rule.actions.map((action, index) => <div key={index}>
         <p>{action.does} {when(action.when)}.</p>
@@ -289,14 +290,13 @@ function MiniAppRules({ review: { rules, gaps } }: { review: MiniAppReview }) {
           {action.later.map((link, at) => <li key={at}>{link.in}, if this did not happen: {link.sees}</li>)}
         </ul>
       </div>)}
-      {rule.handled.map(item => <p key={`${item.does}-${item.code}`}>If “{item.does}” is rejected ({item.code}), {item.refuses
-        ? item.refuses.when === "never" ? "the action goes ahead." : `the action is stopped ${when(item.refuses.when)}.` : "the rule ends without a failure."}</p>)}
+      {rule.handled.map(item => <p key={`${item.does}-${item.code}`}>If “{item.does}” is rejected ({item.code}), the rule stops there: {rule.ifFails}</p>)}
       <p>If the rule itself fails: {rule.ifFails}</p>
       {rule.notes.map(note => <p key={note}>{note}</p>)}
     </section>)}
     {groups.map(([title, text, items]) => items.length > 0 && <section key={title} aria-label={title}>
       <h5>{title}</h5><p>{text}</p>
-      <ul>{items.map(({ rule, what }) => <li key={`${rule}-${what}`}>{rule}. {what}.</li>)}</ul>
+      <ul>{items.map(({ rule, what }, index) => <li key={index}>{rule}. {what}.</li>)}</ul>
     </section>)}
   </section>;
 }
@@ -316,8 +316,8 @@ function factText(value: unknown, name: string, words?: ExampleWords): string {
   return JSON.stringify(value);
 }
 function ChangedExamples({ examples, words }: { examples: NonNullable<MiniAppReview["examples"]>; words?: ExampleWords }) {
-  const text = (value: unknown, name: string, part?: string) => value === undefined ? "none"
-    : part === "action" ? `“${own(words?.operations, String(value)) ?? value}”` : words || typeof value !== "string" ? factText(value, name, words) : `“${value}”`;
+  const text = (value: unknown, name: string, part?: string) => value === undefined ? "left out"
+    : part === "action" && name === "id" ? `“${value}”` : part === "action" ? `“${own(words?.operations, String(value)) ?? value}”` : words || typeof value !== "string" ? factText(value, name, words) : `“${value}”`;
   const parts: Record<string, string> = { initial: "Starting state", action: "Action", args: "What is entered", facts: "Expected result" };
   return <section aria-label="Changed examples">
     <h4>Changed examples</h4>
@@ -326,7 +326,7 @@ function ChangedExamples({ examples, words }: { examples: NonNullable<MiniAppRev
       <h5>{id}</h5>
       {kept ? <ul>{changes.map(({ step, added, removed, part, name, before, after }) => <li key={`${step}-${part}-${name}`}>
         {added ? `Step ${step} was added.` : removed ? `Step ${step} was removed.`
-          : `${step > 0 ? `Step ${step}. ` : ""}${parts[part!]}${part === "action" ? "" : `, ${fieldName(name!, words)}`}: was ${text(before, name!, part)}, now ${text(after, name!, part)}`}</li>)}</ul>
+          : `${step > 0 ? `Step ${step}. ` : ""}${part === "action" && name === "id" ? "Step name" : parts[part!]}${part === "action" ? "" : `, ${fieldName(name!, words)}`}: was ${text(before, name!, part)}, now ${text(after, name!, part)}`}</li>)}</ul>
         : <p>This example is no longer included.</p>}
     </section>)}
   </section>;

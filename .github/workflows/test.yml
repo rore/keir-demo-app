@@ -90,6 +90,22 @@ jobs:
         if: steps.changes.outputs.docs_only != 'true'
       - run: npm test
         if: steps.changes.outputs.docs_only != 'true'
+      - name: Check Studio against the pinned Core packet
+        if: steps.changes.outputs.docs_only != 'true'
+        env:
+          KEIR_PREPARATION_PACKET: ${{ runner.temp }}/keir-core-authoring
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/rore/keir-core.git "$KEIR_PREPARATION_PACKET"
+          revision=$(node scripts/authoring-revision.mjs "$KEIR_PREPARATION_PACKET")
+          git -C "$KEIR_PREPARATION_PACKET" sparse-checkout set authoring docs/agents docs/specs
+          git -C "$KEIR_PREPARATION_PACKET" checkout --detach "$revision"
+          KEIR_PREPARATION_MANIFEST_DIGEST=$(node --input-type=module -e '
+            import { readDaymarkPreparationPacket, loadPreparationPacket } from "./src/preparation-packet.mjs";
+            const packet = await readDaymarkPreparationPacket(process.env.KEIR_PREPARATION_PACKET);
+            if (!await loadPreparationPacket(packet)) throw new Error("Invalid Core authoring packet");
+            console.log(packet.manifestDigest);')
+          export KEIR_PREPARATION_MANIFEST_DIGEST
+          node --test tests/mini-app-examples.test.mjs tests/mini-app-preparation.test.mjs tests/host-semantics.test.mjs
       # This installs OS libraries only on the disposable CI runner.
       - run: npx playwright install-deps chromium
         if: steps.changes.outputs.docs_only != 'true'

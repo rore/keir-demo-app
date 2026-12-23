@@ -2,7 +2,7 @@ import { digest, json } from './extension-catalog.mjs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 
-const DAYMARK_PACKET_PIN = 'sha256:ccdfb1dd1232fc0ddbf36d8481633c5a54398d7be21e2db33e0f219e7db9cc0a';
+export const DAYMARK_PACKET_PIN = 'sha256:2f4ab4631da2dba9afe90a6d71447c3afe1fda621ed7ff97ee07b8481286232f';
 const profile = { language: 'keir/3', model: 'keir-dcm/4', producer: 'keir-compiler-java/0.5.0', bundle: 'keir-mini-app/1' };
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const matches = (bytes, pin) => bytes instanceof Uint8Array && bytes.length > 0 && bytes.length <= 65536

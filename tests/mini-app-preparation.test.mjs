@@ -451,7 +451,7 @@ test('loads the exact Core preparation tool only with the independently pinned e
     expected: [{ step: 'Save', facts: { taskSaved: false, statusCode: 422, message: 'Add notes.' } }] }] };
   await assert.rejects(handler.run(null, candidateArgs(candidate, packet.prepareCandidateTool(teamMiniAppIsolation)), {}), {
     code: 'INVALID_TOOL_ARGUMENTS', diagnostics: [{ code: 'TYPE_MISMATCH', path: '/cases/0/actions/0/args/notes' }],
-    stopRepair: false, repairHint: /was rejected: TYPE_MISMATCH.*only that case and keep its expected results/,
+    stopRepair: false, repairHint: /was rejected: TYPE_MISMATCH.*only that place and keep every expected result/,
   });
 });
 
@@ -580,7 +580,7 @@ test('a diagnosed literal annotation cannot be used to change the candidate', as
   }
 });
 
-test('one correction may change only the program or case that was rejected', async t => {
+test('one correction may change only the place that was rejected', async t => {
   const input = preparationInput(t);
   if (!input) return;
   const packet = await loadPreparationPacket(input);
@@ -608,14 +608,17 @@ test('one correction may change only the program or case that was rejected', asy
   };
   const badProgram = changed(good, value => value.programs[0].return[0].value.cel = "due ? 'UPDATED' : 'NO_OP");
   const badCase = changed(good, value => value.cases[1].id = 'not-allowed');
-  // An example for another kind of rule can only be left out.
+  // A correction may not drop an example just because the proposed programs cannot run it.
   const foreign = changed(good, value => value.cases.push({ id: 'Unrelated', initial: value.cases[0].initial, actions: [{ id: 'Add', operation: 'tasks.add',
     args: value.cases[0].actions[0].args, facts: { statusCode: 201, taskSaved: true, message: '' } }] }));
+  const unavailable = await rejected(handler(), foreign);
+  assert.deepEqual(unavailable.diagnostics, [{ code: 'OPERATION_NOT_AVAILABLE', path: '/cases/2/actions/0/operation' }]);
+  assert.equal(unavailable.stopRepair, true);
   for (const [first, path, hint, other] of [
-    [badProgram, '/programs/0/source/return/record', /compiler rejected .*only that program and keep its entrypoint, model/, value => value.cases[0].actions[0].facts.effect = 'NONE'],
+    [badProgram, '/programs/0/source/return/record', /compiler rejected .*only that place and keep the agreed behavior/, value => value.cases[0].actions[0].facts.effect = 'NONE'],
     [badProgram, '/programs/0/source/return/record', /./, value => Object.assign(value.programs[0], { entrypoint: 'TaskCompleted' })],
-    [foreign, '/cases/2/actions/0/operation', /does not start any of the proposed programs.*Leave out only that case/, value => value.cases.pop()],
-    [badCase, '/candidate/cases/1/id', /needs a letter.*only that case/, value => value.programs[0].name = 'renamed'],
+    [badProgram, '/programs/0/source/return/record', /./, value => value.programs[0].steps[1].let.cel = "task.priority != 'low' && !has(task.dueAt)"],
+    [badCase, '/candidate/cases/1/id', /needs a letter.*only that place and keep every expected result/, value => value.programs[0].name = 'renamed'],
   ]) {
     let tool = handler();
     const error = await rejected(tool, first);

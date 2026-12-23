@@ -29,8 +29,8 @@ To create customizations you also need three things.
 **2. The Keir repository, at one fixed version.** It contains the instructions the assistant needs. Get it once, next to the `keir-demo-app` folder:
 
 ```sh
-git -c core.autocrlf=false clone https://github.com/rore/keir-core.git ../keir-core-authoring
-git -C ../keir-core-authoring checkout d03e40f2d9ee72f1f011ff3d1f814fbb33c203c7
+git clone --no-checkout https://github.com/rore/keir-core.git ../keir-core-authoring
+git -C ../keir-core-authoring -c core.autocrlf=false checkout --detach "$(node scripts/authoring-revision.mjs ../keir-core-authoring)"
 ```
 
 Then start Daymark with it:
@@ -41,7 +41,7 @@ KEIR_PREPARATION_PACKET=../keir-core-authoring npm start
 
 In PowerShell, run `$env:KEIR_PREPARATION_PACKET = "../keir-core-authoring"` first, then `npm start`.
 
-Use this exact version. If the files Daymark needs are different, the assistant is switched off. Tasks and existing customizations still work.
+The script finds the Core revision matching Daymark's authoring packet. Daymark checks every file before enabling the assistant. If a file differs, tasks and existing customizations still work.
 
 **3. An AI provider key**, from OpenAI or Anthropic. In Daymark, open **Customizations** → **New customization** → **Configure**. The provider may charge you, and you can set a spending limit. [More about AI setup](docs/ai-authoring.md#configure-a-provider)
 

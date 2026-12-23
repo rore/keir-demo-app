@@ -692,7 +692,8 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
       artifactDigest: manifest.hooks[hook].artifactDigest, outcome: finished.outcome };
     const receipt = finished.receipt;
     if (!receipt) {
-      if (finished.outcome.result?.status !== 'NO_OP' || finished.outcome.effects.length || added.length || json(before) !== json(after)) throw unavailable();
+      // An altered copy that leaves out its write still reports it. What happened to the tasks is known all the same.
+      if (!bundle.altered && finished.outcome.result?.status !== 'NO_OP' || finished.outcome.effects.length || added.length || json(before) !== json(after)) throw unavailable();
       return { capture: settled, effect: { kind: 'none' } };
     }
     if (finished.outcome.effects.length !== 1) throw unavailable();

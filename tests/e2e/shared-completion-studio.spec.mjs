@@ -851,6 +851,7 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     await send(page, 'Use another lot in the example and leave out the missing lot.');
     const changedExamples = proposal.getByRole('region', { name: 'Changed examples' });
     await expect(changedExamples).toBeVisible(proposed);
+    await expect(proposal.getByText(/^Started by: /).first()).toBeVisible();
     await expect(changedExamples.getByRole('listitem')).toHaveText([
       'Step 1. What is entered, lot number: was “LotA”, now “LotC”', 'Step 1. Expected result, lot number: was “LotA”, now “LotC”',
       'Step 2. What is entered, lot number: was “LotA”, now “LotC”', 'Step 2. Expected result, lot number: was “LotA”, now “LotC”', 'Step 5 was removed.']);

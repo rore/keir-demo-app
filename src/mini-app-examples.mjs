@@ -6,15 +6,17 @@ const WORKERS = 3, LIMIT_MS = 60_000;
 
 // Runs the examples of a proposal before anyone sees it. Nothing is saved, and Confirm runs the official check again.
 // Then runs them on altered copies of the programs. A copy that changes no result shows a part that no example covers.
-// Returns {failures} when an example gives another result, or {gaps}: `checked` is false when a copy could not be run.
+// Only a known result that contradicts an example shows that the example covers the altered part.
+// Returns {failures} when an example gives another result, or {gaps}: `checked` is true when every example passed on the copy,
+// and false when nobody can tell, such as when the copy did not compile, ran out of time or gave an unknown result.
 export async function examineExamples({ programs, cases, artifacts }, altered, { target, actor, adapter, isolation, compiler, resolveDefinition, check, signal, limitMs = LIMIT_MS }) {
   const subject = target.slice(target.indexOf(':') + 1), hostId = adapter?.observeCase && adapter.id;
   const parameters = { kind: PREPARED_MINI_APP, ...(hostId && { hostId }) };
-  const run = async (programs, artifacts, scenario) => {
+  const run = async (programs, artifacts, scenario, altered) => {
     const source = { parameters, programs, cases, proofVersion: 2 };
     const bundle = target.startsWith('TEAM:') ? readTeamMiniApp(subject, source, artifacts, undefined, hostId ? adapter : undefined)
       : readPersonalMiniApp(subject, source, artifacts);
-    return checkMiniApp({ ...bundle, cases: [scenario] }, actor, check, signal, adapter, isolation);
+    return checkMiniApp({ ...bundle, cases: [scenario], altered }, actor, check, signal, adapter, isolation);
   };
   const stopped = error => signal?.aborted || error instanceof AuthoringError;
   const reports = [], failures = [];
@@ -26,8 +28,11 @@ export async function examineExamples({ programs, cases, artifacts }, altered, {
       throw new PreparationError('EXAMPLES_UNAVAILABLE', `/cases/${reports.length}`);
     }
     if (report.outcomes[0].status !== 'PASS') {
-      const step = report.outcomes[0].row, row = report.cases[0].rows[step];
-      failures.push({ id: scenario.id, step: scenario.actions[step]?.id, expected: scenario.expected[step]?.facts, observed: row?.state === 'KNOWN' ? row.facts : null });
+      // A mismatch can take precedence over an unknown row in the same case.
+      const { status, row: step } = report.outcomes[0], { rows } = report.cases[0];
+      if (status !== 'FAIL' || rows.some(row => row.state !== 'KNOWN'))
+        throw new PreparationError('EXAMPLES_UNAVAILABLE', `/cases/${reports.length}`);
+      failures.push({ id: scenario.id, step: scenario.actions[step].id, expected: scenario.expected[step].facts, observed: rows[step].facts });
     }
     reports.push(report);
   }
@@ -40,12 +45,15 @@ export async function examineExamples({ programs, cases, artifacts }, altered, {
       ...(hostId && { resolveTrustedDefinition: pins => resolveDefinition(pins.modelRef.digest, pins.hook) }) });
     if (!artifact) return null;
     const copy = programs.map((item, at) => at === index ? program : item), copied = { ...artifacts, [entrypoint]: Buffer.from(artifact).toString('utf8') };
+    let unknown = false;
     for (const [at, scenario] of cases.entries()) {
       // An example in which this rule never ran cannot change.
       if (!reports[at].cases[0].invocations?.some(item => item.entrypoint === entrypoint)) continue;
-      if ((await run(copy, copied, scenario)).outcomes[0].status !== 'PASS') return true;
+      const { status } = (await run(copy, copied, scenario, true)).outcomes[0];
+      if (status === 'FAIL') return true;
+      if (status !== 'PASS') unknown = true;
     }
-    return false;
+    return unknown ? null : false;
   };
   const queue = altered.entries();
   await Promise.all(Array.from({ length: WORKERS }, async () => {
@@ -56,7 +64,5 @@ export async function examineExamples({ programs, cases, artifacts }, altered, {
       catch (error) { if (stopped(error)) throw error; results[at] = null; }
     }
   }));
-  // A condition or value that the language itself requires cannot be left out, so it needs no example.
-  return { gaps: altered.flatMap(({ kind, rule, what }, at) => results[at] === false ? [{ kind, rule, what, checked: true }]
-    : results[at] === null && ['never', 'always'].includes(kind) ? [{ kind, rule, what, checked: false }] : []) };
+  return { gaps: altered.flatMap(({ kind, rule, what }, at) => results[at] === true ? [] : [{ kind, rule, what, checked: results[at] === false }]) };
 }

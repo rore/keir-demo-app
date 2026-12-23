@@ -318,7 +318,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
            return native.complete(value);
          }) },
            host: scoped, tools: [clarificationTool, ...(packet ? [packet.prepareCandidateTool(isolationDeclarations, publishedEntries(), { snapshot: publishedSnapshot(), base: baseRef })] : [])],
-           maxProviderCalls: 3, maxRepairs: 2, requireDiagnosedRepair: true,
+           maxProviderCalls: 2, maxRepairs: 1, requireDiagnosedRepair: true,
            hostTools: packet ? { prepare_candidate: prepareTool } : {}, context, state,
            instructions, discoverBeforeReply: true, transcript,
            input: { id: input.operationId, expectedVersion: input.expectedVersion, text: input.text }, signal: controller.signal });

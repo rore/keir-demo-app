@@ -40,9 +40,17 @@ function taskFields(team) {
   };
 }
 
+// The published domains depend only on the kind of scope, and building them reads and hashes every model. Access, definitions and compatibility are still checked on every use.
+const publishedDomains = new Map();
+function domainsFor(target) {
+  const scope = target.split(':', 1)[0];
+  if (!publishedDomains.has(scope)) publishedDomains.set(scope, Object.freeze([...new Map(daymarkFeasibilityCatalog({ target }).entries
+    .map(({ domain: { id, version } }) => [`${id}/${version}`, Object.freeze({ id, version })])).values()]));
+  return publishedDomains.get(scope);
+}
+
 export function daymarkSemantics({ target }) {
-  const team = target.startsWith('TEAM:');
-  const domains = [...new Map(daymarkFeasibilityCatalog({ target }).entries.map(({ domain: { id, version } }) => [`${id}/${version}`, { id, version }])).values()];
+  const team = target.startsWith('TEAM:'), domains = domainsFor(target);
   const report = 'The result is only a report and cannot undo the action. CREATED means tasks.create ran, UPDATED means tasks.update ran, and NO_OP means neither ran.';
   const unedited = 'Until a person or a rule changes it.', unchanged = 'The task still has the values from before the change.';
   return {
@@ -84,15 +92,15 @@ export function daymarkSemantics({ target }) {
       ]),
       relationship('causality', 'TaskBeforeCreate', 'TaskCreated', 'A denied task is never saved, so TaskCreated does not run for it.', 'The proposed task is the task that would have been added.', 'The decision is DENY.', 'Always.'),
       ...(team ? [relationship('causality', 'TaskBeforeComplete', 'TaskCompleted', 'A denied completion leaves the task open, so TaskCompleted does not run for it.', 'The task being completed.', 'The decision is DENY.', 'Until a later attempt is allowed.')] : []),
-      relationship('visibility', 'tasks.update', 'tasks.get', 'A later event for the same task reads the updated priority, tags and due date.', 'The task that started both events.', 'The update was confirmed.', unedited, unchanged),
+      relationship('visibility', 'tasks.update', 'tasks.get', 'A later event for the same task reads the updated priority, tags and due date.', 'The task that started both events.', 'The update was confirmed.', unedited, unchanged, { during: 'TaskCreated', readDuring: 'TaskCompleted' }),
       ...(team ? [
-        relationship('visibility', 'tasks.update', 'TaskBeforeComplete', 'The input shows the updated priority and tags, and whether there is a due date.', 'The updated task is the task being completed.', 'The update was confirmed.', unedited, unchanged),
+        relationship('visibility', 'tasks.update', 'TaskBeforeComplete', 'The input shows the updated priority and tags, and whether there is a due date.', 'The updated task is the task being completed.', 'The update was confirmed.', unedited, unchanged, { during: 'TaskCreated' }),
         relationship('visibility', 'tasks.create.parentTaskId', 'tasks.linkedTask.status', 'status is OPEN while the linked task is open and COMPLETED once it is completed.', 'The task created with parentTaskId is the one linked to the task being completed.',
           'TaskCreated created it with parentTaskId, and the create was confirmed.', 'From the create, for the life of both tasks.',
           'The linked task cannot be looked up, so the task that is waiting for it stays open.', { during: 'TaskCreated' }),
       ] : []),
-      relationship('visibility', 'tasks.create', 'tasks.openMatch.matches', 'matches is true for the title of the new task.', 'A task in the same project with exactly that title.', 'The create was confirmed.', 'While that task is open and keeps that title.',
-        'No open task has that title because of this, so a check for the title finds one only if another task has it.', { match: { title: 'title' } }),
+      ...['TaskCreated', 'TaskCompleted'].map(during => relationship('visibility', 'tasks.create', 'tasks.openMatch.matches', 'matches is true for the title of the new task.', 'A task in the same project with exactly that title.', 'The create was confirmed.', 'While that task is open and keeps that title.',
+        'No open task has that title because of this, so a check for the title finds one only if another task has it.', { during, readDuring: 'TaskBeforeCreate', match: { projectId: 'projectId', title: 'title' } })),
     ],
     limits: [
       'No event runs at a later time or on a schedule.',
