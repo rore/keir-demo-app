@@ -29,10 +29,10 @@ const button = (page, name) => page.getByRole('button', { name, exact: true });
 const createDialog = page => page.getByRole('dialog', { name: 'New task', exact: true });
 const fields = page => ({
   title: page.getByLabel('Task title', { exact: true }),
-  notes: page.getByLabel('Notes (optional)', { exact: true }),
+  notes: page.getByLabel('Notes', { exact: true }),
   tags: page.getByLabel('Tags', { exact: true }),
   priority: page.getByLabel('Priority', { exact: true }),
-  dueTime: page.getByLabel('Due time (optional)', { exact: true }),
+  dueTime: page.getByLabel('Due time', { exact: true }),
 });
 const first = { title: 'Prepare the brief', notes: '  Bring the reference notes.  ', tags: ' Client, review, CLIENT ', priority: 'high', dueTime: '2028-02-29T12:42:37.123' };
 const newer = { title: 'Review the brief', notes: 'Keep these newer notes.', tags: 'next, review', priority: 'low', dueTime: '2028-03-01T09:10:11.456' };
@@ -118,11 +118,12 @@ for (const [layout, viewport] of Object.entries({ desktop: { width: 1440, height
     page.on('request', request => { if (request.url().endsWith('/api/tasks') && request.method() === 'POST') requests.push(request); });
     await createDialog(page).getByRole('button', { name: 'Add task', exact: true }).click();
     const summary = createDialog(page).getByRole('alert');
-    await expect(summary).toBeFocused();
+    await expect(fields(page).tags).toBeFocused();
     await expect(summary).toContainText('32');
     expect(requests).toHaveLength(0);
     await expectDraft(page, invalid);
-    await expect(createDialog(page).locator('[aria-invalid="true"]')).toHaveCount(0);
+    await expect(createDialog(page).locator('[aria-invalid="true"]')).toHaveCount(1);
+    await expect(fields(page).tags).toHaveAccessibleDescription(/32/);
     await expect(summary.getByRole('link')).toHaveCount(0);
     await page.screenshot({ path: test.info().outputPath('retained-create-fields.png') });
     expect(demo.db.prepare('SELECT count(*) AS n FROM tasks WHERE title=?').get(first.title).n).toBe(0);

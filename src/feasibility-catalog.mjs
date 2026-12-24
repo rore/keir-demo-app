@@ -57,6 +57,12 @@ export function daymarkExampleWords(db, scope) {
     values: { by: people, 'createdDetails.assigneeId': people, priority, 'createdDetails.priority': priority, status,
       statusCode: { 200: 'accepted', 201: 'accepted', 403: 'not allowed', 422: 'stopped by a rule' },
       effect: { NONE: 'nothing', UPDATED: 'changed this task', CREATED: 'created a task' } },
+    // The few facts that say how a step turned out, in reading order. Every fact stays in the exact details.
+    outcome: { statusCode: { 403: 'not allowed', 422: 'stopped by a rule' }, status: { NOT_SAVED: 'not saved' }, taskSaved: { false: 'not saved' },
+      effect: { UPDATED: 'changed this task', CREATED: 'created a task' }, createdTitle: true, 'createdDetails.assigneeId': 'assigned to', linked: { true: 'linked to this task' }, message: true },
+    // What the person's own action did. The rule's effect is named after it, so the two are never confused.
+    done: { 'tasks.add': { taskSaved: { true: 'saved' } }, 'tasks.save': { status: { OPEN: 'saved', COMPLETED: 'saved' } }, 'tasks.complete': { status: { COMPLETED: 'completed' } } },
+    unchanged: { effect: { NONE: 'no other change' } },
   };
 }
 

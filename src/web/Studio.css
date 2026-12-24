@@ -438,7 +438,27 @@
 .shared-completion-studio .rs-chat-head h1 { font-size: clamp(1.45rem, 3vw, 2rem); line-height: 1.2; margin: 4px 0 0; }
 .shared-completion-studio .rs-chat-head p { margin: 4px 0 0; }
 .read-studio .shared-studio-back { padding-inline: 0; border-color: transparent; color: var(--green); text-decoration: underline; text-underline-offset: 3px; }
-.shared-completion-studio .rs-composer { padding: 8px 12px; }
+/* Every Studio strip starts and ends on the same lines. */
+.shared-completion-studio { --studio-gutter: 20px; }
+.shared-completion-studio :is(.rs-chat-head, .rs-messages, .rs-composer), .shared-completion-studio > :is(.shared-studio-tools, .shared-request-progress, .rs-setup-notice, p) { padding-inline: var(--studio-gutter); }
+.shared-completion-studio :is(.rs-chat-head, .rs-messages) .shared-studio-tools { padding-inline: 0; }
+.shared-completion-studio .rs-messages > .customization-empty { padding-inline: 0; }
+.shared-completion-studio .rs-composer { padding-block: 8px; }
+.shared-next-step { padding: 12px 16px; border-left: 3px solid var(--green); background: #f0f2eb; }
+.shared-next-step p + p { margin-top: 8px; }
+.shared-decision .state-badge { margin-inline-end: 8px; }
+.shared-decision [role="group"] button + button { margin-inline-start: 8px; }
+.shared-completion-studio > .shared-studio-tools > :is(.shared-readback, .shared-jump), .shared-completion-studio > :is(.shared-readback, .shared-jump) { padding-inline: 0; }
+.shared-completion-studio > .shared-jump { margin-inline-end: 20px; }
+.shared-proposal dl { margin: 4px 0 8px; }
+.shared-proposal dl > div { display: flex; gap: 8px; }
+.shared-proposal dt { color: var(--muted); flex-shrink: 0; max-width: 45%; overflow-wrap: break-word; }
+.shared-proposal dd { margin: 0; min-width: 0; }
+.shared-proposal :is(h4, h5) { margin: 12px 0 4px; }
+.short-examples ul { list-style: none; padding: 0; margin: 0; }
+.short-examples > ul > li + li { margin-top: 12px; }
+.shared-proposal .short-examples ol { margin: 4px 0 0; }
+.shared-proposal .short-examples ol > li + li { margin: 4px 0 0; padding: 0; border: 0; }
 .shared-completion-studio .rs-composer button:disabled { background: #f2f5ef; color: var(--muted); border-color: var(--line); opacity: 1; }
 .shared-proposal { padding: clamp(12px, 2vw, 20px); border: 1px solid var(--line); border-radius: 10px; margin: 12px 0; overflow-wrap: anywhere; }
 .shared-proposal :is(p, h3) { margin: 0 0 8px; }
@@ -462,7 +482,8 @@
 }
 @media (max-width: 480px) {
   .shared-replacement-decision { max-height: 44dvh; overflow: auto; }
-  .shared-completion-studio .rs-chat-head { padding: 10px 12px; }
+  .shared-completion-studio { --studio-gutter: 12px; }
+  .shared-completion-studio .rs-chat-head { padding-block: 10px; }
   .shared-completion-studio .rs-messages { padding-top: 0; }
   .shared-completion-studio .rs-composer { padding-block: 4px; }
   .shared-completion-studio > .shared-studio-tools { padding-block: 0; }

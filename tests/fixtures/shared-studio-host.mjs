@@ -5,6 +5,7 @@ import { readAuthoringConfig } from '../../src/authoring-config.mjs';
 import { createCompiler } from '../../src/compiler.mjs';
 import { openData, taskService } from '../../src/data.mjs';
 import { teamProjectService } from '../../src/team-native.mjs';
+import { candidateArgs, requestTool } from './candidate-wire.mjs';
 import { preparingPacket } from './scoped-studio.mjs';
 
 export const followUpRequest = 'Propose a follow-up.', editRequest = 'Use the same behavior, but title the new task Queue check.';
@@ -33,9 +34,56 @@ export function followUpCandidate({ snapshot, base, entries, isolation }, title,
   return { snapshot, base, agreement: { outcomes: [`Create “${title}” after a ready task is completed.`], exclusions: ['Other tasks are unchanged.'] },
     programs: [{ entrypoint: hook, model: declared ? model.digest : `sha256:${'0'.repeat(64)}`, source: JSON.stringify(source) }], cases };
 }
+// The same follow-up when either tag, or only both tags, are present.
+export const tagged = operator => context => {
+  const candidate = followUpCandidate(context, 'Send thank-you note'), [program] = candidate.programs, source = JSON.parse(program.source);
+  source.steps[1].let = { cel: `"client" in source.tags ${operator} "due-soon" in source.tags` };
+  const both = operator === '&&', [ready, other] = candidate.cases;
+  const retag = (example, tags) => JSON.parse(JSON.stringify(example).replaceAll(/\["(ready|later)"\]/g, JSON.stringify(tags)));
+  return { ...candidate, programs: [{ ...program, source: JSON.stringify(source) }], cases: [retag(ready, both ? ['client', 'due-soon'] : ['client']), retag(other, both ? ['client'] : ['later'])] };
+};
+
+const program = ({ entries }, entrypoint, steps, record) => {
+  const { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
+  return { entrypoint, model: model.digest, source: JSON.stringify({ language: 'keir/3', entrypoint, name: 'scripted-rule',
+    domain: { ...domain, fingerprint: model.digest }, steps, return: { record } }) };
+};
+const taskArgs = (title, tags) => ({ title, notes: '', priority: 'normal', tags, dueAt: null });
+// A Team rule that adds a linked review and holds the original task until that review is done.
+// With an assignee, its example also adds a second task halfway, as a revision would.
+export function linkedReviewCandidate(context, { title = 'Check intake', assignee } = {}) {
+  const { snapshot, base } = context;
+  const quiet = { status: 'OPEN', statusCode: 201, priority: 'normal', tags: [], dueAt: '', effect: 'NONE', createdTitle: '', createdDetails: {}, linked: false, message: '' };
+  const saved = step => ({ step, facts: { ...quiet, effect: 'CREATED', linked: true, createdTitle: title,
+    createdDetails: { notes: '', tags: [], priority: 'normal', dueAt: '', assigneeId: assignee ?? '' } } });
+  return { snapshot, base, agreement: { outcomes: [`Add “${title}” to each new task and hold the task until it is done.`], exclusions: [] },
+    programs: [program(context, 'TaskCreated', [{ id: 'task', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
+      { id: 'make', call: 'tasks.create', args: { projectId: cel('task.projectId'), parentTaskId: cel('input.taskId'), title: { literal: title }, ...(assignee && { assigneeId: { literal: assignee, type: 'UserId' } }) } }], { status: { literal: 'CREATED' } }),
+    program(context, 'TaskBeforeComplete', [{ id: 'linked', call: 'tasks.linkedTask', args: { parentTaskId: cel('input.taskId'), originEventId: cel('input.creationEventId') } }],
+      { decision: cel('linked.status == "COMPLETED" ? "ALLOW" : "DENY"'), message: cel('linked.status == "COMPLETED" ? "" : "Finish the linked review first."') })],
+    cases: [{ id: 'Order', initial: {}, actions: [{ id: 'Save', operation: 'tasks.save', args: taskArgs('Intake', []) },
+      { id: 'Blocked', operation: 'tasks.complete', args: { savedStep: 'Save' } }, ...(assignee ? [{ id: 'Another', operation: 'tasks.save', args: taskArgs('Second', []) }] : []), { id: 'Child', operation: 'tasks.complete', args: { savedStep: 'Save.child' } },
+      { id: 'Done', operation: 'tasks.complete', args: { savedStep: 'Save' } }],
+    expected: [saved('Save'),
+      { step: 'Blocked', facts: { ...quiet, statusCode: 422, message: 'Finish the linked review first.' } }, ...(assignee ? [saved('Another')] : []),
+      ...['Child', 'Done'].map(step => ({ step, facts: { ...quiet, status: 'COMPLETED', statusCode: 200 } }))] }] };
+}
+// A Personal rule on two task events.
+export function twoEventCandidate(context) {
+  const { snapshot, base } = context, hooks = ['TaskCreated', 'TaskCompleted'], tag = { TaskCreated: 'seen', TaskCompleted: 'finished' };
+  const quiet = { priority: 'normal', dueAt: '', createdTitle: '', createdDetails: {} };
+  return { snapshot, base, agreement: { outcomes: ['Tag ready tasks when they are added and finished.'], exclusions: ['Other tasks are unchanged.'] },
+    programs: hooks.map(entrypoint => program(context, entrypoint, [{ id: 'source', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
+      { id: 'matches', let: cel('"ready" in source.tags') },
+      { id: 'mark', call: 'tasks.update', when: 'matches', args: { addTag: { literal: tag[entrypoint] } } }], { status: cel('matches ? "UPDATED" : "NO_OP"') })),
+    cases: [['Ready', ['ready'], 'UPDATED'], ['Other', ['later'], 'NONE']].map(([id, tags, effect]) => ({ id, initial: {},
+      actions: [{ id: 'Save', operation: 'tasks.save', args: taskArgs(id, tags) }, { id: 'Complete', operation: 'tasks.complete', args: { savedStep: 'Save' } }],
+      expected: [{ step: 'Save', facts: { ...quiet, effect, status: 'OPEN', tags: effect === 'NONE' ? tags : [...tags, 'seen'] } },
+        { step: 'Complete', facts: { ...quiet, effect, status: 'COMPLETED', tags: effect === 'NONE' ? tags : [...tags, 'seen', 'finished'] } }] })) };
+}
 
 // The app, compiler, checks and database are real. Only the assistant's replies are scripted.
-export async function sharedStudioHost({ lost = false, loseWrite = false, providerOff = false, wrongExpectation = false } = {}) {
+export async function sharedStudioHost({ lost = false, loseWrite = false, providerOff = false, wrongExpectation = false, preparation = preparingPacket, proposals = {} } = {}) {
   const db = openData(':memory:'), team = taskService(db).createProject('maya', { name: 'Fulfillment Team', mode: 'TEAM' });
   teamProjectService(db).addMember('maya', team.id, { userId: 'leo' });
   const socket = createServer();
@@ -55,7 +103,7 @@ export async function sharedStudioHost({ lost = false, loseWrite = false, provid
       if (hold) { const release = hold; hold = null; awaiting = true; await release; }
       return compiler.compile(source, options);
     } },
-    authoring: { preparation: preparingPacket,
+    authoring: { preparation,
       config: readAuthoringConfig(providerOff ? {} : { KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra', KEIR_AI_MAX_USD: '50', OPENAI_API_KEY: 'offline-fixture' }),
       checkpointFault({ phase }) { if (phase === 'SHARED_CONFIRM' && (typeof lost === 'function' ? lost() : lost)) throw new Error('Synthetic lost response'); },
       async fetchImpl(_, { body }) {
@@ -65,6 +113,8 @@ export async function sharedStudioHost({ lost = false, loseWrite = false, provid
           { headers: { 'content-type': 'application/json' } });
         const call = (name, args) => ({ type: 'function_call', call_id: randomUUID(), name, arguments: JSON.stringify(args) });
         const output = text === scopeQuestion ? call('ask_clarification', { question: 'Which tasks should this cover?' })
+          : proposals[text] ? call('prepare_candidate', preparation === preparingPacket ? { candidate: JSON.stringify(proposals[text](user.currentContext)) }
+            : candidateArgs(proposals[text](user.currentContext), requestTool(JSON.parse(body))))
           : Object.hasOwn(titles, text) ? call('prepare_candidate', { candidate: JSON.stringify(followUpCandidate(user.currentContext, titles[text],
             { declared: text !== invalidRequest, ...(wrongExpectation && { expectedTitle: 'A different title' }) })) })
           : { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: `Reply to ${text}` }] };

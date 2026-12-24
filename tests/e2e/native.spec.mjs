@@ -63,7 +63,7 @@ for (const [layout, viewport] of Object.entries({ desktop: { width: 1440, height
     const task = taskButton(page, 'Gather material references');
     const tags = page.getByLabel('Tags', { exact: true });
     const priority = page.getByLabel('Priority', { exact: true });
-    const dueTime = page.getByLabel('Due time (optional)', { exact: true });
+    const dueTime = page.getByLabel('Due time', { exact: true });
     const detail = page.getByRole('dialog', { name: 'Task details' });
     async function openWithoutRule() {
       const selection = page.waitForResponse(r => r.url() === `${demo.origin}/api/extensions` && r.request().method() === 'GET');
@@ -375,7 +375,7 @@ test('a delayed metadata save merges normalized tags without overwriting newer e
   const title = page.getByLabel('Task title', { exact: true });
   const tags = page.getByLabel('Tags', { exact: true });
   const priority = page.getByLabel('Priority', { exact: true });
-  const dueTime = page.getByLabel('Due time (optional)', { exact: true });
+  const dueTime = page.getByLabel('Due time', { exact: true });
   await tags.fill(' New Tag, new tag ');
   await priority.selectOption('high');
   await dueTime.fill('2027-06-01T13:42');
@@ -418,7 +418,7 @@ for (const fallback of [false, true]) test(`local due time rejects gaps and repe
   await signIn(page, 'Maya');
   const open = taskButton(page, 'Gather material references');
   const save = taskButton(page, 'Save changes');
-  const dueTime = page.getByLabel('Due time (optional)', { exact: true });
+  const dueTime = page.getByLabel('Due time', { exact: true });
   const detail = page.getByRole('dialog', { name: 'Task details' });
   await expect(page.locator(`time[datetime="${saved}"]`)).toHaveText(/Due .*1:30 AM GMT-5$/);
   await open.click();
@@ -431,7 +431,7 @@ for (const fallback of [false, true]) test(`local due time rejects gaps and repe
   expect(stored()).toBe(saved);
 
   await open.click();
-  await page.getByLabel('Notes (optional)', { exact: true }).fill('Keep this draft while correcting the time.');
+  await page.getByLabel('Notes', { exact: true }).fill('Keep this draft while correcting the time.');
   for (const [value, error] of [
     ['2025-03-09T02:30', 'This local time does not exist. Choose a different time.'],
     ['2025-11-02T01:30:00.123', 'This local time occurs twice. Choose a different time.'],
@@ -461,7 +461,7 @@ test('a saved due instant outside the local editor range survives unrelated edit
   await signIn(page, 'Maya');
   const open = taskButton(page, 'Gather material references');
   const detail = page.getByRole('dialog', { name: 'Task details' });
-  const dueTime = page.getByLabel('Due time (optional)', { exact: true });
+  const dueTime = page.getByLabel('Due time', { exact: true });
   await open.click();
   await expect(dueTime).toHaveValue('');
   await expect(dueTime).toHaveAccessibleDescription(/Saved time:.*BC.*GMT-/);
@@ -571,7 +571,7 @@ test('three people create, rename, edit and complete tasks; all data survives re
     await page.getByRole('button', { name: 'Add task', exact: false }).click();
     await page.getByRole('button', { name: `${name} task`, exact: true }).click();
     await page.getByLabel('Task title', { exact: true }).fill(`${name} finished task`);
-    await page.getByLabel('Notes (optional)').fill('A real saved note, without AI.');
+    await page.getByLabel('Notes', { exact: true }).fill('A real saved note, without AI.');
     await page.getByRole('button', { name: 'Save changes' }).click();
     await page.getByRole('button', { name: `Complete ${name} finished task`, exact: true }).click();
     await expect(page.getByRole('button', { name: `${name} finished task, completed`, exact: true })).toBeDisabled();

@@ -118,7 +118,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 320, height: 740
       await expect(dialog).toBeVisible();
       await expect(dialog.getByLabel('Service', { exact: true })).toHaveValue(setup.configuration.provider);
       await expect(dialog.getByLabel('Model', { exact: true })).toHaveValue(setup.configuration.model);
-      await expect(dialog).toContainText(`Current settings: ${setup.configuration.provider} / ${setup.configuration.model}`);
+      await expect(dialog).toContainText(`Current settings: OpenAI / ${setup.configuration.model}`);
       await expect(dialog.getByLabel('API key', { exact: true })).toHaveValue('');
       await page.keyboard.press('Escape');
       await expect(dialog).toBeHidden();

@@ -15,7 +15,7 @@ try {
   teamModelBytes = readFileSync(new URL('../keir/team-v1.json', import.meta.url));
   teamModel = JSON.parse(teamModelBytes);
 } catch { /* Missing Team dependencies must not prevent Personal native task startup. */ }
-const unavailable = () => new AppError(503, 'The pinned Team check is unavailable. Your task is kept.');
+const unavailable = () => new AppError(503, 'Daymark couldn’t check this Team rule. Ask a project admin to check the rule.');
 const stale = () => new AppError(409, 'The task or its authority changed. Check it again.');
 const reject = write => ({ kind: 'BUSINESS_REJECTION', code: 'ACCESS_DENIED', ...(write ? { effect: 'NONE' } : {}) });
 const member = (db, project, actor) => db.prepare('SELECT 1 FROM project_members WHERE project_id=? AND user_id=?').get(project, actor);

@@ -68,7 +68,7 @@ test('tag/notes rule reaches saved review and every native create entry', async 
       await button('Details').click();
       await dialog.getByLabel('Task title', { exact: true }).fill('Tagged ' + entry);
       await dialog.getByLabel('Tags', { exact: true }).fill('client, review, internal, launch');
-      await dialog.getByLabel('Notes (optional)', { exact: true }).fill(' \t ');
+      await dialog.getByLabel('Notes', { exact: true }).fill(' \t ');
       if (entry !== 'details') await button('Cancel', dialog).click();
       const deniedResponse = post(), deniedBefore = counts();
       if (entry === 'details') await button('Add task', dialog).click();
@@ -80,10 +80,10 @@ test('tag/notes rule reaches saved review and every native create entry', async 
       const alert = dialog.getByRole('alert');
       await expect(alert).toBeFocused(); await expect(alert).toContainText(f.metadata.message);
       await expect(dialog.getByLabel('Tags', { exact: true })).toHaveValue('client, review, internal, launch');
-      await expect(dialog.getByLabel('Notes (optional)', { exact: true })).toHaveValue(' \t ');
+      await expect(dialog.getByLabel('Notes', { exact: true })).toHaveValue(' \t ');
       expect(counts()).toEqual([deniedBefore[0], deniedBefore[1], deniedBefore[2] + 1, deniedBefore[3]]);
-      if (entry === 'details') await dialog.getByLabel('Notes (optional)', { exact: true }).fill('Required context');
-      else { await dialog.getByLabel('Tags', { exact: true }).fill(' Client , client, REVIEW, internal'); await dialog.getByLabel('Notes (optional)', { exact: true }).fill(''); }
+      if (entry === 'details') await dialog.getByLabel('Notes', { exact: true }).fill('Required context');
+      else { await dialog.getByLabel('Tags', { exact: true }).fill(' Client , client, REVIEW, internal'); await dialog.getByLabel('Notes', { exact: true }).fill(''); }
       const correctedResponse = post(); await button('Add task', dialog).click(); const corrected = await correctedResponse;
       expect(corrected.status(), await corrected.text()).toBe(201);
       expect(corrected.request().headers()['x-task-create-id']).not.toBe(denied.request().headers()['x-task-create-id']);

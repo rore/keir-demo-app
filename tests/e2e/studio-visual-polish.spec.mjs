@@ -485,13 +485,13 @@ for (const [name, viewport, coarse] of [
     await page.getByRole('button', { name: 'Details', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'New task', exact: true });
     await expect(dialog.getByLabel('Task title', { exact: true })).toHaveValue('Keep this new task draft');
-    await dialog.getByLabel('Notes (optional)', { exact: true }).fill('Keep these notes');
+    await dialog.getByLabel('Notes', { exact: true }).fill('Keep these notes');
     await capture('new-task');
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(page.getByLabel('New task title', { exact: true })).toHaveValue('Keep this new task draft');
     await page.locator('.quick-add').getByRole('button', { name: 'Details', exact: true }).click();
     await expect(dialog.getByLabel('Task title', { exact: true })).toHaveValue('Keep this new task draft');
-    await expect(dialog.getByLabel('Notes (optional)', { exact: true })).toHaveValue('Keep these notes');
+    await expect(dialog.getByLabel('Notes', { exact: true })).toHaveValue('Keep these notes');
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await page.getByRole('button', { name: 'Gather material references', exact: true }).click();
     await page.getByLabel('Task title', { exact: true }).fill('Keep this detail draft');

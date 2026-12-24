@@ -11,7 +11,7 @@ import { createTeamRuntime } from './team-runtime.mjs';
 import { taskAccess, teamProjectService } from './team-native.mjs';
 import { createTeamCapability } from './team-capability.mjs';
 import { TASK_HOOK, TASK_EVENT_HOOKS } from './extension-catalog.mjs';
-import { createLifecycle, sharedStudioCreationHash } from './extension-lifecycle.mjs';
+import { createLifecycle, sharedStudioCreationHash, UNNAMED } from './extension-lifecycle.mjs';
 import { createAuthoringService, AUTHORING_CODES } from './authoring-service.mjs';
 import { authoringChoices } from './authoring-config.mjs';
 import { assertAuthoringSettingsLocation, createAuthoringSettings } from './authoring-settings.mjs';
@@ -68,6 +68,7 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     return capability.preparedPrior(actor, target.slice('TEAM:'.length), authorize);
   };
   const preparationAdapter = alternate === undefined ? {
+    tasks: true, // This app's own tasks, so pages may suggest task rules and describe tasks.
     discover: daymarkFeasibilityCatalog,
     semantics,
     caseFacts: daymarkCaseFacts,
@@ -200,6 +201,7 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
       value.executionAvailability = execution;
       if (value.selection) value.selection.eligible = false;
     }
+    if (value?.items && value.executionAvailability && preparationAdapter?.tasks) value.executionAvailability = { ...value.executionAvailability, tasks: true };
     if (Buffer.byteLength(JSON.stringify(value)) > 262144) throw new AppError(413, 'Customization response exceeds the host limit.');
     return value;
   };
@@ -249,7 +251,11 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     noQuery(request); const session = authorize(request);
     return lifecycleResponse(ai.cancel(session.userId, request.params.id, request.body, authoringLease(request)));
   });
-  app.get('/api/extensions', request => lifecycleResponse(lifecycle.collection(authorize(request).userId, { before: pageQuery(request) })));
+  app.get('/api/extensions', request => {
+    const { userId } = authorize(request), lease = authoringLease(request);
+    return lifecycleResponse(lifecycle.collection(userId, { before: pageQuery(request),
+      offerReady: (key, row) => !!ai.sharedCompletion?.offerReady(userId, key, lease, row) }));
+  });
   app.get('/api/extensions/creation/:operationId', request => { noQuery(request); return lifecycleResponse(lifecycle.findCreation(authorize(request).userId, request.params.operationId)); });
   app.get('/api/extensions/catalog', request => { authorize(request); noQuery(request); return lifecycleResponse(lifecycle.hostCatalog()); });
   app.get('/api/extensions/:extensionId', request => { noQuery(request); return lifecycleResponse(lifecycle.state(authorize(request).userId, request.params.extensionId)); });
@@ -330,6 +336,9 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     noQuery(request);
     return teamProjects.addMember(authorize(request).userId, request.params.id, request.body, () => authorize(request).userId);
   });
+  app.get('/api/projects/:id/rules', request => {
+    noQuery(request); return { ...capability.rulesInUse(authorize(request).userId, request.params.id), ...(preparationAdapter?.tasks && { tasks: true }) };
+  });
   app.get('/api/projects/:id/capability', request => {
     noQuery(request); const actor = authorize(request).userId;
     return capability.state(actor, request.params.id, () => authorize(request).userId);
@@ -387,7 +396,7 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
         throw new AppError(400, 'Use an exact creation operation.');
       const actor = authorize(request).userId;
       const state = transaction(db, () => lifecycle.admit(actor, { extensionId: randomUUID(), operationId,
-        hash: sharedStudioCreationHash(operationId), name: 'Untitled customization' }, () => authorize(request)));
+        hash: sharedStudioCreationHash(operationId), name: UNNAMED }, () => authorize(request)));
       return { extensionId: state.extension.id };
     });
     app.get('/api/shared-studio/:target', request => {
@@ -415,9 +424,9 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
       if (!Number.isSafeInteger(before) || before < 1) throw new AppError(400, 'Use an exact history cursor.');
       return lifecycleResponse(studio.older(actor, key, before, lease, id));
     });
-    for (const command of ['turn', 'confirm', 'cancel', 'approve', 'activate', 'disable']) app.post(`/api/shared-studio/:target/${command}`, async (request, reply) => {
+    for (const command of ['turn', 'confirm', 'cancel', 'approve', 'activate', 'disable', 'recheck']) app.post(`/api/shared-studio/:target/${command}`, async (request, reply) => {
       const args = context(request), [actor, key, lease] = args, id = discussion(request);
-      if (['approve', 'activate', 'disable'].includes(command)) {
+      if (['approve', 'activate', 'disable', 'recheck'].includes(command)) {
         if (!request.body || Object.keys(request.body).length !== 1 || typeof request.body.token !== 'string')
           throw new AppError(400, 'Use the exact reviewed draft.');
         if (id !== undefined) studio.read(...args, id);

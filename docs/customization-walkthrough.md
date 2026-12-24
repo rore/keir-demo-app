@@ -63,7 +63,7 @@ Here are two more rules to ask for:
 ## If something goes wrong
 
 - **You want to change the rule.** Send a new message. The current rule keeps working until you turn on the new one.
-- **You want it to stop.** Choose **Turn off**. Tasks it already created stay.
+- **You want it to stop.** Choose **Turn off**. Tasks it already created stay. To use the rule later, choose **Turn on again**.
 - **You aren't sure whether the rule worked.** Choose **Check result** on the task. Don't complete the task again.
 
 *The screenshots are from the real app with made-up data. The assistant's reply was scripted. [Details](images/walkthrough/provenance.md).*

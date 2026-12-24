@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { AppError, transaction } from './data.mjs';
 import { BEFORE_CREATE, BEFORE_COMPLETE, TASK_CREATED, TASK_HOOK, digest, json } from './extension-catalog.mjs';
+import { UNNAMED, ruleName } from './extension-lifecycle.mjs';
 import { completionReportBound, readCompletionManifest,
   SAME_PROJECT, SHARED_CHECK, CREATED_CHECK, COMPLETED_UPDATE_CHECK, COMPLETION_GATE_CHECK, OWNED_CREATED_CHECK, OWNED_COMPLETED_CHECK,
   OWNED_CREATED_UPDATE_CHECK, OWNED_COMPLETED_UPDATE_CHECK,
@@ -35,6 +36,20 @@ function appendOutcome(append, row, offerDigest, result) {
     ? 'The draft was saved and checked. It is not approved or turned on.'
     : 'The examples passed, but the draft is not eligible for approval.');
   append(row, `${row.run_id}-confirm`, 'host', text, { offerDigest, ...result });
+}
+
+// What a person can act on. Compiler codes and source positions stay in the private saved state.
+function offerProblem(code, inUse) {
+  const problem = (reason, next) => ({ reason, next });
+  switch (code) {
+    case 'BASE_MODEL_UNSUPPORTED': return problem('The new rule would run at different points than the saved rule it changes.',
+      inUse ? 'Turn off the rule in use, then start a new discussion for the different rule.' : 'Ask for a change that keeps when the saved rule runs.');
+    case 'EXAMPLES_FAILED': return problem('The rule gave different results than its examples expected.', 'Say what should happen in one example, then send your request again.');
+    case 'EXAMPLES_INCOMPLETE': case 'EXAMPLES_UNAVAILABLE': return problem('The examples didn’t show every part of the rule working.', 'Ask for a simpler rule, or describe an example for each case.');
+    case 'CAPABILITY_UNAVAILABLE': case 'MODEL_NOT_AVAILABLE': case 'OPERATION_NOT_AVAILABLE': return problem('The rule needs something Daymark can’t do.', 'Ask what a rule can do here, then change the request.');
+    case 'CANDIDATE_TOO_LARGE': return problem('The rule and its examples were too large.', 'Ask for a smaller rule.');
+    default: return problem('The assistant’s proposal didn’t pass Daymark’s checks.', 'Send your request again, with the exact result you want.');
+  }
 }
 
 export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live, assertLease, fault, preparationAdapter }) {
@@ -255,6 +270,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const legacyPrepared = target(key).scope === 'PERSONAL' && !Object.hasOwn(base, 'hookSelections');
     let current = authoringBase(actor, key, authorize, true);
     let offered = base;
+    if (base.fresh) current.fresh = true; // The confirmed proposal keeps the start it was prepared from; every version is still compared.
     if (legacyPrepared) delete current.hookSelections;
     else if (current.hookSelections && base.hookSelections) {
       const project = ({ hookSelections, generation, selectionRevisionId, selectionPinsDigest, ...draft }) => ({
@@ -317,9 +333,16 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     // Another host may have made this customization. Its examples then keep their exact names.
     const words = preparationAdapter?.exampleWords?.({ actor, target: key });
     const known = words && source.cases.every(({ actions }) => actions.every(({ operation }) => Object.hasOwn(words.operations, operation)));
-    return { miniApp: { ...(known && { words }), agreement: source.agreement, programs: source.programs, cases: source.cases,
+    const name = ruleName(source.review?.rules);
+    return { miniApp: { ...(known && { words }), ...(name && { name }), agreement: source.agreement, programs: source.programs, cases: source.cases,
       ...(source.review && { review: source.review }),
       ...(report && { observations: report.cases.map(({ rows }) => rows), outcomes: report.outcomes }) } };
+  }
+  function startsFresh(actor, key, authorize) {
+    if (target(key).scope !== 'TEAM') return false;
+    // Nothing is in use after an earlier rule was. The latest draft may be newer than the rule that was stopped, and is just as inactive.
+    const { revisionId, selectionRevisionId, generation } = authoringBase(actor, key, authorize, true);
+    return !!revisionId && selectionRevisionId === null && generation > 0;
   }
   function authoringBase(actor, key, authorize, prepared = false) {
     authorize();
@@ -455,13 +478,27 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       : !on && !exactSelection && (preparedHooks ? preparedHooks.some(hook => lifecycle.preparedSelection(actor, hook).revisionId) : !!selected);
      const occupants = occupied && selections ? lifecycle.bundleOccupantNames(actor, Object.keys(selections))
        : occupied && prepared && !team ? lifecycle.bundleOccupantNames(actor, preparedHooks ?? [BEFORE_CREATE]) : [];
-    const action = eligible && !on && (prepared ? exactSelection : !(approved && occupied)) ? {
+    // A version its own Turn off stopped can be turned on again. Every other change needs a new check of the same saved source.
+    const stopped = !!prepared && approved && !on && !exactSelection && (team
+      ? teamCapability.stoppedActivation(id, rev)?.evidenceId === proof && teamCapability.stoppedActivation(id, rev).approvalId === state.approval.id
+      : lifecycle.stoppedSelection(actor, rev, id));
+    const turnedOff = !!behavior && !on && (team ? teamCapability.wasActivated(id, rev) : lifecycle.wasActivated(actor, rev));
+    // An unchecked copy of a permanently stopped version cannot bring that version back.
+    const revoked = team && (state.draft?.revoked === true || !!prepared && !state.evidence && teamCapability.sourceRevoked(id, rev));
+    const action = eligible && !on && (prepared ? exactSelection || stopped : !(approved && occupied)) ? {
       revisionId: rev, evidenceId: proof, draftVersion: state.draftVersion, generation: state.selection.generation,
       approvalId: team && approved ? state.approval.id : null, approved, cases: prepared ? prepared.cases : saved.cases,
-      ...(prepared && { expectedSelectionRevisionId: selectionBase.revisionId }),
+      ...(prepared && { expectedSelectionRevisionId: stopped ? null : selectionBase.revisionId }),
       ...(selections && { generations: Object.fromEntries(Object.entries(selections).map(([hook, s]) => [hook, s.generation])) }),
     } : null;
     const token = action ? hash({ actor, key, session: lease.sessionId, ...action }) : null;
+    // Checking again needs nothing in use, or exactly the rule this version was prepared to replace. That rule stays on meanwhile.
+    // It is not offered when the saved examples themselves can never qualify the version.
+    const recheck = prepared && !action && !on && !revoked && !semanticsChanged && !occupied
+      && (!state.evidence || state.evidence.passed && !(team ? teamCapability : lifecycle).examplesFallShort(actor, id, rev))
+      ? { revisionId: rev, draftVersion: state.draftVersion, generation: state.selection.generation, ...(team && { selectionRevisionId: selected }),
+        ...(!team && { selections: lifecycle.preparedSelections(actor) }) } : null;
+    const recheckToken = recheck ? hash({ actor, key, session: lease.sessionId, recheck }) : null;
     const picked = team && state.selected?.revisionId === selected ? state.selected : null;
     const selectedRule = picked?.manifest?.format && (on ? saved : revision(actor, key, { draft: picked }, authorize));
     const selectedBehavior = picked?.manifest?.format === PREPARED_MINI_APP
@@ -489,26 +526,39 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       WHERE m.owner_id=? AND json_extract(c.state,'$.definitionId')=? AND json_extract(c.state,'$.targetKey')=?
         AND json_extract(m.payload,'$.receipt.revisionId')=? ORDER BY m.sequence DESC LIMIT 1`)
       .get(actor, definitionId, key, selected)?.version;
-     return { action, disable, authorize, id, team, view: { scope, name: team ? state.project.name : state.extension.name, draftVersion: state.draftVersion,
+     return { action, disable, recheck, authorize, id, team, view: { scope, name: team ? state.project.name : lifecycle.displayName(actor, id, state.extension.name), ...(!team && state.extension.name === UNNAMED && { unnamed: true }), draftVersion: state.draftVersion,
          ...(saved?.bundle?.sequence && { orderedExamples: orderedExamples(actor, key, saved.bundle.sequence) }),
          behavior, checked, eligible, approved, on, occupied, occupants, token, disableToken, activeTeam,
+         ...(recheckToken && { recheckToken }), ...(recheck && !state.evidence && { unchecked: true }),
+         ...(turnedOff && { turnedOff }), ...(revoked && { revoked }),
          ...(preparationAdapter && { neutral: true }),
-         ...(prepared && !on && !exactSelection && { selectionChanged: true }),
+         ...(prepared && !on && !exactSelection && !stopped && { selectionChanged: true }),
          ...(semanticsChanged && !on && { semanticsChanged }),
         ...(prepared && exactSelection && !on && selected && { replacesActive: true }),
         ...(earlierPersonalBehavior && { earlierPersonal: { behavior: earlierPersonalBehavior,
           version: Number.isSafeInteger(earlierPersonalVersion) && earlierPersonalVersion > 0 ? earlierPersonalVersion : null } }),
        legacyDraft: team && !!state.draft && !state.draft.manifest.format,
        inUse: !selected ? null : on ? 'This draft' : team ? 'A saved Team rule'
-        : state.selection.revision?.extensionName ?? 'An earlier Personal rule' } };
+        : state.selection.revision?.extensionName ? lifecycle.displayName(actor, state.selection.revision.extensionId, state.selection.revision.extensionName)
+          : 'An earlier Personal rule' } };
   }
-  return { definitionId, access, authoringBase, confirm,
+  return { definitionId, access, authoringBase, startsFresh, confirm,
     review(actor, key, lease) { return lifecycleView(actor, key, lease).view; },
     async decide(actor, key, lease, command, token, signal) {
-      const { action, disable, view, authorize, team, id } = lifecycleView(actor, key, lease);
+      const { action, disable, recheck, view, authorize, team, id } = lifecycleView(actor, key, lease);
       if (command === 'disable') {
         if (!disable || token !== view.disableToken || signal?.aborted) throw conflict();
          lifecycle.disable(actor, { extensionId: id, generation: disable.generation }, authorize);
+        return lifecycleView(actor, key, lease).view;
+      }
+      if (command === 'recheck') {
+        if (!recheck || token !== view.recheckToken || signal?.aborted) throw conflict();
+        let copied = false;
+        try { await (team ? teamCapability : lifecycle).recheckPreparedMiniApp(actor, id, recheck, authorize, { signal, saved() { copied = true; } }); }
+        catch (cause) {
+          // The copy was saved but its check was lost. Show that exact state; it can be checked again and cannot be approved.
+          if (!copied) throw cause?.status ? cause : conflict();
+        }
         return lifecycleView(actor, key, lease).view;
       }
       if (!['approve', 'activate'].includes(command) || !action || token !== view.token
@@ -538,6 +588,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         ...(matched && { offerCheck: { status: confirmation.status, eligible: confirmation.eligible === true } }),
         ...(receipt && { receipt }) };
     },
+    offerReady: (actor, key, lease, row) => !!confirmableOffer(actor, key, lease, row, JSON.parse(row.view).proposal),
     readView(actor, key, lease, proposal, view, row) {
       const confirmation = view.confirmation?.status === 'PREPARING' && !live.has(row.run_id) || view.confirmationDigest && !view.confirmation
         ? empty('UNKNOWN') : view.confirmation ?? null;
@@ -553,9 +604,11 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
             blockedBy = lifecycle.bundleOccupantNames(actor, [diagnostic.hook])[0];
         } catch { /* No occupant projection without current authority. */ }
       }
+      const notPrepared = row.status === 'BLOCKED' && view.code === 'SHARED_OFFER_INVALID' && !blockedBy
+        ? offerProblem(diagnostic?.code, !!state.base?.selectionRevisionId) : undefined;
       return { offer: behavior ? { ...behavior, target: key, digest: hash(proposal),
         } : null, confirmation,
-         baseDraftVersion: state.baseDraft?.draftVersion ?? null, ...(blockedBy && { blockedBy }),
+         baseDraftVersion: state.baseDraft?.draftVersion ?? null, ...(blockedBy && { blockedBy }), ...(notPrepared && { notPrepared }),
          canConfirm: !!behavior,
           offerStale: !!(proposal?.description || proposal?.kind === PREPARED_MINI_APP) && !behavior };
     },

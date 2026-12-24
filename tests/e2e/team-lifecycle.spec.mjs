@@ -223,7 +223,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       const confirmation = page.getByRole('group', { name: 'Confirm Team control', exact: true });
       await expect(confirmation.getByRole('heading')).toBeFocused();
       await expect(confirmation).not.toContainText(active.receipt.revisionId);
-      await expect(confirmation).toContainText('Existing tasks keep the rule they started with.');
+      await expect(confirmation).toContainText('Tasks already started keep it and will still follow it.');
       await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
       await expect(page.getByRole('button', { name: 'Turn off for new tasks', exact: true })).toBeFocused();
       await page.getByRole('button', { name: 'Turn off for new tasks', exact: true }).click();
@@ -276,7 +276,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       await page.getByRole('region', { name: 'Saved Team action', exact: true }).screenshot({ path: info.outputPath('revoked-exact-target.png') });
       await navigate(page, 'Tasks');
       await page.getByRole('button', { name: 'Complete Covered work to revoke', exact: true }).click();
-      await expect(page.getByRole('alert')).toContainText('The pinned Team check is unavailable.');
+      await expect(page.getByRole('alert')).toContainText('Daymark couldn’t check this Team rule. Ask a project admin to check the rule.');
       const covered = fixture.db.prepare('SELECT * FROM team_admissions WHERE source_task_id=?').get(blocked.id);
       expect(covered.revision_id).toBe(active.receipt.revisionId); expect(covered.receipt).toBeTruthy();
       await switchPerson(page, 'leo');

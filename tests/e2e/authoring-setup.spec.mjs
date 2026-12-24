@@ -147,9 +147,10 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       mkdirSync('build/screens', { recursive: true });
       await page.screenshot({ path: join('build/screens', `assistant-setup-disabled-${viewport.width}x${viewport.height}.png`), fullPage: true });
     } finally { releaseRead(); }
+    await dialog.getByText('What is shared, and with whom', { exact: true }).click();
     await expect(dialog.getByText('These settings are shared by all three people in this demo. Each person keeps their own customizations.', { exact: true })).toBeVisible();
     const service = dialog.getByLabel('Service', { exact: true }), model = dialog.getByLabel('Model', { exact: true });
-    await expect(service.locator('option')).toHaveText(['openai', 'anthropic']);
+    await expect(service.locator('option')).toHaveText(['OpenAI', 'Anthropic']);
     await expect(model.locator('option')).toHaveText(['gpt-5.6-terra']);
     await service.selectOption('anthropic');
     await expect(model.locator('option')).toHaveText(['claude-haiku-5-5']);
@@ -157,7 +158,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await expect(model.locator('option')).toHaveText(['gpt-5.6-terra']);
     mkdirSync('build/screens', { recursive: true });
     await page.screenshot({ path: join('build/screens', `assistant-setup-${viewport.width}x${viewport.height}.png`), fullPage: true });
-    const key = dialog.getByLabel('API key', { exact: true }), allowance = dialog.getByLabel('Shared allowance (USD)', { exact: true });
+    const key = dialog.getByLabel('API key', { exact: true }), allowance = dialog.getByLabel('Spending limit (USD)', { exact: true });
     await expect(key).toHaveAttribute('type', 'password');
     await expect(key).toHaveAttribute('autocomplete', 'off');
     const save = dialog.getByRole('button', { name: 'Save settings', exact: true });
@@ -212,7 +213,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await expect(savingKey).toHaveValue('');
     const secret = 'synthetic-ui-success-key';
     await savingKey.fill(secret);
-    await savingDialog.getByLabel('Shared allowance (USD)', { exact: true }).fill('0.125000');
+    await savingDialog.getByLabel('Spending limit (USD)', { exact: true }).fill('0.125000');
     await savingDialog.getByRole('button', { name: 'Save settings', exact: true }).click();
     await expect(savingDialog).toBeHidden();
     await expect(ui.getByRole('status').filter({ hasText: 'Settings saved. Send a message when you’re ready.' })).toBeVisible();
@@ -290,7 +291,7 @@ test('held setup save disables duplicates and a conflict keeps the previous safe
   await enterStudio(page, demo);
   const dialog = await openConfigure(page);
   await dialog.getByLabel('API key', { exact: true }).fill('synthetic-ui-conflict-key');
-  await dialog.getByLabel('Shared allowance (USD)', { exact: true }).fill('0.5');
+  await dialog.getByLabel('Spending limit (USD)', { exact: true }).fill('0.5');
   const save = dialog.getByRole('button', { name: 'Save settings', exact: true });
   await save.click(); await posted;
   await expect(dialog.getByRole('button', { name: 'Saving settings…', exact: true })).toBeDisabled();
@@ -318,10 +319,10 @@ test('a lost successful setup response is read back but preserves uncertainty wi
   await enterStudio(page, demo);
   const dialog = await openConfigure(page), secret = 'synthetic-ui-lost-response-key';
   await dialog.getByLabel('API key', { exact: true }).fill(secret);
-  await dialog.getByLabel('Shared allowance (USD)', { exact: true }).fill('0.25');
+  await dialog.getByLabel('Spending limit (USD)', { exact: true }).fill('0.25');
   await dialog.getByRole('button', { name: 'Save settings', exact: true }).click();
   await expect(dialog.getByRole('alert')).toContainText('A matching status cannot confirm whether the key was replaced.');
-  await expect(dialog).toContainText('Current settings: openai / gpt-5.6-terra · 0.25 USD total.');
+  await expect(dialog).toContainText('Current settings: OpenAI / gpt-5.6-terra · 0.25 USD total.');
   await expect(dialog.getByLabel('API key', { exact: true })).toHaveValue('');
   expect(state.projection.configuration.source).toBe('local');
   expect(calls.setupReads).toBeGreaterThanOrEqual(2);
@@ -343,7 +344,7 @@ test('an owner switch fences a pending setup response and clears the old key fro
   await enterStudio(page, demo);
   const ui = studio(page), dialog = await openConfigure(page), secret = 'synthetic-ui-owner-switch-key';
   await dialog.getByLabel('API key', { exact: true }).fill(secret);
-  await dialog.getByLabel('Shared allowance (USD)', { exact: true }).fill('0.75');
+  await dialog.getByLabel('Spending limit (USD)', { exact: true }).fill('0.75');
   await dialog.getByRole('button', { name: 'Save settings', exact: true }).click();
   await posted;
 
@@ -401,14 +402,14 @@ test('a held old setup recovery read cannot overwrite a reopened successful save
   const ui = studio(page), first = await openConfigure(page);
   try {
     await first.getByLabel('API key', { exact: true }).fill('synthetic-first-held-key');
-    await first.getByLabel('Shared allowance (USD)', { exact: true }).fill('1');
+    await first.getByLabel('Spending limit (USD)', { exact: true }).fill('1');
     await first.getByRole('button', { name: 'Save settings', exact: true }).click();
     await posted;
     await first.getByRole('button', { name: 'Cancel', exact: true }).click();
     await reading;
     const next = await openConfigure(page);
     await next.getByLabel('API key', { exact: true }).fill('synthetic-newer-saved-key');
-    await next.getByLabel('Shared allowance (USD)', { exact: true }).fill('2');
+    await next.getByLabel('Spending limit (USD)', { exact: true }).fill('2');
     await next.getByRole('button', { name: 'Save settings', exact: true }).click();
     const saved = ui.getByRole('status').filter({ hasText: 'Settings saved. Send a message when you’re ready.' });
     await expect(saved).toBeVisible();

@@ -26,7 +26,7 @@ const safeMessage = code => code === 'PROVIDER_REPLY_BODY_INTERRUPTED'
   PROVIDER_RATE_LIMIT: 'The AI service refused this request because of a request or account limit. Any saved proposal and examples are kept. Check the provider usage and limits before retrying manually.',
   STALE_DRAFT: 'The draft changed. Read saved state before continuing.', STALE_CONVERSATION: 'The conversation changed. Read saved state before continuing.',
   RUN_INTERRUPTED: 'The previous run was interrupted. Check the current draft before explicitly continuing.',
-  CANCELLED: 'Authoring stopped. Check saved state; a draft may already have been saved.',
+  CANCELLED: 'You stopped this request. It saved no draft and changed no rule. The AI service may still charge for work it had started.',
   CONTEXT_LIMIT: 'This request could not fit safely within the authoring limits. Saved work is kept. You can inspect its checks or send a smaller request.',
   CONVERSATION_LIMIT: 'The owner conversation limit has been reached.', CONFIG_CHANGED: 'The AI configuration changed. Check saved state before sending again.',
   BUDGET_EXHAUSTED: 'This authoring run reached its resource limit.', REVIEW_NOT_READY: 'Run the current independent examples before offering review.',
@@ -330,8 +330,9 @@ export function createAuthoringService({ db, lifecycle, teamCapability, config =
     assertLease: lease => { if (closing) stop('STALE_CONTEXT'); assertLease(lease); }, fault: checkpointFault });
   return {
     list, read, turn, confirm, cancel, availability, allowance, messages: messagePage, transcript, team,
-    ...(shared && { sharedCompletion: { ...createScopedAuthoringTurns({ ...scopedTurns, access: shared.access, shared, authoring }),
-      review: shared.review, decide: shared.decide } }),
+    ...(shared && { sharedCompletion: { ...createScopedAuthoringTurns({ ...scopedTurns, access: shared.access, shared, authoring,
+      availability: () => ({ ...availability(), ...(preparationAdapter?.tasks && { tasks: true }) }) }),
+      review: shared.review, decide: shared.decide, offerReady: shared.offerReady } }),
     assertItemIdle(owner, extensionId) {
       if ([...live.values()].some(ctx => ctx.owner === owner && ctx.extensionId === extensionId)) {
         const failure = new AppError(409, 'Open this customization and use Stop, then wait for authoring to settle before deleting it.');

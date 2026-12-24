@@ -52,7 +52,7 @@ for (const width of [1440, 390]) test(`named confirmation cancels without a requ
     await collection(page); const saved = card(page, item.id), remove = saved.getByRole('button', { name: 'Delete', exact: true });
     await remove.click(); const confirm = saved.locator('#customization-delete-confirm');
     await expect(confirm).toBeFocused(); await expect(confirm).toBeInViewport({ ratio: 1 });
-    await expect(saved.getByText('Deleting this customization also clears its saved selection.', { exact: true })).toBeVisible();
+    await expect(saved.getByText('This customization is in use. Deleting it also turns it off.', { exact: true })).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath('delete-confirmation.png'), fullPage: true });
     await confirm.press('Escape'); await expect(remove).toBeFocused(); expect(mutations).toEqual([]);
     await remove.click(); await saved.getByRole('button', { name: 'Cancel', exact: true }).click();

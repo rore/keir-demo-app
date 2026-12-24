@@ -5,8 +5,13 @@ export const origin = 'http://127.0.0.1:32089';
 const encode = encodeURIComponent;
 const digest = value => createHash('sha256').update(value).digest('hex').slice(0, 16);
 // Session tokens and provider readiness belong to the running app, not the saved record.
-const stable = value => JSON.stringify(value, (key, item) =>
-  ['token', 'disableToken', 'contextToken', 'availability', 'executionAvailability', 'neutral'].includes(key) ? undefined : item);
+// Studio also explains a saved record: whether it was turned off or stopped, and why there is no proposal.
+const stable = value => JSON.stringify(value, (key, item) => {
+  if (['token', 'disableToken', 'contextToken', 'availability', 'executionAvailability', 'neutral', 'notPrepared'].includes(key)) return undefined;
+  if (key !== 'review' || !item) return item;
+  const { turnedOff, revoked, ...saved } = item;
+  return saved;
+});
 
 export async function login(app, userId = 'maya') {
   const headers = { origin, host: new URL(origin).host };

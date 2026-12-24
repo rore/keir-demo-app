@@ -10,8 +10,8 @@ test.use({ timezoneId: 'UTC' });
 const owner = 'maya', correctedDueTime = '2027-03-06T16:00';
 const dialog = page => page.getByRole('dialog', { name: 'New task', exact: true });
 const fields = page => ({ title: dialog(page).getByLabel('Task title', { exact: true }),
-  notes: dialog(page).getByLabel('Notes (optional)', { exact: true }), tags: dialog(page).getByLabel('Tags', { exact: true }),
-  priority: dialog(page).getByLabel('Priority', { exact: true }), dueTime: dialog(page).getByLabel('Due time (optional)', { exact: true }) });
+  notes: dialog(page).getByLabel('Notes', { exact: true }), tags: dialog(page).getByLabel('Tags', { exact: true }),
+  priority: dialog(page).getByLabel('Priority', { exact: true }), dueTime: dialog(page).getByLabel('Due time', { exact: true }) });
 
 async function selectProject(page, name) {
   const select = page.getByLabel('Project', { exact: true });

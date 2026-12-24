@@ -15,12 +15,16 @@ You need Java 21 and the [Keir files](../README.md#turn-on-the-ai-assistant). Ta
 
 These are separate decisions. A draft that fails its check can't be approved.
 
-To stop a rule, choose **Turn off**. If the rule in use changed after you checked a draft, send a new request before turning that draft on. This also applies if you turned that draft off yourself.
+To stop a rule, choose **Turn off**. To use the same version later, choose **Turn on again**. If something it depends on changed in between, choose **Check this version again** first, then approve it again. Neither step uses the assistant.
+
+If Studio doesn't offer that check, for example because a different rule is on now, send a new request instead.
+
+In a Team project, every discussion works on the project's latest saved version. That includes an old discussion you resume from **History**, even if it was about a different rule. The one exception is a **New discussion** when a rule was turned off and nothing is on. It starts without any earlier rule until it saves a draft of its own.
 
 <a id="team-projects"></a>
 ### In a Team project
 
-A Team rule applies to everyone's tasks in the project. The steps are the same, but only project admins can take them. If the project already has a draft, discussion or rule, the button says **Open Studio**.
+A Team rule applies to everyone's tasks in the project. The steps are the same, but only project admins can take them. If the project already has a draft, discussion or rule, the button says **Open Studio**. Other members can open **Customizations** to read the rules in use.
 
 - **Each task keeps the rule that was on when it was created.** Turning a rule on or off affects only tasks created later.
 - **To block a rule for existing tasks too, revoke it:** in Studio, open **More → Advanced: emergency revocation**. Match the version with **Rule version for this task** in an affected task's details.
@@ -55,12 +59,13 @@ Check that the examples show each condition making a difference by itself. For a
 | What happened | Choose |
 | --- | --- |
 | A sent message got no reply | **Check saved result** or **Check saved work** |
-| **Confirm and check** got no reply | **Read saved state**. The draft can be saved even if its check couldn't run |
+| **Confirm and check** got no reply | **Check saved work**. The draft can be saved even if its check couldn't run |
 | Turning off or revoking a Team rule got no reply | **Check saved action** |
-| Studio says that what this version relies on has changed | Send a new request, then review and check the new proposal. A rule that is already on keeps running |
+| A saved version's check didn't finish | **Check this version**, then approve it |
+| Studio says that what this version relies on has changed | **Check this version again** if Studio offers it. Otherwise send a new request, then review and check the new proposal. A rule that is already on keeps running |
 | A rule ran, but its result is uncertain | Open the original task, then **Check result** (Personal) or **Check again** (Team) |
 
-Apart from sending a new request, these only read what was saved. They don't send your message or run the rule again, and they don't confirm what the provider charged.
+Checking a version runs its saved examples on made-up tasks. Apart from that and sending a new request, these only read what was saved. They don't send your message or run the rule again, and they don't confirm what the provider charged.
 
 ## Work from earlier versions
 

@@ -123,6 +123,8 @@ If something goes wrong:
 
 The whole operation has one second. A check that runs inside another rule's write gets 100 ms less, so Daymark has time to validate and save. That's a setting, not a promise about speed.
 
+Turning the same rule on again needs the exact version, passing evidence and approval from before, and the selection its own stop left behind. If another rule was selected in between, even briefly, the old choice is refused. If the version's evidence no longer matches the current app, a recheck saves a new version with the same artifacts and tests it. That version needs its own approval. A permanently stopped version can't be rechecked.
+
 Passing the examples and being approved don't prove that Daymark's real services work. Those guarantees have their own [tests](../tests/README.md).
 
 <a id="team-projects"></a>

@@ -56,11 +56,11 @@ const actionMessages = { approvals: "Draft approved. It’s not on yet.", activa
   deactivations: "Turned off for new tasks. Existing tasks keep the rule they started with.",
   revocations: "The chosen version was permanently revoked. Saved work was not undone." };
 
-export default function TeamCapability({ project, request, scopeControl, back, backToTasks, openShared, operationScope, controlsOnly, neutral, onControl, onStopPending,
+export default function TeamCapability({ project, request, scopeControl, back, backToTasks, openShared, operationScope, controlsOnly, neutral, tasks = true, onControl, onStopPending,
   stopIn, earlierStop }: {
   project: { id: string; name: string }; request: Request; scopeControl: ReactNode;
   back: () => void; backToTasks: () => void; openShared: () => void; operationScope: string | null;
-  controlsOnly?: boolean; neutral?: boolean; onControl?: () => void; stopIn?: { element: HTMLElement; version: number; generation?: number; replacement?: boolean };
+  controlsOnly?: boolean; neutral?: boolean; tasks?: boolean; onControl?: () => void; stopIn?: { element: HTMLElement; version: number; generation?: number; replacement?: boolean };
   onStopPending?: (pending: boolean) => void;
   earlierStop?: { name: string; version: number | null; generation: number };
 }) {
@@ -466,8 +466,7 @@ export default function TeamCapability({ project, request, scopeControl, back, b
       {earlier ? <p className="shared-decision-state">{earlier.version !== null && <>Version {earlier.version} · </>}
          {stopReadback ? "Stop unconfirmed" : neutral ? "In use now" : "On for new tasks"}</p>
          : !showActive && <p>{neutral ? "In use now" : currentUse}</p>}
-       {!earlierInline && !stopReadback && <p>{neutral ? "Turn this off to stop using this version."
-         : "Turn this off to stop using it on new tasks. Existing tasks keep the rule they started with."}</p>}
+       {!earlierInline && !stopReadback && <p>Turn this off to stop using it on new tasks. Existing tasks keep the rule they started with.</p>}
     </>}
     {(!stopTarget || earlierInline) && turnOff}
     {earlierInline && stopConfirmation}
@@ -608,7 +607,7 @@ export default function TeamCapability({ project, request, scopeControl, back, b
                   : neutral && choiceReceipt.kind === "deactivations" ? "Turned off." : actionMessages[choiceReceipt.kind]}</p>
               </section>}
               {(!revisionPage || revisionPage.items.length > 0) && <details className="team-control"><summary>Advanced: emergency revocation</summary>
-                <p>Project admins only. Permanently stop one version if it must stop affecting existing tasks. To stop using the current version only for new tasks, turn it off instead.</p>
+                <p>Project admins only. This permanently stops one version, even for tasks already using it. To stop using the current version only for new tasks, turn it off instead.</p>
                 <p>Revoking a version stops its future actions and prevents unfinished original tasks that use it from being completed. Linked reviews can still be completed. Saved work and other versions are unchanged.</p>
                  <p>Earlier versions can still affect tasks. Match the reference under Rule version for this task in an affected original task’s details. Counts are a guide: a completed task can still have an unfinished rule action.</p>
                {!revisionPage ? <><p>The version list is unavailable.</p><button disabled={!!busy || lifecycleBusy} onClick={() => void readRevisions()}>Read version list</button></> : <>
@@ -641,7 +640,7 @@ export default function TeamCapability({ project, request, scopeControl, back, b
          <h3 ref={controlHeading} tabIndex={-1}>{stopping ? neutral ? "Turn off this version?" : "Turn off for new tasks?" : "Confirm emergency revocation"}</h3>
         {stopping && earlier?.generation === confirmation.body.expectedSelectionGeneration &&
            <p>{earlier.name} · {earlier.version !== null && <>Version {earlier.version} · </>}{neutral ? "In use now" : "On for new tasks"}</p>}
-         {stopping ? !neutral && <p>Existing tasks keep the rule they started with.</p> : <>
+         {stopping ? <p>{tasks ? "New tasks won’t use this rule. Tasks already started keep it and will still follow it." : "New work won’t use this rule. Changes it already made stay."}</p> : <>
           <p>{confirmation.targetLabel}. {confirmation.counts}</p>
           {confirmation.behavior && <p>{confirmation.behavior}</p>}
           <p>This version will be permanently revoked. Its future actions will stop and unfinished original tasks using it can’t be completed. Saved work and other versions are unchanged.</p>

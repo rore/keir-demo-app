@@ -221,7 +221,7 @@ const byName = examples => examples?.map(item => ({ ...item, changes: item.chang
 test('a saved example that contradicts the request can be replaced once, and the person sees the change', { skip }, async t => {
   const { offered, told, conversation, call, path } = await propose(t, [{ examples: complete }], [{ rule: wrong, examples: [...complete, low] }, { rule: wrong, examples: revised }]);
   assert.match(told[0].next, /unchanged from the saved version: NormalOrder/);
-  assert.deepEqual(byName(offered.review.examples), changedOrder);
+  assert.deepEqual(byName(offered.review.examples), [...changedOrder, { id: 'LowOrder', kept: true, added: true, changes: [] }]);
   const { runId, version, offer } = conversation;
   const { review } = (await call(path + '/confirm', { runId, expectedVersion: version, offerDigest: offer.digest })).json();
   assert.equal(review.eligible, true);
@@ -249,7 +249,7 @@ test('an unknown second action prevents replacing a saved example with a known m
 
 test('a revision that updates or drops a saved example at once shows that too', { skip }, async t => {
   const { offered } = await propose(t, [{ examples: complete }], [{ rule: wrong, examples: [refused, withNotes, nowRefused, low, ['Other', 'high', [], '', false]] }]);
-  assert.deepEqual(byName(offered.review.examples), [...changedOrder, { id: 'OtherTask', kept: false, changes: [] }]);
+  assert.deepEqual(byName(offered.review.examples), [...changedOrder, { id: 'OtherTask', kept: false, changes: [] }, { id: 'LowOrder', kept: true, added: true, changes: [] }, { id: 'Other', kept: true, added: true, changes: [] }]);
 });
 
 test('a revision that keeps every saved example says nothing about changes', { skip }, async t => {

@@ -16,6 +16,23 @@ const deleted = () => { const error = new AppError(410, 'This customization was 
 const retired = () => { throw Object.assign(new AppError(410, 'This earlier customization is read-only. Start a new customization to change task behavior.'), { code: 'LEGACY_CUSTOMIZATION_RETIRED' }); };
 const abort = signal => { if (signal?.aborted) throw new AppError(499, 'Preparation stopped. Check saved state before trying again.'); };
 export const sharedStudioCreationHash = operationId => digest('shared-studio-personal:' + operationId);
+export const UNNAMED = 'Untitled customization';
+// A short name for what a rule does, taken only from the host's review of it. Conditions stay in the review itself.
+export function ruleName(rules) {
+  if (!rules?.length) return;
+  const name = detail => rules.map(({ event, refuses, actions }) => {
+    const parts = [...(refuses && refuses.when !== 'never' ? ['may stop the action'] : []), ...actions.map(({ does, values }) => {
+      const quoted = detail && values.find(({ value }) => /^“[^”]+”$/.test(value));
+      return `${does[0].toLowerCase()}${does.slice(1)}${quoted ? `, ${quoted.label} ${quoted.value}` : ''}`;
+    })];
+    return parts.length ? `${event}: ${parts.join('; ')}` : event;
+  }).join(' · ');
+  const full = name(true);
+  return full.length <= 100 ? full : name(false);
+}
+// Every condition form a prepared rule can use, so a list never shows less than Studio does.
+const miniAppDescriptionOptions = Object.freeze({ positiveSameProjectLookup: true, sourceComposition: true, groupedGuardLookup: true,
+  priorityInequality: true, afterSavePriorityInequality: true, triggerDuePresence: true });
 const preparedPrimary = manifest => [TASK_HOOK, TASK_CREATED, BEFORE_CREATE].find(hook => Object.hasOwn(manifest.hooks, hook));
 function sharedStudioItem(state, revision) {
   if (!revision) return !!state.creation_operation_id && state.creation_hash === sharedStudioCreationHash(state.creation_operation_id);
@@ -162,8 +179,9 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       if (item) {
         const manifest = item.bundle?.manifest;
         const primary = taskRuleDescription(JSON.parse(item.artifactBytes.toString('utf8')), item.miniApp ? item.binding.host : definition(row),
-           manifest && bundleDescriptionOptions(manifest));
-        if (manifest && presentHooks(manifest).length > 1 && primary.coverage !== 'unavailable')
+           item.miniApp ? miniAppDescriptionOptions : manifest && bundleDescriptionOptions(manifest));
+        const hooks = item.miniApp ? Object.keys(item.miniApp.bindings) : manifest ? presentHooks(manifest) : [];
+        if (hooks.length > 1 && primary.coverage !== 'unavailable')
           return { ...primary, coverage: 'partial', reason: 'PRIMARY_HOOK_ONLY' };
         return primary;
       }
@@ -178,7 +196,29 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     const extension = db.prepare('SELECT e.id,CAST(e.name AS BLOB) AS name FROM extensions e JOIN extension_revision_links l ON l.extension_id=e.id AND l.owner_id=e.owner_id WHERE l.owner_id=? AND l.revision_id=?').get(row.owner_id, row.id);
     return { id: row.id, extensionId: extension?.id ?? null, extensionName: extension ? Buffer.from(extension.name).toString('utf8') : null, templateId: row.template_id, kind: row.template_id === 'authored' ? 'authored' : 'prepared',
       label: item?.label ?? 'Unavailable saved change', pins, provenance: row.provenance,
-      suiteDigest: item?.pins.suiteDigest ?? null, ruleDescription: description(row, item) };
+      suiteDigest: item?.pins.suiteDigest ?? null, ruleDescription: description(row, item),
+      ...(item?.sourceBundle?.review?.rules?.length && { rules: item.sourceBundle.review.rules }) };
+  }
+  const discussionOf = (owner, extensionId, order) => db.prepare(`SELECT * FROM authoring_conversations
+    WHERE owner_id=? AND json_extract(state,'$.targetKey')=? ORDER BY ${order} LIMIT 1`).get(owner, `PERSONAL:${extensionId}`);
+  function firstRequest(owner, extensionId) {
+    const row = discussionOf(owner, extensionId, 'created_at,rowid');
+    const text = row && db.prepare(`SELECT json_extract(payload,'$.text') AS text FROM authoring_messages
+      WHERE owner_id=? AND conversation_id=? AND json_extract(payload,'$.role')='user' ORDER BY sequence LIMIT 1`).get(owner, row.id)?.text?.trim();
+    return text ? Array.from(text).slice(0, 160).join('') : undefined;
+  }
+  const wasActivated = (owner, id) => !!db.prepare("SELECT 1 FROM extension_history WHERE owner_id=? AND revision_id=? AND operation='activate' LIMIT 1").get(owner, id);
+  function displayName(owner, extensionId, name) {
+    if (name.trim() && name !== UNNAMED) return name;
+    // Name unnamed work by what its rule does: the one in use, or else the saved draft. Before there is a rule, show the request as a request.
+    const saved = db.prepare(`SELECT coalesce((SELECT s.revision_id FROM extension_selections s JOIN extension_revision_links l
+      ON l.owner_id=s.owner_id AND l.revision_id=s.revision_id WHERE s.owner_id=e.owner_id AND l.extension_id=e.id LIMIT 1),e.draft_revision_id) id
+      FROM extensions e WHERE e.owner_id=? AND e.id=?`).get(owner, extensionId)?.id;
+    const rule = saved && ruleName(stored(revision(owner, saved, extensionId))?.sourceBundle?.review?.rules);
+    if (rule) return rule;
+    const text = firstRequest(owner, extensionId)?.replace(/\s+/g, ' ');
+    if (!text) return 'New customization';
+    return `Request: ${text.length <= 60 ? text : `${text.slice(0, 60).replace(/\s+\S*$/, '')}…`}`;
   }
   function draft(owner, extensionId, terminal = false) {
     if (typeof extensionId !== 'string' || !extensionId) throw notFound();
@@ -317,6 +357,20 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       }
     }
     return bases;
+  }
+  // Turning a stopped version on again needs proof for every task event it uses. Its own activate and Turn off pairs, recorded for the
+  // primary event, must account for every change of each event since this version was made. Any other change breaks the count.
+  function stoppedSelection(owner, row, item = stored(row)) {
+    const base = item?.miniApp && item.sourceBundle.selectionBase;
+    if (!base) return null;
+    const bases = Object.hasOwn(base, 'generation') ? { [BEFORE_CREATE]: base } : base;
+    const steps = db.prepare("SELECT generation,operation FROM extension_history WHERE owner_id=? AND revision_id=? AND operation<>'draft-superseded' ORDER BY generation")
+      .all(owner, row.id);
+    if (!steps.length || steps.length % 2 || steps.some(({ generation, operation }, index) =>
+      operation !== (index % 2 ? 'disable' : 'activate') || generation !== bases[item.pins.hook].generation + index + 1)) return null;
+    const current = Object.fromEntries(Object.keys(bases).map(hook => [hook, api.preparedSelection(owner, hook)]));
+    return Object.entries(current).every(([hook, { revisionId, generation }]) =>
+      revisionId === null && generation === bases[hook].generation + steps.length) ? current : null;
   }
   function switchBundle(owner, row, generations, evidenceId) {
     const item = stored(row), bundle = item?.bundle, proof = evidence(owner, evidenceId);
@@ -497,7 +551,8 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       return host ? { ...host.catalog, model: { dcm: host.dcmBytes.toString('utf8'), digest: host.pins.modelDigest,
         hook: host.pins.hook, consumer: host.pins.consumer, compiler: host.pins.compiler } } : { hooks: [] };
     },
-    collection(owner, { before } = {}) {
+    // An offer can be confirmed only in the session it was made in, so the caller says whether one still is.
+    collection(owner, { before, offerReady = () => false } = {}) {
       const selections = Object.fromEntries(TASK_HOOKS.map(hook => [hook, selectionView(owner, hook)]));
       const base = { owner: ownerView(owner), selection: selections[TASK_HOOK], selections, catalog: choices(), hostCatalog: host?.catalog ?? { hooks: [] }, executionAvailability: api.executionAvailability() };
       const anchor = readCursor(before, 'collection', owner);
@@ -508,11 +563,18 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       return boundedPage(rows, row => {
         const state = draft(owner, row.id), candidate = state.draft_id ? revision(owner, state.draft_id, row.id) : null;
         const excerpt = requestExcerpt(owner, row.id);
-         const sharedStudio = sharedStudioItem(state, candidate);
-         return { retired: !sharedStudio && !taskItem(owner, state.id), ...(sharedStudio && { sharedStudio }),
+         const sharedStudio = sharedStudioItem(state, candidate), latest = sharedStudio && discussionOf(owner, row.id, 'updated_at DESC,rowid DESC');
+         const reply = latest && latest.status === 'AWAITING_USER' && JSON.parse(latest.view);
+         const waiting = reply && !reply.confirmation && (!reply.proposal ? 'reply'
+           : (JSON.parse(latest.state).baseDraft?.draftVersion ?? 0) === state.draft_version && (offerReady(`PERSONAL:${row.id}`, latest) ? 'proposal' : 'expired'));
+         const request = excerpt ?? (sharedStudio ? firstRequest(owner, row.id) : undefined);
+         return { ...(sharedStudio && { displayName: displayName(owner, state.id, state.name) }), ...(waiting && { waiting }),
+           ...(sharedStudio && !candidate && !latest && state.name === UNNAMED && { unused: true }),
+           ...(sharedStudio && candidate && wasActivated(owner, candidate.id) && { turnedOff: true }),
+           retired: !sharedStudio && !taskItem(owner, state.id), ...(sharedStudio && { sharedStudio }),
            extension: { id: state.id, name: state.name, hookId: state.hook_id, creationOperationId: state.creation_operation_id },
           draftVersion: state.draft_version, draft: view(candidate), approved: approved(candidate),
-          ...(excerpt === undefined ? {} : { requestExcerpt: excerpt }) };
+          ...(request === undefined ? {} : { requestExcerpt: request }) };
       }, row => cursor('collection', owner, undefined, row), base, 'items');
     },
     findCreation(owner, operationId) {
@@ -681,11 +743,11 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       return !isTaskBundle(prior.format) || json(presentHooks(prior)) !== json(hooks);
     },
     bundleOccupantNames(owner, hooks) {
-      const rows = db.prepare(`SELECT DISTINCT CAST(e.name AS BLOB) AS name FROM extension_selections s
+      const rows = db.prepare(`SELECT DISTINCT e.id,CAST(e.name AS BLOB) AS name FROM extension_selections s
         JOIN extension_revision_links l ON l.owner_id=s.owner_id AND l.revision_id=s.revision_id
         JOIN extensions e ON e.owner_id=l.owner_id AND e.id=l.extension_id
         WHERE s.owner_id=? AND s.hook_id IN (${hooks.map(() => '?').join(',')}) ORDER BY name`).all(owner, ...hooks);
-      return rows.map(({ name }) => Buffer.from(name).toString('utf8'));
+      return rows.map(({ id, name }) => displayName(owner, id, Buffer.from(name).toString('utf8')));
     },
     async confirmTaskBundle(owner, input, authorize, { signal, saved, checked, prepared } = {}) {
       const { extensionId, revisionId, draftVersion, selections, offer, format = BUNDLE_MANIFEST, harness } = input;
@@ -759,6 +821,22 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         const occupied = Object.keys(active).find(hook => active[hook].revisionId !== null);
         throw new PreparationError('SELECTION_OCCUPIED', occupied ? `/selection/${occupied}` : '/base');
       }
+    },
+    stoppedSelection(owner, id, extensionId) { return !!stoppedSelection(owner, revision(owner, id, extensionId)); },
+    wasActivated, displayName,
+    // The check is intact, but its examples never reach every part of the rule. Running them again cannot change that.
+    examplesFallShort(owner, extensionId, revisionId) {
+      const row = revision(owner, revisionId, extensionId), status = sharedEvidenceStatus(row, latestEvidence(row));
+      return status.passed && !status.eligible;
+    },
+    // Checks the exact saved source again against what is in use now. No assistant is involved; the result needs its own approval.
+    async recheckPreparedMiniApp(owner, extensionId, { revisionId, draftVersion, selections }, authorize, controls) {
+      authorize();
+      const item = stored(currentDraft(owner, { extensionId, revisionId, draftVersion }));
+      if (!item.miniApp) conflict();
+      return api.confirmPreparedMiniApp(owner, extensionId, { base: { draftVersion, revisionId, hookSelections: selections },
+        source: item.sourceBundle, artifacts: Object.fromEntries(Object.entries(item.miniApp.bindings).map(([hook, { artifact }]) => [hook, artifact])),
+        bundleDigest: item.miniApp.bundleDigest }, authorize, controls);
     },
     async confirmPreparedMiniApp(owner, extensionId, { base, source, artifacts, bundleDigest }, authorize, { signal, saved, checked } = {}) {
       if (!base.hookSelections && (source.programs.length !== 1 || source.programs[0].entrypoint !== BEFORE_CREATE)) conflict();
@@ -895,7 +973,8 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         if (item.binding && latestEvidence(row)?.id !== input.evidenceId) conflict();
         if (item.miniApp) {
           requireCompatibleSemantics(item.sourceBundle, semantics({ target: `PERSONAL:${input.extensionId}` }));
-          const bases = exactPreparedSelection(owner, input.extensionId, item.sourceBundle.selectionBase);
+          const bases = stoppedSelection(owner, row, item)
+            ?? exactPreparedSelection(owner, input.extensionId, item.sourceBundle.selectionBase);
           if (input.generation !== bases[item.pins.hook].generation) conflict();
           for (const [hook, base] of Object.entries(bases))
             change(owner, base.generation, row, 'activate', hook, input.evidenceId, hook === item.pins.hook);

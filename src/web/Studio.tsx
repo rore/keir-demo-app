@@ -1,15 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { describeRule, readableTime, type RuleCondition, type RuleDescription } from "./rule-description";
 import StudioComposer from "./StudioComposer";
+import type { RuleFacts } from "./SharedCompletionStudio";
 import "./Studio.css";
 
-type Revision = { id: string; templateId: string; kind?: "authored" | "prepared"; suiteDigest?: string | null; label: string; ruleDescription?: RuleDescription; pins: { artifactDigest?: string; rawSourceDigest?: string; compiledSourceDigest?: string; modelRef?: { format?: string } }; provenance: "operator" | "customer" };
+type Revision = { id: string; templateId: string; kind?: "authored" | "prepared"; suiteDigest?: string | null; label: string; ruleDescription?: RuleDescription; rules?: RuleFacts[]; pins: { artifactDigest?: string; rawSourceDigest?: string; compiledSourceDigest?: string; modelRef?: { format?: string } }; provenance: "operator" | "customer" };
 type History = { id: number; generation: number; operation: string; revisionId: string | null; label?: string | null };
 export type State = {
   sharedStudio?: boolean;
   retired?: boolean;
   legacySelection?: { generation: number; revision: Revision; eligible: false };
-  executionAvailability?: { available: boolean; message: string | null };
+  executionAvailability?: { available: boolean; message: string | null; tasks?: boolean };
   requestExcerpt?: string;
   owner: { id: string; name: string };
   extension: { id: string; name: string; hookId: string | null; creationOperationId?: string; creationRevisionId?: string | null } | null;
@@ -27,7 +28,8 @@ export type State = {
   history: History[];
   evidenceHistory: { id: string; revisionId: string }[];
 };
-export type Collection = { items: Pick<State, "extension" | "draftVersion" | "draft" | "approved" | "requestExcerpt" | "retired">[]; owner: State["owner"]; selection: State["selection"]; selections?: Partial<Record<string, State["selection"]>>; catalog: State["catalog"]; executionAvailability?: State["executionAvailability"]; next: string | null };
+export type Collection = { items: (Pick<State, "extension" | "draftVersion" | "draft" | "approved" | "requestExcerpt" | "retired">
+  & { displayName?: string; waiting?: "proposal" | "expired" | "reply"; unused?: boolean; turnedOff?: boolean })[]; owner: State["owner"]; selection: State["selection"]; selections?: Partial<Record<string, State["selection"]>>; catalog: State["catalog"]; executionAvailability?: State["executionAvailability"]; next: string | null };
 export type StudioTarget = { extensionId: string | null; conversationId?: string | null; recoveryId?: string; history?: boolean };
 type HostCatalog = {
   hooks: { id: string; label: string; description: string; effect: string; trigger: string }[];
@@ -296,6 +298,9 @@ export function canConfigureAssistant(availability: { available: boolean; code?:
   return !availability.available && ["AI_NOT_CONFIGURED", "AI_CONFIG_INVALID", "AI_CREDENTIALS_MISSING"].includes(availability.code ?? "");
 }
 
+const serviceName = (id: string) => ({ openai: "OpenAI", anthropic: "Anthropic" })[id] ?? id;
+// Small charges keep every digit that matters: never "$0.00" for an amount above zero.
+const usd = (micros: number) => `$${micros % 10_000 === 0 ? (micros / 1_000_000).toFixed(2) : (micros / 1_000_000).toFixed(6).replace(/0+$/, "")}`;
 export function AssistantSetup({ request, close, saved, beginSave, team = false }: { request: Props["request"]; close: (uncertain: boolean) => void; saved: (value: Setup) => void; beginSave: () => void; team?: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const key = useRef<HTMLInputElement>(null);
@@ -369,36 +374,43 @@ export function AssistantSetup({ request, close, saved, beginSave, team = false 
       if (status === 400) dialog.current?.querySelector<HTMLElement>("#assistant-provider")?.focus();
     } finally { saving.current = false; if (alive.current) setWaiting(false); }
   }
+  const fieldError = (field: string) => invalid === field && <p id={`assistant-${field}-error`} className="error" role="alert">{error}</p>;
   return <dialog ref={dialog} className="detail rs-setup" aria-labelledby="assistant-setup-title"
     onCancel={event => { event.preventDefault(); callbacks.current.close(saving.current || uncertain.current); }}>
     <form noValidate onSubmit={submit}>
       <div className="rs-setup-fields">
         <h2 id="assistant-setup-title">Set up the assistant</h2>
-        <p>These settings are shared by all three people in this demo. Each person keeps their own customizations.</p>
-        <p>The AI service receives your messages, draft and example checks. {team
-          ? "In Team Studio it can also read the shared project’s name, members and saved customization. It cannot read anyone’s Personal work."
-          : "In Personal Studio it can also read your saved customizations and relevant tasks in bounded pages, including task notes when needed. It cannot read another demo person’s work."} Sending a message may cost money.</p>
+        <p>Choose an AI service and enter your API key for it. Sending a message may cost money.</p>
+        <details><summary>What is shared, and with whom</summary>
+          <p>These settings are shared by all three people in this demo. Each person keeps their own customizations.</p>
+          <p>The AI service receives your messages, draft and example checks. {team
+            ? "In Team Studio it can also read the shared project’s name, members and saved customization. It cannot read anyone’s Personal work."
+            : "In Personal Studio it can also read your saved customizations and relevant tasks, including task notes when needed. It cannot read another demo person’s work."}</p>
+        </details>
         {reading && <p role="status">Checking current settings…</p>}
         {readFailed && <p role="alert">Assistant settings could not be checked. <button type="button" disabled={waiting || reading} onClick={() => void read(!setup)}>Retry status</button></p>}
-        {error && <p className="error" role="alert">{error}</p>}
+        {error && !invalid && <p className="error" role="alert">{error}</p>}
         {setup && <>
-          <p>Current settings: {setup.configuration.provider ? setup.configuration.provider + " / " + setup.configuration.model + " · "
-            + (setup.configuration.maxUsd === null ? "No Daymark spending cap" : setup.configuration.maxUsd + " USD total") : "Not configured"}. Saving a key does not establish that it works.</p>
-          {setup.allowance && <p>Estimated spend: ${(setup.allowance.estimatedMicros / 1_000_000).toFixed(6)}.
-            {" "}Allowance held for pending or unverified usage: ${(setup.allowance.heldMicros / 1_000_000).toFixed(6)}. These amounts are not an invoice.</p>}
+          <p>Current settings: {setup.configuration.provider ? serviceName(setup.configuration.provider) + " / " + setup.configuration.model + " · "
+            + (setup.configuration.maxUsd === null ? "No Daymark spending cap" : setup.configuration.maxUsd + " USD total") : "Not configured"}.</p>
+          {setup.allowance && setup.allowance.estimatedMicros + setup.allowance.heldMicros > 0 && <p>Estimated cost so far: {usd(setup.allowance.estimatedMicros)}.
+            {setup.allowance.heldMicros > 0 && <> Set aside for requests whose cost isn’t confirmed: {usd(setup.allowance.heldMicros)}.</>} Your AI service’s bill may differ.</p>}
           <label htmlFor="assistant-provider">Service</label>
           <select id="assistant-provider" value={provider} disabled={waiting} aria-invalid={invalid === "provider"} onChange={event => {
             setProvider(event.target.value); setModel(setup.choices.find(item => item.provider === event.target.value)?.model ?? ""); if (key.current) key.current.value = "";
-          }}>{Array.from(new Set(setup.choices.map(item => item.provider))).map(item => <option key={item} value={item}>{item}</option>)}</select>
+          }}>{Array.from(new Set(setup.choices.map(item => item.provider))).map(item => <option key={item} value={item}>{serviceName(item)}</option>)}</select>
+          {fieldError("provider")}
           <label htmlFor="assistant-model">Model</label>
           <select id="assistant-model" value={model} disabled={waiting} onChange={event => setModel(event.target.value)}>{setup.choices.filter(item => item.provider === provider).map(item => <option key={item.model} value={item.model}>{item.model}</option>)}</select>
           <label htmlFor="assistant-key">API key</label>
-          <input ref={key} id="assistant-key" type="password" autoComplete="off" maxLength={4096} disabled={waiting} aria-invalid={invalid === "key"} aria-describedby="assistant-key-help" />
-          <p id="assistant-key-help">The key is saved privately on the demo server. Enter it for every save; the saved secret is never returned to this form.</p>
-          <label htmlFor="assistant-allowance">Shared allowance (USD)</label>
-          <input id="assistant-allowance" inputMode="decimal" value={maxUsd} disabled={waiting} aria-invalid={invalid === "allowance"} onChange={event => setMaxUsd(event.target.value)} aria-describedby="assistant-allowance-help" />
-          <p id="assistant-allowance-help">Optional. Leave blank to allow provider charges without a Daymark spending cap. If set, this is the total allowance across the demo. It includes estimated costs from earlier requests.</p>
-          <p>Replacing settings requires a new conversation for future requests. Saved customizations, sample results and approval remain available.</p>
+          <input ref={key} id="assistant-key" type="password" autoComplete="off" maxLength={4096} disabled={waiting} aria-invalid={invalid === "key"} aria-describedby={invalid === "key" ? "assistant-key-error assistant-key-help" : "assistant-key-help"} />
+          {fieldError("key")}
+          <p id="assistant-key-help">Saved privately on the demo server and never shown here again. Enter it each time you save. It is first tried when you send a message.</p>
+          <label htmlFor="assistant-allowance">Spending limit (USD)</label>
+          <input id="assistant-allowance" inputMode="decimal" value={maxUsd} disabled={waiting} aria-invalid={invalid === "allowance"} onChange={event => setMaxUsd(event.target.value)} aria-describedby={invalid === "allowance" ? "assistant-allowance-error assistant-allowance-help" : "assistant-allowance-help"} />
+          {fieldError("allowance")}
+          <p id="assistant-allowance-help">Optional. The total for everyone in this demo, including earlier requests. Leave blank for no limit in Daymark.</p>
+          {setup.configuration.provider && <p>After you replace these settings, new requests need a new conversation. Saved customizations stay.</p>}
         </>}
       </div>
       <div className="rs-setup-actions"><p>Saving these settings won’t contact the service or use any allowance.</p>

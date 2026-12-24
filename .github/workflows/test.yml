@@ -105,6 +105,7 @@ jobs:
             if (!await loadPreparationPacket(packet)) throw new Error("Invalid Core authoring packet");
             console.log(packet.manifestDigest);')
           export KEIR_PREPARATION_MANIFEST_DIGEST
+          echo "KEIR_PREPARATION_MANIFEST_DIGEST=$KEIR_PREPARATION_MANIFEST_DIGEST" >> "$GITHUB_ENV"
           node --test tests/mini-app-examples.test.mjs tests/mini-app-preparation.test.mjs tests/host-semantics.test.mjs
       # This installs OS libraries only on the disposable CI runner.
       - run: npx playwright install-deps chromium
@@ -113,6 +114,8 @@ jobs:
         if: steps.changes.outputs.docs_only != 'true'
       - run: npm run test:e2e -- --workers=2
         if: steps.changes.outputs.docs_only != 'true'
+        env:
+          KEIR_PREPARATION_PACKET: ${{ runner.temp }}/keir-core-authoring
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

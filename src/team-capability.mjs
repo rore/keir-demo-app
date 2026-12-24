@@ -138,6 +138,20 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
     if (!row) throw notFound();
     return { revisionId: row.revision_id, revokedAt: row.revoked_at };
   }
+  // The activation that this version's own Turn off ended, while nothing else has changed the project's selection since.
+  function stoppedActivation(projectId, revisionId, selected = selectionView(projectId)) {
+    if (!selected.available || selected.revisionId !== null) return null;
+    const stop = db.prepare(`SELECT result FROM team_controls WHERE project_id=? AND revision_id=? AND kind='deactivations'
+      ORDER BY rowid DESC LIMIT 1`).get(projectId, revisionId);
+    const { before, after } = stop ? JSON.parse(stop.result) : {};
+    return before?.revisionId === revisionId && before.activation?.revisionId === revisionId
+      && after.revisionId === null && after.generation === selected.generation ? before.activation : null;
+  }
+  // This version, or another saved copy of exactly the same rule, was permanently stopped.
+  const sourceRevoked = (projectId, revisionId) => !!db.prepare(`SELECT 1 FROM team_revisions r JOIN team_revisions same
+    ON same.project_id=r.project_id AND same.artifacts=r.artifacts AND same.revoked_at IS NOT NULL
+    WHERE r.project_id=? AND r.revision_id=? LIMIT 1`).get(projectId, revisionId);
+  const wasActivated = (projectId, revisionId) => !!db.prepare('SELECT 1 FROM team_activations WHERE project_id=? AND revision_id=? LIMIT 1').get(projectId, revisionId);
   const preparedReads = new Map();
   function executable(projectId, row) {
     const manifest = JSON.parse(row.manifest);
@@ -224,7 +238,8 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
   function validatePreparedPlan(actor, projectId, programs, cases, base) {
     access(actor, projectId);
     validateTeamMiniAppPlan(programs, cases, base, daymarkTeamMembers(db, projectId));
-    requirePriorModels(projectId, base.revisionId, programs);
+    // A fresh start does not revise the stopped draft, so it may use other task events. A rule in use still limits it.
+    if (!(base.fresh === true && base.selectionRevisionId === null)) requirePriorModels(projectId, base.revisionId, programs);
     if (base.selectionRevisionId !== base.revisionId) requirePriorModels(projectId, base.selectionRevisionId, programs);
   }
   function qualify(projectId, row, proof, submitted, exact) {
@@ -409,8 +424,11 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
         check();
         if (prepared) {
           const selected = selectionView(projectId);
-          if (!matchesSelectionBase(normalized) || selected.revisionId !== selectionBase.revisionId
-              || selected.generation !== selectionBase.generation) throw conflict();
+          const first = matchesSelectionBase(normalized) && selected.revisionId === selectionBase.revisionId
+            && selected.generation === selectionBase.generation;
+          const stopped = !first && kind === 'activations' && stoppedActivation(projectId, normalized.revisionId, selected);
+          if (!first && !(stopped && stopped.approvalId === normalized.approvalId && stopped.evidenceId === normalized.evidenceId
+              && normalized.expectedSelectionRevisionId === null && normalized.expectedSelectionGeneration === selected.generation)) throw conflict();
         }
         const recordId = randomUUID(), at = new Date().toISOString();
         if (kind === 'approvals') {
@@ -626,7 +644,7 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
       } catch { return { unavailable: true }; }
     },
     validatePreparedPlan,
-    async confirmPreparedMiniApp(actor, projectId, { base, source, artifacts, bundleDigest, hostId, isolationDigest }, authorize, { signal, saved, checked } = {}) {
+    async confirmPreparedMiniApp(actor, projectId, { base, source, artifacts, bundleDigest, hostId, isolationDigest }, authorize, { signal, saved, checked, recheck = false } = {}) {
       access(actor, projectId, authorize);
       version(base.draftVersion);
       version(base.generation);
@@ -648,6 +666,7 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
           const selected = selectionView(projectId);
           if (selected.generation !== base.generation || selected.revisionId !== base.selectionRevisionId) throw conflict();
           if (selected.revisionId && !selected.activation) throw conflict();
+          if (recheck && sourceRevoked(projectId, base.revisionId)) throw conflict();
           return authority;
         };
         const before = () => check(base.draftVersion, base.revisionId, true);
@@ -691,6 +710,25 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
         });
         return result;
       });
+    },
+    stoppedActivation(projectId, revisionId) { return stoppedActivation(projectId, revisionId); },
+    wasActivated, sourceRevoked,
+    // The check is intact, but its examples never reach every part of the rule. Running them again cannot change that.
+    examplesFallShort(actor, projectId, revisionId) {
+      access(actor, projectId);
+      try {
+        const { miniApp } = executable(projectId, revision(projectId, revisionId)), report = JSON.parse(latestEvidence(projectId, revisionId).report);
+        return miniAppReportMatches(miniApp, report) && !miniAppEligible(miniApp, report);
+      } catch { return false; }
+    },
+    // Checks the exact saved source again after the selection or members changed. No assistant is involved; the result needs its own approval.
+    async recheckPreparedMiniApp(actor, projectId, { revisionId, draftVersion, generation, selectionRevisionId }, authorize, controls = {}) {
+      access(actor, projectId, authorize);
+      const row = revision(projectId, id(revisionId)), { manifest, miniApp, source } = executable(projectId, row);
+      if (!miniApp || sourceRevoked(projectId, revisionId)) throw conflict();
+      return this.confirmPreparedMiniApp(actor, projectId, { base: { draftVersion, revisionId, generation, selectionRevisionId }, source,
+        artifacts: JSON.parse(row.artifacts), bundleDigest: manifest.bundleDigest, hostId: manifest.hostId, isolationDigest: source.isolationDigest },
+      authorize, { ...controls, recheck: true });
     },
     async observeSelectedMiniApp(actor, projectId, input, authorize, { signal } = {}) {
       access(actor, projectId, authorize);
@@ -816,6 +854,16 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
       access(actor, projectId, authorize);
       return { receipt: saved ? receipt(saved) : null, current,
         ...(saved && ['deactivations', 'revocations'].includes(saved.kind) ? { target: controlTarget(projectId, saved.revision_id) } : {}) };
+    },
+    // What any member may know: when the rule in use acts and what it does. Its source, examples and discussions stay with admins.
+    rulesInUse(actor, projectId) {
+      if (projectAccess(db, actor, id(projectId)).mode !== 'TEAM') throw notFound();
+      const selected = db.prepare(`SELECT r.source_bundle AS source FROM team_selections s JOIN team_revisions r
+        ON r.project_id=s.project_id AND r.revision_id=s.revision_id WHERE s.project_id=?`).get(projectId);
+      if (!selected) return { inUse: false, rules: [] };
+      const rules = JSON.parse(selected.source)?.review?.rules ?? [];
+      return { inUse: true, rules: rules.map(({ entrypoint, event, refuses, actions }) => ({ entrypoint, event, ...(refuses && { refuses }),
+        actions: actions.map(({ does, when, values }) => ({ does, when, values })) })) };
     },
     source(actor, projectId, revisionId, authorize) {
       access(actor, projectId, authorize);

@@ -44,10 +44,13 @@ type MiniAppReview = {
     actions: { does: string; when: Phrase; values: Labelled; unset: string[]; ifNot: string; ifUnknown: string; later: { in: string; sees: string }[] }[];
     handled: { does: string; code: string }[] }[];
   gaps: { rule: string; what: string; checked: boolean }[];
-  examples?: { id: string; kept: boolean; changes: { step: number; added?: boolean; removed?: boolean; part?: string; name?: string; before?: unknown; after?: unknown }[] }[];
+  examples?: { id: string; kept: boolean; added?: boolean; changes: { step: number; added?: boolean; removed?: boolean; part?: string; name?: string; before?: unknown; after?: unknown }[] }[];
 };
-type ExampleWords = { operations: Record<string, string>; fields: Record<string, string>; values: Record<string, Record<string, string>> };
+export type RuleFacts = Pick<MiniAppReview["rules"][number], "entrypoint" | "event" | "refuses"> & { actions: Pick<MiniAppReview["rules"][number]["actions"][number], "does" | "when" | "values">[] };
+type ExampleWords = { operations: Record<string, string>; fields: Record<string, string>; values: Record<string, Record<string, string>>;
+  outcome?: Record<string, true | string | Record<string, string>>; done?: Record<string, Record<string, Record<string, string>>>; unchanged?: Record<string, Record<string, string>> };
 type MiniAppBehavior = {
+  name?: string;
   words?: ExampleWords;
   review?: MiniAppReview;
   agreement: { outcomes: string[]; exclusions: string[] };
@@ -87,20 +90,20 @@ type OrderedExample = { name: string; actions: {
   expect: { status?: string; statusCode?: number; receipt?: string; childTitle?: string; childAssigneeId?: string; reportStatus?: string; message?: string; changed?: boolean };
 }[] };
 type Conversation = Page & { id: string; version: number; runId: string; status: string; code?: string | null;
-  blockedBy?: string;
+  blockedBy?: string; notPrepared?: { reason: string; next: string };
   offer: (Behavior & { digest: string; orderedExamples?: OrderedExample[] }) | null;
   canConfirm: boolean; offerStale?: boolean; confirmation: ConfirmResult | null; baseDraftVersion?: number | null };
 type Check = { known: boolean; task: TaskResult | Decision | null };
 export type ActiveTeam = { status: "off"; generation: number; neutral?: boolean } | { status: "unavailable"; generation: number | null } | {
   status: "on"; behavior: Behavior | null; label: string | null; generation: number; version: number | null;
 };
-type Review = { scope: "PERSONAL" | "TEAM"; name: string; draftVersion: number; behavior: Behavior | null; checked: Check[] | Check[][] | null;
+type Review = { scope: "PERSONAL" | "TEAM"; name: string; unnamed?: boolean; draftVersion: number; behavior: Behavior | null; checked: Check[] | Check[][] | null;
   orderedExamples?: OrderedExample[];
   eligible: boolean; approved: boolean; on: boolean; occupied: boolean; occupants: string[]; token: string | null; inUse: string | null; disableToken: string | null;
-  replacesActive?: boolean; selectionChanged?: boolean; semanticsChanged?: boolean;
+  replacesActive?: boolean; turnedOff?: boolean; revoked?: boolean; recheckToken?: string; unchecked?: boolean; selectionChanged?: boolean; semanticsChanged?: boolean;
   neutral?: boolean;
   legacyDraft: boolean; activeTeam: ActiveTeam | null; earlierPersonal?: { behavior: Behavior; version: number | null } };
-type Snapshot = { availability: { available: boolean; code?: string | null }; conversation: Conversation | null; review: Review; savedControls?: boolean; canContinue?: boolean;
+type Snapshot = { availability: { available: boolean; code?: string | null; tasks?: boolean }; conversation: Conversation | null; review: Review; savedControls?: boolean; canContinue?: boolean;
   recoveredConfirm?: { runId: string; expectedVersion: number; receipt: (ConfirmResult & { offerDigest: string }) | null } };
 type Request = <T>(path: string, method?: string, body?: object, signal?: AbortSignal) => Promise<T>;
 type Discussions = { items: { id: string; title: string; createdAt: number }[]; before: string | null };
@@ -269,30 +272,41 @@ const when = (value: Phrase) => value === "always" ? "every time" : value === "n
 function Values({ items }: { items: Labelled }) {
   return items.length ? <dl>{items.map(({ label, value }) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl> : null;
 }
+// The host's own reading of a rule. Lists, Studio and members all show these same lines.
+export function RuleLines({ rule }: { rule: RuleFacts }) {
+  return <>
+    {rule.refuses && (rule.refuses.when === "never" ? <p>If the check completes, the action can continue.</p>
+      : <><p>Stops the action {when(rule.refuses.when)}.</p><Values items={rule.refuses.shows} /></>)}
+    {rule.actions.map((action, index) => <div key={index}><p>{action.does} {when(action.when)}.</p><Values items={action.values} /></div>)}
+  </>;
+}
+export function RuleSummary({ rules }: { rules: RuleFacts[] }) {
+  return <>{rules.map(rule => <div key={rule.entrypoint} className="rule-summary"><strong>{rule.event}</strong><RuleLines rule={rule} /></div>)}</>;
+}
 function MiniAppRules({ review: { rules, gaps } }: { review: MiniAppReview }) {
   const groups = [["Not shown by the examples", "No example would notice if these parts were missing or different.", gaps.filter(gap => gap.checked)],
     ["Not tested", "Daymark could not tell whether the examples show these parts.", gaps.filter(gap => !gap.checked)]] as const;
   return <section aria-label="What it does">
     <h4>What it does</h4>
-    <p>Daymark wrote this from the rules themselves, not from the assistant’s words.</p>
+    <p className="muted">Daymark read this from the rule itself.</p>
     {rules.map(rule => <section key={rule.entrypoint} aria-label={rule.event}>
       <h5>{rule.event}</h5>
-      {rule.startedBy && <p>Started by: {rule.startedBy}</p>}
-      {rule.refuses && (rule.refuses.when === "never" ? <p>If the check completes, the action can continue.</p>
-        : <><p>Stops the action {when(rule.refuses.when)}.</p><Values items={rule.refuses.shows} /></>)}
-      {rule.actions.map((action, index) => <div key={index}>
-        <p>{action.does} {when(action.when)}.</p>
-        <Values items={action.values} />
-        {action.unset.length > 0 && <p>Not set by this rule: {action.unset.join(", ")}.</p>}
+      {rule.startedBy && <p className="muted">Started by: {rule.startedBy}</p>}
+      <RuleLines rule={rule} />
+      <details><summary>Limits, and what happens if something goes wrong</summary>
         <ul>
-          <li>If this does not happen: {action.ifNot}</li>
-          <li>If nobody can tell whether it happened: {action.ifUnknown}</li>
-          {action.later.map((link, at) => <li key={at}>{link.in}, if this did not happen: {link.sees}</li>)}
+          {rule.notes.map(note => <li key={note}>{note}</li>)}
+          {rule.actions.map((action, index) => <li key={index}>{action.does}
+            <ul>
+              {action.unset.length > 0 && <li>Left as usual: {action.unset.join(", ")}.</li>}
+              <li>If this does not happen: {action.ifNot}</li>
+              <li>If nobody can tell whether it happened: {action.ifUnknown}</li>
+              {action.later.map((link, at) => <li key={at}>{link.in}, if this did not happen: {link.sees}</li>)}
+            </ul></li>)}
+          {rule.handled.map(item => <li key={`${item.does}-${item.code}`}>If “{item.does}” is rejected ({item.code}), the rule stops there: {rule.ifFails}</li>)}
+          <li>If the rule itself fails: {rule.ifFails}</li>
         </ul>
-      </div>)}
-      {rule.handled.map(item => <p key={`${item.does}-${item.code}`}>If “{item.does}” is rejected ({item.code}), the rule stops there: {rule.ifFails}</p>)}
-      <p>If the rule itself fails: {rule.ifFails}</p>
-      {rule.notes.map(note => <p key={note}>{note}</p>)}
+      </details>
     </section>)}
     {groups.map(([title, text, items]) => items.length > 0 && <section key={title} aria-label={title}>
       <h5>{title}</h5><p>{text}</p>
@@ -315,20 +329,106 @@ function factText(value: unknown, name: string, words?: ExampleWords): string {
   if (typeof value === "string") return /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value) ? offerTime(value) : `“${value}”`;
   return JSON.stringify(value);
 }
-function ChangedExamples({ examples, words }: { examples: NonNullable<MiniAppReview["examples"]>; words?: ExampleWords }) {
+const sameValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const blank = (value: unknown) => value === null || value === undefined || value === "" || typeof value === "object" && !Object.keys(value as object).length;
+const factList = (facts: MiniAppFacts, words: ExampleWords) => Object.entries(facts).map(([name, value]) => `${fieldName(name, words)}: ${factText(value, name, words)}`).join(" · ");
+// A result is stated as fact only when the check saw exactly that.
+function outcomeText(expected: string, seen: { state: string; facts?: MiniAppFacts } | undefined, facts: MiniAppFacts, words: ExampleWords, checked: boolean) {
+  if (!checked) return `expected: ${expected}`;
+  if (!seen?.facts || seen.state !== "KNOWN") return `expected: ${expected}. What happened could not be verified`;
+  const different = Object.keys(facts).filter(name => !sameValue(facts[name], seen.facts![name]));
+  const list = (from: MiniAppFacts) => factList(Object.fromEntries(different.map(name => [name, from[name]])), words);
+  return different.length ? `did not match. Expected ${list(facts)}. Observed ${list(seen.facts)}` : expected;
+}
+// One line for each step: what is entered, what should happen, and what did happen once it was checked.
+function shortSteps({ actions, expected }: MiniAppBehavior["cases"][number], words: ExampleWords, observed?: NonNullable<MiniAppBehavior["observations"]>[number]) {
+  // Tasks a person saved are named by their action. A task the rule created is named by a generated reference:
+  // .child for one created when its original was saved, .followup for one created when its original was completed.
+  const latest = new Map<unknown, MiniAppFacts>(), created = new Map<unknown, { step: number; title: unknown }>();
+  return actions.map(({ id, operation, args }, index) => {
+    const facts = expected[index].facts, earlier = latest.get(args.savedStep), before = earlier ?? args;
+    // The name or message a step ends with belongs to the outcome before it: created a task “Return check”.
+    const outcome = Object.entries(words.outcome ?? {}).flatMap(([name, shown]) => {
+      const value = name.split(".").reduce<unknown>((from, part) => isRecord(from) ? from[part] : undefined, facts);
+      return blank(value) ? [] : shown === true ? factText(value, name, words) : typeof shown === "string" ? `${shown} ${factText(value, name, words)}` : own(shown, String(value)) ?? [];
+    })
+      .reduce<string[]>((all, text) => text.startsWith("“") && all.length ? [...all.slice(0, -1), `${all.at(-1)} ${text}`] : [...all, text], []);
+    const changed = Object.keys(facts).filter(name => Object.hasOwn(before, name) && !sameValue(blank(before[name]) ? null : before[name], blank(facts[name]) ? null : facts[name]))
+      .filter(name => !Object.hasOwn(words.outcome ?? {}, name)).flatMap(name => isRecord(facts[name]) ? Object.entries(facts[name]).filter(([part, value]) => !blank(value) && !(part === "priority" && value === "normal") && !Object.hasOwn(words.outcome ?? {}, `${name}.${part}`)).map(([part, value]) => `its ${fieldName(part, words)}: ${factText(value, part, words)}`)
+        : `${fieldName(name, words)} now ${factText(facts[name], name, words)}`);
+    // Once checked, later steps build on what was seen here, not on what was expected.
+    const seen = observed?.[index];
+    const known = !observed ? facts : seen?.state === "KNOWN" ? seen.facts : undefined, completes = Object.hasOwn(args, "savedStep");
+    const made = created.get(args.savedStep), reference = completes ? `${args.savedStep}.followup` : `${id}.child`;
+    if (!completes) latest.set(id, { ...known, title: args.title });
+    if ((!completes || earlier) && blank(created.get(reference)?.title)) created.set(reference, { step: index + 1, title: known?.createdTitle });
+    const title = earlier?.title ?? args.title;
+    const entered = Object.entries(args).filter(([name, value]) => !["title", "savedStep"].includes(name) && !blank(value))
+      .map(([name, value]) => `${fieldName(name, words)} ${factText(value, name, words)}`);
+    // A step on a task the rule created names that task, or the step it came from when its title is not known.
+    const task = title ? factText(title, "title", words) : !completes || earlier ? "" : !made ? "from an earlier step" : blank(made.title) ? `from step ${made.step}` : factText(made.title, "createdTitle", words);
+    const says = (table: Record<string, Record<string, string>> = {}) => Object.entries(table).flatMap(([name, texts]) => Object.hasOwn(facts, name) ? own(texts, String(facts[name])) ?? [] : []);
+    const done = says(words.done && Object.hasOwn(words.done, operation) ? words.done[operation] : undefined), effects = [...outcome, ...changed];
+    const result = [...new Set([...done, ...(effects.length ? effects : done.length ? says(words.unchanged) : [])])].join(" · ") || factList(facts, words);
+    return { id, text: [`${own(words.operations, operation) ?? operation}${task ? ` ${task}` : ""}`, ...entered].join(", "),
+      result: outcomeText(result, observed?.[index], facts, words, !!observed) };
+  });
+}
+const outcomeLabel: Record<string, string> = { PASS: "Matched", FAIL: "Did not match", INCONCLUSIVE: "Could not be verified" };
+function ShortExamples({ cases, outcomes, observations, words }: Pick<MiniAppBehavior, "cases" | "outcomes" | "observations"> & { words: ExampleWords }) {
+  return <section aria-label="Examples in short" className="short-examples">
+    <h4>{outcomes ? "Examples" : "Examples: expected results"}</h4>
+    <ul>{cases.map((example, index) => <li key={example.id}><strong>Example {index + 1}</strong>
+      {outcomes?.[index] && ` · ${outcomeLabel[outcomes[index].status] ?? outcomes[index].status}`}
+      <ol>{shortSteps(example, words, outcomes && (observations?.[index] ?? [])).map(step => <li key={step.id}>{step.text} → {step.result}.</li>)}</ol></li>)}</ul>
+  </section>;
+}
+function ChangedExamples({ examples, cases, words }: { examples: NonNullable<MiniAppReview["examples"]>; cases: MiniAppBehavior["cases"]; words?: ExampleWords }) {
+  // A changed group of facts reads as the parts that differ, not as two full lists.
+  const split = (changes: NonNullable<MiniAppReview["examples"]>[number]["changes"]) => changes.flatMap(change => {
+    const { before, after, name } = change;
+    if (!words || !isRecord(before) && !isRecord(after)) return [change];
+    const was = isRecord(before) ? before : {}, now = isRecord(after) ? after : {};
+    return [...new Set([...Object.keys(was), ...Object.keys(now)])]
+      .filter(key => !sameValue(was[key], now[key]) && !(blank(was[key]) && blank(now[key])))
+      .map(key => ({ ...change, name: `${name}.${key}`, before: was[key] ?? null, after: now[key] ?? null }));
+  });
   const text = (value: unknown, name: string, part?: string) => value === undefined ? "left out"
     : part === "action" && name === "id" ? `“${value}”` : part === "action" ? `“${own(words?.operations, String(value)) ?? value}”` : words || typeof value !== "string" ? factText(value, name, words) : `“${value}”`;
   const parts: Record<string, string> = { initial: "Starting state", action: "Action", args: "What is entered", facts: "Expected result" };
-  return <section aria-label="Changed examples">
-    <h4>Changed examples</h4>
-    <p>Daymark compared these with the examples of the version this one was based on. Check that each change follows from what you asked. The full examples are listed below.</p>
-    {examples.map(({ id, kept, changes }) => <section key={id} aria-label={id}>
-      <h5>{id}</h5>
-      {kept ? <ul>{changes.map(({ step, added, removed, part, name, before, after }) => <li key={`${step}-${part}-${name}`}>
-        {added ? `Step ${step} was added.` : removed ? `Step ${step} was removed.`
-          : `${step > 0 ? `Step ${step}. ` : ""}${part === "action" && name === "id" ? "Step name" : parts[part!]}${part === "action" ? "" : `, ${fieldName(name!, words)}`}: was ${text(before, name!, part)}, now ${text(after, name!, part)}`}</li>)}</ul>
+  // Two different recorded values can read the same. Then the exact values are shown too.
+  const compared = (before: unknown, after: unknown, name: string, part?: string) => {
+    const was = text(before, name, part), now = text(after, name, part), exact = was === now;
+    return `was ${was}${exact ? ` (${JSON.stringify(before)})` : ""}, now ${now}${exact ? ` (${JSON.stringify(after)})` : ""}`;
+  };
+  const short = !!words?.outcome, number = (id: string) => cases.findIndex(item => item.id === id) + 1;
+  const removed = examples.filter(({ kept }) => !kept).length;
+  const list = (items: number[]) => items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : `${items[0]}`;
+  function overview({ id, added, changes }: typeof examples[number]) {
+    if (added) return `Example ${number(id)} is new.`;
+    const steps = cases[number(id) - 1]?.actions.length ?? 0, before = steps - changes.filter(item => item.added).length + changes.filter(item => item.removed).length;
+    if (before !== steps) return `Example ${number(id)} changed. It now has ${steps} ${steps === 1 ? "step" : "steps"} instead of ${before}.`;
+    const real = [...new Set(changes.filter(({ part, name }) => !(part === "action" && name === "id")).map(({ step }) => step))].sort((a, b) => a - b);
+    const numbered = real.filter(step => step > 0);
+    return !real.length ? `Example ${number(id)}: only step names changed.`
+      : `Example ${number(id)} changed in ${[...(real[0] === 0 ? ["its starting state"] : []), ...(numbered.length ? [`${numbered.length > 1 ? "steps" : "step"} ${list(numbered)}`] : [])].join(" and ")}.`;
+  }
+  const details = <>
+    <p>Steps are compared by position. A step inserted or taken out earlier shifts the ones after it.</p>
+    {examples.map(({ id, kept, added, changes }) => <section key={id} aria-label={id}>
+      <h5>{short && kept ? `Example ${number(id)} · ${id}` : id}</h5>
+      {added ? <p>New example.</p> : kept ? <ul>{split(changes).map(({ step, added, removed, part, name, before, after }) => <li key={`${step}-${part}-${name}`}>
+        {added ? `Step ${step}: the earlier version has no step at this position.` : removed ? `Step ${step}: this version has no step at this position.`
+          : `${step > 0 ? `Step ${step}. ` : ""}${part === "action" && name === "id" ? "Step name" : parts[part!]}${part === "action" ? "" : `, ${fieldName(name!, words)}`}: ${compared(before, after, name!, part)}`}</li>)}</ul>
         : <p>This example is no longer included.</p>}
     </section>)}
+  </>;
+  return <section aria-label="Changed examples">
+    <h4>Changed examples</h4>
+    <p>These differ from the version this one is based on. Check that each change follows from what you asked.</p>
+    {short ? <><ul>{examples.filter(({ kept }) => kept).map(item => <li key={item.id}>{overview(item)}</li>)}
+      {removed > 0 && <li>{removed === 1 ? "1 earlier example is" : `${removed} earlier examples are`} no longer included.</li>}</ul>
+      <details><summary>Every difference, value by value</summary>{details}</details></> : details}
   </section>;
 }
 function MiniAppRows({ facts, words }: { facts: MiniAppFacts; words?: ExampleWords }) {
@@ -343,28 +443,31 @@ function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" 
 }) {
   if ("miniApp" in value) {
     const { agreement, programs, cases, observations, outcomes, review, words } = value.miniApp;
-    return <>
-      <h4>{review ? "The assistant’s summary" : "Agreed behavior"}</h4>
-      <ul>{agreement.outcomes.map((outcome, index) => <li key={index}>{outcome}</li>)}</ul>
+    const summaryText = <><ul>{agreement.outcomes.map((outcome, index) => <li key={index}>{outcome}</li>)}</ul>
       {agreement.exclusions.length > 0 && <><h4>Outside this rule</h4>
-        <ul>{agreement.exclusions.map((exclusion, index) => <li key={index}>{exclusion}</li>)}</ul></>}
-      {review && <MiniAppRules review={review} />}
-      {!!review?.examples?.length && <ChangedExamples examples={review.examples} words={words} />}
+        <ul>{agreement.exclusions.map((exclusion, index) => <li key={index}>{exclusion}</li>)}</ul></>}</>;
+    return <>
+      {review?.rules.length ? <><MiniAppRules review={review} />
+        <details><summary>The assistant’s summary</summary>{summaryText}</details></> : <><h4>Agreed behavior</h4>{summaryText}</>}
+      {!!review?.examples?.length && <ChangedExamples examples={review.examples} cases={cases} words={words} />}
+      {!summary && words?.outcome && <ShortExamples cases={cases} outcomes={outcomes} observations={observations} words={words} />}
       {!summary && <>
         <details><summary>Programs</summary>{programs.map(program =>
           <section key={program.entrypoint} aria-label={program.entrypoint}>
             <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{program.source}</pre>
           </section>)}</details>
-        <details><summary>{outcomes ? miniAppCheckLabel(value.miniApp) : exampleLabel}</summary>
+        <details open={!words?.outcome && outcomes?.some(({ status }) => status !== "PASS") || undefined}><summary>{outcomes ? miniAppCheckLabel(value.miniApp) : exampleLabel}</summary>
+          <p>Every exact value in each example.</p>
           {cases.map((example, index) => <section key={example.id} aria-label={example.id}>
-            <h4>{example.id}{outcomes?.[index] && ` · ${outcomes[index].status}`}</h4>
+            <h4>{words?.outcome && `Example ${index + 1} · `}{example.id}{outcomes?.[index] && ` · ${outcomes[index].status}`}</h4>
             {Object.keys(example.initial).length > 0 && <MiniAppRows facts={example.initial} words={words} />}
             <ol>{example.actions.map((action, step) => {
               const observed = observations?.[index]?.[step];
               return <li key={action.id}><strong>{own(words?.operations, action.operation) ?? action.operation}</strong> · {action.id}<MiniAppRows facts={action.args} words={words} />
                 <p>Expected</p><MiniAppRows facts={example.expected[step].facts} words={words} />
-                {observed && <><p>Observed</p>{observed.state === "KNOWN" && observed.facts
-                  ? <MiniAppRows facts={observed.facts} words={words} /> : <p>Could not verify this step.</p>}</>}
+                {observed && (observed.state !== "KNOWN" || !observed.facts ? <><p>Observed</p><p>Could not verify this step.</p></>
+                  : Object.entries(example.expected[step].facts).every(([name, value]) => sameValue(value, observed.facts![name]))
+                    ? <p>Observed the same.</p> : <><p>Observed</p><MiniAppRows facts={observed.facts} words={words} /></>)}
               </li>;
             })}</ol>
           </section>)}
@@ -529,8 +632,20 @@ const confirmationText: Record<string, string> = {
   PREPARING: "Saving and checking the confirmed offer…", UNSAVED: "No draft was saved.",
   SAVED_UNCHECKED: "Draft saved. Example checks are unavailable.", CHECK_FAILED: "Draft saved. The examples did not pass.",
   CHECK_INCONCLUSIVE: "Draft saved. Some example outcomes could not be verified.",
-  UNKNOWN: "Daymark could not verify whether a draft was saved. Read saved state. Do not confirm again.",
+  UNKNOWN: "Daymark could not verify whether a draft was saved. Check saved work. Do not confirm again.",
 };
+// Each one uses only task facts and actions Daymark offers. Choosing one fills the message box; nothing is sent.
+const suggestions = {
+  personal: ["When I complete a task tagged client, add a task called Send thank-you note.",
+    "Don’t let me save a high priority task without a due date.", "When I add a task tagged urgent, make it high priority."],
+  team: ["When someone adds a task tagged loan, add a linked task called Return check and keep the original open until it is done.",
+    "Don’t save a task tagged safety without notes.", "When someone adds a task tagged urgent, make it high priority."],
+};
+export function Suggestions({ team, choose }: { team?: boolean; choose?: (text: string) => void }) {
+  return <div className="customization-ideas"><p>For example:</p>
+    <ul>{suggestions[team ? "team" : "personal"].map(text => <li key={text}>{choose
+      ? <button type="button" className="quiet-button" onClick={() => choose(text)}>{text}</button> : `“${text}”`}</li>)}</ul></div>;
+}
 const running = (conversation?: Conversation | null) => conversation?.status === "RUNNING" || conversation?.status === "CANCELLING";
 const terminalConfirm = (result?: ConfirmResult) =>
   !!result && ["UNSAVED", "SAVED_UNCHECKED", "CHECK_FAILED", "CHECK_INCONCLUSIVE", "CHECKED"].includes(result.status);
@@ -596,7 +711,8 @@ const hasConfirmReceipt = (conversation: Conversation) => conversation.messages.
   message.role === "host" && message.id === `${conversation.runId}-confirm` && terminalConfirm(message.receipt));
 const teamScope = "The rule in use applies only to new tasks people add. Existing tasks keep the rule they started with.";
 function behaviorLabel(behavior: Behavior) {
-  if ("miniApp" in behavior) return "Automation rule";
+  // Only Daymark's own review names a rule. The assistant's words stay under its summary.
+  if ("miniApp" in behavior) return behavior.miniApp.name ?? "Automation rule";
   const stages = "stages" in behavior ? behavior.stages : [behavior];
   const labels = stages.flatMap(stage => {
     if ("gate" in stage) return [stage.gate.linked ? "Check linked task before completion" : "Check before completion"];
@@ -609,7 +725,7 @@ function behaviorLabel(behavior: Behavior) {
   return [...new Set(labels)].join(" · ");
 }
 const personalLabel = (review: Review, behavior: Behavior) =>
-  review.name.trim() && review.name !== "Untitled customization" ? review.name : behaviorLabel(behavior);
+  !review.unnamed && review.name.trim() ? review.name : behaviorLabel(behavior);
 export function TeamActiveRule({ active }: { active: ActiveTeam | null }) {
   const generic = active?.status === "on" && active.behavior && "miniApp" in active.behavior;
   const stages = active?.status === "on" && active.behavior ? "stages" in active.behavior ? active.behavior.stages : [active.behavior] : [];
@@ -620,7 +736,7 @@ export function TeamActiveRule({ active }: { active: ActiveTeam | null }) {
   return <section className="customization-empty" aria-label="What’s in use">
     <h2>What’s in use</h2>
     {active?.status === "on" ? <>
-      <h3>{active.label ?? (generic ? "Automation rule" : name)}</h3>
+      <h3>{active.label ?? (generic ? behaviorLabel(active.behavior!) : name)}</h3>
       {!generic && <p>{teamScope}</p>}
       {active.behavior && <Proposal value={active.behavior} summary />}
     </> : <p>{active?.status === "off" ? active.neutral ? "No rule is in use." : "No rule is on for new tasks."
@@ -637,12 +753,13 @@ function TeamDiscussions(props: StudioProps) {
   const path = studioPath(target), legacyKey = studioDraftKey(draftScope, target);
   const selectionKey = legacyKey && `${legacyKey}:discussion`;
   const legacyConfirmKey = legacyKey && `${legacyKey}:confirm`;
+  const selectedDraft = `${path}:selected`;
   const [legacyMarker, setLegacyMarker] = useState(() => tabValue(legacyConfirmKey));
   const [legacyRead, setLegacyRead] = useState<"reading" | "unavailable" | null>(null);
   const legacyPending = readConfirmMarker(legacyMarker, target);
   const recovery = useRef<AbortController | null>(null);
   const [selected, setSelected] = useState<string | null>(() => {
-    const id = tabValue(selectionKey);
+    const id = tabValue(selectionKey) ?? props.drafts.get(selectedDraft);
     return discussionIdValid(id) ? id : null;
   });
   const [archived, setArchived] = useState<string | null>(null);
@@ -658,6 +775,7 @@ function TeamDiscussions(props: StudioProps) {
     stopLegacyRead();
     initial.current = snapshot;
     storeTab(selectionKey, id);
+    props.drafts.set(selectedDraft, id);
     setSelected(id);
     setArchived(null);
   }
@@ -750,6 +868,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const pendingRef = useRef(pendingConfirm);
   const [busy, setBusy] = useState(""), [atEnd, setAtEnd] = useState(true);
   const [stopPending, setStopPending] = useState(false);
+  const [readNotice, setReadNotice] = useState("");
   const [setupOpen, setSetupOpen] = useState(false), [stopToken, setStopToken] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(false);
   const [openedEarlierRule, setOpenedEarlierRule] = useState<string | null>(null);
@@ -777,6 +896,13 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
     storeTab(draftKey, value);
     setText(value);
   }
+  // Picking an example never replaces words the person typed.
+  const canSuggest = !text.trim() || [...suggestions.personal, ...suggestions.team].includes(text);
+  function suggest(value: string) {
+    if (!canSuggest || action.current) return;
+    changeText(value);
+    document.getElementById("studio-message")?.focus();
+  }
   function rememberFirstTurn(value: string | null) {
     storeTab(firstTurnKey, value);
     setFirstTurn(value);
@@ -793,7 +919,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const failedTeamOffer = review?.scope === "TEAM" && review.behavior && !uncertain &&
     conversation?.status === "BLOCKED" && conversation.code === "SHARED_OFFER_INVALID" && !conversation.confirmation;
   const earlierRule = review?.scope === "TEAM" && review.behavior && !review.on && !conversation?.offer &&
-    (conversation || discussionId === "new") && confirmation?.draftVersion !== review.draftVersion
+    (conversation && !review.unchecked || discussionId === "new") && confirmation?.draftVersion !== review.draftVersion
     ? `${conversation?.runId ?? "new"}:${review.draftVersion}` : null;
   const earlierRuleClosed = !!earlierRule && openedEarlierRule !== earlierRule;
   const baseDraftVersion = conversation?.baseDraftVersion;
@@ -808,6 +934,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const before = history ? history.before : conversation?.before;
   const latestMessage = conversation?.messages.at(-1)?.sequence;
   const lastMessage = useRef<typeof latestMessage>(undefined);
+  const awaitingReply = useRef(false);
   const accept = (next: Snapshot, readConfirm = false, order = ++snapshotOrder.current.issued) => {
     if (discussionId && (discussionId === "new" ? next.conversation !== null : next.conversation?.id !== discussionId)) return;
     if (order < snapshotOrder.current.applied) return;
@@ -849,7 +976,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
         setError(sameOfferAfterRejection);
       else if (newRun?.offerStale || newRun?.offer || !sameRun)
         setError("This offer has changed. Nothing was saved by this confirmation.");
-      else setError("This confirmation was not accepted. Review the saved state.");
+      else setError("This confirmation was not accepted. Review the saved work below.");
     }
   };
   async function refresh(signal = lifecycle.current?.signal, readConfirm = false) {
@@ -878,7 +1005,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const stopping = stopPending || conversation?.status === "CANCELLING";
   const working = !archived && (live || busy === "turn" || busy === "confirm");
   const progress = working && (stopping ? "Stopping this request…"
-    : busy === "confirm" || confirmation?.status === "PREPARING" ? confirmationText.PREPARING : "Working on your request…");
+    : busy === "confirm" || confirmation?.status === "PREPARING" ? confirmationText.PREPARING : "Working on your request… This can take a few minutes. You can leave this page and come back.");
   const canRestoreText = !archived && !text && !busy && !working && !firstTurn && !!snapshot && !!tabValue(unassignedTextKey);
   function restoreUnsentText() {
     if (!canRestoreText || action.current || !unassignedTextKey || !draftKey || drafts.get(draftPath)) return;
@@ -944,14 +1071,14 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
         }
       } catch {
         if (!signal?.aborted && pendingRef.current === pending)
-          setError(pending.rejected ? "Saved state is unavailable. The confirmation was not accepted."
+          setError(pending.rejected ? "Saved work is unavailable. The confirmation was not accepted."
             : "The saved confirmation could not be read. Do not confirm again.");
       }
       return;
     }
     if (!replyRecovery) {
-      setError("");
-      await refresh().catch(() => setError("Saved state is unavailable."));
+      setError(""); setReadNotice("");
+      await refresh().then(() => setReadNotice("Checked. This page shows the latest saved work.")).catch(() => setError("Saved work is unavailable."));
       return;
     }
     const { runId, version, code, messages } = replyRecovery;
@@ -984,7 +1111,15 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
       const article = list.current.querySelector(`[data-sequence="${anchor.current.sequence}"]`);
       if (article) list.current.scrollTop += article.getBoundingClientRect().top - list.current.getBoundingClientRect().top - anchor.current.offset;
       anchor.current = null;
-    } else if (changed && (follow.current || wasProposal && typeof currentDecision === "number")) {
+    } else if (discussionId === "new" && !conversation) {
+      // A new discussion starts at its own first words, not at the saved rule below them.
+      list.current.scrollTop = 0;
+    } else if (awaitingReply.current && hasNewMessage && !conversation?.offer) {
+      // The person asked for this reply, so show it, even above a long saved rule.
+      list.current.querySelector(`[data-sequence="${latestMessage}"]`)?.scrollIntoView({ block: "nearest" });
+      if (!running(conversation)) awaitingReply.current = false;
+    } else if (changed && (follow.current || awaitingReply.current || wasProposal && typeof currentDecision === "number")) {
+      awaitingReply.current = false;
       const card = proposalCard.current ?? savedCard.current;
       if (card) card.scrollIntoView({ block: "start" });
       else list.current.scrollTop = list.current.scrollHeight;
@@ -1027,6 +1162,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
     } catch { if (!signal?.aborted) setError("Discussion history is unavailable."); }
     finally { setBusy(""); }
   }
+  const lastRequest = conversation?.messages.filter(message => message.role === "user").at(-1)?.text;
   const showingHistory = discussionList !== null;
   useLayoutEffect(() => { if (showingHistory) historyHeading.current?.focus(); }, [showingHistory]);
   function confirmOffer(input: ConfirmInput) {
@@ -1037,7 +1173,8 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   }
   async function send(command: string, body: object, pending?: PendingConfirm, firstOperation?: string) {
     if (action.current) return;
-    action.current = true; setBusy(command); setError("");
+    action.current = true; setBusy(command); setError(""); setReadNotice("");
+    if (command === "turn") awaitingReply.current = true;
     const signal = lifecycle.current?.signal;
     try {
       const next = await requestRef.current<Snapshot>(endpoint(command), "POST", body, signal);
@@ -1049,7 +1186,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
           return;
         }
         accept(next, !!pending);
-        if (["confirm", "activate", "disable"].includes(command)) requestAnimationFrame(() => {
+        // The rechecked version is a new one. Keep it open so the person can go on to approve it.
+        if (command === "recheck") setOpenedEarlierRule(`${next.conversation?.runId ?? "new"}:${next.review.draftVersion}`);
+        if (["confirm", "activate", "approve", "disable", "recheck"].includes(command)) requestAnimationFrame(() => {
           if (document.activeElement === document.body) savedHeading.current?.focus({ preventScroll: true });
         });
         if (command === "turn") changeText("");
@@ -1066,9 +1205,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
       if (firstOperation) {
         const rejected = failure instanceof Error && "status" in failure && [400, 409, 429].includes(Number(failure.status));
         if (rejected) rememberFirstTurn(null);
-        setError(rejected ? "Daymark did not start this discussion. Read saved state before sending." :
+        setError(rejected ? "Daymark did not start this discussion. Check saved work before sending." :
           "The submission reply is unavailable. Check saved result before continuing.");
-      } else if (!pending) setError("The action could not be verified. Read saved state before continuing.");
+      } else if (!pending) setError("The action could not be verified. Check saved work before continuing.");
     } finally { action.current = false; setBusy(""); }
   }
   const stop = async () => {
@@ -1080,7 +1219,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
       const next = await requestRef.current<Snapshot>(endpoint("cancel"), "POST", { runId: conversation.runId, expectedVersion: conversation.version }, signal);
       if (!signal?.aborted) accept(next);
     } catch {
-      if (!signal?.aborted) setError("Stop could not be verified. Read saved state.");
+      if (!signal?.aborted) setError("Daymark could not tell whether the request stopped. Check saved work.");
     } finally { setStopPending(false); }
   };
   const turnOffButton = useRef<HTMLButtonElement>(null);
@@ -1094,7 +1233,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const neutral = review?.neutral || !!savedMiniApp;
   const personalStop = review?.disableToken && <div>
     {stopToken === review.disableToken ? <>
-      <p>This turns off the Personal rule without undoing saved work. Unfinished actions on this version will not run.</p>
+      <p>New work won’t use this rule. Changes it already made stay. Anything it has not finished will not run.</p>
       <button ref={button => { button?.focus({ preventScroll: true }); }}
         disabled={!!busy || live} onClick={() => { setStopToken(null); void send("disable", { token: stopToken }); }}>
         Confirm turn off</button>
@@ -1107,24 +1246,26 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
       <button type="button" className="quiet-button shared-studio-back" onClick={back}>{backLabel}</button>
       <h1 ref={heading} tabIndex={-1}>Customization Studio</h1>
       {teamControls ? <p>{teamControls.project.name} · Team admin</p>
-        : <p>Personal{review && (review.name !== "Untitled customization" || !review.behavior && !conversation?.offer) && ` · ${review.name}`}</p>}
+        : <p>Personal{review && (review.name !== "New customization" || !review.behavior && !conversation?.offer) && ` · ${review.name}`}</p>}
       {teamControls && !archived && <div className="shared-studio-tools">
         <button type="button" disabled={discussionId === "new" || !!busy} onClick={() => selectDiscussion?.("new")}>New discussion</button>
         <button type="button" disabled={!!busy} onClick={() => void readDiscussions()}>History</button>
       </div>}
       {archived && <div className="shared-studio-tools">
-        <button type="button" onClick={returnToDiscussion}>Return to discussion</button>
-        <button type="button" onClick={() => discussionId && selectDiscussion?.(discussionId)}>Resume this discussion</button>
+        <button type="button" onClick={returnToDiscussion}>Back to current discussion</button>
+        <button type="button" aria-describedby="resume-effect" onClick={() => discussionId && selectDiscussion?.(discussionId)}>Resume this discussion</button>
       </div>}
+      {archived && <p id="resume-effect"><strong>Read only.</strong> If you resume, your next request will be based on the project’s latest saved version. The rule in use stays the same until you turn on a replacement.</p>}
     </header>
     {error ? <p role="alert">{error}</p> : firstTurn && !busy ?
       <p role="alert">Check the original submission. Checking won’t send it again.</p> : !archived && uncertain && !busy && !confirmationPending &&
-      <p role="alert">{pendingConfirm?.rejected ? "The confirmation was not accepted. Read saved state before continuing."
-        : "The confirmation reply is unavailable. Read saved state; do not confirm again."}</p>}
+      <p role="alert">{pendingConfirm?.rejected ? "The confirmation was not accepted. Check saved work before continuing."
+        : "The confirmation reply is unavailable. Check saved work; do not confirm again."}</p>}
     <div ref={list} className="rs-messages" aria-label="Studio conversation" tabIndex={0} onScroll={measure}>
       {discussionList && <section className="shared-proposal" aria-label="Discussion history">
         <h2 ref={historyHeading} tabIndex={-1}>Discussion history</h2>
         <p>Opening history does not change a saved rule.</p>
+        {!discussionList.before && !discussionList.items.some(item => item.id !== discussionId) && <p>No other discussions yet.</p>}
         {discussionList.items.filter(item => item.id !== discussionId).map(item => <div key={item.id}>
           <button type="button" onClick={() => viewDiscussion?.(item.id)}>{item.title || "Saved discussion"}</button>
           <small> {new Date(item.createdAt).toLocaleString()}</small>
@@ -1136,6 +1277,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
       {discussionId === "new" && <section className="customization-empty" aria-label="New discussion">
         <h2>New discussion</h2>
         <p>What would you like Daymark to do? Earlier discussions and rules are unchanged.</p>
+        {snapshot?.availability.tasks && <Suggestions team choose={canSuggest ? suggest : undefined} />}
       </section>}
       {before && <button type="button" disabled={!!busy} onClick={() => void older()}>Load earlier messages</button>}
       {unique.map(message => <article data-sequence={message.sequence} className={`rs-message ${message.role === "user" ? "rs-yours" : "rs-assistant"}`} key={message.id}>
@@ -1171,7 +1313,11 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
          {review?.scope === "TEAM" && <TeamExampleCoverage behavior={conversation.offer} ordered={!!conversation.offer.orderedExamples?.length} />}
          <OrderedExamples examples={conversation.offer.orderedExamples} />
       </section>}
-      {conversation?.offerStale && <p role="status">This offer is no longer current. Review the saved state or ask for a new proposal.</p>}
+      {conversation?.offerStale && <section className="shared-next-step" role="status" aria-label="Why this proposal cannot be confirmed">
+        <p>This proposal can no longer be confirmed. You may have signed in again, Daymark may have restarted, or something it relied on may have changed.</p>
+        {!archived && <p><strong>Next:</strong> send your request again to get a new proposal.</p>}
+        {!archived && !live && canSuggest && lastRequest && <button type="button" onClick={() => suggest(lastRequest)}>Use my last message again</button>}
+      </section>}
         {confirmation && confirmationNeedsAttention && (confirmation.status !== "PREPARING" || !working) &&
           <p role="status">{confirmationText[confirmation.status]}</p>}
        {!archived && review?.behavior && <section ref={savedCard} className="shared-proposal" aria-label="Saved draft">
@@ -1179,27 +1325,35 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
             {failedTeamOffer && <p>This request created no draft.{review.draftVersion === baseDraftVersion && " The earlier saved rule is unchanged."}</p>}
            <h3 ref={savedHeading} tabIndex={-1}>{review.scope === "PERSONAL" ? personalLabel(review, review.behavior) : behaviorLabel(review.behavior)}</h3>
            <p className="shared-decision-state"><span>Version {review.draftVersion}</span>
-             <span className={`state-badge${review.on ? " in-use" : ""}`} role="status">{review.on ? "In use now" : review.approved ? "Approved · Off" : "Draft · Off"}</span></p>
+             <span className={`state-badge${review.on ? " in-use" : ""}`} role="status">{review.on ? "In use now" : review.revoked ? "Permanently stopped" : review.turnedOff ? "Turned off" : review.approved ? "Approved · Off" : "Draft · Off"}</span></p>
            {earlierRuleClosed && <button type="button" onClick={() => {
              setOpenedEarlierRule(earlierRule);
              requestAnimationFrame(() => savedHeading.current?.focus({ preventScroll: true }));
             }}>{predatesTurn ? "Open earlier saved rule" : "Open saved rule"}</button>}
               {!archived && !earlierRuleClosed && review.token && !uncertain && !confirmationPending && !teamStopPending && <button type="button" className="rs-primary" disabled={!!busy || live || !!conversation?.offer} onClick={() => void send(
              review.approved ? "activate" : "approve", { token: review.token },
-           )}>{review.approved ? "Turn on" : "Approve this draft"}</button>}
+           )}>{review.approved ? review.turnedOff ? "Turn on again" : "Turn on" : "Approve this draft"}</button>}
+              {!earlierRuleClosed && review.recheckToken && !uncertain && !confirmationPending && !teamStopPending && <button type="button" className="rs-primary"
+                disabled={!!busy || live || !!conversation?.offer} onClick={() => void send("recheck", { token: review.recheckToken })}>{review.unchecked ? "Check this version" : "Check this version again"}</button>}
            {teamControls ? <div ref={setTeamStopSlot} /> : review.on && personalStop}
          </div>
          {!earlierRuleClosed && <>
             {review.scope === "TEAM" && !savedMiniApp && <p>{teamScope}</p>}
-             {!review.on && <p className="shared-action-note">{review.semanticsChanged ? "What this version relies on has changed since it was prepared. Send a new request and review it before turning a version on."
+             {!review.on && !!conversation?.offer && (review.token || review.recheckToken) && <p className="shared-action-note">This version can’t be turned on while a new proposal is open. Confirm the proposal, or send a message to replace it.</p>}
+             {!review.on && <p className="shared-action-note">{review.revoked ? "This version was permanently stopped. It cannot be turned on again. Ask for a new version."
+               : review.unchecked ? "This version is saved, but its check did not finish, so it cannot be turned on yet. Check it, then approve it. This runs its saved examples and does not use the assistant."
+               : review.recheckToken ? `${review.selectionChanged ? "The rule in use changed since this version was checked."
+                 : "Something this version’s check relied on, such as the project’s members, has changed."} Check it again, then approve it. This runs its saved examples and does not use the assistant.`
+               : review.semanticsChanged ? "What this version relies on has changed since it was prepared. Send a new request and review it before turning a version on."
                : review.selectionChanged ? "The rule in use changed. Send a new request and review it before turning this version on."
                : visibleTeamStop ? "Stop the rule in use before turning on this version."
-               : review.approved ? review.replacesActive ? "Turn on replaces the version currently in use." : "The checked rule can be turned on separately."
+               : review.approved ? review.replacesActive ? "Turn on replaces the version currently in use."
+                 : review.turnedOff ? "Turning it on again uses this same checked version. It does not go back over what happened while it was off." : "It is checked and approved. Turn it on when you’re ready."
               : review.eligible ? "Examples checked and ready for review."
               : savedMiniApp && miniAppCheckLabel(savedMiniApp) !== historyCheckLabel.CHECKED ? miniAppCheckLabel(savedMiniApp)
               : review.checked || savedMiniApp?.outcomes
                 ? "These examples do not qualify the draft for approval." : "Checked examples are unavailable."}</p>}
-           {review.occupied && <p>A rule already uses one or more of these hooks. {review.scope === "PERSONAL"
+           {review.occupied && <p>Another rule already runs at the same point. {review.scope === "PERSONAL"
              ? <>Turn off {review.occupants.length ? review.occupants.map(name => `“${name}”`).join(", ") : "the current rule"} before turning this one on.</>
              : "This Studio will not replace it automatically."}</p>}
              <Proposal value={review.behavior} checked={review.checked}
@@ -1214,7 +1368,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
          ? review.activeTeam?.status === "on" ? neutral ? "Another rule is in use." : "Another rule is on for new tasks."
           : review.activeTeam?.status === "off" ? neutral ? "No rule is in use." : "No rule is on for new tasks."
           : "The current Team rule could not be verified."
-         : review.inUse ? `In use now: ${review.inUse}` : "No rule is on for this slot."}</p>}
+         : review.inUse ? `In use now: ${review.inUse}` : "No rule is in use here."}</p>}
        {review?.earlierPersonal && <section className="shared-proposal" aria-label="Earlier version in use">
          <h3>{personalLabel(review, review.earlierPersonal.behavior)}</h3>
          <p className="shared-decision-state">{review.earlierPersonal.version !== null && <>Version {review.earlierPersonal.version} · </>}In use now</p>
@@ -1222,15 +1376,18 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
        </section>}
         {!discussionId && !conversation && review && !review.behavior &&
           <p>{neutral ? "Describe the behavior you want to add or change." : "Describe what should happen when you save or complete a task."}</p>}
-         {conversation?.blockedBy && <p role="status">“{conversation.blockedBy}” is already in use for this hook. Open it from Customizations to revise it or turn it off, then send a new request.</p>}
+        {!discussionId && !conversation && review && !review.behavior && snapshot?.availability.tasks && <Suggestions choose={canSuggest ? suggest : undefined} />}
+        {conversation?.notPrepared && !live && <section className="shared-next-step" role="status" aria-label="Why there is no proposal">
+          <p>{conversation.notPrepared.reason}</p><p><strong>Next:</strong> {conversation.notPrepared.next}</p></section>}
+         {conversation?.blockedBy && <p role="status">“{conversation.blockedBy}” already runs at that point in a task. Open it from Customizations to revise it or turn it off, then send a new request.</p>}
          {review?.legacyDraft && !conversation?.offer && <p>Open More to read or continue the earlier Team draft.</p>}
-        {teamControls && !archived && <details className="shared-studio-tools" onToggle={event => {
+        {teamControls && !archived && (snapshot?.canContinue || snapshot?.savedControls) && <details className="shared-studio-tools" onToggle={event => {
          if (event.currentTarget.open) setShowControls(true);
        }}>
          <summary>More</summary>
          {snapshot?.canContinue && <button type="button" className="quiet-button" onClick={teamControls.openEarlier}>Open earlier Team work</button>}
             {(showControls || teamRuleOn || replacement) && snapshot?.savedControls && <TeamCapability project={teamControls.project} request={request} scopeControl={null}
-               back={back} backToTasks={back} openShared={back} operationScope={teamControls.operationScope} controlsOnly neutral={neutral} onStopPending={setTeamStopPending}
+               back={back} backToTasks={back} openShared={back} operationScope={teamControls.operationScope} controlsOnly neutral={neutral} tasks={!!snapshot?.availability.tasks} onStopPending={setTeamStopPending}
               stopIn={teamStopSlot && review ? { element: teamStopSlot, version: review.draftVersion, replacement,
                 generation: (review.on || visibleTeamStop) && activeTeam?.status === "on" ? activeTeam.generation : undefined } : undefined}
              earlierStop={earlierTeamStop}
@@ -1239,7 +1396,6 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
                 if (document.activeElement === document.body) savedHeading.current?.focus({ preventScroll: true });
               })).catch(() => setError("Saved state is unavailable."));
             }} />}
-         {snapshot && !snapshot.canContinue && !snapshot.savedControls && <p>No saved Team controls yet.</p>}
        </details>}
     </div>
      <div className="shared-studio-tools">
@@ -1254,8 +1410,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
           : checkedReply ? "Daymark couldn’t check saved work." : "See what Daymark kept."}{" "}
         Checking won’t send your message again.
       </p>}
-       <button type="button" className="shared-readback" aria-describedby={replyRecovery ? "studio-reply-recovery" : undefined}
-         disabled={!!firstTurn && !!busy} onClick={() => void readSavedState()}>{firstTurn ? "Check saved result" : replyRecovery ? "Check saved work" : "Read saved state"}</button>
+       {(!!conversation || !!review?.behavior || !!error || !!firstTurn || uncertain) && <button type="button" className="shared-readback" aria-describedby={replyRecovery ? "studio-reply-recovery" : undefined}
+         disabled={!!firstTurn && !!busy} onClick={() => void readSavedState()}>{firstTurn ? "Check saved result" : "Check saved work"}</button>}
+       {readNotice && <p role="status">{readNotice}</p>}
        {legacyControl}
        {canRestoreText && <button type="button" onClick={restoreUnsentText}>Restore earlier unsent text here</button>}
        {snapshot?.recoveredConfirm?.receipt === null && <p role="status">{sameOfferAfterRejection}</p>}

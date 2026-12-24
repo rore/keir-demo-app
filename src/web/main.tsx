@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Keyb
 import { Temporal } from "temporal-polyfill";
 import "./styles.css";
 import Studio, { pendingRequests, sha256, type Collection, type State, type StudioTarget } from "./Studio";
-import SharedCompletionStudio, { offerTime, TeamActiveRule } from "./SharedCompletionStudio";
+import SharedCompletionStudio, { offerTime, RuleSummary, Suggestions, TeamActiveRule, type RuleFacts } from "./SharedCompletionStudio";
 import type { ActiveTeam } from "./SharedCompletionStudio";
 import Customizations, { CustomizationsPage } from "./Customizations";
 import TeamCapability from "./TeamCapability";
@@ -70,6 +70,8 @@ type CreateNotCreated = { operationId: string; state: "NOT_CREATED"; code: "RULE
 type CreateResult = CreateNotCreated | { operationId: string; state: "CREATED"; task: Task } | { operationId: string; state: "UNRESOLVED" };
 type CreateAttempt = { operationId: string; body: CreateBody; draftVersion: number; checked: boolean; suspended: boolean };
 type CreateRecovery = { attempt: CreateAttempt; draft: TaskDraft; version: number };
+// Words a person has not sent yet, kept in this page for that person only. Another person's workspace never receives them.
+type Unsent = { studio: Map<string, string | null>; tasks: Map<string, TaskDraft> };
 const createUncertain = "We couldn't confirm whether this task was added. Your entries are still here.";
 
 function isTask(value: unknown): value is Task {
@@ -205,6 +207,11 @@ function closeTaskFilter(form: HTMLFormElement | null) {
 function App() {
   const createRecovery = useRef(new Map<string, CreateRecovery>());
   const projectIntent = useRef("");
+  const unsent = useRef(new Map<string, Unsent>());
+  function unsentFor(userId: string) {
+    if (!unsent.current.has(userId)) unsent.current.set(userId, { studio: new Map(), tasks: new Map() });
+    return unsent.current.get(userId)!;
+  }
   const [session, setSession] = useState<Session | null>(null);
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
@@ -372,6 +379,7 @@ function App() {
       switchUser={authenticate}
       expired={expired}
       createRecovery={createRecovery.current}
+      unsent={unsentFor(session.user.id)}
       projectIntent={projectIntent}
     />
   );
@@ -384,6 +392,7 @@ function Workspace({
   switchUser,
   expired,
   createRecovery,
+  unsent,
   projectIntent,
 }: {
   session: Session & { user: User };
@@ -392,10 +401,11 @@ function Workspace({
   switchUser: (id: string) => void;
   expired: () => void;
   createRecovery: Map<string, CreateRecovery>;
+  unsent: Unsent;
   projectIntent: { current: string };
 }) {
   const retainedCreate = useRef(createRecovery.get(session.user.id));
-  const studioDrafts = useRef(new Map<string, string | null>());
+  const studioDrafts = useRef(unsent.studio);
   const invalidCreateProject = useRef(false);
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectsReady, setProjectsReady] = useState(false);
@@ -437,7 +447,8 @@ function Workspace({
   const [rename, setRename] = useState(false);
   const [busy, setBusy] = useState(false);
   const [detail, setDetail] = useState<Task | null>(null);
-  const [recentCompletion, setRecentCompletion] = useState<string | null>(null);
+  // The task whose customization result is shown in the list. The next action replaces or clears it.
+  const [recent, setRecent] = useState<{ id: string; trigger: "TaskCreated" | "TaskCompleted" } | null>(null);
   const pendingTaskOpen = useRef<{ task: Task; navigation: number } | null>(null);
   const [draft, setDraft] = useState<TaskDraft>({ title: "", notes: "", tags: "", priority: "normal", dueTime: "", dueZone: "UTC", dueTimeEdited: false });
   const draftVersion = useRef(0);
@@ -790,13 +801,13 @@ function Workspace({
     const current = ++generation.current;
     if (pendingTaskOpen.current?.task.projectId !== projectId) pendingTaskOpen.current = null;
     setTasks([]);
-    setRecentCompletion(null);
+    setRecent(null);
     setDetail(null);
     const recovery = createRecovery.get(session.user.id);
     const restoring = recovery?.attempt.body.projectId === projectId;
     if (projectId || !retainedCreate.current) {
       createVersion.current = restoring ? recovery.version : createVersion.current + 1;
-      const next = restoring ? recovery.draft : newTaskDraft();
+      const next = restoring ? recovery.draft : unsent.tasks.get(projectId) ?? newTaskDraft();
       createDraftRef.current = next;
       setCreateDraft(next);
       setCreateOpen(restoring);
@@ -891,6 +902,8 @@ function Workspace({
     setBusy(true);
     setError("");
     setNotice("");
+    setRecent(null);
+    setCreateNotice(previous => previous === "Task added." ? "" : previous);
     try {
       const data = await operation();
       if (!lifetime.current.signal.aborted && current === generation.current)
@@ -959,6 +972,7 @@ function Workspace({
     createVersion.current++;
     createDraftRef.current = next;
     setCreateDraft(next);
+    unsent.tasks.set(projectId, next);
     const attempt = createAttemptRef.current;
     if (attempt?.body.projectId === projectId) createRecovery.set(session.user.id, { attempt, draft: next, version: createVersion.current });
   }
@@ -1013,6 +1027,7 @@ function Workspace({
       const next = newTaskDraft();
       createDraftRef.current = next;
       setCreateDraft(next);
+      unsent.tasks.delete(attempt.body.projectId);
       setCreateOpen(false);
     }
     setCreateNotice("The original save was confirmed.");
@@ -1021,6 +1036,7 @@ function Workspace({
       if (lifetime.current.signal.aborted || current !== generation.current) return;
       setTasks(next);
       refreshSearch();
+      setRecent({ id: saved.id, trigger: "TaskCreated" });
       setCreateNotice(next.some(task => task.id === saved.id) ? "Task added." : "The original save was confirmed. This task is no longer available in this project.");
     } catch (failure) {
       if (lifetime.current.signal.aborted || current !== generation.current) return;
@@ -1040,6 +1056,7 @@ function Workspace({
     setCreateNotice("");
     setCreateFormNotice("");
     setNotice("");
+    setRecent(null);
     try {
       const saved = await request<unknown>("tasks", "POST", attempt.body, lifetime.current.signal, attempt.operationId);
       if (lifetime.current.signal.aborted || current !== generation.current) return;
@@ -1094,6 +1111,11 @@ function Workspace({
   function canComplete(task: Task) {
     return !task.creatorId || project?.role === "ADMIN" || (task.assigneeId ?? task.creatorId) === session.user.id;
   }
+  function completionReason(task: Task) {
+    return canComplete(task) || task.status === "completed" ? null
+      : `Only ${task.assigneeName ?? "whoever added it"} or an admin can complete this.`;
+  }
+  const parentTitle = (task: Task) => task.parentTaskId ? tasks.find(item => item.id === task.parentTaskId)?.title : undefined;
   function complete(task: Task) {
     if (busy) return;
     const instance = detailInstance.current;
@@ -1120,7 +1142,7 @@ function Workspace({
          updateTask(saved);
          if (detail?.id === saved.id && detailInstance.current === instance) setDetail(saved);
          setNotice(`${saved.title} completed.`);
-        setRecentCompletion(saved.id);
+        setRecent({ id: saved.id, trigger: "TaskCompleted" });
       },
     );
   }
@@ -1159,6 +1181,8 @@ function Workspace({
               : `Complete ${task.title}`
           }
           disabled={busy || task.status === "completed" || !canComplete(task)}
+          title={completionReason(task) ?? undefined}
+          aria-describedby={completionReason(task) ? "task-reason-" + task.id : undefined}
           onClick={() => complete(task)}
         >
           <span aria-hidden="true">✓</span>
@@ -1178,7 +1202,10 @@ function Workspace({
           {task.notes && <small>{task.notes}</small>}
           <span className="task-chevron" aria-hidden="true">›</span>
         </button>
+        {parentTitle(task) && <small className="task-parent">For: {parentTitle(task)}</small>}
         {task.assigneeName && <small className="task-assignee">Assigned to {task.assigneeName}{task.assigneeId === session.user.id && " (you)"}</small>}
+        {task.tags.length > 0 && <small className="task-tags">{task.tags.map(tag => <span key={tag}><span className="sr-only">Tag: </span>{tag}</span>)}</small>}
+        {completionReason(task) && <small id={"task-reason-" + task.id} className="muted task-reason">{completionReason(task)}</small>}
         {task.status === "open" && completionHold?.taskId === task.id && <p className="task-completion-hold">
           <strong>This task stayed open.</strong> The rule said: “{completionHold.message}”
         </p>}
@@ -1187,19 +1214,17 @@ function Workspace({
           {(task.priority === "high" || task.priority === "low") && task.dueAt && " · "}
           {task.dueAt && <time dateTime={task.dueAt}>Due {formatDueTime(task.dueAt)}</time>}
         </small>}
-        {recentCompletion === task.id && detail?.id !== task.id && <>
-          <TaskReaction source={task} request={studioRequest} confirmed={refreshCreatedTasks} openCreated={openCreatedTask} creation={!!task.creatorId} quietNonmatch={project?.mode !== "TEAM"} />
-           {task.creatorId && <TaskReaction source={task} request={studioRequest} confirmed={refreshCreatedTasks} openCreated={openCreatedTask} />}
-        </>}
+        {recent?.id === task.id && detail?.id !== task.id && <TaskReaction key={recent.trigger} source={task} request={studioRequest}
+          confirmed={refreshCreatedTasks} openCreated={openCreatedTask} creation={recent.trigger === "TaskCreated"} quietNonmatch />}
         </div>
       </li>
     );
   }
-  const projectOptions = (showType = false) => (["PERSONAL", "TEAM"] as const).map(mode => {
+  const projectOptions = () => (["PERSONAL", "TEAM"] as const).map(mode => {
     const group = projects.filter(item => (item.mode === "TEAM" ? "TEAM" : "PERSONAL") === mode);
     const label = mode === "TEAM" ? "Team" : "Personal";
     return group.length > 0 && <optgroup key={mode} label={`${label} projects`}>
-      {group.map(item => <option key={item.id} value={item.id}>{item.name}{showType ? ` · ${label}` : ""}</option>)}
+      {group.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
     </optgroup>;
   });
   function startProject() {
@@ -1207,23 +1232,28 @@ function Workspace({
     if (!projectCreateUncertain) setProjectCreateError("");
     setNewProject(true); setRename(false); setProjectName(""); setProjectMode("PERSONAL");
   }
+  // Personal rules cover every Personal project, so the scope is one choice, whichever project is open.
+  const personalScope = project && project.mode !== "TEAM" ? project.id : projects.find(item => item.mode !== "TEAM")?.id ?? "";
   const scopeControl = <div className="customization-scope">
     <label htmlFor="customization-project">Personal or Team project</label>
     <div className="form-line">
-      <select id="customization-project" value={projectId} onChange={event => {
+      <select id="customization-project" value={project?.mode === "TEAM" ? projectId : personalScope} onChange={event => {
         const selected = projects.find(item => item.id === event.target.value);
         if (!selected) return;
         selectProject(selected.id); setDestination("customizations"); currentStudioEntry.current = null;
         history.pushState(null, "", location.pathname + location.search + (selected.mode === "TEAM"
           ? "#teamProject=" + encodeURIComponent(selected.id) : "#personal=1"));
       }}>
-        {projectOptions(true)}
+        {personalScope && <option value={personalScope}>Personal · all my projects</option>}
+        {projects.some(item => item.mode === "TEAM") && <optgroup label="Team projects">
+          {projects.filter(item => item.mode === "TEAM").map(item => <option key={item.id} value={item.id}>{item.name} · Team</option>)}
+        </optgroup>}
       </select>
       {project?.mode !== "TEAM" && personalReturn.current && <button className="quiet-button" onClick={() => {
         rememberStudio(personalReturn.current!); setDestination("studio");
       }}>Return to Personal Studio</button>}
     </div>
-    {project?.mode !== "TEAM" && <p className="muted">Personal customizations belong to you across your Personal projects.</p>}
+    {project?.mode !== "TEAM" && <p className="muted">These are yours. They work in all your Personal projects, not just one.</p>}
   </div>;
   return (
     <div className="workspace">
@@ -1427,9 +1457,11 @@ function Workspace({
               <div className="tool-menu-content">
               <label>
                 Filter by tag
-                <input type="text" value={filters.tag}
-                  placeholder="Enter an exact tag" onChange={event => setFilters({ ...filters, tag: event.target.value })} />
+                <input type="text" value={filters.tag} list="task-tag-options" aria-describedby="task-tag-hint"
+                  placeholder="Choose or type a tag" onChange={event => setFilters({ ...filters, tag: event.target.value })} />
               </label>
+              <datalist id="task-tag-options">{[...new Set(tasks.flatMap(task => task.tags))].sort().map(tag => <option key={tag} value={tag} />)}</datalist>
+              <p id="task-tag-hint" className="muted tag-hint">Finds tasks with exactly this tag, not part of it.</p>
               </div>
               </details>
               <div className="task-search-actions">
@@ -1503,7 +1535,8 @@ function Workspace({
           : unavailableTeam ? <CustomizationsPage scopeControl={scopeControl}><p role="alert">That Team project is not available. Choose an accessible scope.</p></CustomizationsPage>
           : project?.mode === "TEAM" ? <TeamCustomizations key={session.contextToken + project.id} project={project}
              request={studioRequest} scopeControl={scopeControl} open={openTeamStudio} />
-            : <Customizations key="personal" request={studioRequest} changed={reconcileSelection} beforeSelectionChange={beforeSelectionChange} open={target => void openStudio("overview", target)} projects={projects.filter(item => item.mode !== "TEAM")} focusAction={destinationFocus.current ?? ""} notice={customizationNotice} scopeControl={scopeControl} />)}
+            : <Customizations key="personal" request={studioRequest} changed={reconcileSelection} beforeSelectionChange={beforeSelectionChange}
+              hasUnsentText={id => !!studioDrafts.current.get("shared-studio/" + encodeURIComponent("PERSONAL:" + id))?.trim()} open={target => void openStudio("overview", target)} projects={projects.filter(item => item.mode !== "TEAM")} focusAction={destinationFocus.current ?? ""} notice={customizationNotice} scopeControl={scopeControl} />)}
           {destination === "studio" && projectsReady && !unavailableTeam && project?.mode !== "TEAM"
             && personalEditor?.entryId === studioTarget.entryId && personalEditor.shared &&
            <main className="studio-main"><SharedCompletionStudio
@@ -1586,6 +1619,7 @@ function Workspace({
             manage={() => void openStudio("detail")}
              busy={busy}
              complete={canComplete(detail) ? () => complete(detail) : undefined}
+             completionReason={completionReason(detail) ?? undefined}
              error={error}
              hold={detail.status === "open" && completionHold?.taskId === detail.id ? completionHold.message : undefined}
             close={closeDetail}
@@ -1697,7 +1731,8 @@ function TeamCustomizations({ project, request, scopeControl, open }: {
   project: Project; request: Parameters<typeof TeamMembers>[0]["request"]; scopeControl: ReactNode; open: (legacy: boolean) => void;
 }) {
   const [access, setAccess] = useState<"ADMIN" | "MEMBER" | "unavailable" | null>(null);
-  const [saved, setSaved] = useState<{ draft: boolean; discussion: boolean; active: ActiveTeam | null; controls: boolean } | null>(null);
+  const [saved, setSaved] = useState<{ draft: boolean; discussion: boolean; active: ActiveTeam | null; controls: boolean; tasks: boolean } | null>(null);
+  const [memberRules, setMemberRules] = useState<{ inUse: boolean; rules: RuleFacts[]; tasks?: boolean } | null>(null);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     let controller: AbortController;
@@ -1709,11 +1744,15 @@ function TeamCustomizations({ project, request, scopeControl, open }: {
       void request<Members>(`projects/${project.id}/members`, "GET", undefined, signal).then(async ({ project: current }) => {
         if (signal.aborted) return;
         if (current.id !== project.id || current.mode !== "TEAM" || !["ADMIN", "MEMBER"].includes(current.role ?? "")) return setAccess("unavailable");
-        if (current.role === "MEMBER") return setAccess("MEMBER");
-         const state = await request<{ conversation: unknown; savedControls: boolean; review: { draftVersion: number; activeTeam: ActiveTeam | null } }>(
+        if (current.role === "MEMBER") {
+          const rules = await request<{ inUse: boolean; rules: RuleFacts[]; tasks?: boolean }>(`projects/${project.id}/rules`, "GET", undefined, signal).catch(() => null);
+          if (!signal.aborted) { setMemberRules(rules); setAccess("MEMBER"); }
+          return;
+        }
+         const state = await request<{ availability: { tasks?: boolean }; conversation: unknown; savedControls: boolean; review: { draftVersion: number; activeTeam: ActiveTeam | null } }>(
           `shared-studio/${encodeURIComponent("TEAM:" + project.id)}`, "GET", undefined, signal);
         if (signal.aborted) return;
-         setSaved({ draft: state.review.draftVersion > 0, discussion: !!state.conversation, active: state.review.activeTeam, controls: state.savedControls });
+         setSaved({ draft: state.review.draftVersion > 0, discussion: !!state.conversation, active: state.review.activeTeam, controls: state.savedControls, tasks: !!state.availability.tasks });
         setAccess("ADMIN");
       }).catch(() => { if (!signal.aborted) setAccess("unavailable"); });
     };
@@ -1727,8 +1766,14 @@ function TeamCustomizations({ project, request, scopeControl, open }: {
     <section className="customization-list" aria-label="Team customization access">
       {access === "unavailable" ? <p className="customization-empty" role="alert">This Team project could not be accessed.{" "}
         <button className="quiet-button" onClick={() => setRetry(value => value + 1)}>Check access again</button></p>
-         : access === "ADMIN" ? <TeamActiveRule active={saved?.active ?? null} />
-         : <div className="customization-empty" role="status">{access === "MEMBER" ? <><h2>Team customizations</h2><p>Only project admins can open Studio and see or change this project’s customization. You can still work on Team tasks.</p></>
+         : access === "ADMIN" ? <><TeamActiveRule active={saved?.active ?? null} />{empty && <div className="customization-empty">
+            <p>A Team customization is a rule Daymark follows {saved?.tasks ? "for new tasks in this project" : "in this project"}. Describe it in your own words. You review it and its examples before anything is on.</p>
+            {saved?.tasks && <Suggestions team />}</div>}</>
+         : <div className="customization-empty" role="status">{access === "MEMBER" ? <><h2>{memberRules?.tasks ? "Rules for your Team tasks" : "Rules in this project"}</h2>
+            {!memberRules ? <p>Daymark could not check which rules are in use.</p> : !memberRules.inUse ? <p>No rule is in use{memberRules.tasks && " for new tasks"}.</p>
+              : memberRules.rules.length ? <><p>{memberRules.tasks ? "In use for new tasks. A task you already started keeps the rule it began with." : "In use now."}</p><RuleSummary rules={memberRules.rules} /></>
+                : <p>A rule is in use. Ask a project admin what it does.</p>}
+            <p className="muted">Only project admins can change these rules or see their examples and discussions.</p></>
             : <p>Checking project access…</p>}</div>}
     </section>
   </CustomizationsPage>;
@@ -1880,15 +1925,25 @@ function TaskReaction({ source, request, confirmed, openCreated, creation = fals
     && ["COMPLETED", "BUSINESS_REJECTION", "FAILED", "LIMIT_EXCEEDED"].includes(reaction.outcome.classification ?? "")
     && Array.isArray(reaction.outcome.effects) && reaction.outcome.effects.every(effect => effect.state === "NONE" || effect.effect === "NONE"));
   if (!error && (reaction?.state === "NO_BINDING" || !reaction)) return null;
-  // Only an ordinary list row can omit a settled, effect-free nonmatch. Details still show its receipt.
+  // A settled check that changed nothing needs no box or action. The list omits it; details keep one line and its receipt.
   const result = reaction?.outcome?.result as { status?: string } | undefined;
-  if (quietNonmatch && !error && !creation && !checking && !reaction?.team && !reaction?.revoked
+  const settledNonmatch = !error && !reaction?.revoked
       && reaction?.state === "FINISHED" && !receipt && !reaction.reconciliation && !reaction.message
       && reaction.outcome?.classification === "COMPLETED" && !reaction.outcome.error
-      && reaction.outcome.effects?.length === 0 && result?.status === "NO_OP") return null;
+      && reaction.outcome.effects?.length === 0 && result?.status === "NO_OP";
+  if (settledNonmatch) return quietNonmatch ? null : <details className="task-no-change">
+    <summary>{creation ? "When this task was added, the rule made no change." : "When this task was completed, the rule made no change."}</summary>
+    <pre aria-label="Original runtime outcome">{JSON.stringify(reaction!.outcome, null, 2)}</pre>
+  </details>;
+  const changes = update && !unchanged ? [
+    update.before.priority !== update.after.priority && `priority is now ${update.after.priority}`,
+    ...update.after.tags.filter(tag => !update.before.tags.includes(tag)).map(tag => `tag “${tag}” added`),
+    ...update.before.tags.filter(tag => !update.after.tags.includes(tag)).map(tag => `tag “${tag}” removed`),
+    update.before.dueAt !== update.after.dueAt && (update.after.dueAt ? `due ${formatDueTime(update.after.dueAt)}` : "due date removed"),
+  ].filter(Boolean).join(", ") : "";
   return <section className="task-reaction" aria-label={creation ? "Task creation customization outcome" : "Customization outcome"}>
     {linkedNextAction && <p><strong>Linked task</strong></p>}
-    <p role="status">{confirmedReceipt ? update ? unchanged ? "The update made no change." : "This task was updated."
+    <p role="status">{confirmedReceipt ? update ? unchanged ? "The update made no change." : `This task was updated${changes ? `: ${changes}` : ""}.`
       : created ? linkedNextAction ?? `Created “${created.title}”` : checking ? "A task was added. Checking its details…" : "A task was added, but it is unavailable here."
       : unreadable ? "Could not check the rule’s conditions."
       : noEffect ? reaction?.workflow ? "This customization made no change." : "No task was added by this customization."
@@ -1902,7 +1957,7 @@ function TaskReaction({ source, request, confirmed, openCreated, creation = fals
     {error && <p role="alert">{error}</p>}
     <div className="task-reaction-actions">{(!reaction?.team || !confirmedReceipt || !!error) &&
       <button type="button" className="quiet-button" aria-disabled={checking} onClick={() => void read(reaction?.team === true && !!uncertain && !confirmedReceipt)}>{reaction?.team ? "Check again" : "Check result"}</button>}
-      {(!reaction?.team || reaction.linked !== undefined) && (uncertain || reaction?.state === "STARTED") && <button type="button" className="quiet-button" disabled={checking} onClick={() => void read(true)}>Reconcile saved observation</button>}</div>
+      {(!reaction?.team || reaction.linked !== undefined) && (uncertain || reaction?.state === "STARTED") && <button type="button" className="quiet-button" disabled={checking} onClick={() => void read(true)}>Check what was saved</button>}</div>
     {reaction && (!reaction.team || reaction.capability === "tasks.update") && (reaction.outcome || receipt || reaction.reconciliation || reaction.message) && <details><summary>Result details</summary>
       {confirmedReceipt && <p>{update ? "A saved native receipt confirms the update." : "A saved native receipt confirms that a task was created."}</p>}
       {update && !unchanged && <dl>
@@ -1935,6 +1990,7 @@ function TaskDetail({
   reactionConfirmed,
   openCreated,
   complete,
+  completionReason,
   save,
 }: {
   task: Task;
@@ -1951,6 +2007,7 @@ function TaskDetail({
   reactionConfirmed: (created: Task) => Promise<void>;
   openCreated: (created: Task) => void;
   complete?: () => void;
+  completionReason?: string;
   save: (dueAt?: string | null) => void;
 }) {
   const [parent, setParent] = useState<Task | null>(null);
@@ -1977,7 +2034,7 @@ function TaskDetail({
   }, [task.parentTaskId, task.originEventId, task.projectId]);
   const atTop = !!task.creatorId && !task.parentTaskId;
   const created = <TaskReaction source={task} request={reactionRequest} confirmed={reactionConfirmed} openCreated={openCreated} creation bound={setCreationBound} version={showTeamVersion ? setTeamRevision : undefined} />;
-  return <TaskForm task={task} draft={draft} setDraft={setDraft} busy={busy} error={error} close={close} save={save} complete={complete}
+  return <TaskForm task={task} draft={draft} setDraft={setDraft} busy={busy} error={error} close={close} save={save} complete={complete} completionReason={completionReason}
     recovery={<>
       {hold && <section aria-label="Last completion attempt" className="task-completion-hold">
         <p role="status"><strong>Not completed on the last attempt</strong><br />The rule said: “{hold}”</p>
@@ -1994,14 +2051,14 @@ function TaskDetail({
     {showTeamVersion && teamRevision && <details className="task-reaction">
       <summary>Rule version for this task</summary>
       <p>Version reference: {teamRevision}</p>
-      <p>To identify this exact version for emergency revocation, use this reference in Saved Team history and controls.</p>
+      <p>To stop this exact version permanently, find this reference under Emergency revocation in Studio.</p>
     </details>}
     {!task.creatorId && (creationBound || completionBound || task.status === "open" && (selectedCompletion === "selected" || selectedCompletion === "unavailable")) &&
       <button id="open-customizations" type="button" className="quiet-button" disabled={busy} onClick={manage}>Customization Studio</button>}
   </TaskForm>;
 }
 
-function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, children, recovery, submitBlocked = false, closeLabel = "Cancel", closeNotice }: {
+function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, completionReason, children, recovery, submitBlocked = false, closeLabel = "Cancel", closeNotice }: {
   task?: Task;
   draft: TaskDraft;
   setDraft: (draft: TaskDraft) => void;
@@ -2010,6 +2067,7 @@ function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, c
   close: () => void;
   save: (dueAt?: string | null) => void;
   complete?: () => void;
+  completionReason?: string;
   children?: ReactNode;
   recovery?: ReactNode;
   submitBlocked?: boolean;
@@ -2017,6 +2075,7 @@ function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, c
   closeNotice?: string;
 }) {
   const { title, notes } = draft;
+  const [tagsError, setTagsError] = useState("");
   const [dueTimeError, setDueTimeError] = useState("");
   const dueTimeInput = useRef<HTMLInputElement>(null);
   const errorSummary = useRef<HTMLDivElement>(null);
@@ -2036,6 +2095,8 @@ function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, c
     <form
       onSubmit={(event) => {
         event.preventDefault();
+        try { normalizeTaskTags(draft.tags.trim() ? draft.tags.split(",") : []); }
+        catch (failure) { setTagsError((failure as Error).message); document.getElementById("edit-tags")?.focus(); return; }
         let dueAt: string | null | undefined;
         try { dueAt = draftDueAt(draft); }
         catch (failure) { return rejectDueTime((failure as Error).message); }
@@ -2069,7 +2130,7 @@ function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, c
         required
       />
       <label htmlFor="edit-notes">
-        Notes <span className="muted">(optional)</span>
+        Notes
       </label>
       <textarea
         id="edit-notes"
@@ -2080,8 +2141,10 @@ function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, c
         rows={7}
       />
       <label htmlFor="edit-tags">Tags</label>
-      <input id="edit-tags" value={draft.tags} aria-describedby="edit-tags-hint"
-        onChange={event => setDraft({ ...draft, tags: event.target.value })} />
+      <input id="edit-tags" value={draft.tags} aria-invalid={tagsError ? true : undefined}
+        aria-describedby={tagsError ? "edit-tags-error edit-tags-hint" : "edit-tags-hint"}
+        onChange={event => { setTagsError(""); setDraft({ ...draft, tags: event.target.value }); }} />
+      {tagsError && <p id="edit-tags-error" className="error" role="alert">{tagsError}</p>}
       <p id="edit-tags-hint" className="muted tag-hint">Separate tags with commas.</p>
       </div>
       <aside className="task-form-meta" aria-label="Task metadata">
@@ -2096,7 +2159,7 @@ function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, c
         <option value="normal">Normal</option>
         <option value="high">High</option>
       </select>
-      <label htmlFor="edit-due-time">Due time <span className="muted">(optional)</span></label>
+      <label htmlFor="edit-due-time">Due time</label>
       <input id="edit-due-time" ref={dueTimeInput} type="datetime-local" min="0001-01-01T00:00" max="9999-12-31T23:59:59.999" step="any"
         value={draft.dueTimeEdited ? draft.dueTime : draft.dueTime.slice(0, 16)} aria-invalid={dueTimeError ? true : undefined}
         aria-describedby={dueTimeError ? "edit-due-zone edit-due-error" : "edit-due-zone"}
@@ -2129,6 +2192,7 @@ function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, c
         <button type="button" className="quiet-button" onClick={close}>
           {closeLabel}
         </button>
+        {task?.status === "open" && completionReason && <p className="muted">{completionReason}</p>}
         {task?.status === "open" && complete && <button type="button" className="quiet-button" disabled={busy} onClick={complete}>Complete task</button>}
         <button className="primary" disabled={busy || submitBlocked}>
           {task ? "Save changes" : "Add task"}

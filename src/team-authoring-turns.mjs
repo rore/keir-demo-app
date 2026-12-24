@@ -55,6 +55,8 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
   });
   const messagesFor = row => db.prepare(`SELECT payload FROM authoring_messages WHERE conversation_id=? AND owner_id=?
     ORDER BY sequence DESC LIMIT 20`).all(row.id, row.owner_id).reverse().map(item => JSON.parse(item.payload));
+  const savedHere = row => !!db.prepare(`SELECT 1 FROM authoring_messages WHERE conversation_id=? AND owner_id=?
+    AND json_extract(payload,'$.receipt.revisionId') IS NOT NULL LIMIT 1`).get(row.id, row.owner_id);
   function append(row, id, role, text, receipt, offer) {
     if (!text) return;
     const sequence = db.prepare('SELECT coalesce(max(sequence),0)+1 AS n FROM authoring_messages WHERE conversation_id=?').get(row.id).n;
@@ -142,7 +144,13 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     const isolation = readIsolation(), isolationDeclarations = JSON.parse(isolation);
     const packet = authoring.compiler && canPrepareWith(adapter) && isolation !== 'null'
       ? preparationPacket : undefined;
-    const readBase = () => shared.authoringBase(actor, projectId, authorize, !!packet);
+    // A Team discussion started after its last rule was turned off does not revise that rule, however many messages it takes.
+    // Once it saves a draft of its own, it revises that draft. The draft and selection versions are still checked every time.
+    const freshStart = prior ? JSON.parse(prior.state).freshStart === true : !!packet && shared.startsFresh(actor, projectId, authorize);
+    const readBase = () => {
+      const saved = shared.authoringBase(actor, projectId, authorize, !!packet);
+      return freshStart && saved.revisionId && saved.selectionRevisionId === null && !(prior && savedHere(prior)) ? { ...saved, fresh: true } : saved;
+    };
     const readCatalog = () => readAuthoringCatalog(adapter, hostScope);
     // The assistant gets only what the host has described. An undescribed event or operation stays out of its catalog.
     const describe = entries => {
@@ -183,7 +191,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
       },
       base: readBase,
       readDraft() {
-        const { generation, ...draft } = readBase();
+        const { generation, fresh, ...draft } = readBase();
         return draft;
       },
       discover() {
@@ -194,7 +202,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
         if (describedAtDiscovery && meaningOf(describedAtDiscovery) !== meaningOf(described)) throw new AuthoringError('STALE_CONTEXT');
         describedAtDiscovery = described || undefined;
         const incomplete = described && (described.undescribed.events.length > 0 || described.undescribed.operations.length > 0);
-        const saved = packet && adapter.readPrior?.(hostScope);
+        const saved = packet && !base.fresh && adapter.readPrior?.(hostScope);
         // The examples of an older draft can lack facts that are observed now. Its rules are still the base to revise.
         const prior = !saved || saved.unavailable === true ? null : [saved, { ...saved, cases: [], casesUnavailable: true }]
           .find(item => canExport(item, declarations.entries)) ?? null, priorUnavailable = !!saved && !prior;
@@ -220,7 +228,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     // Keep the latest HTTP or transport failure in private state without a schema change.
     const previousFailure = prior ? JSON.parse(prior.state).providerFailure : undefined;
     const encoded = ({ offerDiagnostic, providerFailure = previousFailure } = {}) => JSON.stringify({
-      definitionId, targetKey: projectId, base,
+      definitionId, targetKey: projectId, base, ...(freshStart && { freshStart }),
       sessionId: lease.sessionId, baseDraft: start, handles: state.handles, offerDiagnostic, providerFailure });
     const row = { id, owner_id: actor };
     const transcriptRows = () => prior ? db.prepare(`SELECT payload FROM authoring_messages
@@ -335,8 +343,8 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
            const proposal = accepted && packet ? result.proposal : undefined;
             const diagnostic = result.diagnostics?.[0];
              let offerDiagnostic;
-             if (packet && projectId.startsWith('PERSONAL:')) {
-               if (accepted && catalogAtDiscovery && code === 'SHARED_OFFER_INVALID' && diagnostic?.code === 'SELECTION_OCCUPIED'
+             if (packet && projectId.startsWith('PERSONAL:') && diagnostic?.code === 'SELECTION_OCCUPIED') {
+               if (accepted && catalogAtDiscovery && code === 'SHARED_OFFER_INVALID'
                    && diagnostic.path?.startsWith('/selection/')) {
                  const hook = diagnostic.path.slice('/selection/'.length);
                  if (authorizedSelectionHook(hook, base.hookSelections, JSON.parse(catalogAtDiscovery).entries))

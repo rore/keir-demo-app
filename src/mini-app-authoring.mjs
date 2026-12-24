@@ -79,7 +79,7 @@ export function miniAppAuthoringHandler(packet, { compiler, check, resolveDefini
   });
   return {
     invalidOfferCode: 'SHARED_OFFER_INVALID',
-    retainOfferDiagnostic: target?.startsWith('PERSONAL:') === true,
+    retainOfferDiagnostic: true,
     async run(_host, args, { signal }) {
       const { candidate, problem } = packet.readCandidate(args, isolation);
       try {
@@ -107,6 +107,7 @@ export function miniAppAuthoringHandler(packet, { compiler, check, resolveDefini
           throw Object.assign(new PreparationError('EXAMPLES_FAILED', '/cases'), carried && { hint: failureHint(failures), replace });
         }
         const examples = packet.changedExamples(earlier, cases);
+        if (earlier.length) for (const { id } of cases) if (!earlier.some(scenario => scenario.id === id)) examples.push({ id, kept: true, added: true, changes: [] });
         const proposal = { kind: PREPARED_MINI_APP, target, base, snapshot: snapshot(), isolationDigest,
            ...(hostId && { hostId }),
           source: { parameters: { kind: PREPARED_MINI_APP }, programs, agreement, cases, review: { rules: review.rules, gaps: gaps.map(gap => ({ ...gap, rule: shown.get(partOf(gap)).rule, what: shown.get(partOf(gap)).what })), ...(examples.length && { examples }) },

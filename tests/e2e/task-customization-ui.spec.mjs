@@ -204,7 +204,7 @@ test('a failed first task creation result read keeps a read-only retry available
     await expect(check).toBeDisabled();
     await expect(check).toBeFocused();
   } finally { retry.resolve(); }
-  await expect(result.getByRole('status')).toHaveText('This customization made no change.');
+  await expect(page.getByText('When this task was added, the rule made no change.', { exact: true })).toBeVisible();
   await expect(result.getByRole('alert')).toHaveCount(0);
   expect(reads).toBe(2);
   expect(writes).toEqual([]);
@@ -221,7 +221,7 @@ test('reconciliation can reveal an owned task without replacing the original UNK
   await page.getByRole('button', { name: 'Complete ' + source.title, exact: true }).click();
   const result = page.getByRole('region', { name: 'Customization outcome', exact: true });
   await expect(result).toContainText('Could not confirm whether a task was added.'); await expect(result.getByRole('button', { name: /Open task:/ })).toHaveCount(0);
-  await result.getByRole('button', { name: 'Reconcile saved observation', exact: true }).click();
+  await result.getByRole('button', { name: 'Check what was saved', exact: true }).click();
   await expect(result.getByRole('status')).toHaveText('Created “' + created.title + '”');
   await result.getByText('Result details', { exact: true }).click();
   await expect(result).toContainText('The original runtime outcome remains uncertain.');
@@ -289,11 +289,11 @@ test('a confirmed task arrival refreshes the project without replacing unsaved n
     await page.getByRole('button', { name: 'Complete ' + source.title, exact: true }).click(); await started;
     await page.getByRole('button', { name: other.title, exact: true }).click();
     await page.getByLabel('Task title', { exact: true }).fill('Keep my unsaved native title');
-    await page.getByLabel('Notes (optional)').fill('Keep these unsaved native notes');
+    await page.getByLabel('Notes', { exact: true }).fill('Keep these unsaved native notes');
     release();
     await expect(page.getByRole('button', { name: 'Open task: ' + created.title, exact: true })).toBeAttached();
     await expect(page.getByLabel('Task title', { exact: true })).toHaveValue('Keep my unsaved native title');
-    await expect(page.getByLabel('Notes (optional)')).toHaveValue('Keep these unsaved native notes');
+    await expect(page.getByLabel('Notes', { exact: true })).toHaveValue('Keep these unsaved native notes');
     await expect(page.locator('dialog[open]')).toHaveCount(1);
   } finally { release?.(); }
 });

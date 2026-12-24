@@ -85,7 +85,7 @@ for (const width of [390, 1440]) test(`Personal examples and completed tasks at 
       else await page.getByRole('navigation', { name: 'Projects' }).getByRole('button', { name: projectName, exact: true }).tap();
       await page.getByRole('button', { name: 'Details', exact: true }).tap();
       await page.getByLabel('Task title', { exact: true }).fill(taskTitle);
-      await page.getByLabel('Notes (optional)', { exact: true }).fill('Review the note before sending the final material to the customer.');
+      await page.getByLabel('Notes', { exact: true }).fill('Review the note before sending the final material to the customer.');
       await page.getByRole('dialog', { name: 'New task' }).getByRole('button', { name: 'Add task', exact: true }).tap();
       const control = page.getByRole('button', { name: `Complete ${taskTitle}`, exact: true });
       await control.tap();
@@ -97,7 +97,7 @@ for (const width of [390, 1440]) test(`Personal examples and completed tasks at 
     await capture(matchedRow, 'completed-created');
     await linked.tap();
     const detail = page.getByRole('dialog', { name: 'Task details' });
-    const due = detail.getByLabel('Due time (optional)', { exact: true });
+    const due = detail.getByLabel('Due time', { exact: true });
     await expect(detail.getByLabel('Task title', { exact: true })).toHaveValue(title);
     await expect(due).toHaveValue(/^\d{4}-\d\d-\d\dT\d\d:\d\d$/);
     await expect(due).toHaveAccessibleDescription(/Saved time: .* \d{1,2}:\d\d [AP]M GMT-/);
@@ -124,7 +124,8 @@ for (const width of [390, 1440]) test(`Personal examples and completed tasks at 
     expect(centerGap).toBeLessThan(3);
     await capture(nonmatchRow, 'completed-nonmatch');
     await nonmatchRow.locator('.task-open').tap();
-    await expect(detail.getByRole('region', { name: 'Customization outcome' })).toContainText('This customization made no change.');
+    await expect(detail.getByText('When this task was completed, the rule made no change.', { exact: true })).toHaveCount(1);
+    await expect(detail.getByRole('button', { name: /^Check/ })).toHaveCount(0);
     expect(fixture.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE title=?").get(title).n).toBe(1);
   } finally { await fixture.close(); }
 });
