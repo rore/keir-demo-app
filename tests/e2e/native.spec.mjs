@@ -155,7 +155,7 @@ for (const width of [1440, 390]) {
       const collection = page.getByRole('heading', { name: 'Customizations', exact: true });
       const studioButton = name => page.locator('.collection-heading').getByRole('button', { name, exact: true });
       const configure = page.getByRole('button', { name: 'Configure', exact: true });
-      const setup = page.getByRole('dialog', { name: 'Set up the assistant', exact: true });
+      const setup = page.getByRole('dialog', { name: 'Assistant settings', exact: true });
       async function checkSetup() {
         await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
         await configure.click();

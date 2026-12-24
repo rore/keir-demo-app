@@ -12,11 +12,11 @@ Maya opens **Customizations**, chooses **New customization** and types:
 
 ## 2. Read the proposal
 
-The AI assistant turns the request into a Keir extension, using only what Daymark exposes. Keir's compiler checks it. Maya sees a proposal that says what the rule will do and what it will leave alone.
+The AI assistant turns the request into a Keir extension, using only what Daymark exposes. Keir's compiler checks it. Maya sees a proposal that says what the rule does, with examples of when it acts and when it doesn't.
 
-![The proposal: what the rule does, what it leaves alone, and a Confirm and check button.](images/walkthrough/01-proposal.png)
+![The proposal: what the rule does, its examples, and a Confirm and check button.](images/walkthrough/01-proposal.png)
 
-Nothing is saved yet. If something is wrong, Maya can simply reply, for example "same, but only for high-priority tasks".
+Daymark keeps the discussion. The rule is still a proposal and hasn't changed any tasks. If something is wrong, Maya can simply reply, for example "same, but only for high-priority tasks".
 
 ## 3. Check it
 
@@ -39,7 +39,7 @@ These are two separate choices. **Approve this draft** means "yes, this is what 
 
 Maya completes a task tagged **ready**. **Follow up** appears in her list, and the completed task shows what the rule did.
 
-![The completed task shows that it created Follow up, which is now in the task list.](images/walkthrough/04-runtime.png)
+![The completed task shows that the rule created Follow up.](images/walkthrough/04-runtime.png)
 
 **Follow up** is a normal task. She can edit it, complete it or give it a due date.
 
@@ -51,7 +51,7 @@ The Keir runtime ran the approved extension, and Daymark's own task service crea
 2. [Turn on the assistant](../README.md#turn-on-the-ai-assistant). Without this step, you can use Daymark but not the assistant.
 3. [Connect an AI provider](ai-authoring.md#configure-a-provider). It may charge you for messages.
 
-Here are two more rules to ask for:
+Here are two more rules to ask for. Only one Personal rule can be on for each moment, so if you turned on the **ready** rule above, turn it off before you ask for the first one:
 
 <a id="avoid-another-follow-up"></a>
 - **Only add a follow-up if there isn't one already.** "When I complete a high-priority task, create Follow up in the same project, but only if no open task has that title."
@@ -64,6 +64,6 @@ Here are two more rules to ask for:
 
 - **You want to change the rule.** Send a new message. The current rule keeps working until you turn on the new one.
 - **You want it to stop.** Choose **Turn off**. Tasks it already created stay. To use the rule later, choose **Turn on again**.
-- **You aren't sure whether the rule worked.** Choose **Check result** on the task. Don't complete the task again.
+- **You aren't sure whether the rule worked.** Open the completed task and choose **Check what was saved**. If you don't see it, choose **Check result**. Don't complete the task again.
 
 *The screenshots are from the real app with made-up data. The assistant's reply was scripted. [Details](images/walkthrough/provenance.md).*

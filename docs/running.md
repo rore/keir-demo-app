@@ -108,4 +108,4 @@ Setup downloads packages from npm. Starting Daymark and using tasks contacts no 
 | The data is locked | See [above](#stop-and-lock-recovery) |
 | AI settings are rejected | Use one of the [listed models](ai-authoring.md#configure-a-provider) and the full key. If the saved settings file is damaged, the assistant stays off |
 | The provider refuses a request | Check the key, your account's access and its rate limits. Look at the saved status before sending again |
-| The spending limit is used up | Raise it, or leave it blank, in **Configure**. You may then be charged more |
+| The spending limit is used up | In Studio, open **Assistant settings** to review the limit and the costs so far. If you raise the limit or leave it blank, you may be charged more |

@@ -114,7 +114,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 320, height: 740
       for (const value of [setup.configuration.provider, setup.configuration.model]) expect(await panel.innerText()).not.toContain(value);
       const configure = assistant.getByRole('button', { name: 'Configure', exact: true });
       await configure.focus(); await page.keyboard.press('Enter');
-      const dialog = page.getByRole('dialog', { name: 'Set up the assistant', exact: true });
+      const dialog = page.getByRole('dialog', { name: 'Assistant settings', exact: true });
       await expect(dialog).toBeVisible();
       await expect(dialog.getByLabel('Service', { exact: true })).toHaveValue(setup.configuration.provider);
       await expect(dialog.getByLabel('Model', { exact: true })).toHaveValue(setup.configuration.model);
@@ -158,7 +158,7 @@ test('an unavailable assistant keeps its direct Configure action outside closed 
     expect(await configure.evaluate(element => !!element.closest('.rs-developer-tools'))).toBe(false);
     await expect(studio(page).getByText('Set up the assistant to create or change a customization.', { exact: true })).toBeVisible();
     await configure.click();
-    const dialog = page.getByRole('dialog', { name: 'Set up the assistant', exact: true });
+    const dialog = page.getByRole('dialog', { name: 'Assistant settings', exact: true });
     await expect(dialog).toContainText('Current settings: Not configured.');
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(dialog).toBeHidden(); await expect(configure).toBeFocused();

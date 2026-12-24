@@ -101,7 +101,7 @@ async function openConfigure(page) {
     await openDeveloperTools(page);
     await ui.getByRole('region', { name: 'Assistant setup', exact: true }).getByRole('button', { name: 'Configure', exact: true }).click();
   }
-  return page.getByRole('dialog', { name: 'Set up the assistant', exact: true });
+  return page.getByRole('dialog', { name: 'Assistant settings', exact: true });
 }
 
 async function noSecretInBrowser(page, secret) {
@@ -148,7 +148,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       await page.screenshot({ path: join('build/screens', `assistant-setup-disabled-${viewport.width}x${viewport.height}.png`), fullPage: true });
     } finally { releaseRead(); }
     await dialog.getByText('What is shared, and with whom', { exact: true }).click();
-    await expect(dialog.getByText('These settings are shared by all three people in this demo. Each person keeps their own customizations.', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('Each person keeps their own customizations.', { exact: true })).toBeVisible();
     const service = dialog.getByLabel('Service', { exact: true }), model = dialog.getByLabel('Model', { exact: true });
     await expect(service.locator('option')).toHaveText(['OpenAI', 'Anthropic']);
     await expect(model.locator('option')).toHaveText(['gpt-5.6-terra']);

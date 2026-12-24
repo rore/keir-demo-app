@@ -4,7 +4,7 @@
 
 Define this boundary now; a second host is not a prerequisite for design. Implementation, the alternate-domain fixture and independent packaging are separate delivery decisions. This proposal does not expand the active general-Studio implementation scope or claim that today's component already meets the boundary.
 
-For the current integration, start with the [source map](../src/README.md): [native binding and dispatch](../src/task-effects.mjs), [authoring tools](../src/authoring-service.mjs), [lifecycle service](../src/extension-lifecycle.mjs) and [Daymark's Studio view](../src/web/Studio.tsx). The [usage guide](read-extension-lifecycle.md) describes today's human decisions. The boundaries and qualification journeys below are design goals.
+For the current integration, start with the [source map](../src/README.md): [native binding and dispatch](../src/task-effects.mjs), [authoring tools](../src/authoring-service.mjs), [lifecycle service](../src/extension-lifecycle.mjs) and [Daymark's Studio view](../src/web/SharedCompletionStudio.tsx). The [usage guide](read-extension-lifecycle.md) describes today's human decisions. The boundaries and qualification journeys below are design goals.
 
 ## What the host supplies
 
@@ -45,4 +45,4 @@ Treat identifiers as opaque. A template, hook, customization, revision, evidence
 
 Use these journeys to plan the boundary, then qualify its implementation without Studio interpreting a task receipt or the host reimplementing review interactions. Keep the reusable portion in the application initially. Independent packaging, version compatibility across hosts and measured integration effort are separate delivery decisions.
 
-See the [current Studio design](extension-studio-design.md), [extension lifecycle](read-extension-lifecycle.md) and [task effects](read-extension-lifecycle.md). The [earlier Studio interactions](https://github.com/rore/keir-demo-app/blob/9eaddae0ed262f06727f440651204e746974979e/docs/studio-on-demand-review.md) are historical.
+See the [earlier Studio design](extension-studio-design.md), [extension lifecycle](read-extension-lifecycle.md) and [task effects](read-extension-lifecycle.md). The [earlier Studio interactions](https://github.com/rore/keir-demo-app/blob/9eaddae0ed262f06727f440651204e746974979e/docs/studio-on-demand-review.md) are historical.

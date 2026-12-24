@@ -1,6 +1,8 @@
 # Customization Studio: understand a change through conversation
 
-## Current direction
+> **This describes the earlier Studio editor.** Daymark still uses it to read and decide on customizations saved by earlier versions. New Personal and Team work uses [SharedCompletionStudio.tsx](../src/web/SharedCompletionStudio.tsx). For what people see today, read [Create and change customizations](ai-authoring.md).
+
+## Direction for the earlier editor
 
 Ordinary Studio chat shows distinct user and assistant voices without a permanent behavior sidebar. **Proposed behavior** opens full Summary at any width. Summary and Simulation hide competing chat messages while open, without discarding the conversation or unsent input. Application management stays separate: **More** opens **Versions and settings** in the existing inspection pane, outside the conversation. Do not turn management into a chat message or add a new dashboard, canvas or workflow.
 

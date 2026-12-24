@@ -506,7 +506,7 @@ for (const [name, viewport, coarse] of [
     await ui(page).getByRole('button', { name: 'More', exact: true }).click();
     await openDeveloperTools(page);
     await ui(page).getByRole('region', { name: 'Assistant setup', exact: true }).getByRole('button', { name: 'Configure', exact: true }).click();
-    const setup = page.getByRole('dialog', { name: 'Set up the assistant', exact: true });
+    const setup = page.getByRole('dialog', { name: 'Assistant settings', exact: true });
     await expect(setup.getByLabel('Service', { exact: true })).toBeVisible();
     await capture('assistant-setup');
     const cancel = setup.getByRole('button', { name: 'Cancel', exact: true });

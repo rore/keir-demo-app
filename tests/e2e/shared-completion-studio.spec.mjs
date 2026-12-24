@@ -1009,6 +1009,118 @@ for (const { scope, width, code, failureText } of [
   } finally { await page.close(); await host.close(); }
 });
 
+for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390])
+test(`${scope} at ${width}: assistant settings reopen after setup and a real spending refusal`, async ({ page }) => {
+  const sent = [];
+  let release;
+  const host = await startAuthoringFixture({ unconfigured: true, authoringOverride: { async fetchImpl(url, { body, headers }) {
+    sent.push({ url, body, headers });
+    const text = `Reply ${sent.length}`;
+    if (sent.length === 1) await new Promise(resolve => { release = resolve; });
+    return Response.json(url.includes('anthropic') ? { stop_reason: 'end_turn', content: [{ type: 'text', text }], usage: { input_tokens: 20, output_tokens: 10 } }
+      : { status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }], usage: { input_tokens: 20, output_tokens: 10 } });
+  } } });
+  const settings = page.getByRole('button', { name: 'Assistant settings', exact: true });
+  const configure = page.getByRole('button', { name: 'Configure', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Assistant settings', exact: true });
+  const box = page.getByRole('textbox', { name: 'Message to Daymark assistant' });
+  const conversations = () => host.db.prepare('SELECT id,version,status FROM authoring_conversations').all();
+  async function save(service, key, limit) {
+    await dialog.getByLabel('Service', { exact: true }).selectOption(service);
+    await dialog.getByLabel('API key', { exact: true }).fill(key);
+    await dialog.getByLabel('Spending limit (USD)').fill(limit);
+    await dialog.getByRole('button', { name: 'Save settings', exact: true }).click();
+  }
+  try {
+    if (scope === 'TEAM') host.team = taskService(host.db).createProject('maya', { name: 'Fulfillment Team', mode: scope });
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+    await enter(page, host, scope);
+
+    // The first setup has one entry point. Focus moves to the one that replaces it.
+    await expect(configure).toHaveCount(1);
+    await expect(settings).toHaveCount(0);
+    await configure.click();
+    await save('openai', 'first-synthetic-key', '5');
+    await expect(dialog).toHaveCount(0);
+    await expect(configure).toHaveCount(0);
+    await expect(settings).toBeFocused();
+    expect(sent).toHaveLength(0);
+
+    await send(page, 'First question.');
+    await expect.poll(() => !!release).toBe(true);
+    await expect(settings).toBeDisabled();
+    release();
+    await expect(page.getByText('Reply 1', { exact: true })).toBeVisible();
+    await expect(settings).toBeEnabled();
+
+    // A limit below the most that one request could cost is saved, then refuses the next Send.
+    await settings.click();
+    await expect(dialog.getByLabel('API key', { exact: true })).toHaveValue('');
+    await expect(dialog.getByText(/These settings apply to everyone in this demo\./)).toBeInViewport();
+    await expect(dialog.getByText(/that message can also send recent messages from its discussion to the new service\./)).toBeInViewport();
+    await save('openai', 'first-synthetic-key', '0.000001');
+    await expect(dialog.getByRole('alert')).toContainText('Settings were not saved.');
+    await save('openai', 'first-synthetic-key', '0.4');
+    await expect(dialog).toHaveCount(0);
+    await expect(settings).toBeFocused();
+    await send(page, 'Second question.');
+    await expect(page.getByText(/The assistant’s spending limit doesn’t cover this\..*in Assistant settings\.$/)).toBeVisible();
+    const [refused] = conversations();
+    expect(refused.status).toBe('BLOCKED');
+    expect(sent).toHaveLength(1);
+
+    // Reviewing and changing settings keeps the unsent text and sends nothing.
+    await box.fill('Third question.');
+    await settings.click();
+    await expect(dialog.getByText(/^Estimated cost so far: /)).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(settings).toBeFocused();
+    await settings.click();
+    await save('anthropic', 'second-synthetic-key', '5');
+    await expect(dialog).toHaveCount(0);
+    await expect(settings).toBeFocused();
+    await expect(settings).toBeInViewport();
+    await expect(box).toHaveValue('Third question.');
+    expect(sent).toHaveLength(1);
+    expect(conversations()).toEqual([refused]);
+
+    // The next Send continues the same discussion with the new service.
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(page.getByText('Reply 2', { exact: true })).toBeVisible();
+    expect(sent).toHaveLength(2);
+    expect(sent[1].url).toContain('anthropic');
+    expect(sent[1].headers['x-api-key']).toBe('second-synthetic-key');
+    expect(sent[1].body).toContain('First question.');
+    expect(conversations().map(row => row.id)).toEqual([refused.id]);
+    const exposed = await page.evaluate(() => document.documentElement.outerHTML + JSON.stringify({ ...sessionStorage, ...localStorage }));
+    expect(exposed).not.toMatch(/synthetic-key/);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2)).toBe(true);
+
+    if (scope === 'TEAM') {
+      await page.getByRole('button', { name: 'New discussion', exact: true }).click();
+      await expect(settings).toBeEnabled();
+      await page.getByRole('button', { name: 'History', exact: true }).click();
+      await page.getByRole('region', { name: 'Discussion history' }).getByRole('button', { name: 'First question.', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Saved discussion · Read only' })).toBeVisible();
+      await expect(settings).toHaveCount(0);
+      // Read-only history offers no setup either when the credentials are missing.
+      await page.route(url => url.pathname.startsWith('/api/shared-studio/'), async route => {
+        const response = await route.fetch(), body = await response.json();
+        await route.fulfill({ response, json: { ...body, ...(body.availability && { availability: { ...body.availability, available: false, code: 'AI_CREDENTIALS_MISSING' } }) } });
+      });
+      const missing = page.waitForResponse(async response => response.request().method() === 'GET'
+        && new URL(response.url()).pathname.startsWith('/api/shared-studio/') && (await response.json()).availability?.code === 'AI_CREDENTIALS_MISSING');
+      await page.getByRole('button', { name: 'Check saved work', exact: true }).click();
+      await missing;
+      await expect(page.getByRole('heading', { name: 'Saved discussion · Read only' })).toBeVisible();
+      await expect(settings).toHaveCount(0);
+      await expect(configure).toHaveCount(0);
+      await page.getByRole('button', { name: 'Resume this discussion', exact: true }).click();
+      await expect(configure).toHaveCount(1);
+    }
+  } finally { release?.(); await page.close(); await host.close(); }
+});
+
 for (const width of [1440, 390]) test(`single new-authoring route and earlier saved access at ${width}px`, async ({ page, request, browser }) => {
   const host = await sharedStudioHost();
    const legacyLabel = 'Open earlier Team work';
@@ -1094,7 +1206,7 @@ test('Team member deep links stop before Shared or earlier authoring loads at ei
           await expect(member.getByRole('heading', { name: 'Customizations' })).toBeFocused();
           await expect(member.getByRole('textbox', { name: 'Message to Daymark assistant' })).toHaveCount(0);
           await expect(member.getByLabel('Studio conversation')).toHaveCount(0);
-          await expect(member.getByRole('button', { name: /^(Check saved work|Approve this draft|Turn on|Open Studio|Open earlier Team work)$/ })).toHaveCount(0);
+          await expect(member.getByRole('button', { name: /^(Check saved work|Approve this draft|Turn on|Open Studio|Open earlier Team work|Assistant settings|Configure)$/ })).toHaveCount(0);
           await expect(member.locator('body')).not.toContainText(/Private admin discussion|Earlier Team discussion/);
           expect(await member.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2)).toBe(true);
           if (studio === 'shared') await member.screenshot({ path: info.outputPath(`member-${width}.png`) });

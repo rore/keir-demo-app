@@ -87,7 +87,6 @@ Personal and Team projects use the same assistant.
    - It compiles the source and writes what the rules do, from the source and [the declared meanings](#what-the-operations-mean). If it can't describe a rule completely, there is no proposal.
    - It runs the examples on synthetic tasks. Expected results stay fixed. If the only failures are known differences in unchanged examples of the saved version, the assistant may replace just those examples to reflect the new request.
    - It runs the examples on altered copies of the rules, such as one that never refuses. At least one example must show a different result when a refusal or action is removed. If Daymark can't establish that difference, it withholds the proposal. It shows any other gaps, including checks that could not finish.
-
    - It compares the examples with those of the saved version. The proposal lists every saved example that changed or is gone under **Changed examples**. The page shows examples with the readable names from `daymarkExampleWords` in [`src/feasibility-catalog.mjs`](../src/feasibility-catalog.mjs). The saved examples and the assistant keep the exact names.
 
    Each **Send** uses at most two AI requests. The second can correct a specific error, add missing examples or replace the conflicting saved examples. It can do only one of these.

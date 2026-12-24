@@ -19,6 +19,8 @@ To stop a rule, choose **Turn off**. To use the same version later, choose **Tur
 
 If Studio doesn't offer that check, for example because a different rule is on now, send a new request instead.
 
+A Personal rule works in all your Personal projects. You can have one on for each moment: before a task is saved, after it's saved, and after it's completed. To use a different rule for the same moment, change the one that's on, or turn it off first.
+
 In a Team project, every discussion works on the project's latest saved version. That includes an old discussion you resume from **History**, even if it was about a different rule. The one exception is a **New discussion** when a rule was turned off and nothing is on. It starts without any earlier rule until it saves a draft of its own.
 
 <a id="team-projects"></a>
@@ -35,7 +37,7 @@ A Team rule applies to everyone's tasks in the project. The steps are the same, 
 
 | When | The rule can |
 | --- | --- |
-| Before a task is saved | Allow the save, or block it with a message. It can use the new task's fields, and check whether the project has an open task with one exact title. |
+| Before a task is saved | Allow the save, or block it with a message. It can use the project, priority and tags, and whether the task has notes or a due date. It can't read the title or the text of the notes. It can check whether the project has an open task with one exact title that you name. |
 | After a task is saved or completed | Read that task and check for one exact open title. Then update that task, or create one follow-up. |
 | Before a Team task is completed | Allow or block completion, based on the status of its linked task. |
 
@@ -60,10 +62,11 @@ Check that the examples show each condition making a difference by itself. For a
 | --- | --- |
 | A sent message got no reply | **Check saved result** or **Check saved work** |
 | **Confirm and check** got no reply | **Check saved work**. The draft can be saved even if its check couldn't run |
+| Studio says a proposal can no longer be confirmed | **Use my last message again** if Studio offers it, or write your request again. Then choose **Send**. This is a new AI request |
 | Turning off or revoking a Team rule got no reply | **Check saved action** |
 | A saved version's check didn't finish | **Check this version**, then approve it |
 | Studio says that what this version relies on has changed | **Check this version again** if Studio offers it. Otherwise send a new request, then review and check the new proposal. A rule that is already on keeps running |
-| A rule ran, but its result is uncertain | Open the original task, then **Check result** (Personal) or **Check again** (Team) |
+| A rule ran, but its result is uncertain | Open the original task, then **Check what was saved** (Personal) or **Check again** (Team). Don't complete the task again |
 
 Checking a version runs its saved examples on made-up tasks. Apart from that and sending a new request, these only read what was saved. They don't send your message or run the rule again, and they don't confirm what the provider charged.
 
@@ -75,7 +78,7 @@ You can't send messages, save new source or confirm an old proposal in the earli
 
 ## Configure a provider
 
-Open **Configure**, choose a provider and enter your API key. Saving doesn't contact the provider, so it doesn't test the key. Enter the full key each time you save.
+In Studio, choose **Configure** the first time, or **Assistant settings** later. Choose a provider and enter your API key. Saving doesn't contact the provider, so it doesn't test the key. Enter the full key each time you save.
 
 | Provider | Model | Environment variable for the key |
 | --- | --- | --- |
@@ -86,7 +89,7 @@ Open **Configure**, choose a provider and enter your API key. Saving doesn't con
 
 **Protect the key.** It's saved unencrypted in `ai-authoring.json`, in the app's data folder (`.data/` by default). Only your computer account and folder permissions protect it (file mode `0600` on macOS and Linux, the folder's permissions on Windows). Git ignores the file. Keep that folder out of shared backups and exports, and never put a key in a chat, screenshot or log.
 
-After you change the provider, model, key or limit, your saved conversations stay and the next message starts with fresh context. Wait for any running request to finish before saving. If saving gets no reply, enter everything again only if you want to retry.
+Open **Assistant settings** again to change the provider, key or limit. The change applies to everyone who uses this demo, from the next message anyone sends. Discussions and customizations stay. If you change the provider, the next message in a discussion can also send its recent messages to the new provider. Wait for any running request to finish before saving. If saving gets no reply, enter everything again only if you want to retry.
 
 ### Use environment variables instead
 
@@ -114,7 +117,7 @@ Before each request, Daymark holds the most that the request could cost. When th
 
 For OpenAI, the hold is $0.485376. That covers 135,168 input tokens at the cache-write rate and 12,288 output tokens, with 30-minute prompt caching.
 
-**Configure** shows estimated spending and held amounts separately. Neither is an invoice. Resetting the demo or changing settings doesn't give the allowance back. Older holds without reported usage stay held, some with an extra amount for cache pricing that was missing at the time.
+**Assistant settings** shows estimated spending and held amounts separately. Neither is an invoice. Resetting the demo or changing settings doesn't give the allowance back. Older holds without reported usage stay held, some with an extra amount for cache pricing that was missing at the time.
 
 Prices can change: [OpenAI model](https://developers.openai.com/api/docs/models/gpt-5.6-terra) · [OpenAI caching](https://developers.openai.com/api/docs/guides/prompt-caching) · [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing)
 

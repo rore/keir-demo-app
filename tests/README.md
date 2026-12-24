@@ -43,7 +43,7 @@ Provider configuration/setup tests use temporary synthetic credentials and setti
 
 `studio-unsent-draft.spec.mjs` checks exact same-item draft retention across navigation and reload, person/item/authentication-session isolation, storage and fingerprint failures, first-item binding, and newer identical or empty edits across delayed acceptance, rejection and recovery. It uses synthetic saved items and scripted provider responses; retained drafts never become turns without an explicit send.
 
-`shared-completion-studio.spec.mjs` runs Shared Studio with scripted assistant replies and the real compiler, checks and database: proposal, Confirm, approval, activation, native effect, replacement, history, Stop, and lost or late replies. Its packet-backed cases need the staged Core packet. The other `studio-*` specs cover reading, reviewing and deciding on saved earlier work and do not contact an assistant.
+`shared-completion-studio.spec.mjs` runs Shared Studio with scripted assistant replies and the real compiler, checks and database: proposal, Confirm, approval, activation, native effect, replacement, history, Stop, and lost or late replies. It also reopens the assistant settings after setup and after a real spending refusal. Its packet-backed cases need the [staged Core packet](#full-browser-run). The other `studio-*` specs cover reading, reviewing and deciding on saved earlier work and do not contact an assistant.
 
 From a checkout with the documented Node/npm runtime:
 
@@ -52,6 +52,16 @@ npm run build
 npm run test:browser:install
 npm run test:e2e
 ```
+
+<a id="full-browser-run"></a>
+Without more setup, that command **skips** some Studio cases. To include them, set these variables first:
+
+| Cases | Variables |
+| --- | --- |
+| Studio with the pinned Core packet | `KEIR_PREPARATION_PACKET`: the folder from the [README setup](../README.md#turn-on-the-ai-assistant). `KEIR_PREPARATION_MANIFEST_DIGEST`: that packet's digest, computed as in [test.yml](../.github/workflows/test.yml) |
+| A second host on the JVM | `KEIR_JVM_FIXTURE`: the root of a Core checkout. `KEIR_JVM_LOT_FIXTURE`: its `examples/java-host/lot-verification` directory. `KEIR_JVM_RUNTIME_JAR`: the packaged Java runtime 0.5.1 JAR |
+
+Hosted CI sets the first group but not the JVM variables, so a passing CI run doesn't cover the JVM cases.
 
 Browser setup downloads pinned Chromium into ignored `.tools/playwright/`, separate from installed browsers and profiles. Browser fixtures own their loopback ports, app processes and temporary databases. Screenshots and traces live under ignored `build/` output. Mobile viewports do not certify physical devices or other browser engines. Download/setup is separate from warm test execution.
 

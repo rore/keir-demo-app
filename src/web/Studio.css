@@ -438,6 +438,7 @@
 .shared-completion-studio .rs-chat-head h1 { font-size: clamp(1.45rem, 3vw, 2rem); line-height: 1.2; margin: 4px 0 0; }
 .shared-completion-studio .rs-chat-head p { margin: 4px 0 0; }
 .read-studio .shared-studio-back { padding-inline: 0; border-color: transparent; color: var(--green); text-decoration: underline; text-underline-offset: 3px; }
+.shared-studio-settings { float: right; }
 /* Every Studio strip starts and ends on the same lines. */
 .shared-completion-studio { --studio-gutter: 20px; }
 .shared-completion-studio :is(.rs-chat-head, .rs-messages, .rs-composer), .shared-completion-studio > :is(.shared-studio-tools, .shared-request-progress, .rs-setup-notice, p) { padding-inline: var(--studio-gutter); }

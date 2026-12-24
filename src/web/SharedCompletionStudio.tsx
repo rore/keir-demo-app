@@ -998,10 +998,14 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   function closeSetup(unconfirmed: boolean) {
     setSetupOpen(false);
     if (unconfirmed) setError("Saving settings could not be confirmed. Check saved settings without sending them again.");
-    void refresh().catch(() => {});
-    requestAnimationFrame(() => (setupInvoker.current?.isConnected ? setupInvoker.current : heading.current)?.focus({ preventScroll: true }));
+    const focus = () => requestAnimationFrame(() => (setupInvoker.current ?? heading.current)?.focus({ preventScroll: true }));
+    focus();
+    // The first save replaces Configure with Assistant settings, which can drop the focus.
+    void refresh().catch(() => {}).then(() => requestAnimationFrame(() => { if (document.activeElement === document.body) focus(); }));
   }
   const live = running(conversation);
+  // Before the first setup, the notice above the message box has the Configure button instead.
+  const canOpenSettings = !!snapshot && !!review && !canConfigureAssistant(snapshot.availability);
   const stopping = stopPending || conversation?.status === "CANCELLING";
   const working = !archived && (live || busy === "turn" || busy === "confirm");
   const progress = working && (stopping ? "Stopping this request…"
@@ -1244,6 +1248,8 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   return <section className={`read-studio shared-completion-studio${teamControls ? " shared-team-studio" : ""}`} aria-label="Customization Studio">
     <header className="rs-chat-head">
       <button type="button" className="quiet-button shared-studio-back" onClick={back}>{backLabel}</button>
+      {!archived && canOpenSettings && <button type="button" ref={setupInvoker} className="quiet-button shared-studio-back shared-studio-settings"
+        disabled={!!busy || live || uncertain || !!firstTurn} onClick={() => setSetupOpen(true)}>Assistant settings</button>}
       <h1 ref={heading} tabIndex={-1}>Customization Studio</h1>
       {teamControls ? <p>{teamControls.project.name} · Team admin</p>
         : <p>Personal{review && (review.name !== "New customization" || !review.behavior && !conversation?.offer) && ` · ${review.name}`}</p>}
@@ -1422,7 +1428,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
        }</p>}
      </div>
      {!teamControls && !review?.on && !review?.earlierPersonal && personalStop}
-    {snapshot && !snapshot.availability.available && <div className="rs-setup-notice">
+    {!archived && snapshot && !snapshot.availability.available && <div className="rs-setup-notice">
       <p role="status">{canConfigureAssistant(snapshot.availability) ? "Set up the assistant to create or change a customization." : "The assistant is unavailable. You can still use Tasks and review saved work."}</p>
       {canConfigureAssistant(snapshot.availability) && <button ref={setupInvoker} onClick={() => setSetupOpen(true)}>Configure</button>}
     </div>}
@@ -1441,7 +1447,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
          void send("turn", { operationId, expectedVersion: conversation?.version ?? 0,
            expectedDraftVersion: review.draftVersion, text }, undefined, fresh ? operationId : undefined);
        }} />}
-    {setupOpen && review && <AssistantSetup team={review.scope === "TEAM"} request={request} close={closeSetup}
+    {setupOpen && !archived && review && <AssistantSetup team={review.scope === "TEAM"} request={request} close={closeSetup}
       beginSave={() => {}} saved={() => closeSetup(false)} />}
   </section>;
 }

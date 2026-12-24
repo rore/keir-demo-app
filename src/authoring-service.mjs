@@ -22,7 +22,7 @@ const safeMessage = code => code === 'PROVIDER_REPLY_BODY_INTERRUPTED'
   LEGACY_CUSTOMIZATION_RETIRED: 'This earlier customization is read-only. Its saved discussion and results are kept. Start a new customization to change task behavior.',
   AI_CONFIG_INVALID: 'The operator AI configuration needs attention.', AI_CREDENTIALS_MISSING: 'The operator AI credentials are unavailable.',
   AUTHORING_GUIDE_UNAVAILABLE: 'The assistant guide is unavailable. Native tasks and saved review remain available.',
-  SPEND_LIMIT: 'Daymark’s assistant has reached the spending limit. Your work is saved. You can review saved changes and keep using Tasks. Ask whoever manages assistant settings about the allowance before sending another request.', AI_BUSY: 'Another authoring request is still settling. Check its saved state.',
+  SPEND_LIMIT: 'The assistant’s spending limit doesn’t cover this. Your work is saved, and you can keep using Tasks. Before you send another request, review the limit and the costs so far in Assistant settings.', AI_BUSY: 'Another authoring request is still settling. Check its saved state.',
   PROVIDER_RATE_LIMIT: 'The AI service refused this request because of a request or account limit. Any saved proposal and examples are kept. Check the provider usage and limits before retrying manually.',
   STALE_DRAFT: 'The draft changed. Read saved state before continuing.', STALE_CONVERSATION: 'The conversation changed. Read saved state before continuing.',
   RUN_INTERRUPTED: 'The previous run was interrupted. Check the current draft before explicitly continuing.',

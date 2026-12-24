@@ -379,13 +379,11 @@ export function AssistantSetup({ request, close, saved, beginSave, team = false 
     onCancel={event => { event.preventDefault(); callbacks.current.close(saving.current || uncertain.current); }}>
     <form noValidate onSubmit={submit}>
       <div className="rs-setup-fields">
-        <h2 id="assistant-setup-title">Set up the assistant</h2>
-        <p>Choose an AI service and enter your API key for it. Sending a message may cost money.</p>
+        <h2 id="assistant-setup-title">Assistant settings</h2>
+        <p>Choose an AI service and enter your API key for it. These settings apply to everyone in this demo. Sending a message may cost money.</p>
         <details><summary>What is shared, and with whom</summary>
-          <p>These settings are shared by all three people in this demo. Each person keeps their own customizations.</p>
-          <p>The AI service receives your messages, draft and example checks. {team
-            ? "In Team Studio it can also read the shared project’s name, members and saved customization. It cannot read anyone’s Personal work."
-            : "In Personal Studio it can also read your saved customizations and relevant tasks, including task notes when needed. It cannot read another demo person’s work."}</p>
+          <p>Each person keeps their own customizations.</p>
+          <p>The AI service receives your message, recent messages from its discussion, and the draft or proposal you’re working on.{team && " In a Team project it also receives the members’ IDs and roles."} It doesn’t receive your task list, task notes or real task results.</p>
         </details>
         {reading && <p role="status">Checking current settings…</p>}
         {readFailed && <p role="alert">Assistant settings could not be checked. <button type="button" disabled={waiting || reading} onClick={() => void read(!setup)}>Retry status</button></p>}
@@ -395,6 +393,7 @@ export function AssistantSetup({ request, close, saved, beginSave, team = false 
             + (setup.configuration.maxUsd === null ? "No Daymark spending cap" : setup.configuration.maxUsd + " USD total") : "Not configured"}.</p>
           {setup.allowance && setup.allowance.estimatedMicros + setup.allowance.heldMicros > 0 && <p>Estimated cost so far: {usd(setup.allowance.estimatedMicros)}.
             {setup.allowance.heldMicros > 0 && <> Set aside for requests whose cost isn’t confirmed: {usd(setup.allowance.heldMicros)}.</>} Your AI service’s bill may differ.</p>}
+          {setup.configuration.provider && <p>Discussions and saved customizations stay. New settings apply from the next message anyone sends. If you change the service, that message can also send recent messages from its discussion to the new service.</p>}
           <label htmlFor="assistant-provider">Service</label>
           <select id="assistant-provider" value={provider} disabled={waiting} aria-invalid={invalid === "provider"} onChange={event => {
             setProvider(event.target.value); setModel(setup.choices.find(item => item.provider === event.target.value)?.model ?? ""); if (key.current) key.current.value = "";
@@ -410,7 +409,6 @@ export function AssistantSetup({ request, close, saved, beginSave, team = false 
           <input id="assistant-allowance" inputMode="decimal" value={maxUsd} disabled={waiting} aria-invalid={invalid === "allowance"} onChange={event => setMaxUsd(event.target.value)} aria-describedby={invalid === "allowance" ? "assistant-allowance-error assistant-allowance-help" : "assistant-allowance-help"} />
           {fieldError("allowance")}
           <p id="assistant-allowance-help">Optional. The total for everyone in this demo, including earlier requests. Leave blank for no limit in Daymark.</p>
-          {setup.configuration.provider && <p>After you replace these settings, new requests need a new conversation. Saved customizations stay.</p>}
         </>}
       </div>
       <div className="rs-setup-actions"><p>Saving these settings won’t contact the service or use any allowance.</p>
