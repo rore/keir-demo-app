@@ -209,10 +209,14 @@ test('one message makes at most two requests, and the next message has its own t
 });
 
 test('while a person waits, the app says which step is running and for how long', { skip }, async t => {
-  const seen = [], look = async ({ call, path }) => { seen.push((await call(path)).json().conversation.progress); };
-  const { conversation } = await propose(t, [{ before: look, examples: [refused, withNotes, normal] }, { before: look, examples: complete }]);
-  assert.deepEqual(seen.map(({ step }) => step), ['WRITING', 'FIXING']);
-  assert.ok(seen[0].elapsedMs >= 0 && seen[1].elapsedMs >= seen[0].elapsedMs);
+  const seen = [], real = createCompiler();
+  let read;
+  const look = async () => { seen.push((await read()).json().conversation.progress); };
+  const before = async ({ call, path }) => { read = () => call(path); await look(); };
+  const compiler = { compile: real.compile, async compileBatch(...args) { await look(); return real.compileBatch(...args); } };
+  const { conversation } = await propose(t, [{ before, examples: [refused, withNotes, normal] }, { before, examples: complete }], [], compiler);
+  assert.deepEqual(seen.map(({ step }) => step), ['WRITING', 'CHECKING', 'FIXING', 'RECHECKING']);
+  assert.ok(seen.every(({ elapsedMs }, at) => elapsedMs >= (seen[at - 1]?.elapsedMs ?? 0)));
   assert.ok(conversation.offer);
   assert.equal(conversation.progress, undefined);
 });
