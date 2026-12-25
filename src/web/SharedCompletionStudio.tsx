@@ -1006,9 +1006,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
       if (!signal?.aborted && order >= snapshotOrder.current.applied) {
         if (!refused(failure)) setMissedReads(count => count + 1);
         else {
-          setUnavailable(true);
-          if (!pendingRef.current) setError(`This discussion is unavailable. You may no longer have access to it.${
-            running(snapshotRef.current?.conversation) ? " Daymark can’t show whether your request finished. It was not sent again." : ""}`);
+          // An earlier read that arrives late must not bring the old progress back.
+          snapshotOrder.current.applied = order;
+          setUnavailable(true); setReadNotice("");
         }
       }
       throw failure;
@@ -1020,8 +1020,8 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   useEffect(() => {
     const controller = new AbortController();
     lifecycle.current = controller;
-    if (!initial || running(initial.conversation))
-      void refresh(controller.signal).catch(() => { if (!controller.signal.aborted) setError("Studio is unavailable for this discussion."); });
+    // A running request is read by the timer below.
+    if (!initial) void refresh(controller.signal).catch(() => { if (!controller.signal.aborted) setError("Studio is unavailable for this discussion."); });
     return () => controller.abort();
   }, [draftPath]);
   useLayoutEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
@@ -1034,6 +1034,10 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
     void refresh().catch(() => {}).then(() => requestAnimationFrame(() => { if (document.activeElement === document.body) focus(); }));
   }
   const live = running(conversation);
+  const refusal = unavailable && `This discussion is unavailable. You may no longer have access to it.${
+    pendingConfirm?.rejected ? " The confirmation was not accepted. Check saved work before continuing."
+      : uncertain || confirmationPending ? " Daymark can’t show whether your confirmation was saved. Check saved work; do not confirm again."
+      : live ? " Daymark can’t show whether your request finished. It was not sent again." : ""}`;
   // Before the first setup, the notice above the message box has the Configure button instead.
   const canOpenSettings = !!snapshot && !!review && !canConfigureAssistant(snapshot.availability);
   const stopping = stopPending || conversation?.status === "CANCELLING";
@@ -1116,7 +1120,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
     }
     if (!replyRecovery) {
       setError(""); setReadNotice("");
-      await refresh().then(() => setReadNotice("Checked. This page shows the latest saved work.")).catch(() => setError("Saved work is unavailable."));
+      await refresh().then(next => { if (next) setReadNotice("Checked. This page shows the latest saved work."); }).catch(() => setError("Saved work is unavailable."));
       return;
     }
     const { runId, version, code, messages } = replyRecovery;
@@ -1298,7 +1302,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
       </div>}
       {archived && <p id="resume-effect"><strong>Read only.</strong> If you resume, your next request will be based on the project’s latest saved version. The rule in use stays the same until you turn on a replacement.</p>}
     </header>
-    {error ? <p role="alert">{error}</p> : firstTurn && !busy ?
+    {refusal && !firstTurn ? <p role="alert">{refusal}</p> : error ? <p role="alert">{error}</p> : firstTurn && !busy ?
       <p role="alert">Check the original submission. Checking won’t send it again.</p> : !archived && uncertain && !busy && !confirmationPending &&
       <p role="alert">{pendingConfirm?.rejected ? "The confirmation was not accepted. Check saved work before continuing."
         : "The confirmation reply is unavailable. Check saved work; do not confirm again."}</p>}

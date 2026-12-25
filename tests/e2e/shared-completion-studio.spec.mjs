@@ -2267,6 +2267,106 @@ test('a refused read ends the wait without claiming a result, and checking saved
   } finally { releases.forEach(release => release()); await page.close(); await host.app.close(); host.db.close(); }
 });
 
+test('a late read cannot undo a newer one, whether Daymark refused it or answered it', async ({ page }) => {
+  const host = await sharedStudioHost(), releases = [];
+  const pending = page.getByRole('article', { name: 'Reply in progress' }), check = page.getByRole('button', { name: 'Check saved work' });
+  const refusal = page.getByRole('alert').filter({ hasText: 'This discussion is unavailable.' }), checked = page.getByText('Checked. This page shows the latest saved work.');
+  const refuse = route => route.fulfill({ status: 404, json: { code: 'DISCUSSION_UNAVAILABLE' } });
+  let answer, seen = 0;
+  await page.route(url => /^\/api\/shared-studio\/[^/]+$/.test(url.pathname), route => { seen++; return answer ? answer(route) : route.continue(); });
+  // Hold the next automatic read, then let the person's own check go first.
+  const holdNext = async (finish, next) => {
+    const held = Promise.withResolvers(), release = Promise.withResolvers();
+    answer = async route => {
+      answer = next;
+      const response = await route.fetch();
+      expect((await response.json()).conversation.status).toBe('RUNNING');
+      held.resolve();
+      await release.promise;
+      await finish(route, response);
+    };
+    await held.promise;
+    return async () => {
+      const late = page.waitForResponse(response => /^\/api\/shared-studio\/[^/]+$/.test(new URL(response.url()).pathname));
+      release.resolve();
+      await (await late).finished();
+      await page.waitForTimeout(1000); // Four times the normal gap between reads.
+    };
+  };
+  try {
+    await enter(page, host, 'TEAM');
+    releases.push(host.holdReply());
+    await send(page, followUpRequest);
+    await expect(pending).toBeVisible();
+    const lateAnswer = await holdNext((route, response) => route.fulfill({ response }), refuse);
+    await check.click();
+    await expect(refusal).toBeVisible();
+    const reads = seen;
+    await lateAnswer();
+    expect(seen).toBe(reads);
+    await expect(refusal).toBeVisible();
+    await expect(pending).toHaveCount(0);
+    await expect(checked).toHaveCount(0);
+
+    answer = undefined;
+    await check.click();
+    await expect(checked).toBeVisible();
+    await expect(refusal).toHaveCount(0);
+    await expect(pending).toBeVisible();
+    const lateRefusal = await holdNext(refuse);
+    await check.click();
+    await expect(checked).toBeVisible();
+    await lateRefusal();
+    await expect(refusal).toHaveCount(0);
+    await expect(pending).toBeVisible();
+    releases[0]();
+    await expect(page.getByRole('button', { name: 'Confirm and check' })).toBeEnabled();
+    expect(host.requests).toHaveLength(1);
+  } finally { releases.forEach(release => release()); await page.close(); await host.app.close(); host.db.close(); }
+});
+
+test('a refused read while a draft is being saved still warns against confirming again', async ({ page }) => {
+  const host = await sharedStudioHost(), lose = Promise.withResolvers();
+  const saving = page.getByText('Saving and checking the confirmed offer…', { exact: true }), confirm = page.getByRole('button', { name: 'Confirm and check' });
+  const warning = page.getByRole('alert').filter({ hasText: 'This discussion is unavailable.' });
+  let confirmations = 0, reading = 'real', last, preparing = 0;
+  await page.route(url => /^\/api\/shared-studio\/[^/]+$/.test(url.pathname), async route => {
+    if (reading === 'refused') return route.fulfill({ status: 404, json: { code: 'DISCUSSION_UNAVAILABLE' } });
+    // Saving is too quick to catch, so keep showing its first moment.
+    if (reading === 'saving') { preparing++; return route.fulfill({ json: { ...last, conversation: { ...last.conversation, status: 'RUNNING', offer: null, canConfirm: false,
+      confirmation: { status: 'PREPARING' } } } }); }
+    const response = await route.fetch();
+    last = await response.json();
+    await route.fulfill({ response });
+  });
+  await page.route(url => url.pathname.endsWith('/confirm'), async route => {
+    confirmations++;
+    expect((await route.fetch()).ok()).toBe(true);
+    await lose.promise;
+    await route.abort();
+  });
+  try {
+    await enter(page, host, 'TEAM');
+    await send(page, followUpRequest);
+    await expect(confirm).toBeEnabled();
+    reading = 'saving';
+    await confirm.click();
+    await expect.poll(() => preparing).toBeGreaterThan(1);
+    await expect(saving).toBeVisible();
+    reading = 'refused';
+    await expect(warning).toContainText('Check saved work; do not confirm again.');
+    lose.resolve();
+    await expect(saving).toHaveCount(0);
+    await expect(warning).toContainText('Check saved work; do not confirm again.');
+    await expect(confirm).toHaveCount(0);
+    reading = 'real';
+    await page.getByRole('button', { name: 'Check saved work' }).click();
+    await expect(warning).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Saved draft' }).getByText('Version 1', { exact: true })).toBeVisible();
+    expect(confirmations).toBe(1);
+  } finally { lose.resolve(); await page.close(); await host.app.close(); host.db.close(); }
+});
+
 test('older messages keep their anchor and typed offer facts support a scoped edit', async ({ page }) => {
   const host = await sharedStudioHost();
   try {
