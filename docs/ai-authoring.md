@@ -7,7 +7,7 @@ You need Java 21 and the [Keir files](../README.md#turn-on-the-ai-assistant). Ta
 ## Create or change a rule
 
 1. In **Customizations**, choose **New customization**.
-2. Describe what you want and choose **Send**. The assistant can answer, ask a question or make a proposal. A proposal with several rules can take a minute or more; **Stop** works while you wait.
+2. Describe what you want and choose **Send**. The assistant can answer, ask a question or make a proposal. A proposal with several rules can take a minute or more. While you wait, Studio shows the current step and the time so far. You can **Stop this request**, or leave the page and come back.
 3. Read the proposal. **What it does** is written by Daymark from the rules themselves, so rely on that. The assistant's summary can be wrong. **Not shown by the examples** lists parts that no example tests. To change anything, send another message.
 4. Choose **Confirm and check**. This saves the proposal and tries it on made-up tasks. It doesn't contact the AI provider or change your tasks.
 5. If the examples match, choose **Approve this draft**.

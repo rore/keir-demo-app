@@ -101,10 +101,11 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
   function readRow(actor, projectId, lease, row) {
     const compatibility = shared ? {} : savedWork(actor, projectId, lease, row);
     if (!row) return { availability: availability(), conversation: null, ...compatibility };
-    const { proposal, ...view } = JSON.parse(row.view);
+    const { proposal, ...view } = JSON.parse(row.view), step = row.status === 'RUNNING' && live.get(row.run_id)?.step;
     return { availability: availability(), ...compatibility, conversation: {
       id: row.id, version: row.version, status: row.status, runId: row.run_id,
       ...(shared ? { code: view.code, ...page(row, actor, projectId),
+        ...(step && { progress: { step, elapsedMs: Math.max(0, Date.now() - row.updated_at) } }),
         ...shared.readView(actor, projectId, lease, proposal, view, row) }
         : { ...view, messages: messagesFor(row), agreement: proposal?.agreement ?? null }),
     } };
@@ -307,7 +308,11 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
               .run(encoded({ providerFailure }), id, runId);
           }
         });
-        if (value.checkpoint.phase === 'ADMIT') ctx.admitted = true;
+        const { phase, kind } = value.checkpoint;
+        if (phase === 'ADMIT') ctx.admitted = true;
+        // What the person sees while waiting. Only the running process knows it, so it is not saved.
+        // A second request to the assistant is always the one correction.
+        if (phase === 'DISPATCH') ctx.step = kind === 'provider' ? ctx.step ? 'FIXING' : 'WRITING' : ctx.step === 'FIXING' ? 'RECHECKING' : 'CHECKING';
         context.budget.remainingMicros = budget();
       },
     };

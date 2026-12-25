@@ -2159,7 +2159,7 @@ test(`${scope} at ${width}: shared request progress and Stop settle without repl
     release = host.hold();
     await send(page, followUpRequest);
     await expect.poll(host.awaiting).toBe(true);
-    await stopWorking('Working on your request… This can take a few minutes. You can leave this page and come back.', 'proposing');
+    await stopWorking('Checking the rules…', 'proposing');
     await expect(page.getByText('You stopped this request. It saved no draft and changed no rule. The AI service may still charge for work it had started.', { exact: true })).toBeVisible();
     expect(await readSettled()).toMatchObject({ status: 'CANCELLED', offer: null, confirmation: null });
     expect(commands).toEqual(['turn', 'cancel']);
@@ -2171,6 +2171,41 @@ test(`${scope} at ${width}: shared request progress and Stop settle without repl
     expect(host.writes()).toBe(0);
     expect(host.db.prepare('SELECT (SELECT count(*) FROM extension_revisions)+(SELECT count(*) FROM team_revisions) AS n').get().n).toBe(0);
   } finally { release?.(); await page.close(); await host.app.close(); host.db.close(); }
+});
+
+for (const width of [1440, 390])
+test(`a long wait at ${width} shows the running step and survives lost reads`, async ({ page }, info) => {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+  const host = await sharedStudioHost(), releases = [];
+  const work = page.getByRole('group', { name: 'Current request' }), status = work.getByRole('status'), time = work.getByRole('timer');
+  const reads = url => /^\/api\/shared-studio\/[^/]+$/.test(url.pathname);
+  try {
+    await enter(page, host, 'PERSONAL');
+    releases.push(host.holdReply(), host.hold());
+    await send(page, followUpRequest);
+    const pending = page.getByRole('article', { name: 'Reply in progress' }), current = pending.locator('[aria-current="step"]');
+    await expect(status).toHaveText('Thinking and writing…');
+    await expect(current).toHaveText('The assistant thinks and writes');
+    await expect(pending).toContainText('You can leave this page and come back.');
+    await expect(pending).toBeInViewport({ ratio: 1 });
+    await expect(time).toHaveText('0:02');
+    await page.screenshot({ path: info.outputPath('thinking.png') });
+    // The reply arrives while the page cannot read it.
+    await page.route(reads, route => route.abort());
+    await expect(status).toHaveText('Can’t reach Daymark. Trying again…');
+    await expect(time).toHaveCount(0);
+    releases[0]();
+    await expect.poll(host.awaiting).toBe(true);
+    await page.unroute(reads);
+    await expect(status).toHaveText('Checking the rules…');
+    await expect(current).toHaveText('Daymark checks any rules and tries their examples');
+    await expect(time).toBeVisible();
+    await page.screenshot({ path: info.outputPath('checking.png') });
+    releases[1]();
+    await expect(page.getByRole('button', { name: 'Confirm and check' })).toBeEnabled();
+    await expect(pending).toHaveCount(0);
+    expect(host.requests).toHaveLength(1);
+  } finally { releases.forEach(release => release()); await page.close(); await host.app.close(); host.db.close(); }
 });
 
 test('older messages keep their anchor and typed offer facts support a scoped edit', async ({ page }) => {

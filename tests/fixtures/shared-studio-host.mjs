@@ -91,7 +91,7 @@ export async function sharedStudioHost({ lost = false, loseWrite = false, provid
   const { port } = socket.address();
   await new Promise(resolve => socket.close(resolve));
   const origin = `http://127.0.0.1:${port}`, compiler = createCompiler(), requests = [];
-  let compilations = 0, writes = 0, hold, awaiting = false;
+  let compilations = 0, writes = 0, hold, holdReply, awaiting = false;
   const app = await createApp({ db, origin, staticRoot: process.env.DAYMARK_TEST_STATIC_ROOT,
     sharedCompletionWriteReply(receipt) {
       writes++;
@@ -109,6 +109,7 @@ export async function sharedStudioHost({ lost = false, loseWrite = false, provid
       async fetchImpl(_, { body }) {
         const user = JSON.parse(JSON.parse(body).input.find(item => item.role === 'user').content), text = user.currentUserMessage;
         requests.push(user);
+        if (holdReply) { const release = holdReply; holdReply = null; await release; }
         if (text === interruptedRequest) return new Response(new ReadableStream({ pull(controller) { controller.error(new Error('Synthetic interrupted reply')); } }),
           { headers: { 'content-type': 'application/json' } });
         const call = (name, args) => ({ type: 'function_call', call_id: randomUUID(), name, arguments: JSON.stringify(args) });
@@ -122,5 +123,6 @@ export async function sharedStudioHost({ lost = false, loseWrite = false, provid
       } } });
   await app.listen({ host: '127.0.0.1', port });
   return { db, app, origin, team, requests, compilations: () => compilations, writes: () => writes, awaiting: () => awaiting,
+    holdReply: () => { let resolve; holdReply = new Promise(done => { resolve = done; }); return resolve; },
     hold: () => { let resolve; awaiting = false; hold = new Promise(done => { resolve = done; }); return resolve; } };
 }

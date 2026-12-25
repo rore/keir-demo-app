@@ -90,6 +90,7 @@ type OrderedExample = { name: string; actions: {
   expect: { status?: string; statusCode?: number; receipt?: string; childTitle?: string; childAssigneeId?: string; reportStatus?: string; message?: string; changed?: boolean };
 }[] };
 type Conversation = Page & { id: string; version: number; runId: string; status: string; code?: string | null;
+  progress?: { step: "WRITING" | "CHECKING" | "FIXING" | "RECHECKING"; elapsedMs: number };
   blockedBy?: string; notPrepared?: { reason: string; next: string };
   offer: (Behavior & { digest: string; orderedExamples?: OrderedExample[] }) | null;
   canConfirm: boolean; offerStale?: boolean; confirmation: ConfirmResult | null; baseDraftVersion?: number | null };
@@ -634,6 +635,21 @@ const confirmationText: Record<string, string> = {
   CHECK_INCONCLUSIVE: "Draft saved. Some example outcomes could not be verified.",
   UNKNOWN: "Daymark could not verify whether a draft was saved. Check saved work. Do not confirm again.",
 };
+// The strip above the message box names the current step; the pending reply lists them all.
+const waiting = { WRITING: ["Thinking and writing…", "The assistant thinks and writes"], CHECKING: ["Checking the rules…", "Daymark checks any rules and tries their examples"],
+  FIXING: ["Making a correction…", "The assistant makes the correction Daymark asked for"], RECHECKING: ["Checking again…", "Daymark checks again"] } as const;
+const waitingSteps = Object.keys(waiting) as (keyof typeof waiting)[];
+function PendingReply({ step, elapsedMs, paused }: NonNullable<Conversation["progress"]> & { paused: boolean }) {
+  const current = waitingSteps.indexOf(step);
+  return <article className="rs-message rs-assistant shared-waiting" aria-label="Reply in progress">
+    <strong>Daymark assistant</strong>
+    <ol>{waitingSteps.slice(0, current > 1 ? 4 : 2).map((name, index) => <li key={name} aria-current={index === current ? "step" : undefined}
+      className={index < current ? "done" : index === current ? paused ? "current" : "current moving" : undefined}>
+      {waiting[name][1]}{index < current && <span className="sr-only"> (done)</span>}</li>)}</ol>
+    <p>{elapsedMs < 90_000 ? "Several rules can take a minute or more." : "Still running. The assistant gets at most 3 minutes for each try."} You can leave this page and come back.</p>
+  </article>;
+}
+const clock = (ms: number) => `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
 // Each one uses only task facts and actions Daymark offers. Choosing one fills the message box; nothing is sent.
 const suggestions = {
   personal: ["When I complete a task tagged client, add a task called Send thank-you note.",
@@ -867,7 +883,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const [pendingConfirm, setPendingConfirm] = useState(() => readConfirmMarker(tabValue(confirmKey), target));
   const pendingRef = useRef(pendingConfirm);
   const [busy, setBusy] = useState(""), [atEnd, setAtEnd] = useState(true);
-  const [stopPending, setStopPending] = useState(false);
+  const [stopPending, setStopPending] = useState(false), [missedReads, setMissedReads] = useState(0);
   const [readNotice, setReadNotice] = useState("");
   const [setupOpen, setSetupOpen] = useState(false), [stopToken, setStopToken] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(false);
@@ -1008,8 +1024,12 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const canOpenSettings = !!snapshot && !!review && !canConfigureAssistant(snapshot.availability);
   const stopping = stopPending || conversation?.status === "CANCELLING";
   const working = !archived && (live || busy === "turn" || busy === "confirm");
-  const progress = working && (stopping ? "Stopping this request…"
-    : busy === "confirm" || confirmation?.status === "PREPARING" ? confirmationText.PREPARING : "Working on your request… This can take a few minutes. You can leave this page and come back.");
+  const confirming = busy === "confirm" || confirmation?.status === "PREPARING", unreachable = live && missedReads > 1;
+  const step = live && !stopping && !confirming ? conversation?.progress : undefined;
+  // Show where the reply will appear, once, after the person sends. Later reading is left alone.
+  useEffect(() => { if (step && awaitingReply.current) list.current?.querySelector(".shared-waiting")?.scrollIntoView({ block: "nearest" }); }, [!!step]);
+  const progress = working && (unreachable ? "Can’t reach Daymark. Trying again…" : stopping ? "Stopping this request…"
+    : confirming ? confirmationText.PREPARING : step ? waiting[step.step][0] : "Sending your request…");
   const canRestoreText = !archived && !text && !busy && !working && !firstTurn && !!snapshot && !!tabValue(unassignedTextKey);
   function restoreUnsentText() {
     if (!canRestoreText || action.current || !unassignedTextKey || !draftKey || drafts.get(draftPath)) return;
@@ -1101,9 +1121,10 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   }
   useEffect(() => {
     if (archived || !live && busy !== "confirm") return;
-    const timer = window.setTimeout(() => { void refresh().catch(() => {}); }, 250);
+    // A failed read must not end the wait: the reply can already be saved.
+    const timer = window.setTimeout(() => { void refresh().then(() => setMissedReads(0), () => setMissedReads(count => count + 1)); }, missedReads ? 2000 : 250);
     return () => window.clearTimeout(timer);
-  }, [snapshot, live, busy]);
+  }, [snapshot, live, busy, missedReads]);
   useLayoutEffect(() => {
     if (!list.current) return;
     const changed = lastDecision.current !== currentDecision;
@@ -1304,6 +1325,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
              <OrderedExamples examples={message.orderedExamples} />
            </details>}
       </article>)}
+      {step && <PendingReply {...step} paused={unreachable} />}
       {conversation?.offer && <section ref={proposalCard} className="shared-proposal" aria-label="Current proposal">
         <div className="shared-decision">
            <h3>{behaviorLabel(conversation.offer)}</h3>
@@ -1434,6 +1456,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
     </div>}
      {!archived && <div className={`shared-request-progress${working ? " working" : ""}`} role="group" aria-label="Current request">
        <p id="shared-request-status" role="status">{progress}</p>
+       {step && !unreachable && <span className="shared-request-time" role="timer" aria-label="Time so far">{clock(step.elapsedMs)}</span>}
        {working && <button type="button" aria-describedby="shared-request-status"
          disabled={!live || stopping} onClick={() => void stop()}>Stop this request</button>}
      </div>}

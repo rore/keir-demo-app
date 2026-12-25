@@ -208,6 +208,15 @@ test('one message makes at most two requests, and the next message has its own t
   assert.ok(next.offer);
 });
 
+test('while a person waits, the app says which step is running and for how long', { skip }, async t => {
+  const seen = [], look = async ({ call, path }) => { seen.push((await call(path)).json().conversation.progress); };
+  const { conversation } = await propose(t, [{ before: look, examples: [refused, withNotes, normal] }, { before: look, examples: complete }]);
+  assert.deepEqual(seen.map(({ step }) => step), ['WRITING', 'FIXING']);
+  assert.ok(seen[0].elapsedMs >= 0 && seen[1].elapsedMs >= seen[0].elapsedMs);
+  assert.ok(conversation.offer);
+  assert.equal(conversation.progress, undefined);
+});
+
 test('Stop during the follow-up keeps one hold, offers nothing and repeats nothing', { skip }, async t => {
   let runId;
   const stop = async ({ call, path }) => {

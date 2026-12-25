@@ -475,9 +475,20 @@
 .shared-proposal button + .shared-action-note { margin: 8px 0 0; }
 .shared-proposal .shared-action-note, .shared-current-use { color: var(--muted); }
 .shared-studio-tools { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 12px; }
-.shared-request-progress.working { display: flex; align-items: center; gap: 8px; padding: 4px 12px; }
-.shared-request-progress p { min-width: 0; margin: 0; }
+.shared-request-progress.working { display: flex; align-items: center; gap: 12px; padding-block: 8px; border-top: 1px solid var(--line); }
+.shared-request-progress p { flex: 1; min-width: 0; margin: 0; }
+.shared-request-time { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
 .shared-request-progress button { flex: none; }
+.shared-waiting ol { list-style: none; margin: 0; padding: 0; }
+.shared-waiting li { position: relative; padding: 4px 0 4px 28px; color: var(--muted); }
+.shared-waiting li::before { content: ""; position: absolute; left: 3px; top: 10px; width: 12px; height: 12px; box-sizing: border-box; border: 1.5px solid var(--control); border-radius: 50%; }
+.shared-waiting li.current { color: inherit; font-weight: 600; }
+.shared-waiting li.current::before { border-color: var(--green); background: var(--green); }
+.shared-waiting li.moving::before { animation: shared-waiting-pulse 1.4s ease-in-out infinite; }
+.shared-waiting li.done::before { content: "✓"; left: 0; top: 4px; width: 18px; height: auto; border: 0; color: var(--green); font-weight: 700; text-align: center; }
+.shared-completion-studio .shared-waiting p { margin: 8px 0 0; padding: 0; background: none; color: var(--muted); font-size: 13px; }
+@keyframes shared-waiting-pulse { 50% { opacity: .3; transform: scale(.65); } }
+@media (prefers-reduced-motion: reduce) { .shared-waiting li.moving::before { animation: none; } }
 .read-studio :is(.shared-readback, .shared-jump) {
   border-color: transparent; background: transparent; color: var(--green); text-decoration: underline; text-underline-offset: 3px;
 }
