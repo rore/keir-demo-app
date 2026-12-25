@@ -96,11 +96,12 @@ export function miniAppAuthoringHandler(packet, { compiler, check, resolveDefini
         // Added examples cannot hide what the earlier ones already showed, so only the open parts of the same programs run again.
         const open = tested?.programs === json(programs) && new Set(tested.gaps.map(partOf));
         const altered = packet.alteredPrograms(programs, entries, semantics), named = packet.alteredPrograms(programs, entries, semantics, labels);
-        const { failures, gaps } = await examine({ programs, cases, artifacts }, altered.filter(copy => !open || open.has(partOf(copy))), { signal });
+        const { status, at, failures, gaps } = await examine({ programs, cases, artifacts }, altered.filter(copy => !open || open.has(partOf(copy))), { signal });
+        if (at !== undefined) throw new PreparationError('EXAMPLES_UNAVAILABLE', `/cases/${at}`);
         // The person sees names. The provider is sent only the identities it already has.
         const shown = new Map(altered.map((copy, index) => [partOf(copy), named[index]]));
         const earlier = saved?.() ?? [];
-        if (failures) {
+        if (status === 'FAILED') {
           // An example of the saved version can contradict what the person now asks for. Only such an example may get a new expected result.
           const replace = failures.map(({ id }) => id), carried = replace.every(id =>
             isDeepStrictEqual(cases.find(scenario => scenario.id === id), earlier.find(scenario => scenario.id === id)));
@@ -115,16 +116,15 @@ export function miniAppAuthoringHandler(packet, { compiler, check, resolveDefini
           artifacts, bundleDigest: prepared.bundleDigest };
         if (Buffer.byteLength(json(proposal)) > 65536) throw new PreparationError('CANDIDATE_TOO_LARGE', '/candidate');
         const terminal = { status: 'AWAITING_USER', proposal, message: 'Review the proposed behavior and expected examples before confirming.' };
-        // A refusal or an action that no example is known to show stops the proposal. Any other gap is shown to the person.
-        const unproved = gaps.filter(({ kind }) => kind === 'never'), unshown = gaps.filter(({ checked }) => checked);
+        const unshown = gaps.filter(({ checked }) => checked);
         // More examples cannot help when a refusal or an action could not be tested at all.
-        if (unproved.some(({ checked }) => !checked)) throw new PreparationError('EXAMPLES_UNAVAILABLE', '/cases');
+        if (status === 'UNAVAILABLE') throw new PreparationError('EXAMPLES_UNAVAILABLE', '/cases');
         if (unshown.length && !retry && cases.length < 16) {
           tested = { programs: json(programs), gaps };
           retry = { path: '/cases', args: structuredClone(args) };
-          throw refuse({ code: 'EXAMPLES_INCOMPLETE' }, '/cases', gapHint(unshown), !unproved.length && terminal);
+          throw refuse({ code: 'EXAMPLES_INCOMPLETE' }, '/cases', gapHint(unshown), status === 'PASSED' && terminal);
         }
-        if (unproved.length) throw new PreparationError('EXAMPLES_INCOMPLETE', '/cases');
+        if (status !== 'PASSED') throw new PreparationError('EXAMPLES_INCOMPLETE', '/cases');
         return { event: { result: { saved: false }, terminal } };
       } catch (cause) {
         if (!(cause instanceof PreparationError)) throw cause;

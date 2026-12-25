@@ -2,7 +2,7 @@ import { digest, json } from './extension-catalog.mjs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export const DAYMARK_PACKET_PIN = 'sha256:2f4ab4631da2dba9afe90a6d71447c3afe1fda621ed7ff97ee07b8481286232f';
+export const DAYMARK_PACKET_PIN = 'sha256:6054974140d4ec56be8fa55450d7ccfd753f0b3e4cf364490ea3459f9db35422';
 const profile = { language: 'keir/3', model: 'keir-dcm/4', producer: 'keir-compiler-java/0.5.0', bundle: 'keir-mini-app/1' };
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const matches = (bytes, pin) => bytes instanceof Uint8Array && bytes.length > 0 && bytes.length <= 65536
@@ -48,10 +48,10 @@ export async function loadPreparationPacket({ manifestBytes, manifestDigest, ski
     const load = bytes => import(`data:text/javascript;base64,${Buffer.from(bytes).toString('base64')}`);
     const { correctsOnly, replacesOnly, prepareCandidateTool, readCandidate } = await load(toolBytes);
     const { readHostSemantics, undescribedUse } = await load(semanticsBytes);
-    const { alteredPrograms, changedExamples, reviewPrograms } = await load(reviewBytes);
+    const { alteredPrograms, changedExamples, reviewPrograms, verifyExamples } = await load(reviewBytes);
     if (typeof readCandidate !== 'function' || typeof correctsOnly !== 'function' || prepareCandidateTool?.(null)?.name !== 'prepare_candidate'
         || typeof readHostSemantics !== 'function' || typeof undescribedUse !== 'function'
-        || typeof alteredPrograms !== 'function' || typeof changedExamples !== 'function' || typeof replacesOnly !== 'function' || typeof reviewPrograms !== 'function') return null;
-    return { instructions, correctsOnly, replacesOnly, changedExamples, prepareCandidateTool, readCandidate, readHostSemantics, undescribedUse, reviewPrograms, alteredPrograms, manifestDigest };
+        || typeof alteredPrograms !== 'function' || typeof changedExamples !== 'function' || typeof replacesOnly !== 'function' || typeof reviewPrograms !== 'function' || typeof verifyExamples !== 'function') return null;
+    return { instructions, correctsOnly, replacesOnly, changedExamples, prepareCandidateTool, readCandidate, readHostSemantics, undescribedUse, reviewPrograms, alteredPrograms, verifyExamples, manifestDigest };
   } catch { return null; }
 }

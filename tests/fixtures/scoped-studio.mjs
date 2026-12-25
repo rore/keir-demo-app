@@ -17,7 +17,11 @@ export const prepareCandidateTool = () => ({ name: 'prepare_candidate', descript
   parameters: { type: 'object', properties: { candidate: { type: 'string' } }, required: ['candidate'], additionalProperties: false } });`),
     semanticsBytes: Buffer.from(`export const readHostSemantics = (semantics, entries) => ({ semantics, entries, undescribed: { events: [], operations: [] } });
 export const undescribedUse = () => null;`),
-    reviewBytes: Buffer.from('export const reviewPrograms = () => ({ rules: [] });\nexport const alteredPrograms = () => [];\nexport const changedExamples = () => [];'),
+    reviewBytes: Buffer.from('export const reviewPrograms = () => ({ rules: [] });\nexport const alteredPrograms = () => [];\nexport const changedExamples = () => [];\n'
+      + `export async function verifyExamples({ programs, cases, artifacts }, altered, { run }) {
+        for (const [at, scenario] of cases.entries()) if ((await run({ programs, artifacts, scenario })).outcome.status !== 'PASS') return { status: 'UNAVAILABLE', at };
+        return { status: 'PASSED', gaps: [] };
+      }`),
   };
   const pin = value => ({ bytes: value.length, sha256: digest(value).slice(7) });
   const manifestBytes = Buffer.from(JSON.stringify({ edition: 3, protocol: 'keir-authoring-preparation/1', ...pin(bytes.skillBytes),

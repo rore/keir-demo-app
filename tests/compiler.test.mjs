@@ -9,6 +9,8 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CompilerError, createCompiler } from '../src/compiler.mjs';
 import { loadHost, authoringDefinition, TASK_HOOK } from '../src/extension-catalog.mjs';
+import { daymarkFeasibilityCatalog, daymarkPublishedDefinition } from '../src/feasibility-catalog.mjs';
+import { compileBatchInTurn, compileInTurn } from '../src/mini-app-preparation.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const model = readFileSync(join(root, 'extensions/task-effect/current/dcm.json'));
@@ -416,4 +418,155 @@ test('actual pinned compiler works from a standalone directory and preserves raw
   }
   const excessiveDiagnostic = Buffer.from(JSON.stringify({ language: 'keir/2', ['x'.repeat(20_000)]: false }));
   await assert.rejects(compiler.compile(excessiveDiagnostic), error => error.code === 'COMPILER_LIMIT' && error.status === 413);
+});
+
+// ---- Several sources in one process.
+const batchDefinition = () => authoringDefinition(TASK_HOOK, 'sha256:' + sha(model));
+const frame = (...jobs) => `const int = n => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
+process.stdout.write(Buffer.concat([${jobs.map(([status, text, size = text.length]) => `int(${status}), int(${size}), Buffer.from(${JSON.stringify(text)})`).join(', ')}, int(${jobs.length})]));`;
+const two = () => [{ source, definition: batchDefinition() }, { source: Buffer.from('{'), definition: batchDefinition() }];
+
+test('the batch launcher is pinned to its own bytes and to the unchanged compiler', async () => {
+  const info = JSON.parse(await readFile(join(vendor, 'compiler-batch-provenance.json')));
+  const bytes = await readFile(join(vendor, info.artifact.file));
+  assert.equal('sha256:' + sha(bytes), info.artifact.sha256);
+  assert.equal(bytes.length, info.artifact.bytes);
+  assert.equal(info.compiler, 'keir-compiler-java/0.5.0');
+});
+
+test('a batch of nothing starts no process, and an oversized source is only its own failure', async t => {
+  const f = fixture(t, frame([0, 'one'])), compiler = createCompiler({}, { launch: f.launch });
+  assert.deepEqual(await compiler.compileBatch([]), []);
+  const large = { source: Buffer.alloc(65_537, 32), definition: batchDefinition() };
+  assert.deepEqual(await compiler.compileBatch([large]), [{ artifact: null, diagnostics: [] }]);
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(await compiler.compileBatch([large, two()[0], large]), [
+    { artifact: null, diagnostics: [] }, { artifact: Buffer.from('one'), diagnostics: [] }, { artifact: null, diagnostics: [] }]);
+  assert.equal(f.calls.length, 1);
+  await assert.rejects(compiler.compileBatch(Array(8_193).fill(two()[0])), limit);
+  // Sources and models share one input limit, which is checked before anything is copied.
+  const full = Buffer.alloc(65_536, 32), definition = batchDefinition();
+  await assert.rejects(compiler.compileBatch(Array(768).fill({ source: full, definition })), limit);
+  await assert.rejects(compiler.compileBatch(Array.from({ length: 768 }, () => ({ source, definition: { ...definition, dcmBytes: full } }))), limit);
+  await assert.rejects(compiler.compileBatch([{ source, definition: { ...definition, dcmBytes: Buffer.alloc(65_537) } }]), unavailable);
+  assert.equal(f.calls.length, 1);
+});
+
+test('a batch reads one result for each source and keeps submitted text out of diagnostics', async t => {
+  const f = fixture(t, frame([1, 'FIELD_UNKNOWN\n/source/steps/0/args/SECRET_VALUE'], [2, ''], [0, 'artifact']));
+  const definition = batchDefinition(), bytes = Buffer.from(source), jobs = [1, 2, 3].map(() => ({ source: bytes, definition }));
+  const pending = createCompiler({}, { launch: f.launch }).compileBatch(jobs);
+  bytes.fill(0); definition.dcmBytes.fill(0);
+  await f.onStart;
+  const input = await readFile(join(f.calls[0].options.cwd, 'batch.input'));
+  assert.equal(input.indexOf(model), 8, 'One shared model is sent once.');
+  assert.equal(input.lastIndexOf(model), 8);
+  assert.ok(input.includes(source));
+  assert.deepEqual(await pending, [
+    { artifact: null, diagnostics: [{ code: 'FIELD_UNKNOWN', path: '/source/steps/0/args', message: 'The document contains an unknown field.' }] },
+    { artifact: null, diagnostics: [] }, { artifact: Buffer.from('artifact'), diagnostics: [] }]);
+  await cleaned(f.calls[0]);
+});
+
+test('an incomplete or ambiguous batch gives no result at all', async t => {
+  const good = [0, 'artifact'];
+  for (const script of [
+    '', frame(good), frame(good, good, good), frame(good, good) + "process.stdout.write('x');", frame(good, good) + "process.stderr.write('warning');",
+    frame(good, good) + 'process.exitCode = 2;', frame(good, [0, '']), frame(good, [2, 'text']), frame(good, [3, '']), frame(good, [0, 'artifact', 9_999]),
+    frame(good, [1, 'UNKNOWN\n/source']), frame(good, [1, 'TYPE_MISMATCH\nC:/private']), frame(good, [1, 'TYPE_MISMATCH']),
+  ]) {
+    const f = fixture(t, script);
+    await assert.rejects(createCompiler({}, { launch: f.launch }).compileBatch(two()), error => failed(error) && !error.message.includes('private'), script);
+    await cleaned(f.calls[0]);
+  }
+  const over = fixture(t, frame(good, [0, 'x', 1_048_577]));
+  await assert.rejects(createCompiler({}, { launch: over.launch }).compileBatch(two()), limit);
+  const flood = fixture(t, 'const b = Buffer.alloc(1048576); for (let i = 0; i < 66; i++) process.stdout.write(b);');
+  await assert.rejects(createCompiler({}, { launch: flood.launch }).compileBatch(two()), limit);
+  await cleaned(flood.calls[0]);
+});
+
+test('a batch waits for the one compiler slot, keeps it until close and never outlives the time left', async t => {
+  const f = fixture(t, [okScript, frame([0, 'a'], [0, 'b']), okScript], { holdClose: true });
+  const compiler = createCompiler({ modelBytes: model }, { launch: f.launch });
+  const single = compileInTurn(compiler, source, {}), batch = compileBatchInTurn(compiler, two(), {}), last = compileInTurn(compiler, source, {});
+  const late = compileBatchInTurn(compiler, two(), { deadline: performance.now() + 1 });
+  const expired = assert.rejects(late, isError('COMPILER_TIMEOUT', 504));
+  await f.onHeldClose;
+  assert.equal(f.calls.length, 1);
+  await assert.rejects(compiler.compileBatch(two()), isError('COMPILER_BUSY', 429));
+  f.calls[0].release();
+  assert.equal((await single).artifact.toString(), 'raw artifact bytes');
+  assert.deepEqual((await batch).map(({ artifact }) => artifact.toString()), ['a', 'b']);
+  assert.equal((await last).artifact.toString(), 'raw artifact bytes');
+  await expired;
+  assert.equal(f.calls.length, 3, 'The late batch started no process.');
+});
+
+test('a stopped or slow batch is killed, cleaned up and leaves the slot free', async t => {
+  const wait = 'setInterval(()=>{},10000);', f = fixture(t, [wait, wait, frame([0, 'a'], [0, 'b'])]);
+  const compiler = createCompiler({}, { launch: f.launch }), abort = new AbortController();
+  const pending = compiler.compileBatch(two(), { signal: abort.signal });
+  const cancelled = assert.rejects(pending, isError('COMPILER_CANCELLED', 499));
+  await f.onStart;
+  abort.abort();
+  await cancelled;
+  await cleaned(f.calls[0]);
+  await assert.rejects(compiler.compileBatch(two(), { deadline: performance.now() + 1_000 }), isError('COMPILER_TIMEOUT', 504));
+  await cleaned(f.calls[1]);
+  assert.equal((await compiler.compileBatch(two())).length, 2);
+});
+
+test('time spent before the launch counts against the deadline', async t => {
+  const f = fixture(t, frame([0, 'a'], [0, 'b'])), compiler = createCompiler({}, { launch: f.launch });
+  const jobs = two(), definition = jobs[0].definition, late = {};
+  Object.defineProperty(late, 'source', { get() { for (const end = performance.now() + 60; performance.now() < end;); return source; } });
+  await assert.rejects(compiler.compileBatch([{ get source() { return late.source; }, definition }, jobs[1]], { deadline: performance.now() + 50 }), isError('COMPILER_TIMEOUT', 504));
+  assert.equal(f.calls.length, 0);
+  assert.equal((await compiler.compileBatch(jobs)).length, 2);
+});
+
+test('a batch that could not be cleaned up gives no result and keeps the slot', async t => {
+  const f = fixture(t, frame([0, 'a'], [0, 'b'])), compiler = createCompiler({ modelBytes: model }, { launch: f.launch, async remove() { throw new Error('In use.'); } });
+  t.after(() => rm(f.calls[0].options.cwd, { recursive: true, force: true }));
+  await assert.rejects(compiler.compileBatch(two()), failed);
+  await assert.rejects(compiler.compileBatch(two()), isError('COMPILER_BUSY', 429));
+  await assert.rejects(compiler.compile(source), isError('COMPILER_BUSY', 429));
+  assert.equal(f.calls.length, 1);
+});
+
+test('a changed launcher, its pin or an untrusted definition stops the batch but not a single source', async t => {
+  const directory = await temporary(t), f = fixture(t), batch = 'keir-compiler-batch-0.1.0.jar', provenance = 'compiler-batch-provenance.json';
+  for (const name of [jarName, 'compiler-provenance.json']) await cp(join(vendor, name), join(directory, name));
+  const compiler = createCompiler({ modelBytes: model }, { launch: f.launch, distributionDirectory: directory });
+  await assert.rejects(compiler.compileBatch(two()), unavailable);
+  await cp(join(vendor, provenance), join(directory, provenance));
+  const altered = await readFile(join(vendor, batch)); altered[0] ^= 1;
+  await writeFile(join(directory, batch), altered);
+  await assert.rejects(compiler.compileBatch(two()), unavailable);
+  await cp(join(vendor, batch), join(directory, batch));
+  await assert.rejects(compiler.compileBatch([two()[0], { source, definition: { ...batchDefinition(), dcmBytes: Buffer.from('{}') } }]), unavailable);
+  assert.equal(f.calls.length, 0);
+  await compiler.compile(source);
+  assert.equal(f.calls.length, 1);
+});
+
+test('one process gives the same bytes and rejections as the pinned CLI, for several models', { skip: !qualifiedJava && !process.env.CI }, async () => {
+  const launches = [], compiler = createCompiler({ javaExecutable: java }, { launch: (...args) => { launches.push(args); return spawn(...args); } });
+  const target = 'TEAM:00000000-0000-4000-8000-000000000000', hook = 'TaskBeforeCreate';
+  const { domain, model: current } = daymarkFeasibilityCatalog({ target }).entries.find(entry => Object.hasOwn(entry.entrypoints, hook));
+  const guard = decision => ({ definition: daymarkPublishedDefinition(target, current.digest, hook), source: Buffer.from(JSON.stringify({ language: 'keir/3', entrypoint: hook, name: 'guard',
+    domain: { ...domain, fingerprint: current.digest }, steps: [{ id: 'noted', let: { cel: 'input.hasNotes' } }], return: { record: { decision, message: { literal: 'Add notes – please.' } } } })) });
+  const definition = batchDefinition(), effect = change => ({ definition, source: Buffer.from(JSON.stringify({ ...JSON.parse(source), ...change })) });
+  const jobs = [effect({}), effect({ steps: [] }), guard({ cel: 'input.hasNotes ? "ALLOW" : "DENY"' }), { definition, source: Buffer.from('{') },
+    guard({ cel: 'input.unknown ? "ALLOW" : "DENY"' }), effect({ ['é'.repeat(20)]: 1 }), effect({ ['x'.repeat(20_000)]: 1 }), guard({ cel: 'noted ? "DENY" : "ALLOW"' }), effect({ name: 'last' })];
+  const single = [];
+  for (const { source, definition } of jobs) {
+    try { single.push(await compiler.compile(source, { definition })); }
+    catch (error) { assert.ok(limit(error)); single.push({ artifact: null, diagnostics: [] }); }
+  }
+  launches.length = 0;
+  assert.deepEqual(await compiler.compileBatch(jobs), single);
+  assert.equal(launches.length, 1);
+  assert.deepEqual(single.map(({ artifact }) => !!artifact), [true, false, true, false, false, false, false, true, true]);
 });

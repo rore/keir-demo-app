@@ -1,0 +1,23 @@
+{
+  "schema": "keir-demo-compiler-batch-distribution/1",
+  "compiler": "keir-compiler-java/0.5.0",
+  "status": "verified-candidate",
+  "release": null,
+  "artifact": {
+    "file": "keir-compiler-batch-0.1.0.jar",
+    "sha256": "sha256:dc1ce1b7163489c0bcd4a80ae52471069034234ed5ac2a0a13295211719e59b5",
+    "bytes": 2537
+  },
+  "source": {
+    "repository": "https://github.com/rore/keir-core",
+    "path": "compiler-java/batch",
+    "revision": "48d7054448aa68f958598ee0b016416a7587c52c",
+    "sha256": "sha256:942181037242c6e1d78b9d3d54d7e5796a18f9f1a8606e7458f1d12ceaf48d5f"
+  },
+  "java": {
+    "bytecode_minimum": 21,
+    "class_major": 65,
+    "built_with": "SapMachine 21.0.12.1+1-LTS"
+  },
+  "license": "Apache-2.0"
+}

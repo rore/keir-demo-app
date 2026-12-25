@@ -264,7 +264,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
       described: () => describedAtDiscovery,
       saved: () => savedExamples,
       names: () => adapter.names?.(hostScope),
-      examine: (prepared, altered, { signal }) => examineExamples(prepared, altered, { target: projectId, actor, adapter, isolation: isolationDeclarations,
+      examine: (prepared, altered, { signal }) => examineExamples(packet, prepared, altered, { target: projectId, actor, adapter, isolation: isolationDeclarations,
         compiler: authoring.compiler, signal, resolveDefinition: (model, entrypoint) => adapter.resolveDefinition({ ...hostScope, model, entrypoint }),
         check() { if (!current()) throw new AuthoringError('STALE_CONTEXT'); } }),
       check(candidate) {

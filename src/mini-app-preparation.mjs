@@ -16,11 +16,13 @@ export class PreparationError extends Error {
 
 // The compiler runs one job at a time and refuses a second one, so callers wait for their turn.
 const turns = new WeakMap();
-export function compileInTurn(compiler, source, options) {
-  const turn = (turns.get(compiler) ?? Promise.resolve()).then(() => compiler.compile(source, options));
+function inTurn(compiler, job) {
+  const turn = (turns.get(compiler) ?? Promise.resolve()).then(job);
   turns.set(compiler, turn.catch(() => {}));
   return turn;
 }
+export const compileInTurn = (compiler, source, options) => inTurn(compiler, () => compiler.compile(source, options));
+export const compileBatchInTurn = (compiler, jobs, options) => inTurn(compiler, () => compiler.compileBatch(jobs, options));
 
 const schemas = new Ajv({ ownProperties: true, addUsedSchema: false });
 function compileScopedSchema(schema) {

@@ -14,6 +14,7 @@ The Personal customization path uses the independently packaged Node runtime and
 | Pinned Core packet, published operations and preparation | [preparation-packet.mjs](preparation-packet.mjs), [feasibility-catalog.mjs](feasibility-catalog.mjs), [mini-app-authoring.mjs](mini-app-authoring.mjs), [mini-app-preparation.mjs](mini-app-preparation.mjs) |
 | What Daymark's events and operations mean, its version, and the saved versions a change affects | [host-semantics.mjs](host-semantics.mjs) |
 | What an example may do, and how it runs against isolated tasks | [mini-app-native-check.mjs](mini-app-native-check.mjs) |
+| Runs a proposal and its altered copies for [Core's verifier](https://github.com/rore/keir-core/blob/main/docs/specs/host-semantics.md#check-what-the-examples-show) | [mini-app-examples.mjs](mini-app-examples.mjs) |
 | Turns, Confirm, accounting and provider transport | [authoring-service.mjs](authoring-service.mjs), [team-authoring-turns.mjs](team-authoring-turns.mjs), [shared-completion-authoring.mjs](shared-completion-authoring.mjs), [authoring-provider.mjs](authoring-provider.mjs) |
 | Saved revisions, evidence, approval and selection | [extension-lifecycle.mjs](extension-lifecycle.mjs) |
 | Host UI and the customization list | [web/main.tsx](web/main.tsx), [web/Customizations.tsx](web/Customizations.tsx) |

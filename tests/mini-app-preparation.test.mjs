@@ -562,7 +562,7 @@ test('a diagnosed literal annotation cannot be used to change the candidate', as
     value => { value.agreement.exclusions.push('Only on Mondays.'); },
   ]) {
     let compiles = 0;
-    const handler = miniAppAuthoringHandler(packet, { described: describedBy(packet, target), examine: async () => ({ gaps: [] }), base, target, isolation: teamMiniAppIsolation, check() {}, resolveDefinition: () => definition,
+    const handler = miniAppAuthoringHandler(packet, { described: describedBy(packet, target), examine: async () => ({ status: 'PASSED', gaps: [] }), base, target, isolation: teamMiniAppIsolation, check() {}, resolveDefinition: () => definition,
       validatePlan: (programs, cases) => validateTeamMiniAppPlan(programs, cases, base),
       compiler: { async compile() { assert.equal(++compiles, 1); return compiled; } } });
     await assert.rejects(run(handler, candidate), {
@@ -600,7 +600,7 @@ test('one correction may change only the place that was rejected', async t => {
       save('Dated', '2026-02-01T09:00:00.000Z', { dueAt: '2026-02-01T09:00:00.000Z', effect: 'NONE' })] };
   const good = candidateArgs(candidate, packet.prepareCandidateTool(personalMiniAppIsolation));
   const changed = (args, mutate) => { const copy = structuredClone(args); mutate(copy.candidate); return copy; };
-  const handler = () => miniAppAuthoringHandler(packet, { described: describedBy(packet, target), examine: async () => ({ gaps: [] }), target, base: {}, isolation: personalMiniAppIsolation, snapshot: () => snapshot, check() {},
+  const handler = () => miniAppAuthoringHandler(packet, { described: describedBy(packet, target), examine: async () => ({ status: 'PASSED', gaps: [] }), target, base: {}, isolation: personalMiniAppIsolation, snapshot: () => snapshot, check() {},
     resolveDefinition: (digest, hook) => daymarkPublishedDefinition(target, digest, hook), validatePlan: validatePersonalMiniAppPlan, compiler: createCompiler() });
   const rejected = async (tool, args) => {
     try { await tool.run(null, args, {}); } catch (error) { return error; }

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 
@@ -10,7 +10,11 @@ const JAR = 'keir-compiler-java-0.5.0-cli.jar';
 const JAR_BYTES = 8_826_669;
 const JAR_HASH = '1561dd1cce36c2eb3521442dcedbfd3a0ba4f1781b1e052a079ecdab32366c36';
 const IDENTITY = 'keir-compiler-java/0.5.0';
+// Core's small launcher calls the compiler above for several sources in one process.
+const BATCH = { file: 'keir-compiler-batch-0.1.0.jar', bytes: 2537, hash: 'dc1ce1b7163489c0bcd4a80ae52471069034234ed5ac2a0a13295211719e59b5' };
 const SOURCE_LIMIT = 65_536, OUTPUT_LIMIT = 1_048_576, ERROR_LIMIT = 16_384;
+// The launcher has the same limits. All three count the framing around the documents.
+const BATCH_JOBS = 8_192, BATCH_INPUT = 48 * 1_048_576, BATCH_OUTPUT = 64 * 1_048_576;
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const failures = {
   COMPILER_UNAVAILABLE: [503, 'Source compilation is unavailable. Check the qualified Java and compiler setup.'],
@@ -77,7 +81,12 @@ function diagnostics(bytes) {
   try {
     const parsed = JSON.parse(utf8.decode(bytes));
     if (!Array.isArray(parsed) || parsed.length !== 1) throw 0;
-    const item = parsed[0];
+    return publicDiagnostics(parsed[0]);
+  } catch { throw failure('COMPILER_FAILED'); }
+}
+
+function publicDiagnostics(item) {
+  try {
     if (!item || Object.keys(item).sort().join() !== 'code,message,path' || typeof item.code !== 'string' || !Object.hasOwn(messages, item.code)
       || typeof item.message !== 'string' || typeof item.path !== 'string') throw 0;
     const [empty, root, ...parts] = item.path.split('/');
@@ -131,12 +140,45 @@ function childEnvironment(directory) {
   return env;
 }
 
-function runChild(java, directory, signal, launch, timeoutMs, killGraceMs) {
+const int = value => { const bytes = Buffer.alloc(4); bytes.writeUInt32BE(value); return bytes; };
+
+function batchInput(models, jobs) {
+  const document = bytes => [int(bytes.length), bytes];
+  return Buffer.concat([int(models.length), ...models.flatMap(document),
+    int(jobs.length), ...jobs.flatMap(({ model, source }) => [int(model), ...document(source)])]);
+}
+
+// Every job must have exactly one valid result, in order. Otherwise none of them is used.
+function batchResults(bytes, count) {
+  let at = 0;
+  const read = size => {
+    if (at + size > bytes.length) throw failure('COMPILER_FAILED');
+    return bytes.subarray(at, at += size);
+  };
+  const results = Array.from({ length: count }, () => {
+    const status = read(4).readUInt32BE(), size = read(4).readUInt32BE();
+    if (size > (status === 0 ? OUTPUT_LIMIT : ERROR_LIMIT)) throw failure('COMPILER_LIMIT');
+    const result = read(size);
+    if (status === 0 && size) return { artifact: Buffer.from(result), diagnostics: Object.freeze([]) };
+    if (status === 1) {
+      const text = utf8.decode(result), end = text.indexOf('\n');
+      return { artifact: null, diagnostics: publicDiagnostics({ code: text.slice(0, end), path: text.slice(end + 1), message: '' }) };
+    }
+    if (status === 2 && !size) return FAILED_JOB;
+    throw failure('COMPILER_FAILED');
+  });
+  if (read(4).readUInt32BE() !== count || at !== bytes.length) throw failure('COMPILER_FAILED');
+  return results;
+}
+// The compiler gave no usable answer for this one source.
+const FAILED_JOB = Object.freeze({ artifact: null, diagnostics: Object.freeze([]) });
+
+function runChild(java, directory, program, outputLimit, finish, signal, launch, timeoutMs, killGraceMs) {
   return new Promise((resolve, reject) => {
     let child;
     try {
       child = launch(java, ['-Xmx256m', '-XX:-UsePerfData', '-Djava.io.tmpdir=' + directory, '-Duser.home=' + directory,
-        '-jar', join(directory, 'compiler.jar'), join(directory, 'source.input'), join(directory, 'dcm.json')],
+        ...program],
       { cwd: directory, env: childEnvironment(directory), shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     } catch { reject(failure('COMPILER_UNAVAILABLE')); return; }
     let closed = false, stopped, killTimer;
@@ -162,7 +204,7 @@ function runChild(java, directory, signal, launch, timeoutMs, killGraceMs) {
     child.stdout?.on('data', chunk => {
       if (closed || stopped) return;
       outputBytes += chunk.length;
-      if (outputBytes > OUTPUT_LIMIT) stop(failure('COMPILER_LIMIT'));
+      if (outputBytes > outputLimit) stop(failure('COMPILER_LIMIT'));
       else stdout.push(Buffer.from(chunk));
     });
     child.stderr?.on('data', chunk => {
@@ -179,21 +221,34 @@ function runChild(java, directory, signal, launch, timeoutMs, killGraceMs) {
       signal?.removeEventListener('abort', cancel);
       if (stopped) { reject(stopped); return; }
       try {
-        if (code === 0 && outputBytes > 0 && errorBytes === 0) {
-          resolve({ artifact: Buffer.concat(stdout, outputBytes), diagnostics: Object.freeze([]) });
-        } else if (code === 1 && outputBytes === 0 && errorBytes > 0) {
-          resolve({ artifact: null, diagnostics: diagnostics(Buffer.concat(stderr, errorBytes)) });
-        } else reject(failure('COMPILER_FAILED'));
-      } catch { reject(failure('COMPILER_FAILED')); }
+        resolve(finish(code, Buffer.concat(stdout, outputBytes), Buffer.concat(stderr, errorBytes)));
+      } catch (error) { reject(error instanceof CompilerError ? error : failure('COMPILER_FAILED')); }
     });
     if (!child.stdout || !child.stderr) stop(failure('COMPILER_FAILED'));
     if (signal?.aborted) cancel();
   });
 }
 
+function singleResult(code, output, errors) {
+  if (code === 0 && output.length && !errors.length) return { artifact: output, diagnostics: Object.freeze([]) };
+  if (code === 1 && !output.length && errors.length) return { artifact: null, diagnostics: diagnostics(errors) };
+  throw failure('COMPILER_FAILED');
+}
+
+async function readPinned(directory, provenance, compiler, file, size, digest) {
+  try {
+    const metadata = JSON.parse(utf8.decode(await readBounded(join(directory, provenance), SOURCE_LIMIT)));
+    if (metadata.compiler !== compiler || metadata.artifact?.file !== file
+      || metadata.artifact.bytes !== size || metadata.artifact.sha256 !== 'sha256:' + digest) throw 0;
+    const jar = await readBounded(join(directory, file), size);
+    if (jar.length !== size || hash(jar) !== digest) throw 0;
+    return jar;
+  } catch { throw failure('COMPILER_UNAVAILABLE'); }
+}
+
 // The second argument contains trusted test seams, never request-controlled configuration.
 export function createCompiler({ modelBytes, javaExecutable } = {}, {
-  launch = spawn, timeoutMs = 10_000, killGraceMs = 250,
+  launch = spawn, remove = rm, timeoutMs = 10_000, killGraceMs = 250,
   distributionDirectory = fileURLToPath(new URL('../vendor/', import.meta.url)),
 } = {}) {
   const model = modelBytes instanceof Uint8Array && modelBytes.byteLength <= SOURCE_LIMIT ? Buffer.from(modelBytes) : null;
@@ -202,11 +257,61 @@ export function createCompiler({ modelBytes, javaExecutable } = {}, {
     && Number.isInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 10_000
     && Number.isInteger(killGraceMs) && killGraceMs > 0 && killGraceMs <= 250;
   let active = false;
+
+  async function trustedModel(definition, resolveTrustedDefinition) {
+    const { definitionForPins } = await import('./extension-catalog.mjs');
+    const trusted = (resolveTrustedDefinition ?? definitionForPins)(definition.pins);
+    if (definition.definitionId !== trusted.definitionId || !(definition.dcmBytes instanceof Uint8Array)
+         || !Buffer.from(definition.dcmBytes).equals(trusted.dcmBytes)
+         || trusted.dcmBytes.length > SOURCE_LIMIT || trusted.pins.compiler !== IDENTITY
+         || trusted.pins.modelRef.digest !== 'sha256:' + hash(trusted.dcmBytes)) throw 0;
+    return Buffer.from(trusted.dcmBytes);
+  }
+
+  // Holds the only compiler slot from here until the child has closed and its directory is gone.
+  // `expires` is on the performance.now() clock and covers everything the caller did since it was set.
+  async function inSlot(signal, expires, prepare) {
+    active = true;
+    let directory;
+    function check() {
+      if (signal?.aborted) throw failure('COMPILER_CANCELLED');
+      if (performance.now() >= expires) throw failure('COMPILER_TIMEOUT');
+    }
+    const checked = async work => {
+      try { return await work(); } catch (error) { check(); throw error instanceof CompilerError ? error : failure('COMPILER_UNAVAILABLE'); }
+    };
+    try {
+      const { files, program, outputLimit, finish } = await prepare(checked);
+      const jar = await checked(() => readPinned(distributionDirectory, 'compiler-provenance.json', IDENTITY, JAR, JAR_BYTES, JAR_HASH));
+      check();
+      directory = await mkdtemp(join(tmpdir(), 'keir-compile-'));
+      for (const [name, bytes] of [['compiler.jar', jar], ...files]) {
+        await writeFile(join(directory, name), bytes, { flag: 'wx', mode: 0o600 });
+        check();
+      }
+      return await runChild(java, directory, program(directory), outputLimit, finish, signal, launch, expires - performance.now(), killGraceMs);
+    } catch (error) {
+      if (error instanceof CompilerError) throw error;
+      throw failure('COMPILER_FAILED');
+    } finally {
+      try {
+        if (directory) await remove(directory, { recursive: true, force: true, maxRetries: 2, retryDelay: 25 });
+      } catch { throw failure('COMPILER_FAILED'); }
+      // Failed cleanup deliberately retains the slot instead of accumulating private jobs.
+      active = false;
+      if (signal?.aborted) throw failure('COMPILER_CANCELLED');
+    }
+  }
+  function admit(signal) {
+    if (signal !== undefined && !(signal instanceof AbortSignal)) throw failure('COMPILER_FAILED');
+    if (signal?.aborted) throw failure('COMPILER_CANCELLED');
+    if (active) throw failure('COMPILER_BUSY');
+  }
+
   return Object.freeze({
     async compile(sourceBytes, { signal, definition, resolveTrustedDefinition } = {}) {
-      if (signal !== undefined && !(signal instanceof AbortSignal)) throw failure('COMPILER_FAILED');
-      if (signal?.aborted) throw failure('COMPILER_CANCELLED');
-      if (active) throw failure('COMPILER_BUSY');
+      const expires = performance.now() + timeoutMs;
+      admit(signal);
       if (!configured || (!model?.length && definition === undefined)) throw failure('COMPILER_UNAVAILABLE');
       if (!(sourceBytes instanceof Uint8Array)) return { artifact: null, diagnostics: Object.freeze([Object.freeze({ code: 'SYNTAX_INVALID', path: '/source', message: messages.SYNTAX_INVALID })]) };
       if (sourceBytes.byteLength > SOURCE_LIMIT) throw failure('COMPILER_LIMIT');
@@ -214,52 +319,53 @@ export function createCompiler({ modelBytes, javaExecutable } = {}, {
       let requestedDefinition;
       try { requestedDefinition = definition === undefined ? undefined : structuredClone(definition); }
       catch { throw failure('COMPILER_UNAVAILABLE'); }
-      active = true;
-      const started = performance.now();
-      let directory;
-      function check() {
-        if (signal?.aborted) throw failure('COMPILER_CANCELLED');
-        if (performance.now() - started >= timeoutMs) throw failure('COMPILER_TIMEOUT');
-      }
-      try {
-        let selectedModel = model;
-        if (requestedDefinition !== undefined) {
-          try {
-            const { definitionForPins } = await import('./extension-catalog.mjs');
-            const trusted = (resolveTrustedDefinition ?? definitionForPins)(requestedDefinition.pins);
-            if (requestedDefinition.definitionId !== trusted.definitionId || !(requestedDefinition.dcmBytes instanceof Uint8Array)
-                 || !Buffer.from(requestedDefinition.dcmBytes).equals(trusted.dcmBytes)
-                 || trusted.dcmBytes.length > SOURCE_LIMIT || trusted.pins.compiler !== IDENTITY
-                 || trusted.pins.modelRef.digest !== 'sha256:' + hash(trusted.dcmBytes)) throw 0;
-            selectedModel = Buffer.from(trusted.dcmBytes);
-          } catch { check(); throw failure('COMPILER_UNAVAILABLE'); }
+      return inSlot(signal, expires, async checked => ({
+        files: [['source.input', source], ['dcm.json', requestedDefinition === undefined ? model
+          : await checked(() => trustedModel(requestedDefinition, resolveTrustedDefinition))]],
+        program: directory => ['-jar', join(directory, 'compiler.jar'), join(directory, 'source.input'), join(directory, 'dcm.json')],
+        outputLimit: OUTPUT_LIMIT, finish: singleResult,
+      }));
+    },
+    // Compiles each {source, definition} in one process and returns one result for each, in order. A rejected source
+    // does not affect the others. An unusable run gives no result at all. `deadline` is on the performance.now() clock.
+    async compileBatch(requested, { signal, deadline = Infinity, resolveTrustedDefinition } = {}) {
+      const expires = Math.min(performance.now() + timeoutMs, deadline);
+      admit(signal);
+      if (!configured) throw failure('COMPILER_UNAVAILABLE');
+      if (requested.length > BATCH_JOBS) throw failure('COMPILER_LIMIT');
+      if (performance.now() >= expires) throw failure('COMPILER_TIMEOUT');
+      const results = requested.map(() => FAILED_JOB), definitions = new Map(), jobs = [];
+      // The exact size of the input, counted before anything is copied.
+      let size = 8;
+      const grow = bytes => { if ((size += bytes) > BATCH_INPUT) throw failure('COMPILER_LIMIT'); };
+      for (const [at, { source, definition }] of requested.entries()) {
+        // Each source keeps its own limit. An oversized one is not compiled.
+        if (!(source instanceof Uint8Array) || source.byteLength > SOURCE_LIMIT) continue;
+        if (!definitions.has(definition)) {
+          const model = definition?.dcmBytes;
+          if (!(model instanceof Uint8Array) || model.byteLength > SOURCE_LIMIT) throw failure('COMPILER_UNAVAILABLE');
+          grow(4 + model.byteLength);
+          definitions.set(definition, definitions.size);
         }
-        let jar;
-        try {
-          const metadata = JSON.parse(utf8.decode(await readBounded(join(distributionDirectory, 'compiler-provenance.json'), SOURCE_LIMIT)));
-          if (metadata.compiler !== IDENTITY || metadata.artifact?.file !== JAR
-            || metadata.artifact.bytes !== JAR_BYTES || metadata.artifact.sha256 !== 'sha256:' + JAR_HASH) throw 0;
-          jar = await readBounded(join(distributionDirectory, JAR), JAR_BYTES);
-          if (jar.length !== JAR_BYTES || hash(jar) !== JAR_HASH) throw 0;
-        } catch { check(); throw failure('COMPILER_UNAVAILABLE'); }
-        check();
-        directory = await mkdtemp(join(tmpdir(), 'keir-compile-'));
-        for (const [name, bytes] of [['compiler.jar', jar], ['source.input', source], ['dcm.json', selectedModel]]) {
-          await writeFile(join(directory, name), bytes, { flag: 'wx', mode: 0o600 });
-          check();
-        }
-        return await runChild(java, directory, signal, launch, timeoutMs - (performance.now() - started), killGraceMs);
-      } catch (error) {
-        if (error instanceof CompilerError) throw error;
-        throw failure('COMPILER_FAILED');
-      } finally {
-        try {
-          if (directory) await rm(directory, { recursive: true, force: true, maxRetries: 2, retryDelay: 25 });
-        } catch { throw failure('COMPILER_FAILED'); }
-        // Failed cleanup deliberately retains the slot instead of accumulating private jobs.
-        active = false;
-        if (signal?.aborted) throw failure('COMPILER_CANCELLED');
+        grow(8 + source.byteLength);
+        jobs.push({ at, model: definitions.get(definition), source });
       }
+      if (!jobs.length) return results;
+      for (const job of jobs) job.source = Buffer.from(job.source);
+      const compiled = await inSlot(signal, expires, async checked => {
+        const models = await checked(() => Promise.all([...definitions.keys()].map(definition => trustedModel(structuredClone(definition), resolveTrustedDefinition))));
+        const input = batchInput(models, jobs);
+        return { files: [['batch.jar', await checked(() => readPinned(distributionDirectory, 'compiler-batch-provenance.json', IDENTITY, BATCH.file, BATCH.bytes, BATCH.hash))],
+          ['batch.input', input]],
+          program: () => ['-cp', ['compiler.jar', 'batch.jar'].join(delimiter), 'dev.keir.compiler.batch.BatchCli', 'batch.input'],
+          outputLimit: BATCH_OUTPUT,
+          finish(code, output, errors) {
+            if (code !== 0 || errors.length) throw failure('COMPILER_FAILED');
+            return batchResults(output, jobs.length);
+          } };
+      });
+      for (const [index, { at }] of jobs.entries()) results[at] = compiled[index];
+      return results;
     },
   });
 }

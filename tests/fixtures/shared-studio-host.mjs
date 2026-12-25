@@ -102,7 +102,7 @@ export async function sharedStudioHost({ lost = false, loseWrite = false, provid
       compilations++;
       if (hold) { const release = hold; hold = null; awaiting = true; await release; }
       return compiler.compile(source, options);
-    } },
+    }, compileBatch: compiler.compileBatch },
     authoring: { preparation,
       config: readAuthoringConfig(providerOff ? {} : { KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra', KEIR_AI_MAX_USD: '50', OPENAI_API_KEY: 'offline-fixture' }),
       checkpointFault({ phase }) { if (phase === 'SHARED_CONFIRM' && (typeof lost === 'function' ? lost() : lost)) throw new Error('Synthetic lost response'); },

@@ -132,11 +132,15 @@ test('a rule that fails its own example is not offered, and no second request is
 // A copy is the original with one part changed. This compiler behaves differently for the copy that never refuses, and only for that one.
 const forNever = change => {
   const compiler = createCompiler(), seen = [];
-  return { seen, async compile(source, options) {
-    const program = JSON.parse(source), decision = program.return?.record.decision?.cel;
-    if (!/\? 'ALLOW' : "ALLOW"$/.test(decision ?? '')) return compiler.compile(source, options);
-    seen.push(decision);
-    return change(program) ? compiler.compile(Buffer.from(JSON.stringify(program)), options) : { artifact: null, diagnostics: [{ code: 'SYNTAX_INVALID', path: '/source', message: 'Unavailable.' }] };
+  return { seen, compile: compiler.compile, async compileBatch(jobs, options) {
+    const sent = jobs.map(job => {
+      const program = JSON.parse(job.source), decision = program.return?.record.decision?.cel;
+      if (!/\? 'ALLOW' : "ALLOW"$/.test(decision ?? '')) return job;
+      seen.push(decision);
+      return change(program) ? { ...job, source: Buffer.from(JSON.stringify(program)) } : null;
+    });
+    const results = await compiler.compileBatch(sent.filter(Boolean), options);
+    return sent.map(job => job ? results.shift() : { artifact: null, diagnostics: [{ code: 'SYNTAX_INVALID', path: '/source', message: 'Unavailable.' }] });
   } };
 };
 for (const [name, change] of [
@@ -152,10 +156,19 @@ for (const [name, change] of [
 });
 
 test('any other part that could not be tested is shown as such', { skip }, async t => {
-  const real = createCompiler(), compiler = { compile: (source, options) => String(source).includes("'DENY'") ? { artifact: null, diagnostics: [] } : real.compile(source, options) };
+  const real = createCompiler(), compiler = { compile: real.compile, compileBatch: async (jobs, options) => (await real.compileBatch(jobs, options))
+    .map((result, at) => String(jobs[at].source).includes("'DENY'") ? { artifact: null, diagnostics: [] } : result) };
   const { offered, requests } = await propose(t, [{ examples: complete }], [], compiler);
   assert.equal(requests.length, 1, 'More examples cannot help here.');
   assert.deepEqual(offered.review.gaps.map(({ kind, checked }) => [kind, checked]), [['always', false]]);
+});
+
+test('when the copies cannot be compiled at all, no example counts as proof and nothing is offered', { skip }, async t => {
+  const real = createCompiler(), compiler = { compile: real.compile, async compileBatch() { throw new Error('The run was incomplete.'); } };
+  const { conversation, requests } = await propose(t, [{ examples: complete }], [], compiler);
+  assert.equal(requests.length, 1);
+  assert.equal(conversation.status, 'BLOCKED');
+  assert.equal(conversation.offer, null);
 });
 
 test('a condition written in place leaves the same gap as a named one', { skip }, async t => {
