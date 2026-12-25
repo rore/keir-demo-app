@@ -26,7 +26,7 @@ In a Team project, every discussion works on the project's latest saved version.
 <a id="team-projects"></a>
 ### In a Team project
 
-A Team rule applies to everyone's tasks in the project. The steps are the same, but only project admins can take them. If the project already has a draft, discussion or rule, the button says **Open Studio**. Other members can open **Customizations** to read the rules in use.
+A Team rule applies to everyone's tasks in the project. One request can produce several rules that work together. The [Team walkthrough](team-walkthrough.md) shows an example. The steps are the same, but only project admins can take them. If the project already has a draft, discussion or rule, the button says **Open Studio**. Other members can open **Customizations** to read the rules in use.
 
 - **Each task keeps the rule that was on when it was created.** Turning a rule on or off affects only tasks created later.
 - **To block a rule for existing tasks too, revoke it:** in Studio, open **More → Advanced: emergency revocation**. Match the version with **Rule version for this task** in an affected task's details.

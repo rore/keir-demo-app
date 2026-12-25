@@ -6,7 +6,10 @@ Start at the top, and go deeper when you need more detail.
 
 ## 1. See it
 
-- [Walkthrough](customization-walkthrough.md): from a request to a running extension, with screenshots
+- [Walkthrough](customization-walkthrough.md): from a request to a running extension
+- [Team walkthrough](team-walkthrough.md): several rules that work as one, called a mini-app
+
+Both show real sessions with a real AI assistant.
 
 ## 2. Try it
 
@@ -16,7 +19,7 @@ Start at the top, and go deeper when you need more detail.
 
 ## 3. See how it uses Keir
 
-- [How Daymark uses Keir](read-extension-lifecycle.md), for developers adding Keir to their own application
+- [How Daymark uses Keir](read-extension-lifecycle.md), for developers adding Keir to their own application. It includes [how a mini-app runs](read-extension-lifecycle.md#team-projects)
 
 To learn about Keir itself, read [Inside Keir](https://github.com/rore/keir-core/blob/main/docs/inside-keir.md).
 

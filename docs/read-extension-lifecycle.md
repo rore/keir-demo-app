@@ -3,7 +3,7 @@
 
 This page is for developers. It shows how a real application, Daymark, connects Keir to its own data, permissions and screens. Read [Inside Keir](https://github.com/rore/keir-core/blob/main/docs/inside-keir.md) first if you want to know how Keir itself works.
 
-It describes Personal customizations. [Team projects](#team-projects) add a few rules of their own.
+Most of the page describes Personal customizations. [Team rules](#team-projects) shows how several rules work together as one mini-app.
 
 ## Who does what
 
@@ -127,13 +127,83 @@ Turning the same rule on again needs the exact version, passing evidence and app
 Passing the examples and being approved don't prove that Daymark's real services work. Those guarantees have their own [tests](../tests/README.md).
 
 <a id="team-projects"></a>
-### Rules shared by a team
+## Team rules: several rules as one mini-app
 
-- Only project admins can create, approve and turn on rules.
-- Each task is saved with the rule version that applied when it was created, or with "no rule". Later changes affect only new tasks.
-- If a task's rule can't run when someone completes the task, completion is blocked.
-- An admin can revoke a version permanently. It then can't act again, even for tasks that already use it.
-- If Daymark can't tell whether a follow-up was created, the original task stays unresolved until the receipt answers it.
+In a Team project, one customization can have a rule for each of four moments. Keir calls such a set a [mini-app](https://github.com/rore/keir-core/blob/main/docs/mini-apps.md). Daymark tests, approves and turns on the whole set together.
+
+This section looks inside the camera loan from the [Team walkthrough](team-walkthrough.md).
+
+### The three rules
+
+Each rule is a separate Keir extension with its own published model.
+
+| Moment | Entrypoint | What the loan rule does |
+| --- | --- | --- |
+| Before a task is saved | `TaskBeforeCreate` | Not used here |
+| After a task is saved | `TaskCreated` | Creates **Return check**, linked to the loan |
+| Before a task is completed | `TaskBeforeComplete` | Reads the linked task, then allows or denies |
+| After a task is completed | `TaskCompleted` | Creates **Clean and reshelve** |
+
+`TaskBeforeComplete` exists only in Team projects.
+
+### How two rules are linked
+
+The rules don't call each other or share variables. They meet in Daymark's data.
+
+The first rule names the loan as the parent of the new task. This is the step the assistant wrote:
+
+```yaml
+- id: returnCheck
+  call: tasks.create
+  when: isLoan
+  args:
+    projectId: {cel: task.projectId}
+    title: {literal: Return check}
+    assigneeId: {literal: sam, type: UserId}
+    parentTaskId: {cel: input.taskId}
+```
+
+Later, the completion rule asks Daymark for the task that this loan's first rule created:
+
+```yaml
+- id: linked
+  call: tasks.linkedTask
+  when: isLoan
+  args:
+    parentTaskId: {cel: input.taskId}
+    originEventId: {cel: input.creationEventId}
+- id: linkedDone
+  let: {cel: "isLoan ? linked.status == 'COMPLETED' : true"}
+```
+
+`tasks.linkedTask` returns `OPEN`, `COMPLETED` or `MISSING`. It doesn't search by title, so another task called **Return check** can't be mistaken for this one.
+
+How does the assistant know that these two operations belong together? Daymark says so in the `relationships` part of its [semantics document](#what-the-operations-mean): a task created with `parentTaskId` is the one that `tasks.linkedTask` reads.
+
+### What happens in Daymark
+
+1. **Someone adds the loan.** Daymark saves the task together with a record of the exact rule version that is on. That task uses this version from then on.
+2. **`TaskCreated` runs once.** The new task, its link and its receipt are saved together.
+3. **Someone completes the loan.** Daymark runs `TaskBeforeComplete` from the saved version, before it opens the saving transaction. Inside the transaction, it reads the loan and the linked task again. If either one changed, the loan stays open and the person is asked to try again.
+4. **After the loan is completed,** `TaskCompleted` runs once.
+
+A task created by a rule starts neither `TaskCreated` nor the two completion rules. So **Return check** can't start a chain of more checks.
+
+### If something fails
+
+| What fails | What happens |
+| --- | --- |
+| Creating **Return check** | The loan stays. It can't be completed, because the check can't be found |
+| Daymark can't tell whether **Return check** was created | The loan stays open until the saved receipt answers it |
+| The completion rule, or reading the linked task | The loan stays open. An error never counts as "allow" |
+| The last rule | The loan stays completed. The rule isn't run again |
+
+### Rules about the rules
+
+- Only project admins can create, approve, turn on and turn off rules. Members can read the ones in use.
+- Turning rules on or off affects only tasks added later.
+- A new version has rules for the same moments as the version it replaces. To use other moments, turn the current one off and start a new discussion.
+- An admin can revoke a version permanently. It then can't act again, even for tasks that already use it. Unfinished tasks that use it can no longer be completed.
 
 <a id="expected-observed-and-real-effects"></a>
 ## Example results and real results

@@ -1,33 +1,33 @@
 # Walkthrough: from a request to a running extension
 
-Maya uses Daymark, a small task app. She wants a follow-up task whenever she completes a task tagged **ready**. Daymark has no setting for that, so she describes the behavior she wants.
+Leo uses Daymark, a small task app, to plan workshops. Leo wants a follow-up task after completing any task tagged **ready**. Daymark has no setting for that, so Leo describes the behavior instead.
 
 You don't need to install anything to read along.
 
 ## 1. Describe the behavior
 
-Maya opens **Customizations**, chooses **New customization** and types:
+Leo opens **Customizations**, chooses **New customization** and types:
 
 > When I complete a task tagged ready, create a task titled Follow up in the same project.
 
 ## 2. Read the proposal
 
-The AI assistant turns the request into a Keir extension, using only what Daymark exposes. Keir's compiler checks it. Maya sees a proposal that says what the rule does, with examples of when it acts and when it doesn't.
+The AI assistant turns the request into a Keir extension, using only what Daymark exposes. Keir's compiler checks it. Less than half a minute later, Leo sees a proposal that says what the rule does, with examples of when it acts and when it doesn't.
 
 ![The proposal: what the rule does, its examples, and a Confirm and check button.](images/walkthrough/01-proposal.png)
 
-Daymark keeps the discussion. The rule is still a proposal and hasn't changed any tasks. If something is wrong, Maya can simply reply, for example "same, but only for high-priority tasks".
+Daymark keeps the discussion. The rule is still a proposal and hasn't changed any tasks. If something is wrong, Leo can simply reply, for example "same, but only for high-priority tasks".
 
 ## 3. Check it
 
-Maya chooses **Confirm and check**. Daymark runs the compiled extension on made-up tasks:
+Leo chooses **Confirm and check**. Daymark runs the compiled extension on made-up tasks:
 
 | Example | What should happen |
 | --- | --- |
 | Complete a task tagged **ready** | A **Follow up** task appears |
 | Complete any other task | Nothing |
 
-Her real tasks aren't touched. If an example goes wrong, the rule can't be approved.
+Leo's real tasks aren't touched. If an example goes wrong, the rule can't be approved.
 
 ## 4. Approve it, then turn it on
 
@@ -37,13 +37,17 @@ These are two separate choices. **Approve this draft** means "yes, this is what 
 
 ## 5. Use it
 
-Maya completes a task tagged **ready**. **Follow up** appears in her list, and the completed task shows what the rule did.
+Leo adds **Confirm venue** with the tag **ready**, and later completes it. **Follow up** appears in the list, and the completed task shows what the rule did.
 
 ![The completed task shows that the rule created Follow up.](images/walkthrough/04-runtime.png)
 
-**Follow up** is a normal task. She can edit it, complete it or give it a due date.
+**Follow up** is a normal task. Leo can edit it, complete it or give it a due date.
 
 The Keir runtime ran the approved extension, and Daymark's own task service created the task. No AI request was needed.
+
+## Next: several rules together
+
+Some requests need more than one rule. In the [Team walkthrough](team-walkthrough.md), one message creates three rules that work together on a camera loan.
 
 ## Try it yourself
 
@@ -66,4 +70,4 @@ Here are two more rules to ask for. Only one Personal rule can be on for each mo
 - **You want it to stop.** Choose **Turn off**. Tasks it already created stay. To use the rule later, choose **Turn on again**.
 - **You aren't sure whether the rule worked.** Open the completed task and choose **Check what was saved**. If you don't see it, choose **Check result**. Don't complete the task again.
 
-*The screenshots are from the real app with made-up data. The assistant's reply was scripted. [Details](images/walkthrough/provenance.md).*
+*This is a real session, with a real AI reply. Only the people and the tasks are made up. The assistant may word its proposal differently for you. [Details](images/walkthrough/provenance.md).*
