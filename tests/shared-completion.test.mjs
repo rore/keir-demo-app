@@ -1283,7 +1283,8 @@ test('populated schema 19 upgrades additively; saved Personal proofs and Team PI
   db.exec(`DROP TRIGGER shared_created_update_personal; DROP TRIGGER shared_created_update_team; DROP TRIGGER shared_created_update_edit;
     DROP TRIGGER shared_priority_fence_edit; ${sharedCompletionTables.map(table => 'DROP TABLE ' + table).join(';')}; ALTER TABLE projects DROP COLUMN deleted_at; PRAGMA user_version=19`);
   const oldTables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all().map(row => row.name);
-  const snapshot = db => oldTables.map(table => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+  const oldColumns = new Map(oldTables.map(table => [table, db.prepare(`PRAGMA table_info(${table})`).all().map(row => row.name).join(',')]));
+  const snapshot = db => oldTables.map(table => db.prepare(`SELECT ${oldColumns.get(table)} FROM ${table} ORDER BY rowid`).all());
   const before = snapshot(db);
   db.close();
   db = null;
