@@ -7,7 +7,7 @@ import { resolve, join, dirname } from 'node:path';
 import { loadHost, definitionForPins, definitionKey, definitionFormats, digest, json, TASK_HOOK } from './extension-catalog.mjs';
 import { taskEffectProofMatches } from './task-effect-simulation.mjs';
 import { normalizeTaskTag, normalizeTaskTags, parseWorkflowTagsText, validOpenMatchInput, normalizeWorkflowTitle } from './task-workflow-values.mjs';
-import { addTeamProjects, addTeamCapabilities, addTeamLifecycle, addTeamControls, teamTables, projectAccess, taskAccess, admitTeamRoot, teamCreateSelection } from './team-native.mjs';
+import { addTeamProjects, addTeamCapabilities, addTeamLifecycle, addProjectDeletion, addTeamControls, teamTables, projectAccess, taskAccess, admitTeamRoot, teamCreateSelection } from './team-native.mjs';
 import { addSharedCompletion, addSharedPriorityFence, addSharedTaskBundles, addSharedPersonalCompletionPins, addSharedCreatedUpdates, armOwnedCreatedUpdate, sharedCompletionTables } from './shared-completion-schema.mjs';
 import { BUNDLE_MANIFEST, COMPOSED_MANIFEST, isTaskBundle } from './shared-task-bundle.mjs';
 import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
@@ -17,7 +17,7 @@ const lifecycleTables = ['extension_conversation_links', 'extension_approvals', 
 const authoringHistoryTables = ['authoring_dispatches', 'authoring_messages', 'authoring_operations'];
 const taskEffectTables = ['task_create_operations', 'task_effect_receipts', 'task_events'];
 const createdHook = 'TaskCreated';
-export const schemaVersion = 24;
+export const schemaVersion = 25;
 const addAuthoringSettlement = `
   ALTER TABLE authoring_dispatches ADD COLUMN estimated_micros INTEGER
     CHECK(estimated_micros IS NULL OR (kind='provider' AND outcome IS 'SUCCESS'
@@ -414,6 +414,7 @@ function assertDatabase(db, allowUpgrade = false) {
         if (version >= 22) expected.exec(addSharedTaskBundles);
          if (version >= 23) expected.exec(addSharedPersonalCompletionPins);
          if (version >= 24) expected.exec(addSharedCreatedUpdates);
+         if (version >= 25) expected.exec(addProjectDeletion);
       schemaIdentities.set(version, schemaIdentity(expected));
     }
     finally { expected.close(); }
@@ -480,7 +481,8 @@ export function openData(path, { allowUpgrade = true, seed = true } = {}) {
         if (version < 21) db.exec(addSharedPriorityFence);
          if (version < 22) db.exec(addSharedTaskBundles);
           if (version < 23) db.exec(addSharedPersonalCompletionPins);
-          db.exec(addSharedCreatedUpdates);
+          if (version < 24) db.exec(addSharedCreatedUpdates);
+          db.exec(addProjectDeletion);
         db.exec('PRAGMA user_version=' + schemaVersion);
         assertDatabase(db);
       });
@@ -501,6 +503,7 @@ export function openData(path, { allowUpgrade = true, seed = true } = {}) {
         db.exec(addSharedTaskBundles);
          db.exec(addSharedPersonalCompletionPins);
          db.exec(addSharedCreatedUpdates);
+         db.exec(addProjectDeletion);
       db.exec('INSERT INTO authoring_budget (id,reserved_micros) VALUES (1, 0)');
       if (seed) seedRows(db);
       db.exec('PRAGMA user_version=' + schemaVersion);
@@ -675,7 +678,7 @@ async function prepareTaskCreate(db, owner, proposal, guard, context = {}, teamR
   function authority() {
     lease();
     if (teamRoot ? projectAccess(db, owner, proposal.projectId).mode !== 'TEAM'
-      : !db.prepare("SELECT 1 FROM projects WHERE owner_id=? AND id=? AND mode='PERSONAL'").get(owner, proposal.projectId)) throw notFound();
+      : !db.prepare("SELECT 1 FROM projects WHERE owner_id=? AND id=? AND mode='PERSONAL' AND deleted_at IS NULL").get(owner, proposal.projectId)) throw notFound();
   }
   authority();
   const selected = () => teamRoot ? teamCreateSelection(db, proposal.projectId) : guardSelection(db, owner);
@@ -767,7 +770,7 @@ export async function prepareSequenceTaskCreate(db, actor, input, guard, context
 // Shared callers must check actor access before passing the authorized project and its storage owner.
 export function readCustomizationTask(db, owner, id, projectId) {
   const scope = projectId === undefined
-    ? "EXISTS(SELECT 1 FROM projects WHERE projects.id=tasks.project_id AND mode='PERSONAL')" : 'project_id=?';
+    ? "EXISTS(SELECT 1 FROM projects WHERE projects.id=tasks.project_id AND mode='PERSONAL' AND deleted_at IS NULL)" : 'project_id=?';
   const row = db.prepare(`SELECT id, project_id AS projectId, status, ${taskTitleColumn}, tags, priority, due_at AS dueAt FROM tasks
     WHERE owner_id=? AND id=? AND ${scope}`).get(owner, id, ...(projectId === undefined ? [] : [projectId]));
   if (!row) throw notFound();
@@ -792,7 +795,7 @@ const openTaskMatch = `EXISTS(SELECT 1 FROM tasks WHERE owner_id=projects.owner_
   AND status='open' AND title COLLATE BINARY=?) AS matches`;
 export function readOpenTaskMatch(db, scope, exactTitle, check) {
   check();
-  const row = db.prepare(`SELECT ${openTaskMatch} FROM projects WHERE owner_id=? AND id=? AND mode=?`)
+  const row = db.prepare(`SELECT ${openTaskMatch} FROM projects WHERE owner_id=? AND id=? AND mode=? AND deleted_at IS NULL`)
     .get(exactTitle, scope.owner_id, scope.id, scope.mode);
   check();
   if (!row) throw notFound();
@@ -841,9 +844,9 @@ export function taskService(db, { guard, team, sharedCompletion, now: timestamp 
     return taskDto(db.prepare(`SELECT ${taskColumns} FROM tasks WHERE id=?`).get(id));
   }
   return {
-    listProjects: owner => db.prepare(`SELECT ${projectColumns} FROM projects WHERE
-      (mode='PERSONAL' AND owner_id=?) OR (mode='TEAM' AND EXISTS
-        (SELECT 1 FROM project_members WHERE project_id=projects.id AND user_id=?)) ORDER BY created_at,id`).all(owner, owner)
+    listProjects: owner => db.prepare(`SELECT ${projectColumns} FROM projects WHERE deleted_at IS NULL
+      AND ((mode='PERSONAL' AND owner_id=?) OR (mode='TEAM' AND EXISTS
+        (SELECT 1 FROM project_members WHERE project_id=projects.id AND user_id=?))) ORDER BY created_at,id`).all(owner, owner)
       .map(row => row.mode === 'TEAM' ? { ...row, role: projectAccess(db, owner, row.id).role } : row),
     createProject(owner, input, context = {}) {
       fields(input, ['name', 'mode']);
@@ -869,6 +872,22 @@ export function taskService(db, { guard, team, sharedCompletion, now: timestamp 
         const scope = projectAccess(db, owner, id, true);
         db.prepare('UPDATE projects SET name = ?, updated_at = ? WHERE owner_id = ? AND id = ?').run(text(input.name, 'Project name', 80), new Date().toISOString(), scope.owner_id, id);
         return project(owner, id);
+      });
+    },
+    // Deleted projects are hidden, not erased: receipts, rule history and AI spending still refer to them.
+    deleteProject(owner, id, authorize = () => {}) {
+      return transaction(db, () => {
+        authorize();
+        const scope = projectAccess(db, owner, id, true);
+        if (scope.mode === 'PERSONAL' && db.prepare("SELECT count(*) AS n FROM projects WHERE owner_id=? AND mode='PERSONAL' AND deleted_at IS NULL").get(owner).n <= 1)
+          throw new AppError(409, 'Keep at least one Personal project.');
+        if (scope.mode === 'TEAM' && db.prepare(`SELECT 1 FROM authoring_conversations WHERE status IN ('RUNNING','CANCELLING')
+          AND (json_extract(state,'$.targetKey')=? OR json_extract(state,'$.projectId')=?) LIMIT 1`).get('TEAM:' + id, id))
+          throw new AppError(409, 'The assistant is still working in this project. Wait for it to finish or stop it, then delete the project.');
+        const deletedAt = Date.now();
+        db.prepare('UPDATE projects SET deleted_at=? WHERE id=?').run(deletedAt, id);
+        authorize();
+        return { id, deletedAt };
       });
     },
     listTasks(owner, id) { const scope = projectAccess(db, owner, id); return db.prepare(`SELECT ${taskColumns} FROM tasks WHERE owner_id = ? AND project_id = ? ORDER BY created_at, id`).all(scope.owner_id, id).map(taskDto); },
@@ -1107,7 +1126,7 @@ export function taskEffectService(db, options = {}) {
       JOIN extension_revisions r ON r.id=l.revision_id AND r.owner_id=l.owner_id
       JOIN extension_authored a ON a.revision_id=r.id AND a.owner_id=r.owner_id
       WHERE v.event_id=? AND v.owner_id=? AND v.revoked_at IS NULL AND e.deleted_at IS NULL
-        AND EXISTS(SELECT 1 FROM projects p WHERE p.id=t.project_id AND p.mode='PERSONAL')
+        AND EXISTS(SELECT 1 FROM projects p WHERE p.id=t.project_id AND p.mode='PERSONAL' AND p.deleted_at IS NULL)
         AND (v.hook_id='TaskCreated' OR t.status='completed') AND e.hook_id=v.hook_id AND r.provenance='customer'`).get(row.event_id, row.owner_id);
       if (!saved) return false;
       const identity = JSON.parse(saved.identity), artifact = JSON.parse(Buffer.from(saved.artifact).toString('utf8'));
@@ -1151,7 +1170,7 @@ export function taskEffectService(db, options = {}) {
   function applyWorkflowWrite(owner, row, capability, input, proposal) {
     try {
       if (capability === 'tasks.create') {
-        const project = db.prepare("SELECT 1 FROM projects WHERE owner_id=? AND id=? AND mode='PERSONAL'").get(owner, input.projectId);
+        const project = db.prepare("SELECT 1 FROM projects WHERE owner_id=? AND id=? AND mode='PERSONAL' AND deleted_at IS NULL").get(owner, input.projectId);
         if (!project) return { response: rejection('PROJECT_NOT_FOUND') };
         const { title, notes, tags: savedTags, priority, dueAt } = proposal;
         // The native insert is shared with human creation. Only the human path captures TaskCreated.

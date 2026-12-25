@@ -439,6 +439,8 @@ function Workspace({
   const [projectName, setProjectName] = useState("");
   const [projectMode, setProjectMode] = useState<"PERSONAL" | "TEAM">("PERSONAL");
   const [membersOpen, setMembersOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const projectNotice = useRef("");
   const [newProject, setNewProject] = useState(false);
   const [projectCreateError, setProjectCreateError] = useState("");
   const [projectCreateUncertain, setProjectCreateUncertain] = useState(false);
@@ -817,8 +819,8 @@ function Workspace({
     setError("");
     setRename(false);
     setNotice("");
-    setCreateNotice(invalidCreateProject.current ? "The project for the previous task addition is no longer available. Its saved draft and retry are no longer available here." : "");
-    invalidCreateProject.current = false;
+    setCreateNotice(invalidCreateProject.current ? "The project for the previous task addition is no longer available. Its saved draft and retry are no longer available here." : projectNotice.current);
+    invalidCreateProject.current = false; projectNotice.current = "";
     taskScroll.current = 0;
     if (taskScroller.current) taskScroller.current.scrollTop = 0;
     if (!projectId) return;
@@ -928,6 +930,17 @@ function Workspace({
         requestAnimationFrame(() => document.getElementById("tasks-heading")?.focus());
       },
     );
+  }
+  function projectDeleted(gone: Project) {
+    setDeleteOpen(false);
+    if (createAttemptRef.current?.body.projectId === gone.id) retainCreate(null);
+    unsent.tasks.delete(gone.id);
+    projectsRef.current = projectsRef.current.filter(item => item.id !== gone.id);
+    setProjects(projectsRef.current);
+    projectNotice.current = `“${gone.name}” was deleted.`;
+    const next = projectsRef.current.find(item => item.mode === gone.mode) ?? projectsRef.current[0];
+    if (next) selectProject(next.id);
+    requestAnimationFrame(() => document.getElementById("tasks-heading")?.focus());
   }
   async function createProject(event: FormEvent) {
     event.preventDefault();
@@ -1342,6 +1355,10 @@ function Workspace({
                 Rename project
               </button>
             )}
+            <button className="quiet-button" disabled={busy || loading} onClick={event => {
+              const menu = event.currentTarget.closest("details");
+              menu?.removeAttribute("open"); menu?.querySelector("summary")?.focus(); setDeleteOpen(true);
+            }}>Delete project</button>
             </div>
           </details>}
           </div>
@@ -1674,6 +1691,9 @@ function Workspace({
       </dialog>
       {membersOpen && project?.mode === "TEAM" && <TeamMembers key={session.contextToken + project.id}
         project={project} users={users} request={studioRequest} close={() => setMembersOpen(false)} />}
+      {deleteOpen && project && <DeleteProject key={session.contextToken + project.id} project={project} tasks={tasks}
+        last={project.mode !== "TEAM" && projects.filter(item => item.mode !== "TEAM").length === 1}
+        request={request} expired={expired} deleted={() => projectDeleted(project)} close={() => setDeleteOpen(false)} />}
     </div>
   );
 }
@@ -1779,6 +1799,51 @@ function TeamCustomizations({ project, request, scopeControl, open }: {
   </CustomizationsPage>;
 }
 
+function DeleteProject({ project, tasks, last, request, expired, deleted, close }: {
+  project: Project; tasks: Task[]; last: boolean; expired: () => void; deleted: () => void; close: () => void;
+  request: <T>(path: string, method?: string) => Promise<T>;
+}) {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const trigger = document.activeElement as HTMLElement | null;
+    dialog.current?.showModal();
+    cancel.current?.focus(); // Enter must not delete.
+    return () => { dialog.current?.close(); if (trigger?.isConnected) trigger.focus(); };
+  }, []);
+  async function confirm() {
+    if (busy) return;
+    setBusy(true); setError("");
+    try { await request(`projects/${project.id}`, "DELETE"); deleted(); }
+    catch (failure) {
+      if (!dialog.current) return;
+      // Not found means it is already gone, for example when an earlier reply was lost.
+      if (failure instanceof ApiError && failure.status === 404) { deleted(); return; }
+      if (failure instanceof ApiError && failure.status === 401) { expired(); return; }
+      setError(failure instanceof ApiError && failure.status < 500 ? failure.message : "Daymark did not confirm the deletion. Try again.");
+      setBusy(false);
+    }
+  }
+  const open = tasks.filter(task => task.status === "open").length;
+  const all = open === tasks.length;
+  const count = `${tasks.length} ${all ? "open " : ""}${tasks.length === 1 ? "task" : "tasks"}${open && !all ? ` (${open} still open)` : ""}`;
+  return <dialog ref={dialog} className="detail project-delete" aria-labelledby="project-delete-title" aria-describedby="project-delete-effect"
+    onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
+    <div className="detail-heading"><h2 id="project-delete-title">Delete “{project.name}”?</h2></div>
+    <div className="member-content">
+      <div id="project-delete-effect">{last ? <p>This is your only Personal project, so it can’t be deleted. Create another one first.</p>
+        : <><p>{project.mode === "TEAM"
+          ? <>This deletes the project for everyone in it, with its {tasks.length > 0 && <><strong>{count}</strong>, </>}rules and discussions.</>
+          : <>This deletes the project{tasks.length > 0 && <> and its <strong>{count}</strong></>}. Your customizations stay, but they can no longer add tasks to it.</>}</p>
+          <p>You can’t undo this.</p></>}</div>
+      {error && <p className="error" role="alert">{error}</p>}
+    </div>
+    <div className="detail-actions">{!last && <button type="button" className="primary" disabled={busy} onClick={() => void confirm()}>{busy ? "Deleting…" : "Delete project"}</button>}
+      <button ref={cancel} type="button" className="quiet-button" disabled={busy} onClick={close}>{last ? "Close" : "Cancel"}</button></div>
+  </dialog>;
+}
 function TeamMembers({ project, users, request, close }: {
   project: Project; users: User[]; close: () => void;
   request: <T>(path: string, method?: string, body?: object, signal?: AbortSignal) => Promise<T>;

@@ -31,12 +31,17 @@ Daymark is one local process: React screens, a Fastify API and SQLite. The [sour
 - A task, its event and its result are saved together.
 
 <a id="team-projects"></a>
+## Deleted projects
+
+Deleting a project hides it and its tasks everywhere, and its rules stop running. The rows stay in the database, because receipts, rule history and AI spending refer to them. A Personal rule that names a deleted project still opens and shows the name with “(deleted)”. Everyone keeps at least one Personal project.
+
 ## Team projects
 
 - Check current membership on every request, including repeated ones.
 - Save which rule version applies to a task in the same transaction that creates the task.
 - Run the completion check outside the transaction. Then check the session, membership, assignment, rule version, deadline, revocation and the facts it read again, inside the transaction that saves.
 - Create a follow-up at most once. Save it together with its link and receipt.
+- Only an admin can delete a Team project, and not while the assistant is working in it.
 
 To try this without AI, use the test fixture. It needs Java 21 and a **new** folder. `.data` must already exist; it's created the first time you start Daymark:
 

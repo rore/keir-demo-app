@@ -139,9 +139,11 @@ export const addTeamProjects = `
     BEGIN SELECT RAISE(ABORT,'Team admission and receipt are immutable'); END;
 `;
 
+export const addProjectDeletion = 'ALTER TABLE projects ADD COLUMN deleted_at INTEGER CHECK(deleted_at IS NULL OR deleted_at>=0);';
+
 export function projectAccess(db, actor, id, admin = false) {
   const row = db.prepare(`SELECT p.*,m.role FROM projects p LEFT JOIN project_members m
-    ON m.project_id=p.id AND m.user_id=? WHERE p.id=?`).get(actor, id);
+    ON m.project_id=p.id AND m.user_id=? WHERE p.id=? AND p.deleted_at IS NULL`).get(actor, id);
   if (!row || (row.mode === 'PERSONAL' ? row.owner_id !== actor : !row.role)) throw notFound();
   if (admin && row.mode === 'TEAM' && row.role !== 'ADMIN') throw new AppError(403, 'Only a project admin can change this.');
   return row;

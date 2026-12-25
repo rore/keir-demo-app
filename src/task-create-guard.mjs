@@ -57,7 +57,7 @@ export function createTaskCreateGuard({ db, lifecycle, teamCapability, sharedPer
         && digest(execution.artifact) === context.artifactDigest && withinDeadline(context, deadline);
     }
     if (!db.prepare('SELECT 1 FROM users WHERE id=?').get(context.owner)
-        || !db.prepare("SELECT 1 FROM projects WHERE owner_id=? AND id=? AND mode='PERSONAL'").get(context.owner, context.projectId)
+        || !db.prepare("SELECT 1 FROM projects WHERE owner_id=? AND id=? AND mode='PERSONAL' AND deleted_at IS NULL").get(context.owner, context.projectId)
         || json(selection(context.owner)) !== context.selectionIdentity || !lifecycle.current(context.captured)
         || !lifecycle.admissionCurrent(context.admission)) return false;
     const execution = lifecycle.execution(context.owner, context.captured.revisionId, context.extensionId);

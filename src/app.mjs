@@ -469,6 +469,9 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     });
   }
   app.patch('/api/projects/:id', request => service.renameProject(authorize(request).userId, request.params.id, request.body));
+  app.delete('/api/projects/:id', request => {
+    noQuery(request); return service.deleteProject(authorize(request).userId, request.params.id, () => authorize(request));
+  });
   app.get('/api/projects/:id/tasks', request => service.listTasks(authorize(request).userId, request.params.id));
   app.get('/api/projects/:id/tasks/search', request => service.searchTasks(authorize(request).userId, request.params.id, request.query));
   app.get('/api/tasks/:id', request => service.getTask(authorize(request).userId, request.params.id));

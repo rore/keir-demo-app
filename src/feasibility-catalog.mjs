@@ -40,7 +40,7 @@ export function daymarkNames(db, { actor, target }) {
   return {
     UserId: named(team ? db.prepare('SELECT u.id,u.name FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=?').all(id) : []),
     ProjectId: named(team ? db.prepare('SELECT id,name FROM projects WHERE id=?').all(id)
-      : db.prepare("SELECT id,name FROM projects WHERE owner_id=? AND mode='PERSONAL'").all(actor)),
+      : db.prepare("SELECT id,name || iif(deleted_at IS NULL,'',' (deleted)') AS name FROM projects WHERE owner_id=? AND mode='PERSONAL'").all(actor)),
   };
 }
 

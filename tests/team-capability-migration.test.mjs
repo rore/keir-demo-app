@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { openData, resetData } from '../src/data.mjs';
-import { addTeamProjects, addTeamCapabilities, teamProjectService } from '../src/team-native.mjs';
+import { addProjectDeletion, addTeamProjects, addTeamCapabilities, teamProjectService } from '../src/team-native.mjs';
 import { createTeamRuntime, installTeamRevision } from '../src/team-runtime.mjs';
 import { compileTeamFixture } from '../scripts/team-native-fixture.mjs';
 import { createTeamCapability } from '../src/team-capability.mjs';
@@ -44,6 +44,7 @@ async function populated15(t) {
     db.prepare("INSERT INTO project_members VALUES (?,'leo','MEMBER')").run(id);
     db.prepare('INSERT INTO team_selections(project_id) VALUES (?)').run(id);
   }
+  db.exec(addProjectDeletion); // The current services need this later column; it is dropped again below.
   installTeamRevision(db, 'maya', projectId, 'saved-manual', assets.first);
   teamProjectService(db).setSelection('maya', projectId, 'saved-manual');
   // The current create seam reads the selection generation added after v15.
@@ -67,6 +68,7 @@ async function populated15(t) {
     const child = db.prepare('SELECT parent_task_id,origin_event_id,assignee_id FROM tasks WHERE id=?').get(saved.child_id);
     assert.deepEqual({ ...child }, { parent_task_id: taskId, origin_event_id: eventId, assignee_id: 'leo' });
   } finally { await runtime.close(); }
+  db.exec('ALTER TABLE projects DROP COLUMN deleted_at');
   const queries = inventory(db), snapshot = db => queries.map(sql => db.prepare(sql).all()), before = snapshot(db);
   db.close();
   const settings = '{"provider":"scripted","draft":"Preserve settings bytes"}\n';
@@ -78,7 +80,7 @@ test('populated v15 upgrades once without rewriting pins/receipts/Personal draft
   const f = await populated15(t);
   let db = openData(f.path);
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 24);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 25);
     assert.deepEqual(f.snapshot(db), f.before);
     assert.equal(db.prepare('SELECT source_bundle FROM team_revisions').get().source_bundle, null);
     assert.deepEqual(db.prepare('SELECT revision_id,draft_version FROM team_drafts ORDER BY project_id').all().map(Object.values), [[null, 0], [null, 0]]);
@@ -129,7 +131,7 @@ test('each schema16 DDL, slot initialization and version marker boundary rolls b
         throw new Error('Capability migration interrupted');
       }
       const result = exec.call(this, sql);
-      if (sql === 'PRAGMA user_version=24' && boundary === statements.length) { interrupted = true; throw new Error('Capability migration interrupted'); }
+      if (sql === 'PRAGMA user_version=25' && boundary === statements.length) { interrupted = true; throw new Error('Capability migration interrupted'); }
       return result;
     };
     try { assert.throws(() => openData(f.path), /Capability migration interrupted/); }

@@ -14,7 +14,7 @@ import { COMPOSED_MANIFEST, TEAM_GATE_MANIFEST, isTaskBundle,
   readTeamBusinessPlan, orderedTeamCheck } from './shared-task-bundle.mjs';
 import { TEAM_SEQUENCE_CHECK } from './team-sequence-proof.mjs';
 import { TEAM_CORE_BUSINESS_CHECK, teamBusinessCheck } from './team-business-proof.mjs';
-import { projectAccess, taskAccess, teamProjectService } from './team-native.mjs';
+import { projectAccess, teamProjectService } from './team-native.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
 import { PREPARED_MINI_APP, validateScopedOperations } from './mini-app-preparation.mjs';
 import { authorizedSelectionHook, canPrepareWith, readAuthoringCatalog, resolvePublishedDefinition } from './mini-app-authoring.mjs';
@@ -66,10 +66,15 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
   };
   const memberNames = (actor, { scope, id }) => scope === 'TEAM'
     ? new Map(teamProjectService(db).members(actor, id).members.map(({ id, name }) => [id, name])) : new Map();
+  // A saved rule can still name a Personal project that was deleted. It stays readable, but nothing runs there.
+  function savedProjectName(actor, id, mode) {
+    if (mode === 'TEAM' && projectAccess(db, actor, id).mode !== mode) throw conflict();
+    const row = db.prepare('SELECT CAST(name AS BLOB) name,deleted_at FROM projects WHERE id=? AND mode=? AND (mode=\'TEAM\' OR owner_id=?)').get(id, mode, actor);
+    if (!row) throw conflict();
+    return Buffer.from(row.name).toString('utf8') + (row.deleted_at === null ? '' : ' (deleted)');
+  }
   function personalProject(actor, id) {
-    if (projectAccess(db, actor, id).mode !== 'PERSONAL') throw conflict();
-    const { name } = db.prepare('SELECT CAST(name AS BLOB) name FROM projects WHERE id=?').get(id);
-    return { name: Buffer.from(name).toString('utf8'), ref: id };
+    return { name: savedProjectName(actor, id, 'PERSONAL'), ref: id };
   }
   function taskResult(result, person, ownedLabel) {
     if (!result) return null;
@@ -109,9 +114,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const owned = ownedProjectCheck(harness);
     const ownedLabel = owned ? id => personalProject(actor, id) : undefined;
     const taskLabel = id => {
-      const { project } = taskAccess(db, actor, id);
-      if (selected.scope !== 'PERSONAL' || project.mode !== 'PERSONAL') throw conflict();
-      return personalProject(actor, project.id);
+      const task = db.prepare('SELECT project_id FROM tasks WHERE id=?').get(id);
+      if (selected.scope !== 'PERSONAL' || !task) throw conflict();
+      return personalProject(actor, task.project_id);
     };
     const referenceExamples = rows => rows?.map(({ projectId, ...task }) => ({ ...task, project: personalProject(actor, projectId) }));
     if (owned && selected.scope !== 'PERSONAL') return null;
@@ -128,10 +133,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
        const { conditions, when, message } = description.guard;
       const showProjectRef = selected.scope === 'PERSONAL' && conditions.some(c => c.field === 'projectId');
       const label = id => {
-        const project = projectAccess(db, actor, id);
-        if (project.mode !== selected.scope || selected.scope === 'TEAM' && id !== selected.id) throw conflict();
-        const row = db.prepare('SELECT CAST(name AS BLOB) name FROM projects WHERE id=?').get(id);
-        return { name: Buffer.from(row.name).toString('utf8'), ...(showProjectRef && { projectRef: id }) };
+        if (selected.scope === 'TEAM' && id !== selected.id) throw conflict();
+        return { name: savedProjectName(actor, id, selected.scope), ...(showProjectRef && { projectRef: id }) };
       };
       try {
         const lookup = conditions.some(c => c.field === 'openMatch');
@@ -174,9 +177,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
             continue;
           }
           if (selected.scope === 'TEAM' && value !== selected.id) return null;
-          const project = projectAccess(db, actor, value);
-          if (project.mode !== selected.scope) return null;
-          label = Buffer.from(db.prepare('SELECT CAST(name AS BLOB) name FROM projects WHERE id=?').get(value).name).toString('utf8');
+          label = savedProjectName(actor, value, selected.scope);
         } catch { return null; }
       }
        conditions.push({ field, value: label ?? null, ...(negated && { negated }) });
@@ -207,9 +208,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         }
         let project;
         if (projectId !== undefined) {
-          const access = projectAccess(db, actor, projectId);
-          if (access.mode !== selected.scope || selected.scope === 'TEAM' && projectId !== selected.id) throw conflict();
-          project = Buffer.from(db.prepare('SELECT CAST(name AS BLOB) name FROM projects WHERE id=?').get(projectId).name).toString('utf8');
+          if (selected.scope === 'TEAM' && projectId !== selected.id) throw conflict();
+          project = savedProjectName(actor, projectId, selected.scope);
         }
         return { title, tags, occurredAt, priority, sourceDueAt, ...(project !== undefined && { project, projectRef: projectId }),
           ...(referenceTasks && { referenceTasks: referenceExamples(referenceTasks) }),

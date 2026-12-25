@@ -507,7 +507,9 @@ p {
 }
 .project-form select { max-width:100%; min-height:44px; }
 .project-form .form-line select { flex:1; min-width:0; }
-.team-members { overflow-wrap:anywhere; }
+.team-members, .project-delete { overflow-wrap:anywhere; }
+.detail.project-delete { width:min(480px,calc(100vw - 32px)); }
+.project-delete .member-content { display:grid; gap:12px; padding:16px 20px; }
 .team-members .member-content { display:grid; gap:12px; padding:20px 28px; }
 .team-members form { gap:10px; }
 .form-line {

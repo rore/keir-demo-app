@@ -1344,14 +1344,14 @@ for (const version of [21, 22, 23]) test(`populated v${version} keeps event and 
   const before = snapshot(db);
   db.exec(`DROP TRIGGER shared_created_update_personal; DROP TRIGGER shared_created_update_team; DROP TRIGGER shared_created_update_edit;
     ${['shared_created_updates', ...(version < 23 ? [sharedPersonalAdmissionTable] : []), ...(version === 21 ? sharedBundleTables : [])]
-      .map(table => 'DROP TABLE ' + table).join(';')}; PRAGMA user_version=${version}`);
+      .map(table => 'DROP TABLE ' + table).join(';')}; ALTER TABLE projects DROP COLUMN deleted_at; PRAGMA user_version=${version}`);
   db.close();
   const bytes = readFileSync(path);
   assert.throws(() => openData(path, { allowUpgrade: false }), /Unsupported database version/);
   assert.deepEqual(readFileSync(path), bytes);
   const exec = DatabaseSync.prototype.exec;
   DatabaseSync.prototype.exec = function (sql) {
-    if (sql === 'PRAGMA user_version=24') throw new Error('Bundle migration interrupted');
+    if (sql === 'PRAGMA user_version=25') throw new Error('Bundle migration interrupted');
     return exec.call(this, sql);
   };
   try { assert.throws(() => openData(path), /Bundle migration interrupted/); }
@@ -1359,7 +1359,7 @@ for (const version of [21, 22, 23]) test(`populated v${version} keeps event and 
   assert.deepEqual(readFileSync(path), bytes);
   db = openData(path);
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 24);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 25);
     assert.deepEqual(snapshot(db), before);
     assert.equal(db.prepare(`SELECT count(*) n FROM ${sharedPersonalAdmissionTable}`).get().n, 0);
     assert.equal(db.prepare('SELECT count(*) n FROM shared_created_updates').get().n, 0);

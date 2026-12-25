@@ -1281,7 +1281,7 @@ test('populated schema 19 upgrades additively; saved Personal proofs and Team PI
   const pinned = await oldTasks.createTask('maya', { projectId, title: 'Legacy pinned' }, { operationId: randomUUID() });
   await oldTeam.close();
   db.exec(`DROP TRIGGER shared_created_update_personal; DROP TRIGGER shared_created_update_team; DROP TRIGGER shared_created_update_edit;
-    DROP TRIGGER shared_priority_fence_edit; ${sharedCompletionTables.map(table => 'DROP TABLE ' + table).join(';')}; PRAGMA user_version=19`);
+    DROP TRIGGER shared_priority_fence_edit; ${sharedCompletionTables.map(table => 'DROP TABLE ' + table).join(';')}; ALTER TABLE projects DROP COLUMN deleted_at; PRAGMA user_version=19`);
   const oldTables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all().map(row => row.name);
   const snapshot = db => oldTables.map(table => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
   const before = snapshot(db);
@@ -1290,7 +1290,7 @@ test('populated schema 19 upgrades additively; saved Personal proofs and Team PI
   assert.throws(() => openData(path, { allowUpgrade: false }), /Unsupported database/);
   const bytes = readFileSync(path), exec = DatabaseSync.prototype.exec;
   DatabaseSync.prototype.exec = function (sql) {
-    if (sql === 'PRAGMA user_version=24') throw new Error('Shared completion migration interrupted');
+    if (sql === 'PRAGMA user_version=25') throw new Error('Shared completion migration interrupted');
     return exec.call(this, sql);
   };
   try { assert.throws(() => openData(path), /Shared completion migration interrupted/); }
@@ -1301,7 +1301,7 @@ test('populated schema 19 upgrades additively; saved Personal proofs and Team PI
   managed = true;
   const event = task => db.prepare('SELECT 1 FROM shared_completion_events WHERE source_id=?').get(task.id);
   const create = (actor, projectId, title) => tasks.createTask(actor, { projectId, title, tags: ['for customer'] }, { operationId: randomUUID() });
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 24);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 25);
   assert.deepEqual(snapshot(db), before);
   const proposed = await activate('maya', artifacts.team, projectId, [example(false), noMatch], { confirmOnly: true, keepSlot: true });
   const approved = await capability.approve('maya', projectId, proposed.input);
@@ -1338,10 +1338,10 @@ test('populated schema 19 upgrades additively; saved Personal proofs and Team PI
   assert.equal(root.revision_id, proposed.result.revisionId);
   db.exec(`DROP TRIGGER shared_created_update_personal; DROP TRIGGER shared_created_update_team; DROP TRIGGER shared_created_update_edit;
     ${['shared_created_updates', sharedPersonalAdmissionTable, ...sharedBundleTables].map(table => 'DROP TABLE ' + table).join(';')};
-    DROP TRIGGER shared_priority_fence_edit; DROP TABLE shared_priority_fences; PRAGMA user_version=20`);
+    DROP TRIGGER shared_priority_fence_edit; DROP TABLE shared_priority_fences; ALTER TABLE projects DROP COLUMN deleted_at; PRAGMA user_version=20`);
   const reopened = openData(path);
   try {
-    assert.equal(reopened.prepare('PRAGMA user_version').get().user_version, 24);
+    assert.equal(reopened.prepare('PRAGMA user_version').get().user_version, 25);
     assert.deepEqual(reopened.prepare('SELECT * FROM shared_completion_events WHERE id=?').get(saved.id), saved);
     assert.deepEqual(reopened.prepare('SELECT * FROM team_admissions WHERE event_id=?').get(root.event_id), root);
     assert.equal(reopened.prepare('SELECT count(*) n FROM shared_priority_fences').get().n, 0);
