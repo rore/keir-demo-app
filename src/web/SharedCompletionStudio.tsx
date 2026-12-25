@@ -646,7 +646,8 @@ function PendingReply({ step, elapsedMs, paused }: NonNullable<Conversation["pro
     <ol>{waitingSteps.slice(0, current > 1 ? 4 : 2).map((name, index) => <li key={name} aria-current={index === current ? "step" : undefined}
       className={index < current ? "done" : index === current ? paused ? "current" : "current moving" : undefined}>
       {waiting[name][1]}{index < current && <span className="sr-only"> (done)</span>}</li>)}</ol>
-    <p>{elapsedMs < 90_000 ? "Several rules can take a minute or more." : "Still running. The assistant gets at most 3 minutes for each try."} You can leave this page and come back.</p>
+    <p>{paused ? "This may be out of date." : elapsedMs < 90_000 ? "Several rules can take a minute or more."
+      : "Still running. The assistant gets at most 3 minutes for each try."} You can leave this page and come back.</p>
   </article>;
 }
 const clock = (ms: number) => `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
@@ -663,6 +664,9 @@ export function Suggestions({ team, choose }: { team?: boolean; choose?: (text: 
       ? <button type="button" className="quiet-button" onClick={() => choose(text)}>{text}</button> : `“${text}”`}</li>)}</ul></div>;
 }
 const running = (conversation?: Conversation | null) => conversation?.status === "RUNNING" || conversation?.status === "CANCELLING";
+// Asking again cannot help when Daymark refuses the read. A conflict, a limit or a server fault can pass.
+const refused = (failure: unknown) => failure instanceof Error && "status" in failure &&
+  Number(failure.status) >= 400 && Number(failure.status) < 500 && ![408, 409, 429].includes(Number(failure.status));
 const terminalConfirm = (result?: ConfirmResult) =>
   !!result && ["UNSAVED", "SAVED_UNCHECKED", "CHECK_FAILED", "CHECK_INCONCLUSIVE", "CHECKED"].includes(result.status);
 function OrderedExamples({ examples }: { examples?: OrderedExample[] }) {
@@ -883,7 +887,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const [pendingConfirm, setPendingConfirm] = useState(() => readConfirmMarker(tabValue(confirmKey), target));
   const pendingRef = useRef(pendingConfirm);
   const [busy, setBusy] = useState(""), [atEnd, setAtEnd] = useState(true);
-  const [stopPending, setStopPending] = useState(false), [missedReads, setMissedReads] = useState(0);
+  const [stopPending, setStopPending] = useState(false), [missedReads, setMissedReads] = useState(0), [unavailable, setUnavailable] = useState(false);
   const [readNotice, setReadNotice] = useState("");
   const [setupOpen, setSetupOpen] = useState(false), [stopToken, setStopToken] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(false);
@@ -970,7 +974,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
     snapshotOrder.current.applied = order;
     if (typeof teamGeneration === "number") snapshotOrder.current.teamGeneration = teamGeneration;
     snapshotRef.current = next;
-    setSnapshot(next);
+    setSnapshot(next); setMissedReads(0); setUnavailable(false);
     if (next.conversation?.messages.length) setHistory(previous => {
       const page = next.conversation!;
       const newFirst = page.messages[0].sequence;
@@ -998,7 +1002,17 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   async function refresh(signal = lifecycle.current?.signal, readConfirm = false) {
     // GETs keep their start order; POST results establish a barrier when they return.
     const order = ++snapshotOrder.current.issued;
-    const next = await requestRef.current<Snapshot>(endpoint(), "GET", undefined, signal);
+    const next = await requestRef.current<Snapshot>(endpoint(), "GET", undefined, signal).catch(failure => {
+      if (!signal?.aborted && order >= snapshotOrder.current.applied) {
+        if (!refused(failure)) setMissedReads(count => count + 1);
+        else {
+          setUnavailable(true);
+          if (!pendingRef.current) setError(`This discussion is unavailable. You may no longer have access to it.${
+            running(snapshotRef.current?.conversation) ? " Daymark can’t show whether your request finished. It was not sent again." : ""}`);
+        }
+      }
+      throw failure;
+    });
     if (signal?.aborted) return;
     accept(next, readConfirm, order);
     if (snapshotRef.current === next) return next;
@@ -1023,9 +1037,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   // Before the first setup, the notice above the message box has the Configure button instead.
   const canOpenSettings = !!snapshot && !!review && !canConfigureAssistant(snapshot.availability);
   const stopping = stopPending || conversation?.status === "CANCELLING";
-  const working = !archived && (live || busy === "turn" || busy === "confirm");
+  const working = !archived && (live && !unavailable || busy === "turn" || busy === "confirm");
   const confirming = busy === "confirm" || confirmation?.status === "PREPARING", unreachable = live && missedReads > 1;
-  const step = live && !stopping && !confirming ? conversation?.progress : undefined;
+  const step = live && !unavailable && !stopping && !confirming ? conversation?.progress : undefined;
   // Show where the reply will appear, once, after the person sends. Later reading is left alone.
   useEffect(() => { if (step && awaitingReply.current) list.current?.querySelector(".shared-waiting")?.scrollIntoView({ block: "nearest" }); }, [!!step]);
   const progress = working && (unreachable ? "Can’t reach Daymark. Trying again…" : stopping ? "Stopping this request…"
@@ -1120,11 +1134,11 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
     }
   }
   useEffect(() => {
-    if (archived || !live && busy !== "confirm") return;
-    // A failed read must not end the wait: the reply can already be saved.
-    const timer = window.setTimeout(() => { void refresh().then(() => setMissedReads(0), () => setMissedReads(count => count + 1)); }, missedReads ? 2000 : 250);
+    if (archived || unavailable || !live && busy !== "confirm") return;
+    // A lost read must not end the wait: the reply can already be saved.
+    const timer = window.setTimeout(() => { void refresh().catch(() => {}); }, missedReads ? 2000 : 250);
     return () => window.clearTimeout(timer);
-  }, [snapshot, live, busy, missedReads]);
+  }, [snapshot, live, busy, missedReads, unavailable]);
   useLayoutEffect(() => {
     if (!list.current) return;
     const changed = lastDecision.current !== currentDecision;
@@ -1346,7 +1360,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
         {!archived && <p><strong>Next:</strong> send your request again to get a new proposal.</p>}
         {!archived && !live && canSuggest && lastRequest && <button type="button" onClick={() => suggest(lastRequest)}>Use my last message again</button>}
       </section>}
-        {confirmation && confirmationNeedsAttention && (confirmation.status !== "PREPARING" || !working) &&
+        {confirmation && confirmationNeedsAttention && (confirmation.status !== "PREPARING" || !working && !unavailable) &&
           <p role="status">{confirmationText[confirmation.status]}</p>}
        {!archived && review?.behavior && <section ref={savedCard} className="shared-proposal" aria-label="Saved draft">
           <div className={`shared-decision${visibleTeamStop || teamStopPending ? " shared-replacement-decision" : ""}`}>
@@ -1458,7 +1472,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
        <p id="shared-request-status" role="status">{progress}</p>
        {step && !unreachable && <span className="shared-request-time" role="timer" aria-label="Time so far">{clock(step.elapsedMs)}</span>}
        {working && <button type="button" aria-describedby="shared-request-status"
-         disabled={!live || stopping} onClick={() => void stop()}>Stop this request</button>}
+         disabled={!live || unavailable || stopping} onClick={() => void stop()}>Stop this request</button>}
      </div>}
      {!archived && <StudioComposer text={text} change={changeText} isLocked={() => action.current || !!firstTurn}
        canSend={!!snapshot?.availability.available && !!text.trim() && !busy && !live && !firstTurn}

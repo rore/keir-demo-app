@@ -2190,10 +2190,19 @@ test(`a long wait at ${width} shows the running step and survives lost reads`, a
     await expect(pending).toBeInViewport({ ratio: 1 });
     await expect(time).toHaveText('0:02');
     await page.screenshot({ path: info.outputPath('thinking.png') });
-    // The reply arrives while the page cannot read it.
+    await page.route(reads, async route => {
+      const response = await route.fetch(), body = await response.json();
+      if (body.conversation?.progress) body.conversation.progress.elapsedMs = 95_000;
+      await route.fulfill({ response, json: body });
+    });
+    await expect(pending).toContainText('Still running.');
+    // The reply arrives while the page cannot read it, so the page stops saying that it is running.
+    await page.unroute(reads);
     await page.route(reads, route => route.abort());
     await expect(status).toHaveText('Can’t reach Daymark. Trying again…');
     await expect(time).toHaveCount(0);
+    await expect(pending).toContainText('This may be out of date.');
+    await expect(pending).not.toContainText('Still running.');
     releases[0]();
     await expect.poll(host.awaiting).toBe(true);
     await page.unroute(reads);
@@ -2205,6 +2214,56 @@ test(`a long wait at ${width} shows the running step and survives lost reads`, a
     await expect(page.getByRole('button', { name: 'Confirm and check' })).toBeEnabled();
     await expect(pending).toHaveCount(0);
     expect(host.requests).toHaveLength(1);
+  } finally { releases.forEach(release => release()); await page.close(); await host.app.close(); host.db.close(); }
+});
+
+test('a refused read ends the wait without claiming a result, and checking saved work resumes it', async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const host = await sharedStudioHost(), releases = [], statuses = [];
+  const work = page.getByRole('group', { name: 'Current request' }), pending = page.getByRole('article', { name: 'Reply in progress' });
+  const refusal = page.getByRole('alert').filter({ hasText: 'This discussion is unavailable.' });
+  const reads = url => /^\/api\/shared-studio\/[^/]+$/.test(url.pathname);
+  let sends = 0;
+  page.on('response', response => { if (reads(new URL(response.url()))) statuses.push(response.status()); });
+  page.on('request', request => { if (request.method() === 'POST' && request.url().includes('/turn')) sends++; });
+  const refusedOnce = async status => {
+    const settled = statuses.length;
+    await page.waitForTimeout(3000); // Longer than the retry after a lost read.
+    expect(statuses).toHaveLength(settled);
+    expect(statuses.splice(0).filter(value => value !== 200)).toEqual([status]);
+  };
+  try {
+    await enter(page, host, 'TEAM');
+    releases.push(host.holdReply());
+    await send(page, followUpRequest);
+    await expect(work.getByRole('status')).toHaveText('Thinking and writing…');
+    await page.route(reads, route => route.fulfill({ status: 404, json: { code: 'DISCUSSION_UNAVAILABLE' } }));
+    await expect(refusal).toContainText('Daymark can’t show whether your request finished. It was not sent again.');
+    await expect(pending).toHaveCount(0);
+    await expect(work.getByRole('status')).toHaveText('');
+    await expect(work.getByRole('button')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Back to Customizations', exact: true })).toBeEnabled();
+    await page.getByRole('textbox', { name: 'Message to Daymark assistant' }).fill('Another request');
+    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+    await page.screenshot({ path: info.outputPath('unavailable.png') });
+    await refusedOnce(404);
+    await page.unroute(reads);
+    await page.getByRole('button', { name: 'Check saved work' }).click();
+    await expect(refusal).toHaveCount(0);
+    await expect(work.getByRole('status')).toHaveText('Thinking and writing…');
+    releases[0]();
+    await expect(page.getByRole('button', { name: 'Confirm and check' })).toBeEnabled();
+    expect([host.requests.length, sends]).toEqual([1, 1]);
+
+    // Losing the project itself closes Studio, so nothing is left on screen to go stale.
+    releases.push(host.holdReply());
+    await send(page, editRequest);
+    await expect(pending).toBeVisible();
+    host.db.prepare("UPDATE project_members SET role='MEMBER' WHERE project_id=? AND user_id='maya'").run(host.team.id);
+    await expect(page.getByRole('alert')).toHaveText('Studio access for this project could not be verified.');
+    await expect(work).toHaveCount(0);
+    await refusedOnce(403);
+    expect([host.requests.length, sends]).toEqual([2, 2]);
   } finally { releases.forEach(release => release()); await page.close(); await host.app.close(); host.db.close(); }
 });
 
