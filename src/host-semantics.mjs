@@ -139,7 +139,7 @@ export function requireCompatibleSemantics(source, document) {
 export function semanticsInUse(db, semantics = daymarkSemantics, host) {
   const team = db.prepare(`SELECT r.project_id AS subject,r.revision_id AS revisionId,r.source_bundle AS source,
       EXISTS(SELECT 1 FROM team_selections s WHERE s.project_id=r.project_id AND s.revision_id=r.revision_id) AS selected
-    FROM team_revisions r WHERE json_extract(r.manifest,'$.format')=? AND (
+    FROM team_revisions r JOIN projects live ON live.id=r.project_id AND live.deleted_at IS NULL WHERE json_extract(r.manifest,'$.format')=? AND (
       EXISTS(SELECT 1 FROM team_selections s WHERE s.project_id=r.project_id AND s.revision_id=r.revision_id)
       OR EXISTS(SELECT 1 FROM team_admissions a JOIN tasks t ON t.id=a.source_task_id WHERE a.project_id=r.project_id AND a.revision_id=r.revision_id
         AND (t.status='open' OR a.state IN ('PENDING','STARTED')))
@@ -152,6 +152,7 @@ export function semanticsInUse(db, semantics = daymarkSemantics, host) {
     WHERE json_extract(r.identity,'$.format')=? AND (
       EXISTS(SELECT 1 FROM extension_selections s WHERE s.owner_id=r.owner_id AND s.revision_id=r.id)
       OR EXISTS(SELECT 1 FROM task_events e LEFT JOIN shared_personal_completion_pins p ON p.event_id=e.event_id JOIN tasks t ON t.id=e.source_task_id
+        JOIN projects live ON live.id=t.project_id AND live.deleted_at IS NULL
         WHERE e.owner_id=r.owner_id AND e.revision_id=r.id AND e.revoked_at IS NULL
           AND (e.state IN ('PENDING','STARTED') OR p.event_id IS NOT NULL AND t.status='open')))`).all(PREPARED_MINI_APP)
     .map(row => ({ scope: 'PERSONAL', ...row }));

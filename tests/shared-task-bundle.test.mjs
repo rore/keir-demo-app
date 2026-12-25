@@ -503,6 +503,19 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: standalone created and
   assert.equal(saved.revisionId, c.revisionId);
   assert.ok(await shared.run(saved.eventId));
   const child = tasks.getTask(actor, shared.reaction(actor, alone.id, true, 'TaskCreated').receipt.value.id);
+  // Work queued in a deleted project never starts, whichever dispatcher wakes.
+  const queued = await create('Queued before deletion', ''), queuedEvent = shared.reaction(actor, queued.id, false, 'TaskCreated').eventId;
+  const everything = () => db.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all()
+    .map(({ name }) => [name, db.prepare(`SELECT * FROM ${name}`).all()]);
+  const setDeleted = value => db.prepare('UPDATE projects SET deleted_at=? WHERE id=?').run(value, project);
+  setDeleted(1);
+  const beforeWake = everything();
+  await team.wake();
+  assert.equal(await shared.run(queuedEvent), false);
+  assert.deepEqual(everything(), beforeWake);
+  setDeleted(null);
+  assert.equal(await shared.run(queuedEvent), true);
+  assert.equal(shared.reaction(actor, queued.id, true, 'TaskCreated').receipt.effect, 'CONFIRMED');
   assert.equal(child.title, 'Check receipt standalone');
   await tasks.completeTask(actor, child.id);
   await tasks.completeTask(actor, alone.id);

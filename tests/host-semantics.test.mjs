@@ -85,7 +85,7 @@ async function daymark(t, mode) {
     if (status === 200) await settle(id, 'TaskCompleted');
     return body;
   };
-  return { app, call, post, check, turnOn, rows, save, complete, change: next => { current = next; } };
+  return { db, app, call, post, check, turnOn, rows, save, complete, change: next => { current = next; } };
 }
 
 test('Daymark describes everything it offers in both scopes', async t => {
@@ -275,6 +275,11 @@ for (const mode of ['TEAM', 'PERSONAL']) test(`${mode}: a changed guarantee is r
   const states = status => [{ revisionId: first.revisionId, use: 'EXISTING_WORK', version: 1, status }, { revisionId: second.revisionId, use: 'ON', version: 1, status }];
   const sorted = items => items.sort((a, b) => a.use.localeCompare(b.use));
   assert.deepEqual(sorted(inUse()), states('SAME'));
+  // A deleted project's work no longer counts. A Personal selection covers every project, so it stays.
+  const setDeleted = value => f.db.prepare("UPDATE projects SET deleted_at=? WHERE id=(SELECT project_id FROM tasks WHERE id=?)").run(value, old.id);
+  setDeleted(1);
+  assert.deepEqual(inUse(), mode === 'TEAM' ? [] : states('SAME').slice(1));
+  setDeleted(null);
   for (const [declared, status] of [[{}, 'UNKNOWN'], [{ incompatibleWith: [1] }, 'INCOMPATIBLE'], [{ compatibleWith: [1] }, 'COMPATIBLE']]) {
     f.change(changed(2, declared));
     assert.deepEqual(sorted(inUse()), states(status));

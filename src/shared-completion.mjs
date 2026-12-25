@@ -529,6 +529,8 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, rec
     }
     if (!transaction(db, () => {
       if (event(id)?.state !== 'PENDING') return false;
+      // Work queued in a project that was deleted meanwhile never starts.
+      if (!db.prepare('SELECT 1 FROM projects WHERE id=? AND deleted_at IS NULL').get(row.project_id)) return false;
       binding(event(id));
       if (nativeCreated && team) {
         if (db.prepare("UPDATE team_admissions SET state='STARTED',claim=? WHERE event_id=? AND state='PENDING'").run(claim, id).changes !== 1) throw unavailable();

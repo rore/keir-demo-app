@@ -30,11 +30,11 @@ Daymark is one local process: React screens, a Fastify API and SQLite. The [sour
 - Until the result is known, don't change the content or use a new ID.
 - A task, its event and its result are saved together.
 
-<a id="team-projects"></a>
 ## Deleted projects
 
-Deleting a project hides it and its tasks everywhere, and its rules stop running. The rows stay in the database, because receipts, rule history and AI spending refer to them. A Personal rule that names a deleted project still opens and shows the name with “(deleted)”. Everyone keeps at least one Personal project.
+Deleting a project hides it and its tasks everywhere, and its rules stop running. The rows stay in the database, because receipts, rule history and AI spending refer to them. A saved Personal rule that names a deleted project still opens, but has no effect there. Everyone keeps at least one Personal project.
 
+<a id="team-projects"></a>
 ## Team projects
 
 - Check current membership on every request, including repeated ones.

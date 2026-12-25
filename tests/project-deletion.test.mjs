@@ -127,11 +127,14 @@ test('a Personal rule stops acting in deleted projects but stays readable', asyn
   tasks.deleteProject(actor, ledger);
   assert.deepEqual(names(), ['Ledger (deleted)', 'Accounts']);
   await pending.run();
+  // The source is still there, so the rule runs and its missing destination is refused.
   assert.equal(shared.reaction(actor, pending.task.id, false, hook).receipt, null);
   const last = await complete(), { eventId } = shared.reaction(actor, last.task.id, false, hook);
   tasks.deleteProject(actor, source);
   assert.deepEqual(names(), ['Ledger (deleted)', 'Accounts (deleted)']);
-  await shared.run(eventId).catch(() => {});
+  const saved = tables(db);
+  assert.equal(await shared.run(eventId), false);
+  assert.deepEqual(tables(db), saved);
   assert.equal(created(), 1);
 });
 

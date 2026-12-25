@@ -41,7 +41,7 @@ for (const width of [1440, 390]) test(`an admin deletes a Team project and a los
     await expect(dialog.getByRole('alert')).toHaveText('Daymark did not confirm the deletion. Try again.');
     await confirm.click();
     await expect(dialog).toHaveCount(0);
-    await expect(page.getByText('“Trial team” was deleted.', { exact: true })).toBeVisible();
+    await expect(page.getByText('“Trial team” is no longer available. Daymark couldn’t confirm the deletion.', { exact: true })).toBeVisible();
     await expect(page.locator('#tasks-heading')).toBeFocused();
     await expect(page.locator('#tasks-heading')).not.toHaveText('Trial team');
     await expect(page.getByRole('navigation', { name: 'Projects' }).or(page.locator('#project-select')).getByText('Trial team')).toHaveCount(0);
@@ -49,6 +49,33 @@ for (const width of [1440, 390]) test(`an admin deletes a Team project and a los
     await page.reload();
     await expect(page.locator('#tasks-heading')).toBeVisible();
     await expect(page.getByText('Trial team')).toHaveCount(0);
+  } finally { await page.close(); await fixture.close(); }
+});
+
+test('losing access is not reported as a deletion; a confirmed deletion is', async ({ page }) => {
+  const fixture = await startAuthoringFixture({ unconfigured: true });
+  try {
+    const native = taskService(fixture.db), teams = teamProjectService(fixture.db);
+    const [lost, removed] = ['Lost access', 'Removed'].map(name => native.createProject('maya', { name, mode: 'TEAM' }).id);
+    teams.addMember('maya', lost, { userId: 'leo' });
+    await page.goto(fixture.origin);
+    await page.getByRole('button', { name: /^Continue as Maya/ }).click();
+    const remove = async name => {
+      await page.getByRole('navigation', { name: 'Projects' }).getByRole('button', { name, exact: true }).click();
+      const menu = await openWorkspaceTool(page, '.project-tools');
+      await menu.getByRole('button', { name: 'Delete project', exact: true }).click();
+      if (name === 'Lost access') {
+        fixture.db.prepare("UPDATE project_members SET role='ADMIN' WHERE project_id=? AND user_id='leo'").run(lost);
+        teams.removeMember('leo', lost, 'maya');
+      }
+      await page.getByRole('dialog').getByRole('button', { name: 'Delete project', exact: true }).click();
+    };
+    await remove('Lost access');
+    await expect(page.getByText('“Lost access” is no longer available. Daymark couldn’t confirm the deletion.', { exact: true })).toBeVisible();
+    expect(native.listProjects('leo').some(p => p.id === lost)).toBe(true);
+    await remove('Removed');
+    await expect(page.getByText('“Removed” was deleted.', { exact: true })).toBeVisible();
+    expect(native.listProjects('maya').some(p => p.id === removed)).toBe(false);
   } finally { await page.close(); await fixture.close(); }
 });
 

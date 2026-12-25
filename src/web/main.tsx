@@ -931,13 +931,13 @@ function Workspace({
       },
     );
   }
-  function projectDeleted(gone: Project) {
+  function projectGone(gone: Project, confirmed: boolean) {
     setDeleteOpen(false);
     if (createAttemptRef.current?.body.projectId === gone.id) retainCreate(null);
     unsent.tasks.delete(gone.id);
     projectsRef.current = projectsRef.current.filter(item => item.id !== gone.id);
     setProjects(projectsRef.current);
-    projectNotice.current = `“${gone.name}” was deleted.`;
+    projectNotice.current = confirmed ? `“${gone.name}” was deleted.` : `“${gone.name}” is no longer available. Daymark couldn’t confirm the deletion.`;
     const next = projectsRef.current.find(item => item.mode === gone.mode) ?? projectsRef.current[0];
     if (next) selectProject(next.id);
     requestAnimationFrame(() => document.getElementById("tasks-heading")?.focus());
@@ -1693,7 +1693,7 @@ function Workspace({
         project={project} users={users} request={studioRequest} close={() => setMembersOpen(false)} />}
       {deleteOpen && project && <DeleteProject key={session.contextToken + project.id} project={project} tasks={tasks}
         last={project.mode !== "TEAM" && projects.filter(item => item.mode !== "TEAM").length === 1}
-        request={request} expired={expired} deleted={() => projectDeleted(project)} close={() => setDeleteOpen(false)} />}
+        request={request} expired={expired} gone={confirmed => projectGone(project, confirmed)} close={() => setDeleteOpen(false)} />}
     </div>
   );
 }
@@ -1799,8 +1799,8 @@ function TeamCustomizations({ project, request, scopeControl, open }: {
   </CustomizationsPage>;
 }
 
-function DeleteProject({ project, tasks, last, request, expired, deleted, close }: {
-  project: Project; tasks: Task[]; last: boolean; expired: () => void; deleted: () => void; close: () => void;
+function DeleteProject({ project, tasks, last, request, expired, gone, close }: {
+  project: Project; tasks: Task[]; last: boolean; expired: () => void; gone: (confirmed: boolean) => void; close: () => void;
   request: <T>(path: string, method?: string) => Promise<T>;
 }) {
   const [error, setError] = useState("");
@@ -1816,11 +1816,11 @@ function DeleteProject({ project, tasks, last, request, expired, deleted, close 
   async function confirm() {
     if (busy) return;
     setBusy(true); setError("");
-    try { await request(`projects/${project.id}`, "DELETE"); deleted(); }
+    try { await request(`projects/${project.id}`, "DELETE"); gone(true); }
     catch (failure) {
       if (!dialog.current) return;
-      // Not found means it is already gone, for example when an earlier reply was lost.
-      if (failure instanceof ApiError && failure.status === 404) { deleted(); return; }
+      // Not found can mean deleted or no longer a member, so it doesn't prove the deletion.
+      if (failure instanceof ApiError && failure.status === 404) { gone(false); return; }
       if (failure instanceof ApiError && failure.status === 401) { expired(); return; }
       setError(failure instanceof ApiError && failure.status < 500 ? failure.message : "Daymark did not confirm the deletion. Try again.");
       setBusy(false);
