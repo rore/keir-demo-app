@@ -264,7 +264,7 @@ function taskDetails(task: TaskFields) {
     task.tags?.length && `Tags ${task.tags.join(", ")}`, task.notes !== undefined && `Notes “${task.notes}”`].filter(Boolean).join(" · ");
 }
 function expectedUpdate(update: TaskUpdate) {
-  const fields = [update.priority && `Priority ${priorityLabel(update.priority)}`, update.dueAt && `Due date ${readableTime(update.dueAt)}`,
+  const fields = [update.priority && `Priority ${priorityLabel(update.priority)}`, update.dueAt && `Due date: ${readableTime(update.dueAt)}`,
     update.addTag && `Add tag “${update.addTag}”`].filter(Boolean).join(" · ");
   return `Update this task.${fields ? ` ${fields}.` : ""}`;
 }
@@ -276,7 +276,11 @@ function confirmedUpdate(update: TaskUpdate, before?: TaskPreview) {
     if (!before.priority) unknown = true;
     else if (before.priority !== update.priority) changes.push(`Priority ${priorityLabel(before.priority)} → ${priorityLabel(update.priority)}`);
   }
-  if (update.dueAt !== undefined && before.dueAt !== update.dueAt) changes.push(`Due date ${before.dueAt ? readableTime(before.dueAt) : "No due date"} → ${readableTime(update.dueAt)}`);
+  if (update.dueAt !== undefined && before.dueAt !== update.dueAt) {
+    const priorDue = before.dueAt === undefined ? "Starting value not recorded"
+      : before.dueAt === null ? "No due date" : readableTime(before.dueAt);
+    changes.push(`Due date: ${priorDue} → ${readableTime(update.dueAt)}`);
+  }
   if (update.addTag !== undefined) {
     if (!Array.isArray(before.tags)) unknown = true;
     else if (!before.tags.includes(update.addTag)) changes.push(`Added tag “${update.addTag}”`);
@@ -981,7 +985,7 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     if (!after) return null;
     const recorded = (task: TaskPreview, key: keyof TaskPreview) => Object.hasOwn(task, key) && task[key] !== undefined;
     const fields: { key: keyof TaskPreview; label: string; value: (task: TaskPreview) => string }[] = [
-      { key: "dueAt", label: "Due date", value: task => task.dueAt ? readableTime(task.dueAt) : "None" },
+      { key: "dueAt", label: "Due date", value: task => task.dueAt ? readableTime(task.dueAt) : "No due date" },
       { key: "priority", label: "Priority", value: task => priorityLabel(task.priority!) },
       { key: "tags", label: "Tags", value: task => task.tags?.join(", ") || "None" },
       { key: "notes", label: "Notes", value: task => task.notes || "Empty" },
@@ -2119,6 +2123,9 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
   const restoreTarget = state?.restoreTargets.find(item => item.id === restore);
   const earlierVersions = history.filter(item => item.operation === "draft-superseded" && item.revisionId);
   const selectedDraft = !!state?.selection.eligible && state.selection.revision?.id === state.draft?.id;
+  const activeProofShown = selectedDraft && viewedInUse && inlineOpen && !reviewOpen && !reviewLoading && !reviewError
+    && review === reviewKey && reviewReady && decisionObservationsKnown && reviewEvidence?.passed
+    && reviewEvidence.revisionId === ownActive?.id && reviewEvidence.id === state?.selection.approvedEvidenceId;
   function openSetup() {
     ++setupGeneration.current;
     setupInvoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -2146,6 +2153,10 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     <button className="quiet-button" onClick={() => callbacks.current.unavailable()}>Back to Customizations</button></section>;
    const reviewTiming = describeRule(savedReview?.revision.ruleDescription, projectName)?.timing;
    const reviewGaps = reviewEvidence ? uncoveredCases(reviewEvidence) : [];
+   const displayedCondition = displayedRule?.onlyWhen
+     ?.replace(/^(Saving is stopped only when |Only when )/, "")
+     .replace(/^\(*\p{Ll}/u, start => start.toUpperCase())
+     .replace("distinct normalized tags", "different tags");
    const moreAboutRule = (displayedRule || beforeCreate) && <MoreRow title="More about this rule" hint="What it leaves alone, and its limits">
      {displayedRule?.unchanged && <p>{displayedRule.unchanged}</p>}
      {beforeCreate && <p>This rule can stop a new task from being added. Your rules for tasks added or completed run afterward.</p>}
@@ -2161,10 +2172,10 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     <header className="rs-header">
       <p className="rs-subject-context">Customizations{trigger ? ` / ${taskTriggerGroup(state?.extension?.hookId) ?? trigger}` : ""}</p>
       <h1 id="studio-title" tabIndex={-1} title={state?.extension?.name}>{state?.extension?.name ?? (target.extensionId ? "Opening customization…" : target.conversationId ? "Opening conversation…" : "New customization")}</h1>
-      <p className="rs-scope">Personal</p>
-      <div className="rs-header-actions" role="group" aria-label="Customization actions">
-      {activeAuthoring && <button className="rs-stop" disabled={!!busy || conversation?.status === "CANCELLING"} onClick={() => void stopAuthoring()}>{conversation?.status === "CANCELLING" ? "Stopping…" : "Stop"}</button>}
-      <button className="rs-back" aria-label={backLabel} onClick={back} disabled={!!busy}>← {backLabel}</button>
+       <p className="rs-scope">Personal</p>
+       <div className="rs-header-actions" role="group" aria-label="Customization actions">
+       <button className="rs-back" aria-label={backLabel} onClick={back} disabled={!!busy}>← {backLabel}</button>
+       {activeAuthoring && <button className="rs-stop" disabled={!!busy || conversation?.status === "CANCELLING"} onClick={() => void stopAuthoring()}>{conversation?.status === "CANCELLING" ? "Stopping…" : "Stop"}</button>}
       {state?.extension && <CustomizationName key={state.owner.id + "/" + state.extension.id} ownerId={state.owner.id} itemId={state.extension.id} name={state.extension.name} suggestion={displayedRule?.complete ? Array.from(displayedRule.title).slice(0, 80).join("") : undefined} disabled={disabled} request={request} saved={next => {
         if (!mounted.current || next.owner.id !== ownerId || next.extension?.id !== extensionId.current) return;
         setState(old => old?.extension?.id === next.extension!.id ? { ...old, extension: { ...old.extension, name: next.extension!.name },
@@ -2288,7 +2299,7 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
                  </div>)}
                {trusted && !earlierReview && !selectedDraft && !ownActive && <p>{reviewLoading ? "Checking the saved examples…" : state.approved ? "Turning it on is your last step." : !viewedInUse && inlineAvailable && viewedCurrent && reviewReady && review === reviewKey ? "Approving records your agreement. It does not turn it on." : "This rule is not in use."}{" "}
                  {state.selection.eligible && state.selection.revision && trigger ? `In use now for ${trigger}: “${state.selection.revision.extensionName}”. Turning this on replaces it.` : ""}</p>}
-                {trusted && ownActive && <p>{!selectedDraft && (state.selection.eligible ? "An earlier version stays in use until you turn this one on. " : "Daymark couldn’t check which version is in use. ")}
+                 {trusted && ownActive && !activeProofShown && <p>{!selectedDraft && (state.selection.eligible ? "An earlier version stays in use until you turn this one on. " : "Daymark couldn’t check which version is in use. ")}
                  <button id="studio-view-active" className="rs-link" disabled={!!busy} onClick={() => void showActive()}>View what’s in use</button>{" "}
                  {!selectedDraft && !confirmOff && <button id="studio-turn-off" className="rs-link" disabled={disabled} onClick={() => setOffGeneration(state.selection.generation)}>Turn off the version in use</button>}</p>}
                {!earlierReview && !selectedDraft && allMatched && !reviewLoading && viewedCurrent && <p className="rs-tested">{reviewEvidence!.summary!.truncated ? `${reviewEvidence!.summary!.returnedCases} of ${reviewEvidence!.summary!.totalCases} examples are shown here, and they matched` : reviewEvidence!.reports.length === 1 ? "The example matched" : `All ${reviewEvidence!.reports.length} examples matched`} · <button className="rs-link" onClick={() => focusInline("studio-untested")}>{reviewGaps.length || reviewTiming ? "See what wasn’t tested" : "What these examples cover"}</button></p>}
@@ -2299,7 +2310,7 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
             {displayedRule?.scope && <p>{displayedRule.scope}</p>}
             {trigger && <dl className="rs-rule-facts">
               <div><dt>When</dt><dd>{displayedRule?.when ?? (beforeCreate ? "Before a new task is saved." : trigger === "tasks added" ? "A task is added." : "A task is completed.")}</dd></div>
-              <div><dt>{beforeCreate ? "Stops saving when" : "Only when"}</dt><dd>{displayedRule?.onlyWhen?.replace(/^Saving is stopped only when (.)/, (_, first: string) => first.toUpperCase()).replace("distinct normalized tags", "different tags") ?? "The saved conditions can’t be summarized here."}</dd></div>
+               <div><dt>{beforeCreate ? "Stops saving when" : "Only when"}</dt><dd>{displayedCondition ?? "The saved conditions can’t be summarized here."}</dd></div>
               <div><dt>{beforeCreate ? "Message" : "Then"}</dt><dd>{(beforeCreate ? displayedRule?.then?.replace(/^Show (“[^]*”)\. Otherwise, this rule allows the normal save checks to continue\.$/, "$1") : displayedRule?.then) ?? (beforeCreate ? "See the example tasks and exact rule for its requirements." : "The saved action can’t be summarized here.")}</dd></div>
             </dl>}
             {displayedRule && !displayedRule.complete && <p className="muted">The full behavior could not be described. Check the examples and exact rule before deciding.</p>}
@@ -2428,10 +2439,10 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
             {!earlierVersions.length && <p>{historyNext !== null ? "No earlier versions are shown on this page." : "No earlier versions yet."}</p>}
             {historyNext !== null && <button disabled={!!busy} onClick={() => void earlierHistory()}>Load earlier versions</button>}
           </section>
-          {state && !retired && <section aria-label="Restore an earlier version"><h3>Restore an earlier version</h3>
-            <p>Restoring changes which version is used from now on. It does not undo tasks or earlier actions.</p>
-            <label htmlFor="studio-restore">Previously in use</label><select id="studio-restore" value={restore} disabled={disabled} onChange={e => setRestore(e.target.value)}>
-              <option value="">Choose an earlier version…</option>{state.restoreTargets.map((item, index) => <option key={item.id} value={item.id}>{item.label} · option {index + 1}</option>)}</select>
+           {state && !retired && (state.restoreTargets.length > 0 || state.restoreTargetsNext) && <section aria-label="Restore an earlier version"><h3>Restore an earlier version</h3>
+             <p>Restoring changes which version is used from now on. It does not undo tasks or earlier actions.</p>
+             {state.restoreTargets.length > 0 && <><label htmlFor="studio-restore">Previously in use</label><select id="studio-restore" value={restore} disabled={disabled} onChange={e => setRestore(e.target.value)}>
+               <option value="">Choose an earlier version…</option>{state.restoreTargets.map((item, index) => <option key={item.id} value={item.id}>{item.label} · option {index + 1}</option>)}</select></>}
             {state.restoreTargetsNext && <button disabled={!!busy} onClick={() => void earlierSaved("restore-targets")}>Load earlier restore choices</button>}
             {restoreTarget && <div className="rs-restore-confirm"><p>Restore <strong>{restoreTarget.label}</strong> for future use? No task or earlier action is undone.</p>
               <button disabled={disabled || executionUnavailable} onClick={() => void mutate("rollback", { revisionId: restoreTarget.id, generation: state.selection.generation }, `Restored ${restoreTarget.label} for your tasks.`, true)}>Restore {restoreTarget.label} for me</button></div>}

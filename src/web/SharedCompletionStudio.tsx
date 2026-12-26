@@ -300,9 +300,9 @@ function ExampleGaps({ review: { rules, gaps } }: { review: MiniAppReview }) {
       {items.length > 3 && <details><summary>{items.length - 3} more</summary>{list(items.slice(3))}</details>}</div>)}
   </section>;
 }
-function Compared({ before, after, whole, inUse }: RuleChange & { inUse: boolean }) {
+function Compared({ before, after, whole, field, inUse }: RuleChange & { inUse: boolean }) {
   if (whole) return <p>{after === undefined ? `Removed. It was: ${before}.` : `Added: ${after}.`}</p>;
-  const texts = [before ?? "not set", after ?? "not set"], parts = differingWords(texts[0], texts[1]);
+  const parts = differingWords(comparisonText(before, field), comparisonText(after, field));
   return <dl>{[inUse ? "In use" : "Saved", "Proposed"].map((label, index) => {
     const [start, middle, end] = parts[index];
     return <div key={label}><dt>{label}</dt><dd>{start}{start && middle && " "}{middle && <strong>{middle}</strong>}{(start || middle) && end && " "}{end}</dd></div>;
@@ -312,8 +312,15 @@ type Earlier = { version: number; behavior: MiniAppBehavior; inUse: boolean };
 // A quoted message that already ends its sentence needs no second full stop.
 const closed = (text: string) => /[.!?]”?$/.test(text) ? text : `${text}.`;
 const sentence = (text: string) => text[0].toUpperCase() + text.slice(1);
+const comparisonText = (value: string | undefined, field: string | undefined) =>
+  field === "due" ? value ?? "No due date" : field === "due date" ? value ?? "Not specified"
+    : field === "when it applies" && value ? sentence(value) : value ?? "not set";
 // The part is named only where the same moment has more than one.
-const changeName = ({ part, field }: RuleChange, several: boolean) => !field ? part : several ? `${part}: ${field}` : sentence(field);
+const changeName = ({ part, field }: RuleChange, several: boolean) => {
+  if (!field) return part;
+  const label = field === "due" ? "due date" : field;
+  return several ? `${part}: ${label}` : sentence(label);
+};
 // Left out: no comparison was asked for. Null: it could not be made, or it was made with another version.
 const compare = (value: MiniAppBehavior, earlier?: Earlier | null) => {
   const prior = value.comparison, rules = value.review?.rules;
@@ -327,7 +334,7 @@ function ProposalCard({ offer, earlier, open }: { offer: Behavior; earlier: Earl
   return <div className="studio-card">
     <p className="studio-card-title"><strong>{changes && earlier ? `Proposed change to version ${earlier.version}` : changes === null ? "Proposed change" : "Proposed rule"}</strong><span className="state-badge">Not saved</span></p>
     {changes ? <ul>{changes.slice(0, 1).map((change, index) => {
-      const [was, now] = differingWords(change.before ?? "not set", change.after ?? "not set");
+      const [was, now] = differingWords(comparisonText(change.before, change.field), comparisonText(change.after, change.field));
       return <li key={index}><span>{changeName(change, false)} · {change.event.toLowerCase()}</span>{change.whole ? change.after === undefined ? "Removed" : `Added: ${change.after}` : <><del>{was[1] || "nothing"}</del> → <strong>{now[1] || "nothing"}</strong></>}</li>;
     })}{changes.length > 1 && <li className="muted">Also changes: {changes.slice(1, 3).map(change => change.part === "Stops the action" && change.field === "message" ? "the message people see when it stops them" : `${changeName(change, false).toLowerCase()} (${change.event.toLowerCase()})`).join("; ")}{changes.length > 3 && `; and ${changes.length - 3} more`}.</li>}{!changes.length && <li>The rule reads the same as before.</li>}</ul>
        : <><ul>{rules.map(rule => <li key={rule.entrypoint}>{rule.event}</li>)}</ul>
@@ -1426,7 +1433,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const visibleTeamStop = replacement && !review.replacesActive && earlierTeamStop;
   const savedMiniApp = review?.behavior && "miniApp" in review.behavior ? review.behavior.miniApp : null;
   const neutral = review?.neutral || !!savedMiniApp;
-   const savedStatus = review && (decisionUnverified ? "Saved status unverified" : review.on ? "In use now" : review.revoked ? "Permanently stopped" : review.turnedOff ? "Turned off" : review.approved ? "Approved · Off" : review.eligible ? "Checked draft · Off" : "Draft · Off");
+  const savedStatus = review && (decisionUnverified ? "Saved status unverified" : review.on ? "In use now" : review.revoked ? "Permanently stopped" : review.turnedOff ? "Turned off" : review.approved ? "Approved · Off" : review.eligible ? "Checked draft · Off" : "Draft · Off");
+  const showSavedDraft = !archived && (!conversation?.offer || current);
+  const showsTeamOff = review?.scope === "TEAM" && review.behavior && showSavedDraft && savedStatus === "Turned off" && activeTeam?.status === "off";
   const liveOffer = conversation?.offer;
   const revising = !!liveOffer && ("miniApp" in liveOffer ? liveOffer.miniApp.comparison !== undefined : !!review?.behavior);
    const comparedWith = !decisionUnverified && revising && savedMiniApp && review ? { version: review.draftVersion, behavior: savedMiniApp, inUse: review.on } : null;
@@ -1460,7 +1469,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
       </div>}
       {archived && <p id="resume-effect"><strong>Read only.</strong> If you resume, your next request will be based on the project’s latest saved version. The rule in use stays the same until you turn on a replacement.</p>}
     </header>
-     {decisionUnverified ? <div role="alert">{decisionUnverified}{" "}<button type="button" className="shared-readback" onClick={() => void readSavedState()}>Check saved work</button></div>
+     {decisionUnverified ? <div className="rs-error" role="alert">{decisionUnverified}{" "}<button type="button" className="shared-readback" onClick={() => void readSavedState()}>Check saved work</button></div>
        : refusal && !firstTurn ? <p role="alert">{refusal}</p> : error ? <p role="alert">{error}</p> : firstTurn && !busy ?
       <p role="alert">Check the original submission. Checking won’t send it again.</p> : !archived && uncertain && !busy && !confirmationPending &&
       <p role="alert">{pendingConfirm?.rejected ? "The confirmation was not accepted. Check saved work before continuing."
@@ -1585,7 +1594,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
          {review?.scope === "TEAM" && <TeamExampleCoverage behavior={conversation.offer} ordered={!!conversation.offer.orderedExamples?.length} />}
          <OrderedExamples examples={conversation.offer.orderedExamples} />
       </section>}
-       {!archived && review?.behavior && (!conversation?.offer || current) && <section ref={savedCard} className="shared-proposal" aria-label="Saved draft">
+       {showSavedDraft && review?.behavior && <section ref={savedCard} className="shared-proposal" aria-label="Saved draft">
           {conversation?.offer && <button type="button" className="studio-link" onClick={() => showVersion(false)}>← Back to proposal</button>}
           <div className={`shared-decision${visibleTeamStop || teamStopPending ? " shared-replacement-decision" : ""}`}>
             {failedTeamOffer && <p>This request created no draft.{review.draftVersion === baseDraftVersion && " The earlier saved rule is unchanged."}</p>}
@@ -1630,7 +1639,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
            <OrderedExamples examples={review.orderedExamples} />
          </>}
       </section>}
-          {!decisionUnverified && review && !review.on && !visibleTeamStop && (review.scope === "TEAM" || review.behavior || review.inUse)
+          {!decisionUnverified && review && !review.on && !visibleTeamStop && !showsTeamOff && (review.scope === "TEAM" || review.behavior || review.inUse)
            && !conversation?.blockedBy && <p className="shared-current-use">{review.scope === "TEAM"
          ? review.activeTeam?.status === "on" ? neutral ? "Another rule is in use." : "Another rule is on for new tasks."
           : review.activeTeam?.status === "off" ? neutral ? "No rule is in use." : "No rule is on for new tasks."

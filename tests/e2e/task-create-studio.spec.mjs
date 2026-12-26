@@ -295,6 +295,10 @@ test('a delayed approval preserves short-screen reading, unread reply and compos
   await page.screenshot({ path: test.info().outputPath('before-create-unread-short.png') });
   expect((await studio(page).boundingBox()).height).toBeGreaterThanOrEqual(112);
   expect((await log.boundingBox()).height).toBeGreaterThanOrEqual(44);
+  await openSummary(page);
+  await expect(studio(page).getByRole('button', { name: 'New messages ↓', exact: true })).toBeHidden();
+  await openConversation(page);
+  await expect(studio(page).getByRole('button', { name: 'New messages ↓', exact: true })).toBeVisible();
   await studio(page).getByRole('button', { name: 'New messages ↓', exact: true }).click();
   await expect(composer(page)).toHaveValue('Keep the newer unsent correction.');
 });

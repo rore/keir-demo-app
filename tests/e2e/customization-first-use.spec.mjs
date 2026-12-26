@@ -47,6 +47,45 @@ async function person(page, name) {
   await button(page, name).click();
 }
 
+test('Team due-date comparison names the field and the missing prior value in both panes', async ({ page }, info) => {
+  test.setTimeout(120_000);
+  test.skip(!process.env.KEIR_PREPARATION_PACKET, 'Stage the reviewed Core preparation packet.');
+  const addDue = 'Set the intake check due on February 2, 2027.';
+  const dueAt = '2027-02-02T10:00:00.000Z';
+  const host = await sharedStudioHost({ preparation: await readDaymarkPreparationPacket(process.env.KEIR_PREPARATION_PACKET),
+    proposals: { [linked]: linkedReviewCandidate, [addDue]: context => {
+      const next = linkedReviewCandidate(context);
+      const creation = next.programs.find(program => program.entrypoint === 'TaskCreated');
+      const source = JSON.parse(creation.source);
+      source.steps.at(-1).args.dueAt = { cel: `timestamp("${dueAt}")` };
+      creation.source = JSON.stringify(source);
+      const expected = next.cases[0].expected;
+      expected.find(result => result.step === 'Save').facts.createdDetails.dueAt = dueAt;
+      expected.find(result => result.step === 'Child').facts.dueAt = dueAt;
+      return next;
+    } } });
+  try {
+    await page.goto(host.origin);
+    await page.getByRole('button', { name: /Continue as Maya/ }).click();
+    await destination(page, 'Customizations');
+    await page.getByLabel('Personal or Team project').selectOption(host.team.id);
+    await button(page, 'New customization').click();
+    await ask(page, linked);
+    await button(page, 'Confirm and check').click({ timeout: 45_000 });
+    const saved = page.getByRole('region', { name: 'Saved draft' });
+    await expect(button(saved, 'Approve this draft')).toBeEnabled();
+    await ask(page, addDue);
+    const card = page.locator('.studio-card').filter({ hasText: 'Proposed change to version 1' });
+    await expect(card).toContainText('Due date', { timeout: 45_000 });
+    await expect(card.locator('del')).toHaveText('No due date');
+    const comparison = page.getByRole('region', { name: 'What changes', exact: true });
+    await expect(comparison.getByText('Due date', { exact: true })).toBeVisible();
+    await expect(comparison).toContainText('No due date');
+    await expect(comparison).toContainText('2027');
+    await page.screenshot({ path: info.outputPath('team-due-date-comparison.png') });
+  } finally { await page.close(); await host.app.close(); host.db.close(); }
+});
+
 for (const [scope, width] of [['Personal', 390], ['Team', 1440]])
 test(`an interrupted ${scope} recheck stays truthful and recoverable after reopening`, async ({ page }, info) => {
   const host = await open(page, width), team = scope === 'Team', saved = page.getByRole('region', { name: 'Saved draft' });
@@ -272,7 +311,8 @@ for (const width of [1440, 390]) {
       await expect(proposal.getByRole('region', { name: 'Examples in short' })).toBeVisible();
       const changed = proposal.getByRole('region', { name: 'Changed examples' });
       const difference = proposal.getByRole('region', { name: 'What changes' });
-      await expect(difference.getByRole('heading', { name: 'What changes from version 1' })).toBeVisible();
+       await expect(difference.getByRole('heading', { name: 'What changes from version 1' })).toBeVisible();
+       await expect(difference.locator('dd')).toHaveText([/^When /, /^When /]);
       await expect(difference.locator('strong')).toHaveText(['or', 'and']);
       const gap = proposal.getByRole('region', { name: 'Not tested by the examples' });
       const confirm = button(proposal, 'Confirm and check');

@@ -126,9 +126,13 @@ test('opening the rule shows an unobscured decision and later arrivals never mov
         const link = invoker === 'header' ? studio.locator('#studio-view-saved')
           : studio.locator('.rs-message').getByRole('button', { name: 'See proposed change', exact: true });
         if (invoker === 'conversation' && !await link.isVisible() && viewport.width <= 900) await openConversation(page);
-        if (invoker === 'conversation') await expect(link).toBeVisible();
-        if (await link.isVisible()) await link.click();
-        else expect(viewport.width).toBeGreaterThan(900);
+        if (invoker === 'conversation' || viewport.width <= 900) {
+          await expect(link).toBeVisible();
+          await link.click();
+        } else {
+          await expect(link).toBeAttached();
+          await expect(link).toBeHidden();
+        }
         await Promise.all([sourceArrived.promise, proofArrived.promise]);
         await expect(heading).toBeInViewport({ ratio: 1 });
         await expect(approval).toHaveCount(0);

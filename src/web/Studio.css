@@ -580,7 +580,7 @@
 .rs-inline-review .more-row { border-top: 1px solid var(--line); }
 @media (max-width: 900px) {
   .rs-rule-head { margin-inline: -16px; padding-inline: 16px; }
-  .read-studio.rs-document-open :is(.rs-composer, .rs-setup-notice, .rs-chat-note) { display: none; }
+  .read-studio.rs-document-open :is(.rs-composer, .rs-setup-notice, .rs-chat-note, .rs-new-messages) { display: none; }
   .read-studio .rs-header-actions button { min-height: 32px; padding-inline: 0; font-size: 13px; }
   .read-studio .rs-header:is(.rs-header) { padding-inline: 12px; }
 }
@@ -654,6 +654,8 @@ ol.example-stories > li + li { border-top: 1px solid var(--line) !important; }
   .read-studio.rs-document-open .rs-header { position: static; }
   .studio-panes[data-view="rule"], .studio-panes[data-view="rule"] :is(.studio-rule, .studio-rule-body) { display: block; overflow: visible; }
 }
-@media (max-height: 500px) and (min-width: 600px) and (max-width: 900px) {
-  .read-studio:not(.shared-completion-studio, .team-capability) .rs-header h1 { flex-basis: 100%; order: -2; }
+@media (max-width: 900px) {
+  .read-studio:not(.team-capability) .rs-header h1 { flex: 1; }
+  .read-studio .rs-header .rs-scope { flex: none; }
+  .read-studio:not(.team-capability) .rs-header-actions { display: flex; flex-basis: 100%; gap: 4px 14px; order: 2; }
 }

@@ -1783,7 +1783,7 @@ for (const committed of [false, true]) test(`Team checks an unconfirmed turn-on 
   const check = page.getByRole('button', { name: 'Check saved work', exact: true });
   let posts = 0;
   try {
-    if (committed) await page.setViewportSize({ width: 390, height: 844 });
+    await page.setViewportSize(committed ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
     await enter(page, host, 'TEAM');
     await send(page, followUpRequest);
     await showRule(page);
@@ -1801,6 +1801,20 @@ for (const committed of [false, true]) test(`Team checks an unconfirmed turn-on 
     await turnOn.click();
     await expect(alert).toContainText('Daymark can’t tell whether your decision was saved');
     await expect(turnOn).toBeDisabled();
+    const heading = page.locator('.shared-completion-studio .rs-chat-head');
+    expect(await alert.evaluate(node => parseFloat(getComputedStyle(node).paddingLeft))).toBeGreaterThanOrEqual(12);
+    const [warning, header] = await Promise.all([alert.boundingBox(), heading.boundingBox()]);
+    expect(warning.y).toBeGreaterThanOrEqual(header.y + header.height - 1);
+    await expect(check).toBeInViewport({ ratio: 1 });
+    expect(await check.evaluate(node => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    })).toBe(true);
+    if (committed) {
+      await showConversation(page);
+      await expect(check).toBeVisible();
+      await showRule(page);
+    }
     const snapshotUrl = url => url.href.split('?')[0] === studio;
     await page.route(snapshotUrl, route => route.abort('failed'), { times: 1 });
     const failed = page.waitForEvent('requestfailed', request => snapshotUrl(new URL(request.url())));
@@ -1881,7 +1895,7 @@ for (const width of [1440, 390]) test(`Team late Approved Off read preserves act
   } finally { release.resolve(); await page.close(); await host.app.close(); host.db.close(); }
 });
 
-for (const width of [1440, 390]) test(`Team late activation cannot undo a verified Stop at ${width}`, async ({ page }) => {
+for (const width of [1440, 390]) test(`Team late activation cannot undo a verified Stop at ${width}`, async ({ page }, info) => {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
   const host = await sharedStudioHost();
   const studio = host.origin + '/api/shared-studio/' + encodeURIComponent(`TEAM:${host.team.id}`);
@@ -1930,11 +1944,13 @@ for (const width of [1440, 390]) test(`Team late activation cannot undo a verifi
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await expect(saved.getByText('Turned off', { exact: true })).toBeVisible();
     await expect(saved.getByText(/^Turning it on again uses this same checked version/)).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Rule', exact: true }).locator('.shared-current-use')).toHaveCount(0);
     await expect(saved.getByRole('button', { name: 'Turn on again', exact: true })).toBeEnabled();
     await expect(turnOn).toHaveCount(0);
     await expect(stop).toHaveCount(0);
     expect(selection()).toEqual(stopped);
     expect([activations, stops, host.writes()]).toEqual([1, 1, 0]);
+    await page.screenshot({ path: info.outputPath('team-rule-off.png') });
   } finally { release.resolve(); await page.close(); await host.app.close(); host.db.close(); }
 });
 

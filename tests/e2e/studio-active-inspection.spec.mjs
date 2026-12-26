@@ -147,6 +147,18 @@ for (const change of ['owner', 'selection']) test(`a late active proof cannot su
     } else {
       await expect(activeView(page).getByRole('status')).toContainText(/changed/i);
       await activeView(page).getByRole('button', { name: 'Return to proposal', exact: true }).click();
+      const rule = studio(page).getByRole('region', { name: 'Rule', exact: true });
+      await page.route(`**/api/${path}/evidence/${state.approvedEvidenceId}`, route => route.abort(), { times: 1 });
+      await page.reload();
+      await expect(rule.getByRole('heading', { name: /Examples Could not be confirmed/ })).toBeVisible();
+      await expect(rule.locator('#studio-view-active')).toBeVisible();
+      await page.reload();
+      await expect(rule.getByRole('heading', { name: /Examples All matched/ })).toBeVisible();
+      await expect(rule.locator('#studio-customization-status')).toHaveText('In use now');
+      await expect(rule.locator('#studio-view-active')).toHaveCount(0);
+      await rule.getByRole('button', { name: 'Review the newer checked examples', exact: true }).click();
+      await expect(rule.getByRole('heading', { name: /Examples All matched/ })).toBeVisible();
+      await expect(rule.locator('#studio-view-active')).toBeVisible();
       await openActive(page);
       await expect(activeView(page).getByLabel('Checked behavior in use', { exact: true })).toContainText(draftTitle);
       await expect(activeView(page).getByLabel('Checked behavior in use', { exact: true })).not.toContainText(activeTitle);
@@ -189,9 +201,17 @@ for (const activeWorkflow of ['onboarding', 'intake']) test(`clock-change covera
     else await expect(activeView(page).locator('.rs-coverage')).not.toContainText(caveat);
     await activeView(page).getByRole('button', { name: 'Return to proposal', exact: true }).click();
     await openSavedChanges(page);
-    const coverage = studio(page).getByRole('region', { name: 'Rule', exact: true }).locator('.rs-coverage');
+    const rule = studio(page).getByRole('region', { name: 'Rule', exact: true });
+    const coverage = rule.locator('.rs-coverage');
     if (activeWorkflow === 'onboarding') await expect(coverage).not.toContainText(caveat);
-    else await expect(coverage).toContainText(caveat);
+    else {
+      await expect(coverage).toContainText(caveat);
+      const condition = rule.locator('.rs-rule-facts div').filter({ has: page.getByText('Only when', { exact: true }) });
+      await expect(condition.locator('dd')).toHaveText(/^\(*[A-Z]/);
+      await expect(condition.locator('dd')).not.toContainText('Only when');
+      await expect(rule.getByRole('region', { name: 'Example task before and after', exact: true }))
+        .toContainText('Due date: Starting value not recorded');
+    }
     expect(await api(page, path)).toEqual(state);
     expect(fixture.requests).toHaveLength(0);
   } finally { await fixture.close(); }
@@ -218,6 +238,7 @@ test('operator selection has an honest summary fallback without invented approva
     const rule = await openSummary(page);
     await expect(rule).toContainText('In use now');
     await expect(rule).toContainText('This rule has no checked examples yet.');
+    await expect(rule.locator('#studio-view-active')).toBeVisible();
     await expect(studio(page)).not.toContainText(/Checked examples in use:|matched/i);
     expect(evidenceReads).toEqual([]);
     expect(await api(page, path)).toEqual(saved);

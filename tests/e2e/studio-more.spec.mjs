@@ -48,12 +48,12 @@ function recordWrites(page) {
 }
 
 for (const viewport of [{ width: 1440, height: 1000 }, { width: 320, height: 740 }, { width: 683, height: 384 }]) {
-  test(`More separates ordinary versions from explicit developer tools at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+  test(`More separates ordinary versions from explicit developer tools at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
     const fixture = await startAuthoringFixture();
     try {
       const lifecycle = createLifecycle(fixture.db);
       const first = admitTaskDraft(fixture.db, lifecycle, { name: 'First More example' }).extensionId;
-      const second = admitTaskDraft(fixture.db, lifecycle, { name: 'Second More example' }).extensionId;
+      const second = admitTaskDraft(fixture.db, lifecycle, { name: 'A longer rule title for the same version controls' }).extensionId;
       await page.setViewportSize(viewport);
       await enter(page, fixture);
       const writes = recordWrites(page), before = await read(page, `extensions/${first}`);
@@ -61,6 +61,20 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 320, height: 740
       const setup = await read(page, 'authoring/setup');
       expect(setup.configuration).toMatchObject({ status: 'ready', provider: 'openai', model: 'gpt-5.6-terra' });
       await openItem(page, first);
+      const header = studio(page).locator('.rs-header');
+      const actions = header.getByRole('group', { name: 'Customization actions' });
+      const history = actions.getByRole('button', { name: 'History and versions', exact: true });
+      async function actionOffset() {
+        const [frame, row, title, control] = await Promise.all([header.boundingBox(), actions.boundingBox(),
+          header.getByRole('heading').boundingBox(), history.boundingBox()]);
+        expect(row.y).toBeGreaterThanOrEqual(title.y + title.height);
+        expect(await history.evaluate(node => {
+          const { x, y, width, height } = node.getBoundingClientRect();
+          return node.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+        })).toBe(true);
+        return control.x - frame.x;
+      }
+      const firstOffset = viewport.width <= 900 ? await actionOffset() : null;
       const draft = 'Keep this unsent question while I inspect versions and settings.';
       await composer(page).fill(draft);
       await openMore(page);
@@ -75,9 +89,10 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 320, height: 740
       await expect(earlier.getByRole('heading', { name: 'Earlier versions', exact: true })).toBeVisible();
       await expect(earlier).toContainText('No earlier versions yet.');
       const restore = panel.getByRole('region', { name: 'Restore an earlier version', exact: true });
-      await expect(restore.getByRole('heading', { name: 'Restore an earlier version', exact: true })).toBeVisible();
-      await expect(restore.getByLabel('Previously in use', { exact: true })).toBeVisible();
-      expect(await restore.evaluate(element => !!element.closest('.rs-developer-tools'))).toBe(false);
+      expect(before.restoreTargets).toEqual([]);
+      expect(before.restoreTargetsNext).toBeFalsy();
+      await expect(restore).toHaveCount(0);
+      await page.screenshot({ path: info.outputPath('versions-without-restore.png') });
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       expect(await panel.evaluate(node => {
         const use = node.querySelector('[aria-label="What’s in use"]');
@@ -131,6 +146,10 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 320, height: 740
       await openDeveloperTools(page);
       await studio(page).getByRole('button', { name: 'Back to Customizations', exact: true }).click();
       await openItem(page, second);
+      if (firstOffset !== null) {
+        expect(await actionOffset()).toBeCloseTo(firstOffset);
+        await page.screenshot({ path: info.outputPath('long-title-header.png') });
+      }
       await expect(composer(page)).toHaveValue('');
       await openMore(page);
       await studio(page).getByRole('button', { name: /Back to (the rule|conversation)/ }).click();

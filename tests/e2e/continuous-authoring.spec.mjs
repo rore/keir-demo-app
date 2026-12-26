@@ -189,7 +189,7 @@ test('older transcript segments preserve the current exchange, unsent input and 
   expect(turns).toEqual([]);
 });
 
-test('Details discovers displaced history, sample runs, all revisions and only eligible restore choices', async ({ page, demo }) => {
+test('Details discovers displaced history, sample runs, all revisions and only eligible restore choices', async ({ page, demo }, info) => {
   await signIn(page, demo.origin);
   const saved = await api(page, demo.origin, `extensions/${demo.extensionId}`);
   const oldRevision = { ...saved.selection.revision, id: 'older-unused', label: 'Earlier unchecked changes' };
@@ -208,13 +208,19 @@ test('Details discovers displaced history, sample runs, all revisions and only e
   await openItem(page, demo.extensionId);
   const ui = studio(page);
   await details(page);
-  await ui.getByText('Restore an earlier version', { exact: true }).click();
+  const restore = ui.getByRole('region', { name: 'Restore an earlier version', exact: true });
+  await expect(restore).toBeVisible();
+  await expect(restore.getByLabel('Previously in use', { exact: true })).toHaveCount(0);
   await ui.getByText('Selection history and exact identities', { exact: true }).click();
   await ui.getByRole('button', { name: 'Load earlier selections', exact: true }).click();
   await expect(ui.getByRole('region', { name: 'Earlier versions', exact: true })).toContainText('Earlier unchecked changes');
   await ui.getByRole('button', { name: 'Load earlier restore choices', exact: true }).click();
+  expect(await restore.evaluate(element => !!element.closest('.rs-developer-tools'))).toBe(false);
   await expect(ui.getByLabel('Previously in use', { exact: true }).locator('option')).toHaveCount(2);
   await expect(ui.getByLabel('Previously in use', { exact: true })).not.toContainText('Earlier unchecked changes');
+  await restore.getByLabel('Previously in use', { exact: true }).selectOption(eligible.id);
+  await expect(restore.getByRole('button', { name: `Restore ${eligible.label} for me`, exact: true })).toBeVisible();
+  await page.screenshot({ path: info.outputPath('versions-with-restore.png') });
   await ui.getByText('All versions', { exact: true }).click();
   await ui.getByRole('button', { name: 'Load saved versions', exact: true }).click();
   await expect(ui.getByRole('button', { name: 'Inspect saved version', exact: true })).toHaveCount(2);
