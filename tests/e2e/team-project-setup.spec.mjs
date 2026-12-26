@@ -15,7 +15,7 @@ async function createTeam(page, name) {
   await page.getByLabel('Who is this for?', { exact: true }).selectOption('TEAM');
   await page.getByLabel('New project name', { exact: true }).fill(name);
   const response = page.waitForResponse(response => new URL(response.url()).pathname === '/api/projects' && response.request().method() === 'POST');
-  await page.getByRole('button', { name: 'Save project', exact: true }).click();
+  await page.getByRole('button', { name: 'Create project', exact: true }).click();
   const result = await response;
   expect(result.status()).toBe(201);
   const project = await result.json();
@@ -71,13 +71,13 @@ test('focused New project does not resubmit after the save reply is lost', async
       await route.abort();
     });
     await name.fill('Saved without a reply');
-    await form.getByRole('button', { name: 'Save project', exact: true }).click();
+    await form.getByRole('button', { name: 'Create project', exact: true }).click();
     await expect(form.getByRole('alert')).toContainText('Reload Tasks to check your projects');
-    await expect(form.getByRole('button', { name: 'Save project', exact: true })).toBeDisabled();
+    await expect(form.getByRole('button', { name: 'Create project', exact: true })).toBeDisabled();
     await name.evaluate(node => node.form.requestSubmit());
     await form.getByRole('button', { name: 'Cancel', exact: true }).click();
     await page.getByRole('button', { name: 'New project', exact: true }).click();
-    await expect(form.getByRole('button', { name: 'Save project', exact: true })).toBeDisabled();
+    await expect(form.getByRole('button', { name: 'Create project', exact: true })).toBeDisabled();
     expect(writes).toBe(1);
     expect(taskService(fixture.db).listProjects('maya').filter(project => project.name === 'Saved without a reply')).toHaveLength(1);
     expect(fixture.requests).toEqual([]);
@@ -115,7 +115,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       await expect(old.getByRole('button', { name: 'Anchor task 1', exact: true })).toBeAttached();
       const launch = old.getByRole('button', { name: 'New project', exact: true });
       // The narrow project picker is not sticky. Scroll while keeping its launcher in view.
-      const y = touch ? 28 : 280;
+      const y = touch ? 4 : 280;
       await old.evaluate((node, y) => { node.scrollTop = y; }, y);
       await expect.poll(() => old.evaluate(node => node.scrollTop)).toBe(y);
       await expect(launch).toBeInViewport({ ratio: 1 });
@@ -127,7 +127,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       const form = page.getByRole('main', { name: 'New project' });
       const name = form.getByLabel('New project name');
       const type = form.getByLabel('Who is this for?');
-      const save = form.getByRole('button', { name: 'Save project', exact: true });
+      const save = form.getByRole('button', { name: 'Create project', exact: true });
       const cancel = form.getByRole('button', { name: 'Cancel', exact: true });
       await expect(name).toBeFocused();
       await expect(form).toBeVisible();
@@ -172,7 +172,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       await save.click();
       await pending.started;
       await expect(cancel).toBeDisabled();
-      await expect(form.getByRole('button', { name: 'Saving project…' })).toBeDisabled();
+      await expect(form.getByRole('button', { name: 'Creating project…' })).toBeDisabled();
       await name.evaluate(node => { node.form.requestSubmit(); node.form.requestSubmit(); });
       release();
       await expect(old.getByRole('heading', { name: projectName, exact: true })).toBeFocused();
@@ -216,7 +216,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       await expect(page.getByText('Leo · Member', { exact: true })).toHaveCount(0);
       await page.screenshot({ path: info.outputPath('team-scoped-entry.png') });
       await page.getByRole('button', { name: 'New customization', exact: true }).click();
-      await expect(page.getByRole('heading', { name: 'Customization Studio', exact: true })).toBeFocused();
+      await expect(page.getByRole('heading', { name: /^Customization Studio: / })).toBeFocused();
       await page.getByRole('button', { name: 'Back to Customizations', exact: true }).click();
       teamActive = false;
       await scope(page).selectOption(personalId);

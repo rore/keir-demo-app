@@ -1,6 +1,6 @@
 import { test as base, expect } from '@playwright/test';
 import { switchPerson } from '../fixtures/workspace-ui.mjs';
-import { openDeveloperTools, openSavedChanges, openSummary } from '../fixtures/studio-review.mjs';
+import { openDeveloperTools, openSavedChanges, openSummary, openSimulation, openConversation, openTechnicalDetails, openMoreAboutRule } from '../fixtures/studio-review.mjs';
 import { mkdtempSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -79,7 +79,7 @@ async function appLockup(page) {
   await expect(page.getByText('Powered by Keir', { exact: true })).toHaveCount(0);
 }
 async function openDetails(page) {
-  await ui(page).getByRole('button', { name: 'More', exact: true }).click();
+  await ui(page).getByRole('button', { name: 'History and versions', exact: true }).click();
   await openDeveloperTools(page);
 }
 async function openExampleDetails(results) {
@@ -113,7 +113,7 @@ async function refresh(page, close = true) {
   await openDetails(page);
   const reload = ui(page).getByRole('button', { name: 'Reload saved state', exact: true });
   await reload.click(); await expect(reload).toBeEnabled();
-  if (close) await ui(page).getByRole('button', { name: 'Back to conversation', exact: true }).click();
+  if (close) await ui(page).getByRole('button', { name: /Back to (the rule|conversation)/ }).click();
 }
 async function prepareChoice(page, label) {
   let state = await savedState(page);
@@ -159,7 +159,7 @@ async function openRun(page, id) {
 }
 async function approve(page) {
   await openSavedChanges(page);
-  await ui(page).getByRole('button', { name: 'Approve this change', exact: true }).click();
+  await ui(page).getByRole('button', { name: 'Approve this draft', exact: true }).click();
   await expect(ui(page).getByRole('button', { name: 'Turn on for tasks completed', exact: true })).toBeFocused();
 }
 // Script only the public authoring receipts for layout timing. Simulation still uses the real scoped host service.
@@ -299,7 +299,8 @@ test('general start offers editable requests and distinguishes untouched from of
   const before = await collection(page); let mutations = 0;
   page.on('request', request => { if (request.method() === 'POST' && /\/api\/(extensions|authoring)/.test(request.url())) mutations++; });
   await page.getByRole('button', { name: 'New customization', exact: true }).click();
-  await expect(ui(page).getByText('Personal · New customization', { exact: true })).toBeVisible();
+   await expect(ui(page).getByRole('heading', { name: 'Customization Studio: New customization', exact: true })).toBeVisible();
+   await expect(ui(page).locator('.shared-personal-scope')).toHaveText('Personal');
   await expect(ui(page).getByLabel('Message to Daymark assistant')).toBeVisible();
   await expect(ui(page).getByRole('button', { name: /See available starting points|Pending for open tasks|Needs attention for open tasks|Change choice/ })).toHaveCount(0);
   await expect(ui(page).getByLabel('Keir source (developer)', { exact: true })).toHaveCount(0);
@@ -311,18 +312,22 @@ test('general start offers editable requests and distinguishes untouched from of
   await switchPerson(page, 'maya');
   await openStudio(page);
   const beforeOff = await savedState(page);
-  const status = ui(page).getByLabel('Customization status');
-  const disable = ui(page).getByRole('button', { name: 'Turn off this customization', exact: true });
+  const status = ui(page).locator('#studio-customization-status');
+  const disable = ui(page).locator('#studio-turn-off');
   const request = page.waitForRequest(item => item.method() === 'POST' && new URL(item.url()).pathname.endsWith('/disable'));
+  await openSummary(page);
+  await expect(disable).toBeEnabled();
   await disable.press('Enter');
+  await expect(ui(page).getByRole('group', { name: 'Confirm turn off', exact: true }).getByRole('button', { name: 'Turn off', exact: true })).toBeFocused();
+  await page.keyboard.press('Enter');
   expect((await request).postDataJSON()).toEqual({ generation: beforeOff.selection.generation });
   await expect(disable).toHaveCount(0);
-  await expect(status.locator('#studio-customization-status')).toBeFocused();
+  await expect(status).toBeFocused();
   const off = await savedState(page);
   expect(off.selection.revision).toBeNull(); expect(off.draft.id).toBe(beforeOff.draft.id);
   expect(off.approvedEvidenceId).toBe(beforeOff.approvedEvidenceId); expect(off.history.length).toBeGreaterThan(0);
   await ui(page).getByRole('button', { name: 'Back to Customizations' }).click();
-  await expect(await card(page)).toContainText('Approved · Not on yet'); await picture(page, 'general-off');
+  await expect(await card(page)).toContainText('Approved · Off'); await picture(page, 'general-off');
   const beforeNew = await collection(page);
   await page.getByRole('button', { name: 'New customization', exact: true }).click();
   await expect(ui(page).getByLabel('Message to Daymark assistant')).toBeVisible(); expect((await collection(page)).selection).toEqual(beforeNew.selection);
@@ -349,22 +354,20 @@ test('approved run stays exact after a newer run and remount until explicit reap
   await enter(page, demo); await openStudio(page, false); const proposed = await choose(page, proposedLabel);
   await checkChoice(page); await picture(page, 'conversation-default'); await approve(page);
   const approved = await savedState(page), a = approved.approvedEvidenceId; expect(a).toBe(approved.evidence.id);
-  await ui(page).getByRole('button', { name: 'Hide simulation', exact: true }).click();
   await expect(ui(page).locator('.rs-preview')).toBeHidden(); await checkChoice(page);
   const b = (await savedState(page)).evidence.id; expect(b).not.toBe(a); expect((await savedState(page)).approvedEvidenceId).toBe(a);
   await page.reload(); await expect(ui(page).locator('.rs-preview')).toBeHidden();
   await openSavedChanges(page); await expect(ui(page).getByRole('button', { name: 'Turn on for tasks completed' })).toBeEnabled();
-  await ui(page).getByRole('button', { name: 'Hide simulation', exact: true }).click();
   let results = await openRun(page, a); await results.locator('.rs-example-details > summary').click();
   await expect(results).toContainText(`Evidence: ${a}`); await openExampleDetails(results);
   await expect(results.getByText('Approved run', { exact: true })).toBeVisible();
   results = await openRun(page, b); await expect(results).toContainText(`Evidence: ${b}`); await openExampleDetails(results);
   await expect(results.getByText('Latest run', { exact: true })).toBeVisible();
   await expect(results.getByText('Approved run', { exact: true })).toHaveCount(0); await picture(page, 'approved-latest');
-  await ui(page).getByRole('button', { name: 'Back to conversation' }).click();
+  await ui(page).getByRole('button', { name: /Back to (the rule|conversation)/ }).click();
   await openSavedChanges(page);
   await ui(page).getByRole('button', { name: 'Review the newer checked examples', exact: true }).click();
-  await expect(ui(page).getByRole('button', { name: 'Approve this change', exact: true })).toBeEnabled();
+  await expect(ui(page).getByRole('button', { name: 'Approve this draft', exact: true })).toBeEnabled();
   expect((await savedState(page)).approvedEvidenceId).toBe(a); await approve(page);
   await expect.poll(async () => (await savedState(page)).approvedEvidenceId).toBe(b);
   expect((await savedState(page)).draft.id).toBe(proposed.draft.id);
@@ -382,12 +385,13 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 683, height: 384 }
     await openSavedChanges(page);
     const use = ui(page).getByRole('button', { name: 'Turn on for tasks completed', exact: true });
     await expect(use).toBeEnabled(); await use.scrollIntoViewIfNeeded(); await expect(use).toBeInViewport();
-    await expect(ui(page).getByLabel('Customization status')).toContainText('Approved');
+    await expect(ui(page).locator('#studio-customization-status')).toContainText('Approved');
     await expect(ui(page).getByRole('button', { name: /Pending for open tasks|Needs attention for open tasks/ })).toHaveCount(0);
     expect((await savedState(page)).selection.revision.id).toBe(demo.initial.maya.selection.revision.id); await picture(page, `approved-resume-${viewport.width}x${viewport.height}`);
     await use.click();
-    await expect(ui(page).getByLabel('Customization status')).toContainText('On for my tasks');
+    await expect(ui(page).locator('#studio-customization-status')).toContainText('In use now');
     await expect(ui(page).getByRole('article', { name: 'Advice is on' })).toHaveCount(0);
+    await openConversation(page);
     await expect(ui(page).getByLabel('Message to Daymark assistant')).toBeVisible();
     await expect.poll(async () => (await savedState(page)).selection.revision.id).toBe(proposed.draft.id);
     expect((await savedState(page)).selection.revision.label).toBe(proposedLabel);
@@ -400,91 +404,86 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await page.setViewportSize(viewport); await enter(page, demo); await openStudio(page, false);
     const studio = ui(page), composer = studio.getByLabel('Message to Daymark assistant');
     await expect(studio.locator('.rs-preview')).toBeHidden(); await expect(studio.getByRole('separator')).toHaveCount(0);
-    await prepareChoice(page, proposedLabel); await composer.fill('Keep this unsent thought');
+    await prepareChoice(page, proposedLabel); await openConversation(page); await composer.fill('Keep this unsent thought');
     const log = studio.getByRole('log');
     const scroller = log;
     await expect(scroller).toHaveCSS('overflow-y', 'auto');
     await expect(studio).not.toHaveCSS('overflow-y', 'auto');
     if (viewport.height === 384) {
       const fetched = Promise.withResolvers(), release = Promise.withResolvers();
+      const settled = Promise.withResolvers();
       const path = `**/api/extensions/${(await savedState(page)).extension.id}/simulate`;
       await page.route(path, async route => {
         const response = await route.fetch();
         fetched.resolve();
         await release.promise;
-        await route.fulfill({ response });
+        try { await route.fulfill({ response }); }
+        finally { settled.resolve(); }
       });
       try {
+        await openSummary(page);
         await studio.getByRole('button', { name: 'Check this revised change', exact: true }).click();
         await fetched.promise;
+        await openConversation(page);
         await wheel(page, scroller, -100_000);
       } finally { release.resolve(); }
-      await expect(studio.getByRole('button', { name: 'New messages ↓', exact: true })).toBeVisible();
+      await settled.promise;
       await page.unroute(path);
     } else await checkChoice(page);
-    const named = studio.locator('#studio-view-saved');
-    await named.click(); const heading = studio.getByRole('heading', { name: 'Summary', exact: true });
-    await expect(heading).toBeFocused();
-    const summary = log.getByRole('article', { name: 'About this rule', exact: true });
-    await expect(summary.getByRole('heading')).toHaveText('Summary');
-    await expect(summary.locator('.rs-rule-summary')).toContainText(`create a new task titled “${proposedLabel}”`);
+    const heading = studio.locator('#studio-saved-change');
+    const summary = await openSummary(page);
+    if (viewport.width <= 900) await expect(heading).toBeFocused();
+    await openMoreAboutRule(studio);
+    await expect(studio.locator('.rs-rule-summary')).toContainText(`create a new task titled “${proposedLabel}”`);
     if (viewport.width === 1440 || viewport.width === 390) {
       await heading.scrollIntoViewIfNeeded();
       await picture(page, `studio-saved-rule-${viewport.width}x${viewport.height}`);
     }
-    await studio.getByRole('button', { name: 'View simulation', exact: true }).click();
-    const results = studio.getByRole('article', { name: 'Current decision' });
-    const action = results.getByRole('button', { name: 'Approve this change', exact: true });
+    await openSimulation(page);
+    const results = studio.getByRole('region', { name: 'Rule', exact: true });
+    const action = results.getByRole('button', { name: 'Approve this draft', exact: true });
     await expect(action).toBeEnabled();
-    await expect(summary).toBeHidden();
-    await expect(results.getByRole('heading', { name: 'Simulation', exact: true })).toBeVisible();
+    await expect(summary).toBeVisible();
+    await expect(results.locator('#studio-review-heading')).toBeVisible();
     await expect(studio.getByRole('heading', { level: 1 })).toHaveText((await savedState(page)).extension.name);
-    await expect(log.getByRole('article', { name: 'Current decision' })).toHaveCount(1);
-    await composer.scrollIntoViewIfNeeded();
-    await expect(composer).toBeInViewport();
-    const rows = results.getByRole('article', { name: /^Example:/ });
+    if (viewport.width > 900) await expect(composer).toBeInViewport();
+    const rows = results.getByRole('article', { name: /^Example \d+$/ });
     await expect(rows).toHaveCount(6);
-    await expect(results.locator('.rs-coverage')).toContainText('Not covered by this simulation');
+    await expect(results.locator('.rs-coverage')).toContainText('Not tested by these examples');
     await expect(results.locator('.rs-coverage')).toContainText(/These examples do not cover|Only the situations listed here were simulated/);
     await expect(results.locator('.rs-coverage')).not.toContainText('An unconfirmed change may have happened');
     await expect(rows.nth(1)).toBeVisible();
     if (viewport.width === 1440 || viewport.width === 390) {
-      const simulation = results.getByRole('heading', { name: 'Simulation', exact: true });
+      const simulation = results.locator('#studio-review-heading');
       await simulation.evaluate(node => node.scrollIntoView({ block: 'start' }));
       await picture(page, `studio-simulation-rows-${viewport.width}x${viewport.height}`);
     }
     if (viewport.height === 384) {
-      await expect(studio.getByRole('button', { name: 'New messages ↓', exact: true })).toBeVisible();
-      await expect(studio.locator('.rs-setup-notice')).toContainText('Set up the assistant');
-      await expect.poll(async () => {
-        const available = await scroller.boundingBox(), button = await action.boundingBox();
-        return available.height - button.height;
-      }).toBeGreaterThanOrEqual(0);
+      // The rule has room to be read: nothing stays pinned over it on a short screen.
+      await expect(results.locator('.rs-rule-head')).toHaveCSS('position', 'static');
     }
     await action.scrollIntoViewIfNeeded();
     await action.click({ trial: true });
     await expect(action).toBeInViewport({ ratio: 0.99 });
-    if (viewport.height === 384) {
-      await composer.focus();
-      await expect(composer).toBeFocused();
-      await expect(composer).toHaveValue('Keep this unsent thought');
-    }
-    await expect(composer).toBeInViewport({ ratio: 0.99 });
     if (viewport.height === 384) await picture(page, 'short-inline-unread-action-visible');
     const id = (await savedState(page)).evidence.id;
-    await results.getByRole('button', { name: 'Hide simulation', exact: true }).click();
-    await expect(studio.getByRole('button', { name: 'View simulation', exact: true })).toBeFocused();
+    await openConversation(page);
+    await composer.focus();
+    await expect(composer).toBeFocused();
+    await expect(composer).toHaveValue('Keep this unsent thought');
+    await expect(composer).toBeInViewport({ ratio: 0.99 });
     await expect(studio.locator('.rs-preview')).toBeHidden(); await expect(studio.getByRole('separator')).toHaveCount(0);
     await page.keyboard.press('Tab'); expect(await page.evaluate(() => !!document.activeElement?.closest('.rs-preview'))).toBe(false);
-    await named.click(); await expect(heading).toBeFocused();
-    await studio.getByRole('button', { name: 'View simulation', exact: true }).click();
+    await openSummary(page);
+    if (viewport.width <= 900) await expect(heading).toBeFocused();
+    await openSimulation(page);
     await expect(action).toBeEnabled();
     await expect(rows.nth(1)).toBeVisible();
     await expect(composer).toHaveValue('Keep this unsent thought');
-    await results.getByText('Advanced: saved evidence', { exact: true }).click();
+    await results.getByText('Technical details', { exact: true }).click();
     await expect(results).toContainText(`Evidence: ${id}`);
     await expect(results.getByLabel('Exact checked examples', { exact: true })).toContainText(id);
-    await expect(results).toContainText('Example tasks; your tasks are unchanged.');
+    await expect(results).toContainText('Your tasks are unchanged.');
     await bounded(page); await picture(page, `on-demand-results-${viewport.width}x${viewport.height}`);
     if (viewport.width === 1440 || viewport.width === 390) {
       const inspect = results.getByRole('button', { name: 'Inspect examples and what’s in use', exact: true });
@@ -494,7 +493,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       await expect(comparison.locator('.rs-proof-comparison').first()).toHaveCSS('grid-template-columns', singleColumn);
       await expect(comparison.locator('.rs-example dl').first()).toHaveCSS('grid-template-columns', singleColumn);
       await picture(page, `studio-comparison-${viewport.width}x${viewport.height}`);
-      await studio.getByRole('button', { name: 'Back to conversation', exact: true }).click();
+      await studio.getByRole('button', { name: /Back to (the rule|conversation)/ }).click();
       await expect(inspect).toBeFocused();
       await expect(composer).toHaveValue('Keep this unsent thought');
     }
@@ -510,7 +509,7 @@ test('overview reflects real draft, approved, selected, off and unavailable stat
   const checked = await checkChoice(page); await openRun(page, checked.evidence.id);
   await expect(ui(page).getByRole('region', { name: 'Saved proposed example', exact: true }).locator('.rs-example')).toHaveCount(1); await ui(page).getByText('Other checked examples', { exact: true }).click();
   await expect(ui(page).getByText('Other checked examples', { exact: true }).locator('..').getByRole('button')).toHaveCount(5);
-  await picture(page, 'studio-results'); await ui(page).getByRole('button', { name: 'Back to conversation' }).click();
+  await picture(page, 'studio-results'); await ui(page).getByRole('button', { name: /Back to (the rule|conversation)/ }).click();
   await picture(page, 'studio-review'); await approve(page);
   await expect(ui(page).getByRole('button', { name: 'Turn on for tasks completed', exact: true })).toBeInViewport();
   await ui(page).getByRole('button', { name: 'Back to Customizations', exact: true }).click();
@@ -533,11 +532,12 @@ test('overview reflects real draft, approved, selected, off and unavailable stat
   await switchPerson(page, 'sam'); await destination(page, 'Customizations');
   await expect(page.locator('.customization-card')).toHaveCount(0);
   await page.getByRole('button', { name: 'New customization', exact: true }).click();
-  await expect(ui(page).getByText('Personal · New customization', { exact: true })).toBeVisible();
+   await expect(ui(page).getByRole('heading', { name: 'Customization Studio: New customization', exact: true })).toBeVisible();
+   await expect(ui(page).locator('.shared-personal-scope')).toHaveText('Personal');
   await expect(ui(page).getByRole('region', { name: 'Saved draft' })).toHaveCount(0);
   await ui(page).getByRole('button', { name: 'Back to Customizations', exact: true }).click(); await picture(page, 'overview-off');
 });
-test('transcript and canvas own wheel and PageDown; arrivals preserve earlier reading and splitter keeps usable widths', async ({ page, demo }) => {
+test('transcript and canvas own wheel and PageDown; arrivals preserve earlier reading', async ({ page, demo }) => {
   await enter(page, demo); const fixture = await scriptLayoutAuthoring(page); await openStudio(page);
   const log = ui(page).getByRole('log'), canvas = ui(page).locator('.rs-canvas'), composer = ui(page).locator('.rs-composer');
   const header = page.locator('.workspace-top'), rail = page.locator('.destinations');
@@ -560,18 +560,10 @@ test('transcript and canvas own wheel and PageDown; arrivals preserve earlier re
   await pageDown(page, canvas); expect(await scrollTop(log)).toBe(focusedInspectionPosition);
   await canvas.evaluate(node => node.scrollTop = node.scrollHeight); await wheel(page, canvas, 600); expect(await scrollTop(log)).toBe(focusedInspectionPosition);
   expect(await composer.boundingBox()).toEqual(geometry.composer); expect(await header.boundingBox()).toEqual(geometry.header); expect(await rail.boundingBox()).toEqual(geometry.rail);
-  const divider = ui(page).getByRole('separator'); for (const key of ['Home', 'ArrowRight', 'End', 'ArrowLeft']) { await divider.focus(); await divider.press(key); }
   expect((await ui(page).locator('.rs-chat').boundingBox()).width).toBeGreaterThanOrEqual(300); expect((await ui(page).locator('.rs-preview').boundingBox()).width).toBeGreaterThanOrEqual(340);
-  await divider.press('Home'); await expect(divider).toHaveAttribute('aria-valuenow', await divider.getAttribute('aria-valuemin'));
-  await divider.press('End'); const max = await divider.getAttribute('aria-valuemax');
-  await expect(divider).toHaveAttribute('aria-valuenow', max);
-  const handle = await divider.boundingBox(), y = handle.y + handle.height / 2;
-  await page.mouse.move(handle.x + handle.width / 2, y); await page.mouse.down();
-  await page.mouse.move(handle.x - 70, y); await page.mouse.up();
-  await expect(divider).not.toHaveAttribute('aria-valuenow', max);
   await bounded(page); await picture(page, 'studio-history-overflow');
-  await ui(page).getByRole('button', { name: 'Back to conversation', exact: true }).click();
-  const message = ui(page).getByLabel('Message to Daymark assistant'), invoker = ui(page).getByRole('button', { name: 'More', exact: true });
+  await ui(page).getByRole('button', { name: /Back to (the rule|conversation)/ }).click();
+  const message = ui(page).getByLabel('Message to Daymark assistant'), invoker = ui(page).getByRole('button', { name: 'History and versions', exact: true });
   await message.fill('Keep this unsent question through saved source and results.');
   await log.evaluate(node => node.scrollTop = 120);
   const reading = await scrollTop(log), saved = await savedState(page);
@@ -581,7 +573,7 @@ test('transcript and canvas own wheel and PageDown; arrivals preserve earlier re
   await ui(page).getByRole('button', { name: 'Inspect saved source and examples', exact: true }).click();
   await expect(ui(page).getByLabel('Saved source for inspection', { exact: true })).toBeVisible();
   await openRun(page, saved.selection.approvedEvidenceId);
-  await ui(page).getByRole('button', { name: 'Back to conversation', exact: true }).click();
+  await ui(page).getByRole('button', { name: /Back to (the rule|conversation)/ }).click();
   await expect(invoker).toBeFocused();
   await expect(message).toHaveValue('Keep this unsent question through saved source and results.');
   await expect.poll(() => scrollTop(log)).toBe(reading);
@@ -594,11 +586,13 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 900, height: 500 }
     const studio = ui(page), log = studio.getByRole('log'), composer = studio.getByLabel('Message to Daymark assistant'); await composer.fill('Keep this unsent message');
     await expect(studio).not.toHaveCSS('overflow-y', 'auto');
     await expect(log).toHaveCSS('overflow-y', 'auto');
-    const disable = studio.getByRole('button', { name: 'Turn off this customization', exact: true });
+    const disable = studio.locator('#studio-turn-off');
+    await openSummary(page);
     await expect(disable).toBeEnabled();
     await disable.scrollIntoViewIfNeeded();
     await disable.focus(); await expect(disable).toBeFocused();
     await expect(disable).toBeInViewport({ ratio: 1 });
+    await openConversation(page);
     await studio.locator('.rs-composer').scrollIntoViewIfNeeded();
     const box = await studio.locator('.rs-composer').boundingBox();
     // Scroll offsets round to whole pixels while form bounds can remain fractional.
@@ -609,14 +603,14 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 900, height: 500 }
     await expect.poll(() => scrollTop(log)).toBeGreaterThan(0); const logPosition = await scrollTop(log);
     expect(await scrollTop(studio)).toBe(0);
     await picture(page, `studio-conversation-${viewport.width}x${viewport.height}`);
-    await openDetails(page); await expect(studio.locator('.rs-chat')).toBeHidden(); await expect(disable).toBeInViewport({ ratio: 1 });
+    await openDetails(page); await expect(studio.locator('.rs-chat')).toBeHidden();
     await studio.getByText('Restore an earlier version', { exact: true }).click(); await studio.getByText('Selection history and exact identities', { exact: true }).click();
     const canvas = studio.locator('.rs-canvas'); await expect(canvas).toHaveCSS('overflow-y', 'auto');
     await wheel(page, canvas, 300); await expect.poll(() => scrollTop(canvas)).toBeGreaterThan(0);
-    await studio.getByRole('button', { name: 'Back to conversation', exact: true }).click(); await expect(composer).toHaveValue('Keep this unsent message');
+    await studio.getByRole('button', { name: /Back to (the rule|conversation)/ }).click(); await expect(composer).toHaveValue('Keep this unsent message');
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await expect(log).toHaveCSS('overflow-y', 'auto'); expect(await scrollTop(log)).toBe(logPosition); expect(await scrollTop(studio)).toBe(0);
-    await studio.getByRole('button', { name: 'More', exact: true }).click();
+    await studio.getByRole('button', { name: 'History and versions', exact: true }).click();
     await expect(studio.getByRole('heading', { name: 'Versions and settings', exact: true })).toBeFocused();
     await expect(studio.getByRole('heading', { name: 'Versions and settings', exact: true })).toBeInViewport({ ratio: 1 });
     await expect(studio.locator('.rs-developer-tools')).toHaveJSProperty('open', false);
@@ -641,7 +635,7 @@ test('late overview and Studio reads cannot repopulate an abandoned destination 
     await openDetails(page); await ui(page).getByRole('button', { name: 'Reload saved state', exact: true }).click(); await studioStarted;
     await destination(page, 'Tasks'); await switchPerson(page, 'leo'); releaseStudio(); await page.unroute(exact);
     await openStudio(page); const leo = await savedState(page); expect(leo.owner.id).toBe('leo'); expect(leo.extension.id).not.toBe(maya.extension.id);
-    await expect(ui(page).getByRole('heading', { level: 1, name: leo.extension.name, exact: true })).toBeVisible(); await expect(ui(page).getByLabel('Customization status')).not.toContainText('Maya');
+    await expect(ui(page).getByRole('heading', { level: 1, name: leo.extension.name, exact: true })).toBeVisible(); await expect(ui(page).locator('#studio-customization-status')).not.toContainText('Maya');
   } finally { release?.(); }
 });
 
@@ -650,7 +644,7 @@ async function preparePendingRun(page) {
   const fixture = await scriptLayoutAuthoring(page); await refresh(page); await openDetails(page);
   const status = ui(page).getByRole('button', { name: 'Check authoring status', exact: true });
   await status.click(); await expect(status).toBeEnabled();
-  await ui(page).getByRole('button', { name: 'Back to conversation', exact: true }).click();
+  await ui(page).getByRole('button', { name: /Back to (the rule|conversation)/ }).click();
   await openRun(page, original.evidence.id);
   return { original, fixture };
 }
@@ -678,8 +672,8 @@ test('a newly produced real sample run does not replace historical evidence bein
     const canvas = studio.locator('.rs-canvas'); await wheel(page, canvas, 180); const position = await scrollTop(canvas);
     const readingTop = await results.locator('.rs-example').first().evaluate(node => node.getBoundingClientRect().top);
     await expect(studio.getByRole('button', { name: 'Send', exact: true })).toBeDisabled(); await studio.getByRole('button', { name: 'Send', exact: true }).click({ force: true }); expect(requests).toBe(1);
-    release(); await finished; await expect.poll(() => fixture.turns.length).toBe(1); await expect(studio.locator('#studio-view-saved')).toBeEnabled();
-    await expect(studio.getByRole('article', { name: 'Current decision', exact: true })).toHaveCount(0);
+    release(); await finished; await expect.poll(() => fixture.turns.length).toBe(1);
+    await expect(studio.getByRole('region', { name: 'Rule', exact: true })).toHaveCount(0);
     expect(await results.locator('[aria-label="Expected and actual sample results"]').textContent()).toBe(content); await expect(results).toContainText(`Evidence: ${original.evidence.id}`);
     // The saved-row anchor can compensate fractional layout changes with a one-pixel scrollTop adjustment.
     expect(Math.abs(await scrollTop(canvas) - position)).toBeLessThanOrEqual(2);
@@ -710,7 +704,7 @@ for (const operation of ['simulate', 'approve', 'activate']) {
       if (operation === 'simulate') { fixture.simulateNext = true; await studio.getByLabel('Message to Daymark assistant').fill('Try the saved examples again.'); await studio.getByRole('button', { name: 'Send', exact: true }).click(); }
       else {
         await openSavedChanges(page);
-        await studio.getByRole('button', { name: operation === 'approve' ? 'Approve this change' : 'Turn on for tasks completed', exact: true }).click();
+        await studio.getByRole('button', { name: operation === 'approve' ? 'Approve this draft' : 'Turn on for tasks completed', exact: true }).click();
       }
       await started;
       let results, proof;
@@ -718,19 +712,17 @@ for (const operation of ['simulate', 'approve', 'activate']) {
         results = await selectOtherExample(page);
         await results.locator('.rs-example-details > summary').click();
       } else {
-        results = studio.getByRole('article', { name: 'Current decision', exact: true });
+        results = studio.getByRole('region', { name: 'Rule', exact: true });
+        await openTechnicalDetails(results);
         await expect(results.getByRole('article', { name: /^Example:/ }).first()).toBeVisible();
-        await results.getByText('Advanced: saved evidence', { exact: true }).click();
         proof = await results.getByLabel('Exact checked examples', { exact: true }).textContent();
       }
       const anchor = operation === 'simulate'
         ? results.getByRole('region', { name: 'Saved proposed example', exact: true }).getByRole('article', { name: nonmatchLabel, exact: true })
         : results.getByRole('article', { name: /^Example:/ }).filter({ has: page.locator('dd').filter({ hasText: `“${nonmatch.projectName}”` }) });
-      if (operation !== 'simulate' && !await anchor.locator('.rs-case-disclosure').evaluate(element => element.open))
-        await anchor.locator('.rs-case-disclosure > summary').click();
       await expect(anchor.locator('dd').nth(2)).toBeVisible();
       const content = await anchor.locator('dd').allTextContents();
-      const scroller = operation === 'simulate' ? studio.locator('.rs-canvas') : studio.getByRole('log');
+      const scroller = operation === 'simulate' ? studio.locator('.rs-canvas') : results;
       await scroller.focus(); await anchor.evaluate(node => node.scrollIntoView({ block: 'start' }));
       await expect(anchor).toBeInViewport();
       expect(await scrollTop(scroller)).toBeGreaterThan(0);

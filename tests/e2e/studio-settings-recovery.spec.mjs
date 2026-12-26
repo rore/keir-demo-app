@@ -98,7 +98,7 @@ test('CONFIG_CHANGED preserves the sample, saved work and rejected text', async 
     await openStudio(page, savedItem.extensionId);
     const composer = studio(page).getByLabel('Message to Daymark assistant', { exact: true });
 
-    await studio(page).getByRole('button', { name: 'More', exact: true }).click();
+    await studio(page).getByRole('button', { name: 'History and versions', exact: true }).click();
     await openDeveloperTools(page);
     await studio(page).getByText('Saved sample runs', { exact: true }).click();
     await studio(page).getByRole('button', { name: 'Open saved sample run 1', exact: true }).click();
@@ -109,7 +109,7 @@ test('CONFIG_CHANGED preserves the sample, saved work and rejected text', async 
     const budget = fixture.db.prepare('SELECT reserved_micros FROM authoring_budget WHERE id=1').get().reserved_micros;
     const rejectedMessage = 'Please also explain what happens when a reply is overdue.';
     const recovery = await rejectNextTurn(page, rejectedMessage);
-    await expect(studio(page).getByRole('article', { name: 'Current decision', exact: true })).toHaveCount(0);
+    await expect(studio(page).getByRole('region', { name: 'Rule', exact: true })).toHaveCount(0);
     await expect(composer).toHaveValue(rejectedMessage);
     await expect(studio(page).locator('.rs-preview')).toBeVisible();
     await expect(studio(page).getByRole('heading', { name: `Saved example: Completed task in “${fixture.metadata.projectName}”`, exact: true })).toBeVisible();
@@ -122,7 +122,7 @@ test('CONFIG_CHANGED preserves the sample, saved work and rejected text', async 
     expect(await api(page, `extensions/${savedItem.extensionId}/evidence/${savedItem.state.approvedEvidenceId}`)).toEqual(savedItem.proof);
 
     await page.setViewportSize({ width: 390, height: 844 });
-    const backToConversation = studio(page).getByRole('button', { name: 'Back to conversation', exact: true });
+    const backToConversation = studio(page).getByRole('button', { name: /Back to (the rule|conversation)/ });
     await expect(backToConversation).toBeVisible();
     await expect(studio(page).locator('.rs-header .rs-back')).toHaveAttribute('aria-label', 'Back to Customizations');
     await backToConversation.click();
@@ -214,8 +214,8 @@ test('a revised customization opens its earlier discussion in one transcript', a
     await expect(ui.getByLabel('Saved authoring conversation', { exact: true })).toHaveCount(0);
     await ui.getByRole('button', { name: 'View earlier examples', exact: true }).click();
     await expect(ui.getByText('Earlier example · this does not approve your current changes.', { exact: false })).toBeVisible();
-    await expect(ui.getByRole('button', { name: 'Approve this change', exact: true })).toHaveCount(0);
-    await ui.getByRole('button', { name: 'Back to conversation', exact: true }).click();
+    await expect(ui.getByRole('button', { name: 'Approve this draft', exact: true })).toHaveCount(0);
+    await ui.getByRole('button', { name: /Back to (the rule|conversation)/ }).click();
     expect(calls.turns).toEqual([]);
     expect(fixture.requests).toHaveLength(providerCalls);
     expect(fixture.db.prepare('SELECT reserved_micros FROM authoring_budget WHERE id=1').get().reserved_micros).toBe(budget);

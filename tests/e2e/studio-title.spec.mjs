@@ -27,8 +27,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 683, height: 384 }
       await page.getByRole('article', { name, exact: true }).getByRole('button', { name: /^(Open|Continue changes)$/, exact: true }).click();
       const heading = page.getByRole('heading', { name, exact: true });
       await expect(heading).toBeVisible();
-      await expect(page.getByLabel('Customization status')).toContainText('On for my tasks');
-      await expect(page.getByRole('region', { name: 'Customization Studio', exact: true }).getByRole('article', { name: 'Current decision', exact: true })).toBeHidden();
+      await expect(page.locator('#studio-customization-status')).toContainText('In use now');
+      await expect(page.getByRole('region', { name: 'Customization Studio', exact: true }).getByRole('region', { name: 'Rule', exact: true })).toBeHidden();
       const geometry = await heading.evaluate(node => ({ height: node.clientHeight, textHeight: node.scrollHeight,
         line: parseFloat(getComputedStyle(node).lineHeight), clamp: getComputedStyle(node).webkitLineClamp, width: node.getBoundingClientRect().width }));
       await page.screenshot({ path: test.info().outputPath('full-visible-saved-name.png') });
@@ -39,8 +39,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 683, height: 384 }
       expect(geometry.textHeight).toBeLessThanOrEqual(geometry.height + 1);
       expect(geometry.width).toBeGreaterThan(0);
       await expect(heading).toHaveAttribute('title', name);
-      await page.getByRole('button', { name: 'More', exact: true }).scrollIntoViewIfNeeded();
-      await expect(page.getByRole('button', { name: 'More', exact: true })).toBeInViewport({ ratio: 1 });
+      await page.getByRole('button', { name: 'History and versions', exact: true }).scrollIntoViewIfNeeded();
+      await expect(page.getByRole('button', { name: 'History and versions', exact: true })).toBeInViewport({ ratio: 1 });
       await page.getByRole('button', { name: 'Back to Customizations', exact: true }).scrollIntoViewIfNeeded();
       await expect(page.getByRole('button', { name: 'Back to Customizations', exact: true })).toBeInViewport({ ratio: 1 });
       await page.getByLabel('Message to Daymark assistant', { exact: true }).scrollIntoViewIfNeeded();

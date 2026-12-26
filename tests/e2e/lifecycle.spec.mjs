@@ -1,7 +1,7 @@
 import { test as base, expect } from '@playwright/test';
 import { openWorkspaceTool, switchPerson } from '../fixtures/workspace-ui.mjs';
 import { randomUUID } from 'node:crypto';
-import { openDeveloperTools, openSavedChanges } from '../fixtures/studio-review.mjs';
+import { openDeveloperTools, openSavedChanges, openSummary, openSimulation, openConversation, turnOff } from '../fixtures/studio-review.mjs';
 import { mkdtempSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -47,7 +47,7 @@ const test = base.extend({
   },
 });
 async function openDetails(page) {
-  await studio(page).getByRole('button', { name: 'More', exact: true }).click();
+  await studio(page).getByRole('button', { name: 'History and versions', exact: true }).click();
   await openDeveloperTools(page);
 }
 async function tasks(page) {
@@ -67,21 +67,21 @@ async function enter(page, origin) {
 const studio = page => page.getByRole('region', { name: 'Customization Studio', exact: true });
 async function open(page) {
   await page.locator('#open-customizations').click();
-  await expect(studio(page).getByRole('button', { name: 'More', exact: true })).toBeEnabled();
+  await expect(studio(page).getByRole('button', { name: 'History and versions', exact: true })).toBeEnabled();
   expect(await studio(page).locator('.rs-composer').evaluate(form => form.getBoundingClientRect().height)).toBeLessThan(180);
   if (page.viewportSize().width <= 760) {
     await expect(studio(page).getByRole('log')).toHaveCSS('overflow-y', 'auto');
     await studio(page).locator('.rs-header').scrollIntoViewIfNeeded();
-    const manage = studio(page).getByRole('button', { name: 'More', exact: true });
+    const manage = studio(page).getByRole('button', { name: 'History and versions', exact: true });
     await expect(manage).toBeInViewport({ ratio: 1 });
     await manage.focus(); await expect(manage).toBeFocused();
   }
   expect(await studio(page).locator('.rs-header').evaluate(header => header.getBoundingClientRect().top)).toBeGreaterThanOrEqual(0);
 }
-const decision = page => studio(page).getByRole('article', { name: 'Current decision', exact: true });
-const approval = page => decision(page).getByRole('button', { name: 'Approve this change', exact: true });
+const decision = page => studio(page).getByRole('region', { name: 'Rule', exact: true });
+const approval = page => decision(page).getByRole('button', { name: 'Approve this draft', exact: true });
 async function closeDetails(page) {
-  const close = studio(page).getByRole('button', { name: 'Back to conversation', exact: true });
+  const close = studio(page).getByRole('button', { name: /Back to (the rule|conversation)/ });
   if (await close.isVisible()) await close.click();
 }
 async function latestExamples(page, historical = false) {
@@ -99,9 +99,8 @@ async function checkSaved(page, waitForReview = true) {
   if (checked.evidence.passed || checked.approved) {
     if (waitForReview) await openSavedChanges(page);
     else {
-      await studio(page).locator('#studio-view-saved').click();
-      await studio(page).getByRole('button', { name: 'View simulation', exact: true }).click();
-      await expect(studio(page).getByRole('heading', { name: 'Simulation', exact: true })).toBeVisible();
+      await openSummary(page);
+      await expect(studio(page).locator('#studio-review-heading')).toBeVisible();
     }
   }
   return checked;
@@ -113,10 +112,10 @@ async function prepare(page, label = 'Customer follow-up') {
   await lifecyclePost(page, 'scenarios', { revisionId: compiled.draft.id, draftVersion: compiled.draftVersion, cases: fixture.cases });
   expect((await checkSaved(page)).evidence.passed).toBe(true);
   await expect(approval(page)).toBeEnabled();
-  await expect(decision(page).getByRole('region', { name: 'Checked proposed behavior', exact: true }).getByRole('article', { name: /^Example:/ })).toHaveCount(fixture.cases.length);
+  await expect(decision(page).getByRole('region', { name: 'Checked proposed behavior', exact: true }).getByRole('article', { name: /^Example \d+$/ })).toHaveCount(fixture.cases.length);
   await latestExamples(page);
   const proposed = studio(page).getByRole('region', { name: 'Saved proposed example', exact: true });
-  await expect(proposed.locator('.rs-example:visible')).toHaveCount(1);
+  await expect(proposed.getByRole('article', { name: /^Example/ })).toHaveCount(1);
   await expect(proposed.getByText('Task created as intended', { exact: true })).toHaveCount(1);
   const otherExamples = studio(page).getByText('Other checked examples', { exact: true });
   if (!await otherExamples.locator('..').evaluate(node => node.open)) await otherExamples.click();
@@ -149,13 +148,14 @@ async function inspectActive(page, label) {
     await expect(active.getByRole('button', { name: /Approve|Turn on/ })).toHaveCount(0);
     expect((await savedLifecycle(page, page.url())).selection.revision.label).toBe(label);
   } else {
-    await expect(studio(page).getByLabel('Customization status', { exact: true })).toContainText('On for my tasks');
+    await expect(studio(page).locator('#studio-customization-status')).toContainText('In use now');
     expect((await savedLifecycle(page, page.url())).selection.revision.label).toBe(label);
   }
 }
 async function expectOff(page) {
   expect((await savedLifecycle(page, page.url())).selection.revision).toBe(null);
   await closeDetails(page);
+  await openConversation(page);
   await expect(studio(page).getByRole('log', { name: 'Studio conversation' }).getByText('This customization is off. Earlier tasks and receipts are kept.', { exact: true })).toBeVisible();
 }
 async function picture(page, name) {
@@ -199,7 +199,7 @@ test('real task review separates typed assent, approval and use; native edits an
   expect(completed.status.receipt.effect).toBe('CONFIRMED');
   expect((await nativeRequest(page, 'tasks/' + completed.status.receipt.value.id)).title).toBe('Customer follow-up');
   await open(page);
-  await ui.getByRole('button', { name: 'Turn off this customization', exact: true }).click(); await expectOff(page);
+  await turnOff(page); await expectOff(page);
   await ui.getByRole('button', { name: 'Back to my task', exact: true }).click();
   await expect(page.getByLabel('Task title', { exact: true })).toHaveValue('Unsaved lifecycle title');
   expect(await nativeRequest(page, 'tasks/' + completed.source.id + '/reaction')).toEqual(completed.status);
@@ -258,7 +258,7 @@ test('a held real reaction read survives a selection transition without replay o
     await page.getByLabel('Task title', { exact: true }).fill('Keep this edit');
     const before = await nativeRequest(page, 'projects/' + project.id + '/tasks');
     await open(page);
-    await studio(page).getByRole('button', { name: 'Turn off this customization', exact: true }).click(); await expectOff(page);
+    await turnOff(page); await expectOff(page);
     await studio(page).getByRole('button', { name: 'Back to my task', exact: true }).click();
     release(); await finished;
     await expect(page.getByLabel('Task title', { exact: true })).toHaveValue('Keep this edit');
@@ -280,7 +280,7 @@ test('narrow Studio inspects current saved source and keeps a restored task choi
   await expect(ui.getByLabel('Saved source for inspection', { exact: true })).toContainText('keir/3');
   await expect(ui.getByLabel('Artifact pins for inspection', { exact: true })).toContainText('keir-dcm/4');
   await closeDetails(page);
-  await ui.getByRole('button', { name: 'Turn off this customization', exact: true }).click(); await expectOff(page);
+  await turnOff(page); await expectOff(page);
   await openDetails(page); await ui.getByText('Restore an earlier version', { exact: true }).click();
   await ui.getByLabel('Previously in use').selectOption(saved.selection.revision.id);
   await expect(ui.locator('.rs-restore-confirm')).toContainText('Restore Original follow-up for future use?');
@@ -325,13 +325,13 @@ test('an ineligible saved task selection stays unavailable and can be turned off
   const ui = studio(page);
   await expect(ui.locator('#studio-customization-status')).toHaveText('Couldn’t check what’s in use');
   expect((await savedLifecycle(page, demo.origin)).selection.eligible).toBe(false);
-  await expect(ui.getByLabel('Customization status').getByText('On for my tasks', { exact: true })).toHaveCount(0);
+  await expect(ui.locator('#studio-customization-status').getByText('In use now', { exact: true })).toHaveCount(0);
   await ui.getByRole('button', { name: 'Back to my task', exact: true }).click();
   await expect(page.locator('.status-label.open')).toHaveText('○ Open');
   const source = await completedTask(page, 'Unavailable selected task contract', false);
   expect(source.status.state).toBe('PENDING'); expect(source.status.outcome).toBeNull(); expect(source.status.receipt).toBeNull();
   await open(page);
-  await ui.getByRole('button', { name: 'Turn off this customization', exact: true }).click(); await expectOff(page);
+  await turnOff(page); await expectOff(page);
   expect((await nativeRequest(page, 'tasks/' + source.source.id + '/reaction')).state).toBe('PENDING');
 });
 
@@ -374,7 +374,6 @@ async function reloadStudio(page) {
   await reload.click();
   expect((await response).ok()).toBe(true);
   await expect(reload).toBeEnabled();
-  await expect(studio(page).getByLabel('Customization status', { exact: true })).toBeVisible();
   await closeDetails(page);
 }
 async function lifecyclePost(page, operation, data, origin = new URL(page.url()).origin) {
@@ -420,8 +419,8 @@ for (const width of [1440, 390]) test(`real authored source, independent example
   expect((await checkSaved(page)).evidence.passed).toBe(true);
   await expect(approval(page)).toBeEnabled();
   const proposed = decision(page).getByRole('region', { name: 'Checked proposed behavior', exact: true });
-  await expect(proposed.locator('.rs-example:visible')).toHaveCount(1);
-  await expect(proposed.locator('.rs-case-disclosure > summary').getByText('Task created as intended', { exact: true })).toBeVisible();
+  await expect(proposed.getByRole('article', { name: /^Example \d+$/ })).toHaveCount(1);
+  await expect(proposed.getByRole('article', { name: 'Example 1', exact: true })).toContainText('Create');
   await approve(page);
   expect((await savedLifecycle(page, demo.origin)).selection.revision.label).toBe('Original follow-up');
   await ui.getByRole('button', { name: 'Turn on for tasks completed', exact: true }).click();
@@ -469,11 +468,11 @@ test('exact authored review shows saved A, preserves unsent conversation B, and 
   const saved = await savedLifecycle(page, demo.origin);
   const conversationB = 'Unsaved conversation B: explain this proposal before changing it.';
   await ui.getByLabel('Message to Daymark assistant').fill(conversationB);
-  await ui.getByText('Advanced: saved evidence', { exact: true }).click();
+  await ui.getByText('Technical details', { exact: true }).click();
   await expect(ui.getByLabel('Saved source for approval', { exact: true })).toHaveText((await authoredFixture(page)).source);
   await expect(ui.getByLabel('Saved example 1 for approval', { exact: true })).toHaveText(await expectedExample(page));
   await expect(ui.getByLabel('Message to Daymark assistant')).toHaveValue(conversationB);
-  await ui.getByRole('button', { name: 'Approve this change', exact: true }).click();
+  await ui.getByRole('button', { name: 'Approve this draft', exact: true }).click();
   await expect(ui.getByRole('button', { name: 'Turn on for tasks completed', exact: true })).toBeEnabled();
   const approved = await savedLifecycle(page, demo.origin);
   expect(approved.draft.id).toBe(saved.draft.id);
@@ -483,7 +482,7 @@ test('exact authored review shows saved A, preserves unsent conversation B, and 
   await expect(ui.getByLabel('Message to Daymark assistant')).toHaveValue(conversationB);
   await openSavedChanges(page);
   await expect(ui.getByRole('button', { name: 'Turn on for tasks completed', exact: true })).toBeEnabled();
-  await ui.getByText('Advanced: saved evidence', { exact: true }).click();
+  await ui.getByText('Technical details', { exact: true }).click();
   await expect(ui.getByLabel('Saved source for approval', { exact: true })).toHaveText((await authoredFixture(page)).source);
   await expect(ui.getByLabel('Saved example 1 for approval', { exact: true })).toHaveText(await expectedExample(page));
   await expect(ui.getByLabel('Message to Daymark assistant')).toHaveValue(conversationB);
@@ -505,7 +504,7 @@ test('exact authored review fails closed on unavailable or mismatched saved docu
     mode = next; await ui.getByRole('button', { name: 'Check saved results again', exact: true }).click();
   }
   await expect(approval(page)).toBeEnabled();
-  await ui.getByText('Advanced: saved evidence', { exact: true }).click();
+  await ui.getByText('Technical details', { exact: true }).click();
   await expect(ui.getByLabel('Saved source for approval', { exact: true })).toHaveText((await authoredFixture(page)).source);
   expect((await savedLifecycle(page, demo.origin)).approved).toBe(false);
 });
@@ -526,7 +525,7 @@ test('a held exact-source review cannot enter a different owner or a re-entered 
   const ui = studio(page), other = await context.newPage();
   try {
     expect((await checkSaved(page, false)).evidence.passed).toBe(true);
-    await started; await expect(decision(page).locator('.rs-review-status')).toHaveText('Checking saved results…');
+    await started; await expect(decision(page)).toContainText(/Checking (the saved examples|saved results)…/);
     await expect(approval(page)).toHaveCount(0);
     await other.goto(demo.origin); await switchPerson(other, 'leo');
     await expect(page.getByRole('button', { name: 'Continue as Leo' })).toBeVisible();
@@ -541,7 +540,7 @@ test('a held exact-source review cannot enter a different owner or a re-entered 
     await expect(ui.getByRole('button', { name: 'Turn on for tasks completed', exact: true })).toHaveCount(0);
     await openSavedChanges(page);
     await expect(approval(page)).toBeEnabled();
-    await ui.getByText('Advanced: saved evidence', { exact: true }).click();
+    await ui.getByText('Technical details', { exact: true }).click();
     await expect(ui.getByLabel('Saved source for approval', { exact: true })).toHaveText((await authoredFixture(page)).source);
     expect((await savedLifecycle(page, demo.origin)).approvedEvidenceId).toBe(null);
   } finally { release?.(); await other.close(); }

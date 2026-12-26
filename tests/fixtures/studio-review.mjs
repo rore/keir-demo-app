@@ -10,49 +10,79 @@ export async function openDeveloperTools(page) {
   return disclosure;
 }
 
+// Wide screens show the rule beside the conversation; narrow ones switch between them.
 export async function openSummary(page) {
   const studio = page.getByRole('region', { name: 'Customization Studio', exact: true });
   const summary = studio.getByRole('article', { name: 'About this rule', exact: true });
-  if (!await summary.isVisible()) await studio.locator('#studio-view-saved').click();
+  const back = studio.getByRole('button', { name: /Back to (the rule|conversation)/ });
+  if (await back.isVisible()) await back.click();
+  const rule = studio.locator('#studio-view-saved');
+  await expect(rule.or(summary).first()).toBeAttached();
+  if (await rule.isVisible() && await rule.getAttribute('aria-pressed') !== 'true') await rule.click();
   await expect(summary).toBeVisible();
   return summary;
 }
 
-export async function openSavedChanges(page, expand = true) {
+export async function openConversation(page) {
   const studio = page.getByRole('region', { name: 'Customization Studio', exact: true });
-  const heading = studio.getByRole('heading', { name: 'Simulation', exact: true });
-  const decision = studio.getByRole('article', { name: 'Current decision', exact: true });
-  const readOnly = decision.locator('.rs-review-status').filter({ hasText: 'read-only' });
-  if (!await heading.isVisible() || await studio.locator('.rs-preview').isVisible() || await readOnly.isVisible()) {
-    await studio.locator('#studio-view-saved').click();
-    await studio.getByRole('button', { name: 'View simulation', exact: true }).click();
-  }
+  const back = studio.getByRole('button', { name: /Back to (the rule|conversation)/ });
+  if (await back.isVisible()) await back.click();
+  const conversation = studio.locator('#studio-return-chat');
+  if (await conversation.isVisible() && await conversation.getAttribute('aria-pressed') !== 'true') await conversation.click();
+  await expect(studio.getByRole('log')).toBeVisible();
+}
+
+export async function openSavedChanges(page, expand = true) {
+  await openSummary(page);
+  const decision = page.getByRole('region', { name: 'Customization Studio', exact: true }).getByRole('region', { name: 'Rule', exact: true });
+  const heading = decision.locator('#studio-review-heading');
   await expect(heading).toBeVisible();
-  await expect(decision.locator('.rs-review-status')).not.toHaveText('Checking saved results…');
-  if (expand && await decision.locator('.rs-compact-case, .rs-workflow-case').count()) await expandCheckedExamples(decision);
+  await expect(heading).not.toContainText('Checking saved results…');
+  if (expand && await decision.locator('.rs-workflow-case').count()) await openTechnicalDetails(decision);
   return decision;
 }
 
-export async function openSimulation(page) {
+export const openSimulation = page => openSavedChanges(page, false);
+
+export async function openTechnicalDetails(decision) {
+  const details = decision.locator('.more-row').filter({ has: decision.page().getByText('Technical details', { exact: true }) });
+  if (!await details.evaluate(element => element.open)) await details.locator(':scope > summary').click();
+  await expect(details).toHaveJSProperty('open', true);
+  return details;
+}
+
+export async function turnOff(page) {
+  await openSummary(page);
   const studio = page.getByRole('region', { name: 'Customization Studio', exact: true });
-  const hide = studio.getByRole('button', { name: 'Hide simulation', exact: true });
-  if (await hide.isVisible()) await hide.click();
-  if (!await studio.getByRole('article', { name: 'About this rule', exact: true }).isVisible())
-    await studio.locator('#studio-view-saved').click();
-  await studio.getByRole('button', { name: 'View simulation', exact: true }).click();
-  await expect(studio.getByRole('heading', { name: 'Simulation', exact: true })).toBeFocused();
-  return openSavedChanges(page, false);
+  await studio.locator('#studio-turn-off').click();
+  await studio.getByRole('group', { name: 'Confirm turn off', exact: true }).getByRole('button', { name: 'Turn off', exact: true }).click();
 }
 
 export async function expandCheckedExamples(decision) {
-  const examples = decision.locator('.rs-compact-case, .rs-workflow-case');
-  await expect(examples.first()).toBeVisible();
-  for (const example of await examples.all()) {
-    await expect(example).toBeVisible();
-    const details = example.locator('.rs-case-disclosure');
-    if (await details.count()) {
-      if (!await details.evaluate(element => element.open)) await details.locator(':scope > summary').click();
-      await expect(details).toHaveJSProperty('open', true);
-    }
+  await openTechnicalDetails(decision);
+  await expect(decision.locator('.rs-workflow-case, .rs-example').first()).toBeVisible();
+}
+
+export async function openExactExamples(panel) {
+  for (const name of ['Technical details', 'Every value in the examples']) {
+    const summary = panel.locator('summary').filter({ hasText: name });
+    if (!await summary.evaluate(node => node.parentElement.open)) await summary.click();
   }
+}
+
+export async function openMoreAboutRule(studio) {
+  const details = studio.locator('.more-row').filter({ has: studio.page().getByText('More about this rule', { exact: true }) });
+  if (!await details.evaluate(element => element.open)) await details.locator(':scope > summary').click();
+  await expect(studio.locator('.rs-rule-summary')).toBeVisible();
+  return details;
+}
+
+// The shared Studio: narrow screens show the conversation or the rule, wide ones show both.
+const side = (page, name) => page.getByRole('group', { name: 'Show', exact: true }).getByRole('button', { name });
+export async function showRule(page) {
+  if (page.viewportSize().width <= 900) await side(page, /^Rule/).click({ timeout: 45_000 });
+}
+export async function showConversation(page) {
+  const conversation = side(page, 'Conversation');
+  if (await conversation.isVisible()) await conversation.click();
 }

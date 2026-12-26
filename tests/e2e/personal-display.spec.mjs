@@ -49,7 +49,7 @@ for (const width of [390, 1440]) test(`Personal examples and completed tasks at 
     expect(checked.evidence.passed).toBe(true);
     await page.goto(`${fixture.origin}/#customization=${extensionId}`);
     await openSavedChanges(page, false);
-    const review = page.getByRole('article', { name: 'Current decision', exact: true });
+    const review = page.getByRole('region', { name: 'Rule', exact: true });
     const examples = review.getByRole('region', { name: 'Checked proposed behavior' });
     await expect(examples.getByRole('article')).toHaveCount(4);
     const capture = async (anchor, name) => {
@@ -57,26 +57,24 @@ for (const width of [390, 1440]) test(`Personal examples and completed tasks at 
       await expect(anchor).toBeInViewport();
       await page.screenshot({ path: info.outputPath(`${name}-${width}.png`), animations: 'disabled' });
     };
-    await examples.getByRole('article').first().locator('summary').tap();
     const positive = examples.getByRole('article').first();
     await expect(positive).toContainText('Mar 14, 2026, 12:34 PM UTC');
-    await capture(positive.getByText('What happened', { exact: true }), 'example-created');
+    await capture(positive.getByText(/^Created “/), 'example-created');
     const failedCases = examples.getByRole('article').nth(2);
-    await failedCases.locator('summary').tap();
-    await expect(failedCases).toContainText('The task was temporarily unavailable.');
+    await expect(failedCases).toContainText('Task details temporarily unavailable');
     await expect(examples.getByRole('article').last()).toContainText('Daymark couldn’t add the new task.');
-    await capture(examples.getByText('No task added, as expected', { exact: true }), 'example-failures');
+    await capture(examples.getByText('Daymark couldn’t add the new task.', { exact: true }), 'example-failures');
     expect(await examples.innerText()).not.toMatch(/56\.789|deliberately|write could not|handled a simulated problem|Technical details/);
     await expect(examples.getByText('Exact scenario and results', { exact: true })).toHaveCount(0);
     const proof = review.getByLabel('Exact checked examples');
     await expect(proof).toBeHidden();
-    await review.getByText('Advanced: saved evidence', { exact: true }).tap();
+    await review.getByText('Technical details', { exact: true }).tap();
     await expect(proof).toContainText(exactDue);
     await expect(proof).toContainText('"TASK_INVALID"');
-    await review.getByText('Advanced: saved evidence', { exact: true }).tap();
-    await review.getByRole('button', { name: 'Approve this change', exact: true }).tap();
+    await review.getByText('Technical details', { exact: true }).tap();
+    await review.getByRole('button', { name: 'Approve this draft', exact: true }).tap();
     await page.getByRole('button', { name: 'Turn on for tasks completed', exact: true }).tap();
-    await expect(page.getByLabel('Customization status')).toContainText('On for my tasks');
+    await expect(page.locator('#studio-customization-status')).toContainText('In use now');
     await navigate(page, 'Tasks');
 
     async function addAndComplete(projectName, taskTitle) {

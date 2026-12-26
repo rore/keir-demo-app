@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openDeveloperTools, openSavedChanges } from '../fixtures/studio-review.mjs';
+import { openDeveloperTools, openSavedChanges, openTechnicalDetails } from '../fixtures/studio-review.mjs';
 import { mkdirSync } from 'node:fs';
 import { saveEarlierProposal } from '../fixtures/earlier-work.mjs';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
@@ -81,52 +81,53 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       expect(await collection(page)).toEqual(before);
       await openEarlierPersonalEditor(page, fixture);
       const newId = (await saveEarlierProposal(fixture)).extension.id;
-      await page.goto(`${fixture.origin}/#customization=${newId}`);
-      expect(newId).not.toBe(activeId);
-      await composer.fill('Keep this unsent personal request');
-      if (viewport.width === 1440) await page.route('**/api/extensions/*/evidence/*', async route => {
+      if (viewport.width === 1440) await page.route(`**/api/extensions/${newId}/evidence/*`, async route => {
         const response = await route.fetch(), proof = await response.json();
         delete proof.reports[0].report.observed;
         await route.fulfill({ status: 200, json: proof });
       }, { times: 1 });
+      await page.goto(`${fixture.origin}/#customization=${newId}`);
+      expect(newId).not.toBe(activeId);
+      await composer.fill('Keep this unsent personal request');
       await openSavedChanges(page);
-      const decision = ui.getByRole('article', { name: 'Current decision', exact: true });
+      const decision = ui.getByRole('region', { name: 'Rule', exact: true });
       if (viewport.width === 1440) {
         await expect(decision).toContainText('The exact saved change and its examples could not be confirmed');
         await decision.getByRole('button', { name: 'Check saved results again', exact: true }).click();
       }
       await expect(decision).toContainText(fixture.metadata.title);
-      await expect(decision).toContainText('Example tasks; your tasks are unchanged.');
+      await expect(decision).toContainText('Your tasks are unchanged.');
       const prepared = await saved(page, newId), documents = await source(page, newId, prepared.draft.id);
       expect(prepared.draft.kind).toBe('authored'); expect(prepared.evidence.passed).toBe(true); expect(prepared.approved).toBe(false);
       expect(prepared.selection).toEqual(before.selection);
       expect(documents.source).toBe(fixture.metadata.source); expect(documents.cases).toEqual(fixture.metadata.cases);
       expect(await saved(page, activeId)).toEqual(activeBefore);
       const proposed = decision.getByRole('region', { name: 'Checked proposed behavior', exact: true });
-      await expect(proposed.getByRole('article', { name: /^Example:/ })).toHaveCount(documents.cases.length);
+      await expect(proposed.getByRole('article', { name: /^Example \d+$/ })).toHaveCount(documents.cases.length);
       await expect(proposed).toContainText(fixture.metadata.title);
+      await openTechnicalDetails(decision);
       await decision.getByRole('button', { name: 'Inspect examples and what’s in use', exact: true }).click();
       const comparison = ui.getByRole('article', { name: 'Sample results', exact: true });
       await expect(comparison.getByRole('region', { name: 'Checked behavior currently in use', exact: true })).toContainText('Existing customer follow-up');
-      await ui.getByRole('button', { name: 'Back to conversation', exact: true }).click();
-      await expect(decision.getByRole('article', { name: /^Example:/ }).first()).toBeVisible();
-      await expect(proposed.getByRole('article', { name: /^Example:/ }).nth(1)).toContainText('No change.');
-      await ui.getByText('Advanced: saved evidence', { exact: true }).click();
+      await ui.getByRole('button', { name: /Back to (the rule|conversation)/ }).click();
+      await expect(decision.getByRole('article', { name: /^Example \d+$/ }).first()).toBeVisible();
+      await expect(proposed.getByRole('article', { name: /^Example \d+$/ }).nth(1)).toContainText('No change.');
+      await openTechnicalDetails(decision);
       await expect(decision.getByLabel('Saved source for approval', { exact: true })).toHaveText(documents.source);
       for (let index = 0; index < documents.cases.length; index++)
         await expect(decision.getByLabel(`Saved example ${index + 1} for approval`, { exact: true })).toHaveText(documents.cases[index]);
       mkdirSync('build/studio-extension-creation', { recursive: true });
       await page.screenshot({ path: `build/studio-extension-creation/agent-led-checked-${viewport.width}x${viewport.height}.png` });
-      await decision.getByRole('button', { name: 'Approve this change', exact: true }).click();
+      await decision.getByRole('button', { name: 'Approve this draft', exact: true }).click();
       const approved = await saved(page, newId);
       expect(approved.approvedEvidenceId).toBe(prepared.evidence.id); expect(approved.selection).toEqual(before.selection);
       await decision.getByRole('button', { name: 'Turn on for tasks completed', exact: true }).click();
       await expect.poll(async () => (await saved(page, newId)).selection.revision.id).toBe(prepared.draft.id);
       expect(fixture.db.prepare('SELECT * FROM tasks ORDER BY id').all()).toEqual(nativeBefore);
-      await expect(ui.getByLabel('Customization status', { exact: true })).toContainText('On for my tasks');
+      await expect(ui.locator('#studio-customization-status')).toContainText('In use now');
       await expect(composer).toHaveValue('Keep this unsent personal request');
       await page.screenshot({ path: `build/studio-extension-creation/agent-led-on-${viewport.width}x${viewport.height}.png` });
-      await ui.getByRole('button', { name: 'Back to tasks', exact: true }).click();
+      await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Tasks', exact: true }).click();
       await expect(page.getByLabel('Task title', { exact: true })).toHaveValue('Keep this unsaved native title');
       await expect(page.getByRole('button', { name: 'Check task advice', exact: true })).toHaveCount(0);
       await page.getByRole('button', { name: 'Close task details', exact: true }).click();
@@ -136,7 +137,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       await outcome.getByRole('button', { name: `Open task: ${fixture.metadata.title}`, exact: true }).click();
       await expect(page.getByLabel('Task title', { exact: true })).toHaveValue(fixture.metadata.title);
       await page.locator('#open-customizations').click();
-      await expect(ui.getByLabel('Customization status', { exact: true })).toContainText('On for my tasks');
+      await expect(ui.locator('#studio-customization-status')).toContainText('In use now');
       await expect(composer).toBeVisible();
       expect(fixture.requests).toEqual([]);
     } finally { await fixture.close(); }
@@ -156,10 +157,10 @@ test('an exact review without verified situation metadata keeps generic labels',
     });
     const ui = await openItem(page, id);
     await openSavedChanges(page);
-    const decision = ui.getByRole('article', { name: 'Current decision', exact: true });
+    const decision = ui.getByRole('region', { name: 'Rule', exact: true });
     await expect(decision).toContainText('The exact saved change and its examples could not be confirmed');
     expect(await saved(page, id)).toEqual(state);
-    await ui.getByRole('button', { name: 'More', exact: true }).click();
+    await ui.getByRole('button', { name: 'History and versions', exact: true }).click();
     await openDeveloperTools(page);
     const tools = ui.locator('.rs-tools');
     await tools.getByText('Saved sample runs', { exact: true }).click();
@@ -171,7 +172,7 @@ test('an exact review without verified situation metadata keeps generic labels',
     await expect(example.locator('dd').first()).toHaveText('Earlier saved example 1');
     await expect(example).not.toHaveAccessibleName(/untrusted-case-label/);
     await expect(earlier.locator('.rs-example')).not.toContainText('untrusted-case-label');
-    await expect(ui.getByRole('button', { name: 'Approve this change', exact: true })).toHaveCount(0);
+    await expect(ui.getByRole('button', { name: 'Approve this draft', exact: true })).toHaveCount(0);
     expect((await saved(page, id)).approved).toBe(false); expect(fixture.requests).toHaveLength(0);
   } finally { await fixture.close(); }
 });
@@ -202,7 +203,7 @@ test('ordinary examples retain independent task expectations and observed mismat
     expect(proof.reports[0].report.observed.createdTasks[0].title).toBe(fixture.metadata.title);
     expect((await source(page, id, prepared.draft.id)).cases).toEqual(originals);
     const ui = await openItem(page, id);
-    await ui.getByRole('button', { name: 'More', exact: true }).click();
+    await ui.getByRole('button', { name: 'History and versions', exact: true }).click();
     await openDeveloperTools(page);
     const tools = ui.locator('.rs-tools');
     await tools.getByText('Saved sample runs', { exact: true }).click();
@@ -211,10 +212,10 @@ test('ordinary examples retain independent task expectations and observed mismat
     await expect(first.locator('dd').nth(1)).toHaveText('No change.');
     await expect(first.locator('dd').nth(2)).toContainText(fixture.metadata.title);
     await expect(first).toContainText('Different from what we wanted');
-    await expect(ui.getByRole('button', { name: 'Approve this change', exact: true })).toHaveCount(0);
+    await expect(ui.getByRole('button', { name: 'Approve this draft', exact: true })).toHaveCount(0);
     const edited = await api(page, `${extPath(id)}/compile`, { hookId: TASK_HOOK, source: fixture.metadata.source + '\n', label: 'A different saved proposal', draftVersion: prepared.draftVersion });
     await api(page, `${extPath(id)}/scenarios`, { ...input(edited), cases: fixture.metadata.cases });
-    await ui.getByRole('button', { name: 'More', exact: true }).click();
+    await ui.getByRole('button', { name: 'History and versions', exact: true }).click();
     await openDeveloperTools(page);
     await ui.getByRole('button', { name: 'Reload saved state', exact: true }).click();
     await ui.getByText('Open a saved sample run by ID', { exact: true }).click();

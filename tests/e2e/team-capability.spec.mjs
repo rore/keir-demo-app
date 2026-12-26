@@ -1,12 +1,14 @@
 import { test, expect } from '@playwright/test';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
 import { navigate, openWorkspaceTool, switchPerson } from '../fixtures/workspace-ui.mjs';
+import { showRule } from '../fixtures/studio-review.mjs';
 import { teamProjectService } from '../../src/team-native.mjs';
 import { createTeamCapability } from '../../src/team-capability.mjs';
 
 async function openStudio(page) {
   await page.getByRole('button', { name: 'Open Studio', exact: true }).click();
-  await page.getByText('More', { exact: true }).click();
+  await showRule(page);
+  await page.locator('.version-tools > summary').click();
   await page.getByRole('button', { name: 'Open earlier Team work' }).click();
 }
 const scope = page => page.getByLabel('Personal or Team project', { exact: true });
@@ -25,7 +27,7 @@ async function setup(page, origin) {
   await page.getByLabel('Who is this for?', { exact: true }).selectOption('TEAM');
   await page.getByLabel('New project name', { exact: true }).fill('Review team');
   const created = page.waitForResponse(r => new URL(r.url()).pathname === '/api/projects' && r.request().method() === 'POST');
-  await page.getByRole('button', { name: 'Save project', exact: true }).click();
+  await page.getByRole('button', { name: 'Create project', exact: true }).click();
   const project = await (await created).json();
   await expect(page.getByRole('heading', { name: 'Review team', exact: true })).toBeVisible();
   const members = await openWorkspaceTool(page, '.project-tools');

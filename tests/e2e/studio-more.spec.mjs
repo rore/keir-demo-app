@@ -29,7 +29,7 @@ async function openItem(page, id) {
   await expect(composer(page)).toBeVisible();
 }
 async function openMore(page) {
-  await studio(page).getByRole('button', { name: 'More', exact: true }).click();
+  await studio(page).getByRole('button', { name: 'History and versions', exact: true }).click();
   await expect(more(page).getByRole('heading', { name: 'Versions and settings', exact: true })).toBeFocused();
   await expect(developerTools(page)).toHaveJSProperty('open', false);
 }
@@ -124,8 +124,8 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 320, height: 740
       await expect(dialog).toBeHidden();
       await expect(configure).toBeFocused();
       await expect(composer(page)).toHaveValue(draft);
-      await studio(page).getByRole('button', { name: 'Back to conversation', exact: true }).click();
-      await expect(studio(page).getByRole('button', { name: 'More', exact: true })).toBeFocused();
+      await studio(page).getByRole('button', { name: /Back to (the rule|conversation)/ }).click();
+      await expect(studio(page).getByRole('button', { name: 'History and versions', exact: true })).toBeFocused();
       await expect(composer(page)).toHaveValue(draft);
       await openMore(page);
       await openDeveloperTools(page);
@@ -133,7 +133,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 320, height: 740
       await openItem(page, second);
       await expect(composer(page)).toHaveValue('');
       await openMore(page);
-      await studio(page).getByRole('button', { name: 'Back to conversation', exact: true }).click();
+      await studio(page).getByRole('button', { name: /Back to (the rule|conversation)/ }).click();
       await studio(page).getByRole('button', { name: 'Back to Customizations', exact: true }).click();
       await openItem(page, first);
       await expect(composer(page)).toHaveValue(draft);
@@ -202,12 +202,11 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
         return ['.rs-chat', '.rs-divider', '.rs-preview'].every(selector => room.querySelector(':scope > ' + selector));
       })).toBe(true);
       if (viewport.width === 1440) {
-        await expect(studio(page).getByRole('separator')).toBeVisible();
         await expect(studio(page).locator('.rs-chat')).toBeVisible();
       } else await expect(studio(page).locator('.rs-chat')).toBeHidden();
       expect(await frame()).toEqual(geometry);
       await page.screenshot({ path: info.outputPath('restored-more.png') });
-      await studio(page).getByRole('button', { name: 'Back to conversation', exact: true }).click();
+      await studio(page).getByRole('button', { name: /Back to (the rule|conversation)/ }).click();
       await expect(invoker).toBeFocused();
       await expect(composer(page)).toHaveValue('Keep this unsent question while reading earlier messages.');
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -242,7 +241,7 @@ test('restored More and its return remain reachable at native 200 percent zoom',
     await expect(studio(page).locator('.rs-chat')).toBeHidden();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: info.outputPath('restored-more-native-200.png') });
-    await studio(page).getByRole('button', { name: 'Back to conversation', exact: true }).click();
+    await studio(page).getByRole('button', { name: /Back to (the rule|conversation)/ }).click();
     await expect(studio(page).locator('#studio-manage')).toBeFocused();
     await expect(composer(page)).toHaveValue('Keep this unsent question at native zoom.');
     await expect(studio(page).getByRole('button', { name: 'Send', exact: true })).toHaveCount(1);

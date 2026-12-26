@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:net';
 import { start } from '../../src/server.mjs';
-import { expandCheckedExamples, openSavedChanges } from '../fixtures/studio-review.mjs';
+import { expandCheckedExamples, openSavedChanges, openConversation } from '../fixtures/studio-review.mjs';
 
 // Public projection checks only: these fixtures do not qualify a runtime or create tasks through an extension.
 const test = base.extend({
@@ -86,7 +86,7 @@ async function publicStudio(page, { mismatch = false, unavailable = false, unava
 test('inline review and secondary comparison retain their exact task proofs and separate decisions', async ({ page, demo }) => {
   await enter(page, demo); const { mutations } = await publicStudio(page);
   await openSavedChanges(page);
-  const decision = studio(page).getByRole('article', { name: 'Current decision', exact: true });
+  const decision = studio(page).getByRole('region', { name: 'Rule', exact: true });
   const proposed = studio(page).getByRole('region', { name: 'Checked proposed behavior', exact: true });
   await expect(proposed).toContainText('Prepare next step'); await expect(proposed).toContainText('Launch');
   await decision.getByRole('button', { name: 'Inspect examples and what’s in use', exact: true }).click();
@@ -95,13 +95,13 @@ test('inline review and secondary comparison retain their exact task proofs and 
   await expect(current).toContainText('Review completion');
   await expect(current).toContainText('Finish packaging sketches');
   await expect(comparison.getByRole('region', { name: 'Saved proposed example', exact: true })).toContainText('Prepare next step');
-  await studio(page).getByRole('button', { name: 'Back to conversation', exact: true }).click();
-  expect(mutations).toEqual([]); await studio(page).getByRole('button', { name: 'Approve this change', exact: true }).click();
+  await studio(page).getByRole('button', { name: /Back to (the rule|conversation)/ }).click();
+  expect(mutations).toEqual([]); await studio(page).getByRole('button', { name: 'Approve this draft', exact: true }).click();
   const use = studio(page).getByRole('button', { name: 'Turn on for tasks completed', exact: true });
   await expect(use).toBeEnabled();
   expect(mutations).toEqual([{ path: '/api/extensions/task-customization/approve', body: { revisionId: 'draft-revision', draftVersion: 2, evidenceId: 'proof-b' } }]);
   await use.click();
-  await expect(decision.locator('.rs-review-status')).toHaveText('On for my tasks');
+  await expect(decision.locator('#studio-customization-status')).toHaveText('In use now');
   expect(mutations[1]).toEqual({ path: '/api/extensions/task-customization/activate',
     body: { revisionId: 'draft-revision', draftVersion: 2, generation: 7, evidenceId: 'proof-b' } });
 });
@@ -110,11 +110,11 @@ test('an unavailable installation keeps review and approval usable but disables 
   await enter(page, demo); const { mutations } = await publicStudio(page, { unavailable: true });
   await expect(studio(page)).toContainText('Task customizations cannot run in this installation yet. Your tasks still work.');
   await openSavedChanges(page);
-  await studio(page).getByRole('button', { name: 'Approve this change', exact: true }).click();
+  await studio(page).getByRole('button', { name: 'Approve this draft', exact: true }).click();
   await expect(studio(page).getByRole('button', { name: 'Turn on for tasks completed', exact: true })).toBeDisabled();
   await expect(studio(page).getByRole('log', { name: 'Studio conversation' })).toContainText('This change is approved and saved. Task customizations cannot run in this installation yet.');
   await expect(studio(page)).not.toContainText('ready to turn on');
-  await expect(studio(page).locator('.rs-review-status')).toHaveText('Approved · Not on yet');
+  await expect(studio(page).locator('#studio-customization-status')).toHaveText('Couldn’t check what’s in use');
   expect(mutations.map(item => item.path)).toEqual(['/api/extensions/task-customization/approve']);
 });
 
@@ -131,8 +131,8 @@ test('without a current version the proposed proof uses the conversation width',
   });
   expect(width.proof).toBeGreaterThanOrEqual(width.available * 0.98);
   await page.screenshot({ path: testInfo.outputPath('sole-proposed-proof.png'), fullPage: true });
-  await studio(page).getByRole('button', { name: 'Approve this change', exact: true }).click();
-  await studio(page).getByRole('button', { name: 'Hide simulation', exact: true }).click();
+  await studio(page).getByRole('button', { name: 'Approve this draft', exact: true }).click();
+  await openConversation(page);
   await expect(studio(page).getByRole('log', { name: 'Studio conversation' })).toContainText('This change is approved and saved.');
   await expect(studio(page)).not.toContainText('ready to turn on');
   await page.screenshot({ path: testInfo.outputPath('approved-unavailable-chat.png'), fullPage: true });
@@ -141,10 +141,9 @@ test('without a current version the proposed proof uses the conversation width',
 test('mismatching task creation remains an inspectable example without an approval action', async ({ page, demo }) => {
   await enter(page, demo); const { mutations } = await publicStudio(page, { mismatch: true });
   await studio(page).getByText('The saved examples compare the current follow-up with your proposed next step.', { exact: true }).locator('..').getByRole('button', { name: 'View checked examples', exact: true }).click();
-  const results = studio(page).getByRole('article', { name: 'Current decision', exact: true });
-  await expandCheckedExamples(results);
+  const results = studio(page).getByRole('region', { name: 'Rule', exact: true });
   await expect(results).toContainText('Create “Prepare next step”'); await expect(results).toContainText('No change.');
-  await expect(results).toContainText('Different from what we wanted'); await expect(studio(page).getByRole('button', { name: 'Approve this change', exact: true })).toHaveCount(0);
+  await expect(results).toContainText('Different from what we wanted'); await expect(studio(page).getByRole('button', { name: 'Approve this draft', exact: true })).toHaveCount(0);
   expect(mutations).toEqual([]);
 });
 
@@ -155,7 +154,7 @@ test('a checked unavailable-source case can prove no effect without inventing ta
   await expect(proposed).toContainText('The task could not be found.');
   await expect(proposed).not.toContainText('Finish packaging sketches');
   await expect(proposed).toContainText('No change.');
-  await expect(studio(page).getByRole('button', { name: 'Approve this change', exact: true })).toBeEnabled();
+  await expect(studio(page).getByRole('button', { name: 'Approve this draft', exact: true })).toBeEnabled();
 });
 
 test('an independently expected UNKNOWN stays reviewable without claiming a task or no effect', async ({ page, demo }) => {
@@ -168,7 +167,7 @@ test('an independently expected UNKNOWN stays reviewable without claiming a task
   await expect(proposed.getByText('Matched this example', { exact: true })).toHaveCount(0);
   await expect(proposed.locator('.rs-created-example')).toHaveCount(0);
   await expect(proposed).not.toContainText('No change.');
-  await expect(studio(page).getByRole('button', { name: 'Approve this change', exact: true })).toBeEnabled();
+  await expect(studio(page).getByRole('button', { name: 'Approve this draft', exact: true })).toBeEnabled();
 });
 
 test('a source-authored CREATED label does not become a native task link', async ({ page, demo }) => {

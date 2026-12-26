@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { switchPerson } from '../fixtures/workspace-ui.mjs';
-import { openSummary } from '../fixtures/studio-review.mjs';
+import { openSummary, openSimulation, openTechnicalDetails, openMoreAboutRule } from '../fixtures/studio-review.mjs';
 import { readFileSync } from 'node:fs';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
@@ -13,7 +13,7 @@ const capturedGuard = JSON.parse(readFileSync(new URL('../fixtures/task-guard-su
 const studio = page => page.getByRole('region', { name: 'Customization Studio', exact: true });
 const collection = page => page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Customizations', exact: true }).click();
 const summary = page => studio(page).getByRole('article', { name: 'About this rule', exact: true });
-const review = page => studio(page).getByRole('article', { name: 'Current decision', exact: true });
+const review = page => studio(page).getByRole('region', { name: 'Rule', exact: true });
 
 async function signIn(page, fixture, owner = 'maya') {
   if (owner === 'maya') {
@@ -60,10 +60,10 @@ async function assertFacts(target, facts) {
 }
 
 async function turnOn(page, hook) {
-  await review(page).getByRole('button', { name: 'Approve this change', exact: true }).click();
+  await review(page).getByRole('button', { name: 'Approve this draft', exact: true }).click();
   const label = hook === 'TaskBeforeCreate' ? 'Turn on for new tasks' : hook === 'TaskCreated' ? 'Turn on for tasks added' : 'Turn on for tasks completed';
   await review(page).getByRole('button', { name: label, exact: true }).click();
-  await expect(studio(page).locator('#studio-use-confirmed')).toBeFocused();
+  await expect(studio(page).locator('#studio-customization-status')).toBeFocused();
 }
 
 for (const hook of ['TaskBeforeCreate', 'TaskCreated', 'TaskCompleted']) {
@@ -84,33 +84,33 @@ for (const hook of ['TaskBeforeCreate', 'TaskCreated', 'TaskCompleted']) {
       const nativeRows = fixture.db.prepare('SELECT * FROM tasks ORDER BY id').all();
       await collection(page);
       const card = page.getByRole('article', { name, exact: true });
-      await assertFacts(card, facts);
+      const cardFacts = [`“${projectName}”`, hook === 'TaskBeforeCreate' ? 'priority is Normal' : hook === 'TaskCreated' ? 'High' : 'Review'];
+      await assertFacts(card, cardFacts);
       await expect(card.getByRole('heading', { name, exact: true })).toBeVisible();
       await page.locator('#edit-' + extensionId).click();
       await openSummary(page);
-      await assertFacts(summary(page), facts);
-      await studio(page).locator('#studio-view-saved').click();
-      const primaryFacts = summary(page).getByRole('definition');
+      await assertFacts(review(page), facts);
+      await openSummary(page);
+      const primaryFacts = summary(page).locator('.rs-rule-facts').getByRole('definition');
       await expect(primaryFacts).toHaveCount(3);
       for (const fact of await primaryFacts.all()) await expect(fact).toBeVisible();
       if (hook === 'TaskBeforeCreate') await expect(summary(page).getByText('Stops saving when', { exact: true })).toBeVisible();
       await page.screenshot({ path: testInfo.outputPath(`${hook}-summary.png`) });
-      await studio(page).getByRole('button', { name: 'View simulation', exact: true }).click();
-      await expect(review(page)).toContainText('Example tasks; your tasks are unchanged.');
-      const nextStep = review(page).getByRole('button', { name: 'Go to approval', exact: true });
-      await expect(nextStep).toBeVisible();
+      await openSimulation(page);
+      await expect(review(page)).toContainText('Your tasks are unchanged.');
+      const approve = review(page).getByRole('button', { name: 'Approve this draft', exact: true });
       await page.screenshot({ path: testInfo.outputPath(`${hook}-simulation.png`) });
       for (const [width, height] of [[1440, 1000], [390, 844], [683, 384]]) {
         await page.setViewportSize({ width, height });
-        await nextStep.click();
-        await expect(review(page).locator('#studio-decision-step')).toBeFocused();
-        await expect(review(page).getByRole('button', { name: 'Approve this change', exact: true })).toBeInViewport();
+        await openSummary(page);
+        await expect(approve).toBeInViewport({ ratio: 1 });
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       }
       await page.setViewportSize({ width: 1440, height: 1000 });
       if (hook === 'TaskBeforeCreate') {
         await expect(review(page)).toContainText('Allowed by this rule');
         await expect(review(page)).toContainText('Choose a priority for this task.');
+        await openTechnicalDetails(review(page));
         const safety = review(page).getByRole('article', { name: 'Example: Safety check: required check unavailable', exact: true });
         await expect(safety).toContainText('High priority');
         await expect(safety).toContainText('This example deliberately');
@@ -118,18 +118,18 @@ for (const hook of ['TaskBeforeCreate', 'TaskCreated', 'TaskCompleted']) {
         await expect(safety).toContainText('Saving stopped as expected');
       } else await expect(review(page)).toContainText(hook === 'TaskCreated' ? 'Priority High' : 'Review');
       await collection(page);
-      await assertFacts(page.getByRole('article', { name, exact: true }), facts);
+      await assertFacts(card, cardFacts);
       await page.locator('#edit-' + extensionId).click();
       await openSummary(page);
-      await assertFacts(summary(page), facts);
+      await assertFacts(review(page), facts);
       expect(fixture.db.prepare('SELECT * FROM tasks ORDER BY id').all()).toEqual(nativeRows);
-      await studio(page).locator('#studio-view-saved').click();
-      await studio(page).getByRole('button', { name: 'View simulation', exact: true }).click();
+      await openSummary(page);
+      await openSimulation(page);
       await turnOn(page, hook);
       await collection(page);
-      await assertFacts(card, facts);
-      await expect(card.getByRole('heading', { name: /^What’s in use:/ })).toHaveCount(1);
-      await expect(card.getByRole('heading', { name: /^Proposed changes:/ })).toHaveCount(0);
+      await assertFacts(card, cardFacts);
+      await expect(card.locator('.state-badge')).toHaveText('In use');
+      await expect(card.getByRole('heading', { name: /^(What it will do when on|Saved draft)$/ })).toHaveCount(0);
       await page.screenshot({ path: testInfo.outputPath(`${hook}-collection.png`) });
       expect(fixture.requests).toHaveLength(0);
     } finally { await fixture.close(); }
@@ -146,8 +146,9 @@ test('created task values are separate from the trigger and naming requires an e
       source: fixture.metadata.source, cases: fixture.metadata.cases,
     }, name);
     await collection(page); await page.locator('#edit-' + extensionId).click();
-    await studio(page).locator('#studio-view-saved').click();
-    await studio(page).getByRole('button', { name: 'View simulation', exact: true }).click();
+    await openSummary(page);
+    await openSimulation(page);
+    await openTechnicalDetails(review(page));
     const example = review(page).getByRole('region', { name: 'Triggering task and created example', exact: true });
     await expect(example.getByText('Triggering example task', { exact: true })).toBeVisible();
     const created = example.locator('.rs-task-after');
@@ -191,9 +192,9 @@ test('created task values are separate from the trigger and naming requires an e
     await form.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(studio(page).locator('#studio-title')).toHaveText(suggestion);
     expect(await currentName()).toBe(suggestion);
-    await studio(page).locator('#studio-view-saved').click();
-    await studio(page).getByRole('button', { name: 'View simulation', exact: true }).click();
-    await expect(review(page).getByRole('button', { name: 'Approve this change', exact: true })).toBeEnabled();
+    await openSummary(page);
+    await openSimulation(page);
+    await expect(review(page).getByRole('button', { name: 'Approve this draft', exact: true })).toBeEnabled();
     expect(fixture.requests).toHaveLength(0);
   } finally { await fixture.close(); }
 });
@@ -216,8 +217,8 @@ test('tag updates distinguish a recorded empty starting list from an unrecorded 
     });
     const { extensionId } = await save(page, fixture, headers, 'TaskCreated', { source: JSON.stringify(source), cases }, 'Tag new tasks');
     await collection(page); await page.locator('#edit-' + extensionId).click();
-    await studio(page).locator('#studio-view-saved').click();
-    await studio(page).getByRole('button', { name: 'View simulation', exact: true }).click();
+    await openSummary(page);
+    await openSimulation(page);
     const after = review(page).locator('.rs-before-after .rs-task-after');
     await expect(after).toContainText('Tags: next');
     await expect(after).not.toContainText('complete resulting tag list is unknown');
@@ -230,11 +231,12 @@ test('tag updates distinguish a recorded empty starting list from an unrecorded 
       await route.fulfill({ response, json: body });
     });
     await page.reload();
-    await studio(page).locator('#studio-view-saved').click();
-    await studio(page).getByRole('button', { name: 'View simulation', exact: true }).click();
+    await openSummary(page);
+    await openSimulation(page);
     await expect(after).toContainText('Added tag: next');
     await expect(after).toContainText('Starting tags were not recorded; the complete resulting tag list is unknown.');
     await expect(after).not.toContainText('Tags: next');
+    await openTechnicalDetails(review(page));
     await after.getByText('All example task details', { exact: true }).click();
     await expect(after).not.toContainText('Tags next');
     expect(fixture.requests).toHaveLength(0);
@@ -248,16 +250,16 @@ test('collection keeps selected A separate from proposed B and resolves names on
     const headers = await signIn(page, fixture), { projectId, otherProjectId, projectName } = fixture.metadata;
     const name = 'My explicit saved check', first = await save(page, fixture, headers, 'TaskBeforeCreate', guardProgram(projectId, otherProjectId), name);
     await collection(page); await page.locator('#edit-' + first.extensionId).click();
-    await studio(page).locator('#studio-view-saved').click();
-    await studio(page).getByRole('button', { name: 'View simulation', exact: true }).click();
+    await openSummary(page);
+    await openSimulation(page);
     await turnOn(page, 'TaskBeforeCreate');
     const next = taskCreateGuardFixture({ host: loadHost('TaskBeforeCreate'), rule: 'client-due', projectId, otherProjectId });
     const second = await save(page, fixture, headers, 'TaskBeforeCreate', next, name, 'maya', first.extensionId);
     expect(second.checked.draft.id).not.toBe(first.checked.draft.id);
     await collection(page);
     const card = page.getByRole('article', { name, exact: true });
-    const active = card.locator('.customization-behavior').filter({ has: page.getByRole('heading', { name: /^What’s in use:/ }) });
-    const proposed = card.locator('.customization-behavior').filter({ has: page.getByRole('heading', { name: /^Proposed changes:/ }) });
+    const active = card.locator('.customization-line').filter({ hasText: /^In use/ });
+    const proposed = card.locator('.customization-line').filter({ hasText: /^New version/ });
     await assertFacts(active, [projectName, 'priority is Normal']);
     await expect(active).not.toContainText('tag “client”');
     await assertFacts(proposed, ['tag “client”', 'no due date']);
@@ -281,7 +283,7 @@ test('collection keeps selected A separate from proposed B and resolves names on
     fixture.db.prepare('UPDATE extension_evidence SET passed=0 WHERE id=?').run(first.checked.evidence.id);
     await collection(page);
     await expect(card).toContainText('Couldn’t check what’s in use');
-    await expect(card.getByRole('heading', { name: /^What’s in use:/ })).toHaveCount(0);
+    await expect(card.getByRole('heading', { name: 'What’s in use', exact: true })).toHaveCount(0);
     await assertFacts(proposed, ['tag “client”', 'no due date']);
 
     const samHeaders = await signIn(page, fixture, 'sam');
@@ -310,12 +312,13 @@ test('unexpected BLOCKED stays a mismatch and never borrows the deliberate failu
     fixture.db.prepare('UPDATE extension_evidence SET payload=? WHERE id=?').run(JSON.stringify(payload), checked.evidence.id);
     await collection(page); await page.locator('#edit-' + extensionId).click();
     await openSummary(page);
-    await summary(page).getByRole('button', { name: 'View simulation', exact: true }).click();
+    await openSimulation(page);
+    await openTechnicalDetails(review(page));
     const wrong = review(page).getByRole('article', { name: 'Example: New task example 1', exact: true });
     await expect(wrong).toContainText('Needs another check');
     await expect(wrong).not.toContainText('This example deliberately');
     await expect(wrong).not.toContainText('Saving stopped as expected');
-    await expect(review(page).getByRole('button', { name: 'Approve this change', exact: true })).toHaveCount(0);
+    await expect(review(page).getByRole('button', { name: 'Approve this draft', exact: true })).toHaveCount(0);
     expect(fixture.db.prepare('SELECT count(*) AS n FROM extension_approvals WHERE owner_id=? AND revision_id=?').get('maya', checked.draft.id).n).toBe(0);
   } finally { await fixture.close(); }
 });

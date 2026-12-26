@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Collection, State, StudioTarget } from "./Studio";
-import { pendingRequests, taskTriggerGroup } from "./Studio";
+import { pendingRequests } from "./Studio";
 import { describeRule } from "./rule-description";
 import { RuleSummary, Suggestions } from "./SharedCompletionStudio";
 
@@ -180,30 +180,23 @@ export default function Customizations({ request, changed, beforeSelectionChange
         const proposed = item.draft && (!inUse || item.draft.id !== selected?.id)
           ? describeRule(item.draft.ruleDescription, projectName) : null;
         const status = item.retired ? "Retired · history only" : selectedItem ? inUse ? changes ? item.approved ? "In use · Approved changes ready to turn on" : "In use · Changes in progress" : "In use" : "Couldn’t check what’s in use"
-          : item.turnedOff ? "Turned off" : item.approved ? "Approved · Not on yet" : item.draft ? "Proposed change · Not on" : item.extension!.hookId ? "Not on" : item.unused ? "Not sent yet" : "In discussion";
+          : item.turnedOff ? "Turned off" : item.approved ? "Approved · Off" : item.draft ? "Draft · Off" : item.extension!.hookId ? "Off" : item.unused ? "Not sent yet" : "In discussion";
         const name = item.displayName ?? item.extension!.name;
         const waiting = !item.retired && (item.waiting === "proposal" ? "A new proposal is waiting for your review." : item.waiting === "expired" ? "The last proposal can no longer be confirmed. Open it to ask again." : item.waiting === "reply" ? "The assistant replied. It is waiting for you." : "");
         return <article key={item.extension!.id} className="customization-card" aria-label={name}>
-          <div className="customization-context">{!item.retired && taskTriggerGroup(item.extension!.hookId) && !((item.draft?.rules?.length ?? 0) > 1) && <p className="muted">{taskTriggerGroup(item.extension!.hookId)}</p>}
-            <p className="customization-status"><span className={`state-badge ${inUse ? "in-use" : ""}`}>{status}</span></p>
-          </div>
-          <div className="customization-copy"><h2>{name}</h2>
+          <div className="customization-copy"><div className="customization-title"><h2>{name}</h2><span className={`state-badge ${inUse ? "in-use" : ""}`}>{status}</span></div>
             {waiting && <p className="customization-waiting"><strong>{waiting}</strong></p>}
             {item.retired && <p>This earlier customization cannot run or be resumed. Its saved source, examples and history remain available.</p>}
            {!item.retired && inUse && selected?.rules && <div className="customization-behavior"><h3>What’s in use</h3><RuleSummary rules={selected.rules} title={name} /></div>}
            {!item.retired && item.draft?.rules && (!inUse || item.draft.id !== selected?.id) && <div className="customization-behavior"><h3>{item.turnedOff ? "What it did" : item.approved ? "What it will do when on" : "Saved draft"}</h3><RuleSummary rules={item.draft.rules} title={name} /></div>}
-           {!item.retired && behavior && !selected?.rules && <div className="customization-behavior" style={selected?.ruleDescription?.when !== undefined ? { whiteSpace: "break-spaces" } : undefined}><h3>What’s in use: {behavior.title}</h3><p>{behavior.complete ? [behavior.onlyWhen, behavior.then].filter(Boolean).join(" ") : behavior.summary}
-              {!behavior.complete && " Open the conversation for the remaining details and limits."}</p>
-              {behavior.complete && <details><summary>Full behavior and limits</summary><p>{behavior.summary}</p></details>}</div>}
-           {!item.retired && proposed && !item.draft?.rules && <div className="customization-behavior" style={item.draft?.ruleDescription?.when !== undefined ? { whiteSpace: "break-spaces" } : undefined}><h3>Proposed changes: {proposed.title}</h3><p>{proposed.complete ? [proposed.onlyWhen, proposed.then].filter(Boolean).join(" ") : proposed.summary}
-              {!proposed.complete && " Open the conversation for the remaining details and limits."}</p>
-              {proposed.complete && <details><summary>Full behavior and limits</summary><p>{proposed.summary}</p></details>}</div>}
+           {!item.retired && behavior && !selected?.rules && <p className="customization-line">{proposed && <span>In use </span>}{behavior.complete ? behavior.line : behavior.summary}</p>}
+           {!item.retired && proposed && !item.draft?.rules && <p className="customization-line">{selectedItem && <span>New version </span>}{proposed.complete ? proposed.line : proposed.summary}</p>}
             {!item.retired && !behavior && !selected?.rules && inUse && <p>The behavior description is unavailable. Open the conversation to inspect what’s in use.</p>}
             {!item.retired && !proposed && item.draft && !item.draft.rules && (!inUse || item.draft.id !== selected?.id) && <p>The proposed behavior description is unavailable. Open the conversation to inspect this proposal.</p>}
-            {item.requestExcerpt && <details className="customization-discussion"><summary>Discussion started with</summary><p>{item.requestExcerpt}</p></details>}
+            {item.requestExcerpt && /^Untitled/.test(name) && <p className="muted">Started with: “{item.requestExcerpt}”</p>}
           </div>
           <div className="customization-actions"><button id={`edit-${item.extension!.id}`} className="secondary" disabled={deleting} onClick={() => open({ extensionId: item.extension!.id })}>{item.retired ? "Open history" : item.waiting === "proposal" ? "Review proposal" : item.waiting === "expired" ? "Open and ask again" : changes && !item.turnedOff ? "Continue changes" : "Open"}<span aria-hidden="true"> →</span></button>
-            <button id={`delete-${item.extension!.id}`} className="quiet-button" disabled={deleting || !!loadingMore} onClick={() => void confirmDeletion(item.extension!.id)}>Delete</button></div>
+            <button id={`delete-${item.extension!.id}`} className="quiet-button" disabled={deleting || !!loadingMore} onClick={() => void confirmDeletion(item.extension!.id)}>Delete<span className="sr-only"> {name}</span></button></div>
           {deletion?.id === item.extension!.id && <section className="customization-delete" aria-labelledby="customization-delete-title" onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); cancelDeletion(); } }}>
             <h3 id="customization-delete-title">Delete “{deletion.shown}”?</h3>
             <p>This removes the customization from your saved work. You cannot undo this here. Your tasks stay unchanged.</p>

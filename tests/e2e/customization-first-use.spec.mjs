@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { readDaymarkPreparationPacket } from '../../src/preparation-packet.mjs';
 import { teamProjectService } from '../../src/team-native.mjs';
+import { openTechnicalDetails, showConversation, showRule } from '../fixtures/studio-review.mjs';
 import { followUpCandidate, followUpRequest, linkedReviewCandidate, sharedStudioHost, tagged } from '../fixtures/shared-studio-host.mjs';
 
 // A person who has never seen Daymark's customizations: what they read, and what each action leaves behind.
@@ -32,7 +33,7 @@ async function project(page, id) {
   await expect.poll(async () => await select.isVisible() || await item.isVisible()).toBe(true);
   if (await select.isVisible()) await select.selectOption(id); else await item.click();
 }
-async function ask(page, text) { await box(page).fill(text); await button(page, 'Send').click(); }
+async function ask(page, text) { await showConversation(page); await box(page).fill(text); await button(page, 'Send').click(); }
 async function add(page, title, tags = '') {
   await button(page, 'Details').click();
   const dialog = page.getByRole('dialog', { name: 'New task', exact: true });
@@ -51,9 +52,10 @@ test(`an interrupted ${scope} recheck stays truthful and recoverable after reope
   const host = await open(page, width), team = scope === 'Team', saved = page.getByRole('region', { name: 'Saved draft' });
   try {
     await destination(page, 'Customizations');
-    await page.getByLabel('Personal or Team project').selectOption(team ? host.team.id : { label: 'Personal · all my projects' });
+    await page.getByLabel('Personal or Team project').selectOption(team ? host.team.id : { label: 'Personal · all Personal projects' });
     await button(page, 'New customization').click();
     await ask(page, team ? linked : either);
+    await showRule(page);
     await button(page, 'Confirm and check').click({ timeout: 45_000 });
     await button(saved, 'Approve this draft').click();
     await button(saved, 'Turn on').click();
@@ -64,6 +66,7 @@ test(`an interrupted ${scope} recheck stays truthful and recoverable after reope
     if (team) teamProjectService(host.db).addMember('maya', host.team.id, { userId: 'sam' });
     else host.db.prepare("UPDATE extension_selections SET generation=generation+2 WHERE owner_id='maya' AND hook_id='TaskCompleted'").run();
     await page.reload();
+    await showRule(page);
     await expect(button(saved, 'Check this version again')).toBeEnabled();
     await expect(button(saved, 'Turn on again')).toHaveCount(0);
     host.db.exec(`CREATE TEMP TRIGGER lost_check BEFORE INSERT ON ${team ? 'team_evidence' : 'extension_evidence'} BEGIN SELECT RAISE(ABORT,'test interruption'); END`);
@@ -71,6 +74,7 @@ test(`an interrupted ${scope} recheck stays truthful and recoverable after reope
     await expect(button(saved, 'Check this version')).toBeEnabled();
     host.db.exec('DROP TRIGGER lost_check');
     await page.reload();
+    await showRule(page);
     await expect(saved.getByText('This version is saved, but its check did not finish', { exact: false })).toBeVisible();
     for (const name of ['Approve this draft', 'Turn on', 'Turn on again']) await expect(button(saved, name)).toHaveCount(0);
     await page.screenshot({ path: info.outputPath('interrupted.png'), fullPage: true });
@@ -84,11 +88,12 @@ test(`an interrupted ${scope} recheck stays truthful and recoverable after reope
 
 test('a proposal from an earlier session is not offered as ready to review', async ({ page }, info) => {
   const host = await open(page, 390), card = page.locator('.customization-card'), proposal = page.getByRole('region', { name: 'Current proposal' });
-  const personal = async () => { await destination(page, 'Customizations'); await page.getByLabel('Personal or Team project').selectOption({ label: 'Personal · all my projects' }); };
+  const personal = async () => { await destination(page, 'Customizations'); await page.getByLabel('Personal or Team project').selectOption({ label: 'Personal · all Personal projects' }); };
   try {
     await personal();
     await button(page, 'New customization').click();
     await ask(page, either);
+    await showRule(page);
     await expect(button(proposal, 'Confirm and check')).toBeEnabled({ timeout: 45_000 });
     const requests = host.requests.length;
     await person(page, 'Leo'); await person(page, 'Maya');
@@ -104,6 +109,7 @@ test('a proposal from an earlier session is not offered as ready to review', asy
     expect(host.requests).toHaveLength(requests);
     await page.screenshot({ path: info.outputPath('studio.png'), fullPage: true });
     await button(page, 'Send').click();
+    await showRule(page);
     await expect(button(proposal, 'Confirm and check')).toBeEnabled({ timeout: 45_000 });
   } finally { await page.close(); await host.app.close(); host.db.close(); }
 });
@@ -118,15 +124,17 @@ test('short examples show a mismatch or an unknown result up front', async ({ pa
     await page.getByLabel('Personal or Team project').selectOption(host.team.id);
     await button(page, 'New customization').click();
     await ask(page, followUpRequest);
-    await expect(proposal.getByText('Examples: expected results', { exact: true })).toBeVisible({ timeout: 45_000 });
+    await showRule(page);
+    await expect(proposal.getByText('Not checked yet', { exact: true })).toBeVisible({ timeout: 45_000 });
     // Studio runs the examples before it offers a proposal. Change the stored offer, so that only the later check can fail.
     for (const [table, column] of [['authoring_conversations', 'view'], ['authoring_messages', 'payload']])
       host.db.prepare(`UPDATE ${table} SET ${column}=replace(${column},'"createdTitle":"Initial check"','"createdTitle":"A different title"')`).run();
     await page.reload();
-    await expect(proposal.getByRole('region', { name: 'Examples in short' })).toContainText('expected: completed · created a task “A different title”');
+    await showRule(page);
+    await expect(proposal.getByRole('region', { name: 'Examples in short' })).toContainText('created a task “A different title”');
     await button(proposal, 'Confirm and check').click();
-    await expect(short).toContainText('Example 1 · Did not match', { timeout: 20_000 });
-    await expect(short).toContainText('did not match. Expected new task: “A different title”. Observed new task: “Initial check”');
+    await expect(short).toContainText('Did not match', { timeout: 20_000 });
+    await expect(short).toContainText('did not match. Expected new task: “A different title”. Observed new task: “Initial check”', { ignoreCase: true });
     await page.screenshot({ path: info.outputPath('mismatch.png'), fullPage: true });
     await page.route('**/api/shared-studio/**', async route => {
       const response = await route.fetch(), body = await response.json(), app = body.review?.behavior?.miniApp;
@@ -134,8 +142,8 @@ test('short examples show a mismatch or an unknown result up front', async ({ pa
       await route.fulfill({ response, json: body });
     });
     await page.reload();
-    await expect(short).toContainText('Example 1 · Could not be verified');
-    await expect(short).toContainText('expected: completed · created a task “A different title”. What happened could not be verified');
+    await expect(short).toContainText('Could not be verified');
+    await expect(short).toContainText('created a task “A different title”. What happened could not be verified', { ignoreCase: true });
   } finally { await page.close(); await host.app.close(); host.db.close(); }
 });
 
@@ -158,15 +166,17 @@ test(`a later step names the ${kind} that was really created, not the expected o
     await page.getByLabel('Personal or Team project').selectOption(host.team.id);
     await button(page, 'New customization').click();
     await ask(page, linked);
+    await showRule(page);
     await expect(button(page, 'Confirm and check')).toBeEnabled({ timeout: 45_000 });
-    await expect(page.getByRole('region', { name: 'Examples in short' })).toContainText('Complete a task “Check intake” →');
+    await expect(page.getByRole('region', { name: 'Examples in short' })).toContainText('Complete a task “Check intake”');
     for (const [table, column] of [['authoring_conversations', 'view'], ['authoring_messages', 'payload']])
       host.db.prepare(`UPDATE ${table} SET ${column}=replace(${column},'"createdTitle":"Check intake"','"createdTitle":"Expected child"')`).run();
     await page.reload();
+    await showRule(page);
     await button(page, 'Confirm and check').click();
-    await expect(short).toContainText('Example 1 · Did not match', { timeout: 20_000 });
+    await expect(short).toContainText('Did not match', { timeout: 20_000 });
     await expect(short).toContainText('Expected new task: “Expected child”. Observed new task: “Check intake”');
-    await expect(short).toContainText('Complete a task “Check intake” →');
+    await expect(short).toContainText('Complete a task “Check intake”');
     await expect(short).not.toContainText('Complete a task “Expected child”');
     await page.route('**/api/shared-studio/**', async route => {
       const response = await route.fetch(), body = await response.json(), app = body.review?.behavior?.miniApp;
@@ -174,7 +184,7 @@ test(`a later step names the ${kind} that was really created, not the expected o
       await route.fulfill({ response, json: body });
     });
     await page.reload();
-    await expect(short).toContainText(`Complete a task from step ${step} →`);
+    await expect(short).toContainText(`Complete a task from step ${step}`);
     await expect(short).not.toContainText('Complete a task “Expected child”');
   } finally { await page.close(); await host.app.close(); host.db.close(); }
 });
@@ -184,9 +194,9 @@ for (const width of [1440, 390]) {
     const host = await open(page, width), shot = name => page.screenshot({ path: info.outputPath(`${name}.png`), fullPage: true });
     try {
       await destination(page, 'Customizations');
-      await page.getByLabel('Personal or Team project').selectOption({ label: 'Personal · all my projects' });
+      await page.getByLabel('Personal or Team project').selectOption({ label: 'Personal · all Personal projects' });
       await expect(page.getByText('A customization is a rule Daymark follows', { exact: false })).toBeVisible();
-      await expect(page.getByLabel('Personal or Team project').locator('option')).toHaveText(['Personal · all my projects', 'Fulfillment Team · Team']);
+      await expect(page.getByLabel('Personal or Team project').locator('option')).toHaveText(['Personal · all Personal projects', 'Fulfillment Team · Team']);
       await shot('1-empty');
       await button(page, 'New customization').click();
       const example = page.getByRole('button', { name: /^When I add a task tagged urgent/ });
@@ -197,14 +207,14 @@ for (const width of [1440, 390]) {
       await shot('2-start');
       await ask(page, either);
       const proposal = page.getByRole('region', { name: 'Current proposal' }), saved = page.getByRole('region', { name: 'Saved draft' });
+      await showRule(page);
       await expect(button(proposal, 'Confirm and check')).toBeEnabled({ timeout: 45_000 });
-      const named = 'After a task is completed: create a task, title “Send thank-you note”';
-      await expect(proposal.getByRole('heading', { level: 3 })).toHaveText(named);
+      await expect(proposal.getByRole('heading', { level: 3 })).toHaveText('Proposed rule');
       const rule = proposal.getByRole('region', { name: /completed/i }).first();
       await expect(rule).toContainText('this task is tagged “client” or this task is tagged “due-soon”');
       await expect(proposal.getByRole('region', { name: 'Examples in short' })).toContainText('created a task “Send thank-you note”');
-      await expect(proposal.getByRole('region', { name: 'Examples in short' })).toContainText('expected: completed · no other change');
-      await expect(proposal.getByRole('region', { name: 'Examples in short' })).toContainText('expected: saved · no other change');
+      await expect(proposal.getByRole('region', { name: 'Examples in short' })).toContainText('Completed, no other change');
+      await expect(proposal.getByRole('region', { name: 'Examples in short' })).toContainText('Saved, no other change');
       expect(await fits(page)).toBe(true); await shot('3-proposal');
       await button(page, 'Back to Customizations').click();
       const card = page.locator('.customization-card');
@@ -212,6 +222,7 @@ for (const width of [1440, 390]) {
       await expect(card).toContainText('A new proposal is waiting for your review.');
       await shot('4-waiting');
       await button(card, 'Review proposal').click();
+      await showRule(page);
       await button(proposal, 'Confirm and check').click();
       await button(saved, 'Approve this draft').press('Enter');
       await button(saved, 'Turn on').press('Enter');
@@ -221,8 +232,7 @@ for (const width of [1440, 390]) {
       await shot('5-on');
       await button(page, 'Back to Customizations').click();
       await expect(card).toContainText('client'); await expect(card).toContainText('due-soon');
-      await expect(card.getByRole('heading', { level: 2 })).toHaveText(named);
-      await expect(card.getByText('Discussion started with')).toBeVisible();
+      await expect(card.getByRole('heading', { level: 2 })).toHaveText('After a task is completed: create a task, title “Send thank-you note”');
       await shot('6-list');
       await destination(page, 'Tasks');
       await add(page, 'Write the brief', 'client');
@@ -236,6 +246,9 @@ for (const width of [1440, 390]) {
       await expect(page.getByText(/made no change/)).toHaveCount(0);
       await destination(page, 'Customizations');
       await button(card, 'Open').click();
+      await showConversation(page);
+      await expect(page.getByLabel('Studio conversation').getByText(either, { exact: true })).toBeVisible();
+      await showRule(page);
       await button(saved, 'Turn off').press('Enter');
       await button(saved, 'Confirm turn off').press('Enter');
       const again = button(saved, 'Turn on again');
@@ -244,45 +257,133 @@ for (const width of [1440, 390]) {
       await shot('8-off');
       const calls = host.requests.length;
       await page.reload();
+      await showRule(page);
       await again.press('Enter');
       await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
       expect(host.requests).toHaveLength(calls);
+      if (width === 390) {
+        await button(saved, 'Turn off').click();
+        await button(saved, 'Confirm turn off').click();
+        await expect(button(saved, 'Turn on again')).toBeEnabled();
+      }
       await ask(page, both);
+      await showRule(page);
       await expect(button(proposal, 'Confirm and check')).toBeEnabled({ timeout: 45_000 });
       await expect(proposal.getByRole('region', { name: 'Examples in short' })).toBeVisible();
       const changed = proposal.getByRole('region', { name: 'Changed examples' });
-      await expect(changed).toContainText('Example 1 changed in steps 1 and 2.');
       const difference = proposal.getByRole('region', { name: 'What changes' });
       await expect(difference.getByRole('heading', { name: 'What changes from version 1' })).toBeVisible();
       await expect(difference.locator('strong')).toHaveText(['or', 'and']);
       const gap = proposal.getByRole('region', { name: 'Not tested by the examples' });
+      const confirm = button(proposal, 'Confirm and check');
+      const openBase = button(proposal, 'View saved version 1');
       await expect(gap).toHaveText('The examples don’t test this:this task is tagged “client”');
       // What the examples leave open is on screen together with the button that accepts them.
-      await button(proposal, 'Confirm and check').scrollIntoViewIfNeeded();
+      await expect(confirm).toBeInViewport({ ratio: 1 });
       await expect(gap).toBeInViewport({ ratio: 1 });
-      // The version in use is folded, but it can still be read and turned off.
-      await expect(saved.getByRole('region', { name: 'What it does' })).toHaveCount(0);
-      await expect(button(saved, 'Turn off')).toBeEnabled();
+      expect(await confirm.evaluate(node => {
+        const { left, top, width, height } = node.getBoundingClientRect();
+        return node.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+      })).toBe(true);
+      // The saved base has its own view with the actual state. The live offer remains separate.
+      await expect(saved).toHaveCount(0);
       await expect(button(page, 'Check saved work')).toHaveCount(0);
-      await button(saved, 'Show version 1').click();
+      await expect(proposal).toContainText(width === 390 ? 'Turned off' : 'In use now');
+      await showConversation(page);
+      const liveCard = page.locator('.studio-card').filter({ hasText: 'Proposed change to version 1' });
+      await expect(liveCard.locator('del')).toHaveText('or');
+      await expect(liveCard.locator('li strong')).toHaveText('and');
+      const past = page.getByText('View original proposal', { exact: true }).first().locator('..');
+      await past.locator(':scope > summary').click();
+      await expect(past.getByRole('region', { name: 'What it does' })).toContainText('this task is tagged “client” or this task is tagged “due-soon”');
+      await expect(past.getByRole('button', { name: /Confirm|Approve|Turn on/ })).toHaveCount(0);
+      await box(page).fill('Unsent question about the new rule.');
+      await button(liveCard, 'Review').press('Enter');
+      await expect(page.getByLabel('Rule details')).toBeFocused();
+      await openBase.press('Enter');
+      await expect(page.getByLabel('Rule details')).toBeFocused();
       await expect(saved.getByRole('region', { name: 'What it does' })).toBeVisible();
+      await expect(saved).toContainText('this task is tagged “client” or this task is tagged “due-soon”');
+      if (width === 390) await expect(button(saved, 'Turn on again')).toBeDisabled();
+      else await expect(button(saved, 'Turn off')).toBeEnabled();
+      await button(saved, '← Back to proposal').press('Enter');
+      await expect(page.getByLabel('Rule details')).toBeFocused();
+      await expect(confirm).toBeEnabled();
+      await showConversation(page);
+      await expect(box(page)).toHaveValue('Unsent question about the new rule.');
+      await showRule(page);
+      await openTechnicalDetails(proposal);
+      await expect(changed).toContainText('Example 1 changed in steps 1 and 2.');
       await expect(changed.getByRole('heading', { name: /Ready/ })).toBeHidden();
       await changed.getByText('Every difference, value by value').click();
       await expect(changed.getByRole('heading', { name: 'Example 1 · Ready' })).toBeVisible();
       expect(await fits(page)).toBe(true); await shot('9-change');
       // A comparison failure must never appear as an unchanged rule or change the approval gate.
-      await page.route(url => /^\/api\/shared-studio\/[^/]+$/.test(url.pathname), async route => {
+      const snapshotUrl = url => /^\/api\/shared-studio\/[^/]+$/.test(url.pathname);
+      await page.route(snapshotUrl, async route => {
         const response = await route.fetch(), json = await response.json();
         json.conversation.offer.miniApp.comparison = null;
         await route.fulfill({ response, json });
       }, { times: 1 });
       await page.reload();
+      await showRule(page);
       await expect(proposal.getByText('Comparison unavailable. Read both versions before confirming.')).toBeVisible();
       await expect(proposal.getByText('The rule reads the same as before.')).toHaveCount(0);
-      await button(proposal, 'Confirm and check').click();
+      await showConversation(page);
+      await expect(page.locator('.studio-card')).toContainText('Comparison unavailable. Read both versions before confirming.');
+      await showRule(page);
+      await openBase.press('Enter');
+      await expect(saved.getByText('Version 1', { exact: true })).toBeVisible();
+      await button(saved, '← Back to proposal').press('Enter');
+      // A fresh request has no comparison property, even if there is saved work to read.
+      await page.route(snapshotUrl, async route => {
+        const response = await route.fetch(), json = await response.json();
+        delete json.conversation.offer.miniApp.comparison;
+        await route.fulfill({ response, json });
+      }, { times: 1 });
+      await page.reload();
+      await showConversation(page);
+      await expect(page.locator('.studio-card')).toContainText('Proposed rule');
+      await showRule(page);
+      await expect(proposal.getByRole('heading', { level: 3 })).toHaveText('Proposed rule');
+      await expect(proposal.getByText('Comparison unavailable.', { exact: false })).toHaveCount(0);
+      await expect(openBase).toBeEnabled();
+      await confirm.click();
       await expect(button(saved, 'Approve this draft')).toBeEnabled();
-      await button(page, 'Back to Customizations').click();
-      await expect(card).toHaveCount(1); await shot('10-list-both');
+      if (width === 1440) {
+        await ask(page, either);
+        await expect(confirm).toBeEnabled({ timeout: 45_000 });
+        await expect(proposal).toContainText('Checked draft · Off');
+        await expect(proposal.getByRole('region', { name: 'What changes' })).toContainText('Saved');
+        const inUse = page.getByRole('region', { name: 'Earlier version in use' });
+        await expect(inUse).toContainText('Version 1 · In use now');
+        await inUse.locator('summary').filter({ hasText: 'Read the version in use' }).press('Enter');
+        await expect(inUse.getByRole('region', { name: 'What it does' })).toContainText('this task is tagged “client” or this task is tagged “due-soon”');
+        await button(proposal, 'View saved version 2').press('Enter');
+        await expect(saved.getByText('Version 2', { exact: true })).toBeVisible();
+        await expect(saved.getByRole('region', { name: 'What it does' })).toContainText('this task is tagged “client” and this task is tagged “due-soon”');
+      }
+       // Project the longest supported name without changing the saved rule or proof.
+       const longName = 'Keep all completed tasks unchanged while making follow-ups for unfinished work';
+       await page.route(snapshotUrl, async route => {
+         const response = await route.fetch();
+         const json = await response.json();
+         await route.fulfill({ response, json: { ...json, review: { ...json.review, name: longName } } });
+       }, { times: 1 });
+       await page.reload();
+       const header = page.locator('.shared-completion-studio .rs-chat-head');
+       const heading = header.getByRole('heading', { name: `Customization Studio: ${longName}`, exact: true });
+       await expect(header.getByText('Personal', { exact: true })).toBeVisible();
+       await expect(header.getByText(longName)).toHaveCount(1);
+       await expect(heading).toBeVisible();
+       for (const size of width === 390 ? [390, 683] : [1440]) {
+         if (size === 683) await page.setViewportSize({ width: size, height: 384 });
+         expect(await heading.evaluate(node => node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1)).toBe(true);
+         await shot(`personal-name-${size}`);
+       }
+       if (width === 390) await page.setViewportSize({ width, height: 844 });
+       await button(page, 'Back to Customizations').click();
+       await expect(card).toHaveCount(1); await shot('10-list-both');
     } finally { await page.close(); await host.app.close(); host.db.close(); }
   });
 
@@ -308,6 +409,7 @@ for (const width of [1440, 390]) {
       await expect(box(page)).toHaveValue('Private words from Maya');
       await ask(page, linked);
       const proposal = page.getByRole('region', { name: 'Current proposal' }), saved = page.getByRole('region', { name: 'Saved draft' });
+      await showRule(page);
       await expect(button(proposal, 'Confirm and check')).toBeEnabled({ timeout: 45_000 });
       await shot('2-team-proposal');
       // A short label stays whole beside a long value.
@@ -317,18 +419,20 @@ for (const width of [1440, 390]) {
       await button(saved, 'Approve this draft').click(); await button(saved, 'Turn on').click();
       await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
       await ask(page, toLeo);
+      await showRule(page);
       await expect(button(proposal, 'Confirm and check')).toBeEnabled({ timeout: 45_000 });
       const changed = proposal.getByRole('region', { name: 'Changed examples' });
+      await openTechnicalDetails(proposal);
       await expect(changed).toContainText('Example 1 changed. It now has 5 steps instead of 4.');
-      await expect(proposal.getByRole('region', { name: 'What changes' })).toHaveText('What changes from version 1After a task is saved: Create a task, assigned toWasnot setNowLeo');
-      await expect(proposal.getByRole('region', { name: 'Examples in short' })).toContainText('saved · created a task “Check intake” · assigned to Leo · linked to this task');
+      await expect(proposal.getByRole('region', { name: 'What changes' })).toHaveText('What changes from version 1After a task is savedAssigned toIn usenot setProposedLeo');
+      await expect(proposal.getByRole('region', { name: 'Examples in short' })).toContainText('Saved, created a task “Check intake”, assigned to Leo, linked to this task');
       await shot('2-team-change');
       await changed.getByText('Every difference, value by value').click();
       await expect(changed).toContainText('was accepted (200), now accepted (201)');
       await expect(changed).toContainText('Steps are compared by position.');
       await expect(changed).toContainText('Step 5: the earlier version has no step at this position.');
       await expect(changed).not.toContainText('was added');
-      await expect(proposal.getByRole('region', { name: 'Examples in short' })).toContainText('Add a task “Intake”, priority normal →');
+      await expect(proposal.getByRole('region', { name: 'Examples in short' })).toContainText('Add a task “Intake”');
       await destination(page, 'Tasks');
       await project(page, host.team.id);
       await add(page, 'Loan A'); await expect(page.getByText('For: Loan A', { exact: true })).toBeVisible();
@@ -348,22 +452,39 @@ for (const width of [1440, 390]) {
       await person(page, 'Maya');
       await destination(page, 'Customizations'); await scope.selectOption(host.team.id);
       await button(page, 'Open Studio').click();
+      await showRule(page);
       await button(saved, 'Turn off').click();
       await expect(page.getByText('New tasks won’t use this rule. Tasks already started keep it and will still follow it.', { exact: true })).toBeVisible();
       await shot('6-stop');
       await button(saved, 'Confirm turn off').click();
-      await button(saved, 'Open earlier saved rule').click();
+      await button(saved, /^View version \d+$/).click();
       await expect(button(saved, 'Turn on again')).toBeEnabled();
       await shot('7-team-off');
       await button(page, 'New discussion').click();
       await expect(page.getByText('What would you like Daymark to do?', { exact: false })).toBeInViewport();
       await shot('8-new-discussion');
       await button(page, 'History').click();
-      await page.getByRole('region', { name: 'Discussion history' }).getByRole('button', { name: linked, exact: true }).click();
+      await page.getByRole('region', { name: 'Discussion history' }).getByRole('button', { name: linked }).click();
       await expect(button(page, 'Resume this discussion')).toHaveAccessibleDescription(/your next request will be based on the project’s latest saved version/);
       await expect(page.getByText(/If you resume, your next request/)).toBeInViewport({ ratio: 1 });
       expect((await page.getByLabel('Studio conversation').boundingBox()).height).toBeGreaterThan(300);
       await shot('9-history');
+      expect(await fits(page)).toBe(true);
+      // Leaving an earlier discussion or the list returns to where the person was, focus included.
+      await page.getByRole('button', { name: /Back to current discussion/i }).press('Enter');
+      await expect(button(page, 'History')).toBeFocused();
+      await button(page, 'History').press('Enter');
+      await page.getByRole('button', { name: /Back to the current discussion/ }).press('Enter');
+      await expect(button(page, 'History')).toBeFocused();
+      // On a short screen the rule scrolls as one page, with nothing pinned over it.
+      await page.setViewportSize({ width: 683, height: 384 });
+      await showRule(page);
+      await button(saved, /^View version \d+$/).click();
+      const main = page.locator('.studio-main'), fold = saved.getByText('Technical details', { exact: true });
+      await expect(main).toHaveCSS('overflow-y', 'auto');
+      await expect(saved.locator('.shared-decision')).toHaveCSS('position', 'static');
+      await fold.focus(); await fold.scrollIntoViewIfNeeded();
+      await expect(fold).toBeInViewport({ ratio: 1 });
       expect(await fits(page)).toBe(true);
     } finally { await page.close(); await host.app.close(); host.db.close(); }
   });

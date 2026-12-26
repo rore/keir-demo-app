@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openSummary } from '../fixtures/studio-review.mjs';
+import { openConversation, openSummary, openSimulation, openMoreAboutRule, expandCheckedExamples } from '../fixtures/studio-review.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
@@ -8,13 +8,7 @@ import { loadHost } from '../../src/extension-catalog.mjs';
 import { admitTaskDraft } from '../fixtures/task-authoring.mjs';
 import { taskWorkflowCases, taskWorkflowSource } from '../fixtures/task-workflow-source.mjs';
 
-async function expandExamples(review) {
-  const disclosures = review.locator('.rs-case-disclosure');
-  await expect(disclosures.first()).toBeVisible();
-  for (const disclosure of await disclosures.all()) {
-    if (await disclosure.getAttribute('open') === null) await disclosure.locator(':scope > summary').click();
-  }
-}
+const expandExamples = expandCheckedExamples;
 
 test('new Personal Studio has one composer and keeps its unsent draft at 320px', async ({ page }) => {
   const fixture = await startAuthoringFixture({ unconfigured: true });
@@ -54,10 +48,10 @@ test('Studio reads the four admitted rules from pinned source and falls back aft
     const rule = studio.getByRole('article', { name: 'About this rule', exact: true });
     const { projectId, otherProjectId: destinationProjectId, projectName, otherProjectName } = fixture.metadata;
     const rows = [
-      ['intake', 'TaskCreated', 1440, [`All of these apply: this task is in “${projectName}”`, 'titled exactly “Quote for spring launch”', 'tag “client”', 'Priority High.'], 'No change. This task’s title isn’t exactly “Quote for spring launch”.'],
-      ['review', 'TaskCompleted', 1440, ['this task has High priority', 'tag “review”', `Create a task titled “Review” in “${otherProjectName}”`, 'Tags review, next.', 'Due 7 days (168 elapsed hours) after the task was completed.'], 'No change. The rule requires High priority.'],
+      ['intake', 'TaskCreated', 1440, [`All of these apply: this task is in “${projectName}”`, 'titled exactly “Quote for spring launch”', 'tag “client”', 'Priority High.'], 'This task’s title isn’t exactly “Quote for spring launch”'],
+      ['review', 'TaskCompleted', 1440, ['this task has High priority', 'tag “review”', `Create a task titled “Review” in “${otherProjectName}”`, 'Tags review, next.', 'Due 7 days (168 elapsed hours) after the task was completed.'], 'The rule requires High priority'],
       ['follow-up', 'TaskCompleted', 390, [`“${otherProjectName}” has no open task titled exactly “Follow-up”`], 'No task was created because an open task matched.'],
-      ['onboarding', 'TaskCreated', 320, ['this task has no due date', 'Due 7 days (168 elapsed hours) after the task was added.'], 'No change. This task already has a due date.'],
+      ['onboarding', 'TaskCreated', 320, ['this task has no due date', 'Due 7 days (168 elapsed hours) after the task was added.'], 'Task already has a due date'],
     ];
     for (const [workflow, hookId, width, facts, noChangeReason] of rows) {
       await page.setViewportSize({ width, height: 844 });
@@ -77,44 +71,41 @@ test('Studio reads the four admitted rules from pinned source and falls back aft
       expect(checked.evidence.passed).toBe(true);
       await page.goto(`${fixture.origin}/#customization=${extensionId}`);
       await openSummary(page);
-      await expect(rule.getByRole('heading', { name: 'Summary', exact: true })).toBeVisible();
-      await studio.locator('#studio-view-saved').click();
-      const summary = rule.locator('.rs-rule-summary');
+      await expect(rule.locator('#studio-saved-change')).toBeVisible();
+      await openSummary(page);
+      const summary = studio.locator('.rs-rule-summary');
       await expect(rule.locator('.rs-rule-facts')).toBeVisible();
       await expect(summary).toContainText(hookId === 'TaskCreated' ? 'When a new task is added' : 'When a task is completed');
       const naturalFacts = {
         intake: ['set its priority to High', `it is in “${projectName}”`, 'it is titled exactly “Quote for spring launch”', 'it has the tag “client”'],
         review: [`create a new task titled “Review” in “${otherProjectName}”`, 'tags “review” and “next”', 'exactly 7 days after the triggering task was completed', `the triggering task is in “${projectName}”`, 'the triggering task has High priority', 'the triggering task has the tag “review”'],
-        'follow-up': ['in any project', `“${otherProjectName}” has no open task titled exactly “Follow-up” when checked`],
+        'follow-up': ['in any Personal project', `“${otherProjectName}” has no open task titled exactly “Follow-up” when checked`],
         onboarding: ['give it a due date exactly 7 days after it was added', `it is in “${projectName}”`, 'it still has no due date when its details are read', 'A due date already present when the task is read is kept.'],
       };
       for (const fact of naturalFacts[workflow]) await expect(summary).toContainText(fact);
-      const details = rule.locator('.rs-rule-details');
-      await expect(details).toHaveJSProperty('open', false);
-      await details.getByText('Rule details', { exact: true }).click();
-      await expect(summary).toBeVisible();
+      await expect(summary).toBeHidden();
+      const details = await openMoreAboutRule(studio);
       for (const fact of facts) await expect(rule).toContainText(fact);
-      await details.getByText('Rule details', { exact: true }).click();
+      await details.locator(':scope > summary').click();
       await expect(rule).not.toContainText('A full summary');
-      await studio.getByRole('button', { name: 'View simulation', exact: true }).click();
-      const review = studio.getByRole('article', { name: 'Current decision' });
+      await openSimulation(page);
+      const review = studio.getByRole('region', { name: 'Rule', exact: true });
       await expandExamples(review);
       if (noChangeReason) await expect(review).toContainText(noChangeReason);
       if (workflow === 'follow-up') {
-        await expect(review).not.toContainText('A matching open task was found.');
-        await expect(review).toContainText('Could not check for a matching open task.');
+        const unavailable = review.locator('.rs-workflow-case').filter({ hasText: 'Could not check for a matching open task.' });
+        await expect(unavailable).toBeVisible();
+        await expect(unavailable).not.toContainText('A matching open task was found.');
       }
       if (workflow === 'onboarding') {
-        await expect(review).toContainText('Added Mar 7, 2026, 4:00 PM UTC');
+        await expect(review.getByText('Added: Mar 7, 2026, 4:00 PM UTC', { exact: true })).toBeVisible();
         const exact = review.getByLabel('Exact checked examples');
-        await expect(exact).toBeHidden();
-        await review.getByText('Advanced: saved evidence', { exact: true }).click();
         await expect(exact).toContainText('2026-03-07T16:00:00.417Z');
-        await review.getByText('Advanced: saved evidence', { exact: true }).click();
+        await review.locator('.more-row').filter({ hasText: 'Technical details' }).locator(':scope > summary').click();
       }
       expect(await studio.locator('.rs-messages').evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
       if (noChangeReason) {
-        await review.locator('.rs-case-support').getByText(noChangeReason).scrollIntoViewIfNeeded();
+        await review.getByText(noChangeReason).first().scrollIntoViewIfNeeded();
         await page.screenshot({ path: testInfo.outputPath(`${workflow}-${width}.png`) });
       }
       if (workflow === 'onboarding') {
@@ -159,14 +150,17 @@ test('Studio summarizes the current YAML follow-up and keeps forged or unsupport
       await page.setViewportSize({ width, height: 844 });
       await page.goto(`${fixture.origin}/#customization=${extensionId}`);
       await openSummary(page);
-      await expect(rule.getByRole('heading', { name: 'Summary', exact: true })).toBeVisible();
+      await expect(rule.locator('#studio-saved-change')).toBeVisible();
       await expect(rule.locator('.rs-rule-summary')).toContainText('create a new task with the triggering task’s title followed by “ - follow up” in the triggering task’s project');
       await expect(rule.locator('.rs-rule-summary')).toContainText('only if the triggering task is completed');
       await expect(rule).not.toContainText('A full summary');
+      await openConversation(page);
       expect(await studio.locator('.rs-messages').evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
       const composer = studio.getByLabel('Message to Daymark assistant', { exact: true });
-      await composer.scrollIntoViewIfNeeded(); await expect(composer).toBeInViewport();
-      await rule.screenshot({ path: testInfo.outputPath(`same-project-follow-up-${width}.png`) });
+      await expect(composer).toBeInViewport();
+      await openSummary(page);
+      await expect(rule).toBeVisible();
+      await page.screenshot({ path: testInfo.outputPath(`same-project-follow-up-${width}.png`) });
     }
     const path = `**/api/extensions/${extensionId}/revisions/${state.draft.id}`;
     for (const forge of [
@@ -288,19 +282,19 @@ test('workflow review keeps native outcomes and the two decisions distinct', asy
     await expect(page.getByRole('article', { name: completion.extensionName })).toContainText('In use');
     await page.getByRole('article', { name: extension.name }).getByRole('button', { name: 'Continue changes' }).click();
     const studio = page.getByRole('region', { name: 'Customization Studio', exact: true });
-    await expect(studio.getByLabel('Customization status')).toContainText('For tasks added · Currently on: Existing intake rule');
+    await expect(studio.locator('#studio-customization-status')).toHaveText('Checked draft · Off');
     await openSummary(page);
-    await expect(studio.getByRole('article', { name: 'About this rule' }).locator('.rs-rule-summary')).toContainText('set its priority to High');
-    await studio.locator('#studio-view-saved').click();
-    await studio.getByRole('button', { name: 'View simulation', exact: true }).click();
-    const review = studio.getByRole('article', { name: 'Current decision' });
+    await expect(studio.locator('.rs-rule-summary')).toContainText('set its priority to High');
+    await openSummary(page);
+    await openSimulation(page);
+    const review = studio.getByRole('region', { name: 'Rule', exact: true });
     await expandExamples(review);
-    await expect(review.locator('.rs-case-support').getByText('Updated this task. Priority Normal → High.')).toBeVisible();
+    await expect(review.locator('.rs-workflow-case').getByText('Updated this task. Priority Normal → High.')).toBeVisible();
     const idempotent = review.getByRole('article', { name: /Already current/ });
     await expect(idempotent).toContainText('Update confirmed. The task fields stayed the same.');
     await expect(idempotent).not.toContainText('→');
     const unknownBefore = review.getByRole('article', { name: /Before snapshot unavailable/ });
-    await expect(unknownBefore.locator('.rs-case-support').getByText('Update confirmed.', { exact: true })).toBeVisible();
+    await expect(unknownBefore.getByText('Update confirmed.', { exact: true })).toBeVisible();
     await expect(unknownBefore).not.toContainText('→');
     const lookups = review.getByRole('article', { name: /Three lookup results/ });
     const results = lookups.locator('p').filter({ hasText: /^Open-task check/ });
@@ -308,29 +302,30 @@ test('workflow review keeps native outcomes and the two decisions distinct', asy
     await expect(results.nth(0)).toContainText(/exact title “Follow-up”.*\. A matching open task was found\./);
     await expect(results.nth(1)).toContainText(/exact title “Other follow-up”.*No matching open task was found\./);
     await expect(results.nth(2)).toContainText(/exact title “Follow-up”.*Could not check for a matching open task\./);
-    await expect(lookups.locator('.rs-case-disclosure > summary')).toContainText('No change when task details were unavailable—as intended');
+    await expect(lookups).toContainText('No change when task details were unavailable—as intended');
     await expect(lookups.getByText('What we wanted', { exact: true })).toBeVisible();
     await expect(lookups.getByText('What happened', { exact: true })).toBeVisible();
     await expect(lookups).not.toContainText('because an open task matched');
     await expect(review.getByRole('article', { name: /autumn launch/ })).toContainText('No change.');
-    await expect(review.getByRole('paragraph').filter({ hasText: /^The task could not be checked because access was denied\.$/ })).toBeVisible();
+    await expect(review.getByRole('region', { name: 'Checked proposed behavior' })
+      .getByText('The task could not be checked because access was denied.', { exact: true })).toBeVisible();
     const uncertain = review.getByRole('article', { name: /Priority change unconfirmed/ });
-    await expect(uncertain.locator('.rs-case-disclosure > summary')).toContainText('Change not confirmed');
+    await expect(uncertain).toContainText('Change not confirmed');
     await expect(uncertain.getByText('What we wanted', { exact: true })).toBeVisible();
     await expect(uncertain.getByText('What happened', { exact: true })).toBeVisible();
-    await expect(uncertain).toContainText('We could not confirm whether the priority changed.');
+    await expect(uncertain).toContainText('We could not confirm whether the change happened.');
     await expect(uncertain.getByText(/^No change\./)).toHaveCount(0);
     await lookups.screenshot({ path: testInfo.outputPath('unavailable-workflow-row.png') });
     await uncertain.screenshot({ path: testInfo.outputPath('uncertain-workflow-row.png') });
     const use = review.getByRole('button', { name: 'Turn on for tasks added', exact: true });
     await expect(use).toHaveCount(0);
-    await review.getByRole('button', { name: 'Approve this change', exact: true }).click();
+    await review.getByRole('button', { name: 'Approve this draft', exact: true }).click();
     await expect(use).toBeFocused();
     await expect(review.getByText(/This replaces “Existing intake rule” for this trigger/)).toBeVisible();
     expect(actions).toEqual(['approve']);
     await use.click();
     await expect(studio.locator('#studio-title')).toHaveText('Intake priority');
-    await expect(studio.getByLabel('Customization status')).toContainText('Currently on: Intake priority');
+    await expect(studio.locator('#studio-customization-status')).toHaveText('In use now');
     expect(actions[1]).toMatchObject({ generation: 7, revisionId: draft.id, evidenceId: evidence.id });
   } finally { await fixture.close(); }
 });

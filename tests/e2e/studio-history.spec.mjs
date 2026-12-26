@@ -52,40 +52,18 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 683, height: 384
       await composer.fill(unsent);
       if (checked) {
         await openSavedChanges(page);
-        await expect(ui.getByRole('button', { name: 'Approve this change', exact: true })).toBeEnabled();
+        await expect(ui.getByRole('button', { name: 'Approve this draft', exact: true })).toBeEnabled();
       }
-      const beginRestart = async () => {
-        if (await ui.locator('.rs-preview').isVisible())
-          await ui.getByRole('button', { name: 'Back to conversation', exact: true }).click();
-        await ui.locator('#studio-view-active').click();
-        await ui.getByRole('button', { name: 'Start changes from this version', exact: true }).click();
-        const confirmation = ui.getByRole('article', { name: 'Start from version in use', exact: true });
-        await confirmation.getByText('Saved version details', { exact: true }).click();
-        await expect(confirmation).toContainText(`Saved draft version: ${displaced.draftVersion}`);
-        await confirmation.getByText('Saved version details', { exact: true }).click();
-        await page.screenshot({ path: testInfo.outputPath('restart-confirmation.png') });
-        await expect(confirmation.getByRole('button', { name: 'Start from this version', exact: true })).toBeInViewport({ ratio: 1 });
-        await expect(confirmation.getByRole('button', { name: 'Cancel', exact: true })).toBeInViewport({ ratio: 1 });
-        await expect(ui.getByRole('button', { name: 'Approve this change', exact: true })).toHaveCount(0);
-        await expect(ui.getByRole('button', { name: /^(Turn on for tasks completed)$/ })).toHaveCount(0);
-        await expect(ui.getByLabel('Message to Daymark assistant', { exact: true })).toBeHidden();
-        return confirmation;
-      };
-      const cancelled = await beginRestart();
-      if (checked) {
-        await page.setViewportSize({ width: 1440, height: 1000 });
-        await page.setViewportSize(viewport);
-      }
-      await cancelled.getByRole('button', { name: 'Cancel', exact: true }).click();
-      await expect(ui.locator('#studio-view-active')).toBeVisible();
-      await expect(ui.locator('#studio-view-active')).toBeFocused();
-      await expect(ui.locator('#studio-view-active')).toBeInViewport({ ratio: 1 });
+      // Starting over belongs to a new customization now, so nothing here offers it.
+      await ui.locator('#studio-view-active').click();
+      await expect(ui.getByRole('article', { name: 'Version in use', exact: true })).toBeVisible();
+      await expect(ui.getByRole('button', { name: 'Start changes from this version', exact: true })).toHaveCount(0);
+      await ui.getByRole('button', { name: 'Return to proposal', exact: true }).click();
       await expect(composer).toHaveValue(unsent);
-      expect(await api(page, path)).toEqual(displaced);
-      const confirmation = await beginRestart();
-      const refused = page.waitForResponse(response => new URL(response.url()).pathname === '/api/' + path + '/restart');
-      await confirmation.getByRole('button', { name: 'Start from this version', exact: true }).click();
-      expect((await refused).status()).toBe(409);
+      const refused = await page.request.post(`${fixture.origin}/api/${path}/restart`, { headers: { origin: fixture.origin,
+        'x-session-context': (await (await page.request.get(fixture.origin + '/api/session')).json()).contextToken },
+      data: { draftVersion: displaced.draftVersion, revisionId: active.revision.id, generation: active.generation } });
+      expect(refused.status()).toBe(409);
       expect(await api(page, path)).toEqual(displaced);
       // The earlier app could restart; its saved history stays readable.
       createLifecycle(fixture.db).restart('maya', { extensionId, draftVersion: displaced.draftVersion,
@@ -97,7 +75,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 683, height: 384
       expect(fresh.approved).toBe(false);
       await page.reload();
       await expect(ui.getByRole('heading', { name: 'History integration', exact: true })).toBeVisible();
-      await ui.getByRole('button', { name: 'More', exact: true }).click();
+      await ui.getByRole('button', { name: 'History and versions', exact: true }).click();
       const details = ui.locator('.rs-tools');
       await expect(details).toBeVisible();
       await expect(ui.getByRole('region', { name: 'Earlier versions', exact: true })).toContainText('Saved before restart');
@@ -111,7 +89,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 683, height: 384
       await expect(ui.getByLabel('Saved source for inspection', { exact: true })).toHaveText(savedSource);
       expect(await ui.getByLabel('Saved source for inspection', { exact: true }).textContent()).toBe(savedSource);
       await expect(ui.getByLabel('Compiled artifact for inspection', { exact: true })).toBeVisible();
-      await expect(ui.getByRole('button', { name: 'Approve this change', exact: true })).toHaveCount(0);
+      await expect(ui.getByRole('button', { name: 'Approve this draft', exact: true })).toHaveCount(0);
       await expect(ui.getByRole('button', { name: 'Turn on for tasks completed', exact: true })).toHaveCount(0);
       const history = await api(page, path + '/history');
       expect(history.rows.find(row => row.operation === 'draft-superseded').revisionId).toBe(displaced.draft.id);

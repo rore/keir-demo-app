@@ -52,8 +52,8 @@ test('partial conditions and unresolved project names do not become exhaustive d
 test('the complete due summary states every-project scope, read-time absence, exact offset and preservation', () => {
   const result = describeRule(update({ dueAt: { kind: 'eventOffset', seconds: 604800 } }, [{ field: 'dueAbsent', step: 'read' }]), projectName);
   assert.equal(result.title, 'Give new tasks a due date');
-  assert.equal(result.scope, 'Applies in every project, regardless of title, tags, and priority.');
-  assert.equal(result.summary, 'When a new task is added in any project, give it a due date exactly 7 days after it was added, but only if it still has no due date when its details are read. A due date already present when the task is read is kept. Leave its title, project, notes, status, priority, and tags unchanged. Turning this on does not update tasks that were added earlier.');
+  assert.equal(result.scope, 'Applies in every Personal project, regardless of title, tags, and priority.');
+  assert.equal(result.summary, 'When a new task is added in any Personal project, give it a due date exactly 7 days after it was added, but only if it still has no due date when its details are read. A due date already present when the task is read is kept. Leave its title, project, notes, status, priority, and tags unchanged. Turning this on does not update tasks that were added earlier.');
   assert.doesNotMatch(result.summary, /Update this task|working days/);
   assert.match(result.timing, /168 elapsed hours.*including weekends.*local hour may shift when clocks change/);
 });
@@ -67,7 +67,7 @@ test('every condition is retained in a naturally worded project-scoped priority 
   for (const phrase of ['When a new task is added, set its priority to High', 'it is in “Inbox & Co”', 'it is titled exactly “Quote for spring launch”',
     'it has the tag “client”', 'it has Normal priority', 'it is unfinished', 'due date unchanged']) assert.ok(result.summary.includes(phrase), phrase);
   assert.equal(result.scope, undefined);
-  assert.doesNotMatch(result.summary, /any project|inbox|priority.*priority unchanged/);
+  assert.doesNotMatch(result.summary, /any (?:Personal )?project|inbox|priority.*priority unchanged/);
 });
 
 test('before-save wording states the exact denial, trigger and ordinary checks after it', () => {
@@ -116,7 +116,7 @@ test('unconditional due writes disclose replacement while omitted fields and exi
   assert.doesNotMatch(overwrite.summary, /already present.*kept|only if|no due date/);
   const tag = describeRule(update({ addTag: literal('review') }, [], 'TaskCompleted'), projectName);
   assert.equal(tag.title, 'Tag completed tasks “review”');
-  assert.match(tag.summary, /When a task is completed in any project, add the tag “review” to that task/);
+  assert.match(tag.summary, /When a task is completed in any Personal project, add the tag “review” to that task/);
   assert.match(tag.summary, /Keep its existing tags too/);
   assert.match(tag.summary, /due date unchanged/);
   assert.match(tag.summary, /does not replay earlier task completions/);
@@ -130,7 +130,7 @@ test('fixed creation fields, empty notes and lookup conditions describe the new 
     dueAt: literal('2027-01-01T00:00:00.000Z'),
   } } }, projectName);
   assert.equal(result.complete, true);
-  for (const phrase of ['When a task is completed in any project', 'create a new task titled “Review launch” in “Reviews”',
+  for (const phrase of ['When a task is completed in any Personal project', 'create a new task titled “Review launch” in “Reviews”',
     'set the new task’s priority to Low', 'tags “review” and “next”', 'leave the new task’s notes empty',
     'set the new task’s due date to Jan 1, 2027, 12:00 AM UTC', 'only if “Reviews” has no open task titled exactly “Review launch” when checked',
     'The triggering task stays unchanged', 'The new task starts open']) assert.ok(result.summary.includes(phrase), phrase);
@@ -194,7 +194,7 @@ test('partial and unavailable descriptions never promise full scope or preserved
   const unresolved = describeRule(update({ priority: literal('high') }, [{ field: 'projectId', value: 'private-project-id', step: 'read' }]), projectName);
   assert.equal(unresolved.complete, false);
   assert.match(unresolved.summary, /chosen project \(name unavailable\)/);
-  assert.doesNotMatch(unresolved.summary, /private-project-id|in any project/);
+  assert.doesNotMatch(unresolved.summary, /private-project-id|in any (?:Personal )?project/);
   assert.equal(describeRule({ coverage: 'unavailable' }, projectName), null);
 });
 

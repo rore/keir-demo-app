@@ -49,7 +49,7 @@ for (const width of [1440, 390]) test(`named confirmation cancels without a requ
     const state = await api(page, 'extensions/' + item.id), beforeTasks = fixture.db.prepare('SELECT * FROM tasks ORDER BY id').all();
     const taskSelection = (await api(page, 'extensions')).selection;
     expect(taskSelection.revision.extensionId).toBe(item.id);
-    await collection(page); const saved = card(page, item.id), remove = saved.getByRole('button', { name: 'Delete', exact: true });
+    await collection(page); const saved = card(page, item.id), remove = saved.getByRole('button', { name: /^Delete / });
     await remove.click(); const confirm = saved.locator('#customization-delete-confirm');
     await expect(confirm).toBeFocused(); await expect(confirm).toBeInViewport({ ratio: 1 });
     await expect(saved.getByText('This customization is in use. Deleting it also turns it off.', { exact: true })).toBeVisible();
@@ -73,7 +73,7 @@ test('stale confirmation requires a collection refresh and a new confirmation', 
   try {
     const item = selectSavedTaskCustomization(fixture.db);
     await enter(page, fixture); await collection(page); const saved = card(page, item.id);
-    await saved.getByRole('button', { name: 'Delete', exact: true }).click();
+    await saved.getByRole('button', { name: /^Delete / }).click();
     await expect(saved.locator('#customization-delete-confirm')).toBeFocused();
     fixture.db.prepare('UPDATE extensions SET name=? WHERE id=?').run('A newer saved name', item.id);
     await saved.locator('#customization-delete-confirm').click();
@@ -83,7 +83,7 @@ test('stale confirmation requires a collection refresh and a new confirmation', 
     await saved.getByRole('button', { name: 'Refresh collection', exact: true }).click();
     await expect(saved.getByRole('heading', { name: 'A newer saved name', exact: true })).toBeVisible();
     await expect(saved.locator('#customization-delete-confirm')).toHaveCount(0);
-    await saved.getByRole('button', { name: 'Delete', exact: true }).click();
+    await saved.getByRole('button', { name: /^Delete / }).click();
     await expect(saved.locator('#customization-delete-confirm')).toHaveText('Delete “A newer saved name”');
     await saved.locator('#customization-delete-confirm').click(); await expect(saved).toHaveCount(0);
     expect(fixture.requests).toHaveLength(0);
@@ -96,7 +96,7 @@ test('busy feedback points to Stop and a foreign owner cannot delete the item', 
     const item = selectSavedTaskCustomization(fixture.db);
     await enter(page, fixture); const state = await api(page, 'extensions/' + item.id); await collection(page);
     await page.route('**/api/extensions/*/delete', route => route.fulfill({ status: 409, json: { message: 'Stop first', code: 'CUSTOMIZATION_BUSY' } }));
-    const saved = card(page, item.id); await saved.getByRole('button', { name: 'Delete', exact: true }).click();
+    const saved = card(page, item.id); await saved.getByRole('button', { name: /^Delete / }).click();
     await saved.locator('#customization-delete-confirm').click();
     await expect(saved.getByRole('alert')).toContainText('use Stop'); await expect(saved.locator('#customization-delete-confirm')).toBeDisabled();
     await page.unroute('**/api/extensions/*/delete');
@@ -122,7 +122,7 @@ test('a lost deletion response needs an explicit same-confirmation check and kee
       if (lose) { lose = false; return route.abort('failed'); }
       return route.fulfill({ response });
     });
-    const saved = card(page, item.id); await saved.getByRole('button', { name: 'Delete', exact: true }).click();
+    const saved = card(page, item.id); await saved.getByRole('button', { name: /^Delete / }).click();
     await saved.locator('#customization-delete-confirm').click();
     await expect(saved.getByRole('alert')).toContainText('may have finished'); expect(bodies).toHaveLength(1);
     await saved.getByRole('button', { name: 'Check deletion', exact: true }).click(); await expect(saved).toHaveCount(0);
@@ -180,7 +180,7 @@ test('deletion keeps loaded earlier cards and leaves an unrelated selection unch
     await expect(page.locator('.customization-card')).toHaveCount(20);
     await page.getByRole('button', { name: 'Load more customizations', exact: true }).click();
     await expect(page.locator('.customization-card')).toHaveCount(26);
-    const saved = card(page, ids[0]); await saved.getByRole('button', { name: 'Delete', exact: true }).click();
+    const saved = card(page, ids[0]); await saved.getByRole('button', { name: /^Delete / }).click();
     await saved.locator('#customization-delete-confirm').click(); await expect(saved).toHaveCount(0);
     await expect(page.locator('.customization-card')).toHaveCount(25);
     await expect(card(page, ids[1])).toBeVisible(); await expect(page.getByRole('button', { name: 'All customizations loaded', exact: true })).toBeVisible();
@@ -201,7 +201,7 @@ test('an owner switch fences the late confirmation snapshot before any deletion 
       const response = await route.fetch(); started(); await hold;
       await route.fulfill({ response }).catch(() => {}); delivered();
     });
-    await card(page, item.id).getByRole('button', { name: 'Delete', exact: true }).click(); await accepted;
+    await card(page, item.id).getByRole('button', { name: /^Delete / }).click(); await accepted;
     await expect(page.locator('.customization-delete')).toHaveCount(0);
     await switchPerson(page, 'sam');
     await expect(page.getByRole('navigation', { name: 'Projects', exact: true }).getByRole('button', { name: 'A quieter workspace', exact: true })).toBeVisible();
@@ -222,7 +222,7 @@ test('an owner switch fences a late deletion response and its confirmation', asy
     const item = selectSavedTaskCustomization(fixture.db);
     await enter(page, fixture); await collection(page);
     await page.route('**/api/extensions/*/delete', async route => { const response = await route.fetch(); started(); await hold; await route.fulfill({ response }).catch(() => {}); });
-    const saved = card(page, item.id); await saved.getByRole('button', { name: 'Delete', exact: true }).click(); await saved.locator('#customization-delete-confirm').click();
+    const saved = card(page, item.id); await saved.getByRole('button', { name: /^Delete / }).click(); await saved.locator('#customization-delete-confirm').click();
     await accepted;
     await switchPerson(page, 'sam'); release();
     await expect(page.locator('.user-tools button[aria-pressed="true"]')).toHaveAttribute('value', 'sam'); await collection(page);

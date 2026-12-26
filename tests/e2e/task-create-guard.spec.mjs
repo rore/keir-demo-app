@@ -90,21 +90,20 @@ for (const [layout, viewport] of Object.entries({ desktop: { width: 1440, height
         const studio = page.getByRole('region', { name: 'Customization Studio', exact: true });
         await openSummary(page);
         const about = studio.getByRole('article', { name: 'About this rule', exact: true });
-        await expect(studio.getByLabel('Customization status')).toContainText('Checks before adding');
+        await expect(studio.locator('#studio-customization-status')).toHaveText('Checked draft · Off');
         await expect(about).toContainText('Before a new task is saved.');
-        await expect(about).toContainText('This rule can stop a new task from being added.');
+        await expect(studio.getByRole('region', { name: 'Rule', exact: true })).toContainText('This rule can stop a new task from being added.');
         await expect(about).not.toContainText('See the example tasks and exact rule for its requirements.');
         await expect(about).not.toContainText('A full summary');
         await expect(about).not.toContainText('The saved conditions can’t be summarized here.');
         await expect(about).toContainText(program.metadata.message);
         if (rule === 'project-priority') {
-          await expect(about).toContainText(`the task is in “${projectName}” and its priority is Normal`);
+          await expect(about).toContainText(`task is in “${projectName}” and its priority is Normal`);
           await expect(about).not.toContainText('missing priority');
         }
         const review = await openSimulation(page);
-        await expect(review.getByRole('heading', { name: 'Simulation', exact: true })).toBeFocused();
         await expandCheckedExamples(review);
-        await expect(review).toContainText('Example tasks; your tasks are unchanged.');
+        await expect(review).toContainText('Your tasks are unchanged.');
         const example = id => review.getByRole('article', { name: evidence.summary.cases.find(item => item.id === id)?.simulatedFailure
           ? 'Example: Safety check: required check unavailable' : `Example: New task example ${evidence.reports.findIndex(item => item.id === id) + 1}`, exact: true });
         await expect(example(`${rule}-matching-deny`)).toContainText(program.metadata.message);
@@ -114,27 +113,27 @@ for (const [layout, viewport] of Object.entries({ desktop: { width: 1440, height
         await expect(unavailableExample).toContainText('Could not check');
         await expect(unavailableExample).toContainText('This example deliberately');
         await expect(unavailableExample).toContainText('The rule did not run.');
-        await expect(unavailableExample.locator('.rs-case-overview').getByText('Saving stopped as expected', { exact: true })).toBeVisible();
+        await expect(unavailableExample.getByText('Saving stopped as expected', { exact: true })).toBeVisible();
         await expect(review).not.toContainText('Needs another check');
         expect(await studio.locator('.rs-messages').evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
         await unavailableExample.scrollIntoViewIfNeeded();
         await page.screenshot({ path: testInfo.outputPath(`${rule}-${layout}-simulation.png`) });
         const use = review.getByRole('button', { name: 'Turn on for new tasks', exact: true });
         await expect(use).toHaveCount(0);
-        await review.getByRole('button', { name: 'Approve this change', exact: true }).click();
+        await review.getByRole('button', { name: 'Approve this draft', exact: true }).click();
         await expect(use).toBeFocused();
-        await expect(review).toContainText('Approved · Not on yet');
+        await expect(review).toContainText('Approved · Off');
         expect(selected()).toEqual(originalSelection);
         expect(afterEvents()).toEqual(originalEvents);
         expect(fixture.db.prepare('SELECT evidence_id FROM extension_approvals WHERE owner_id=? AND revision_id=?').get(owner, checked.draft.id).evidence_id).toBe(checked.evidence.id);
         await use.click();
-        await expect(studio.getByLabel('Customization status')).toContainText('On for new tasks');
-        await expect(studio.locator('#studio-use-confirmed')).toBeFocused();
+        await expect(studio.locator('#studio-customization-status')).toContainText('In use now');
+        await expect(studio.locator('#studio-customization-status')).toBeFocused();
         expect(selected().revision_id).toBe(checked.draft.id);
         expect(selected().generation).toBe(originalSelection.generation + 1);
         expect(afterEvents()).toEqual(originalEvents);
         expect(counts()).toEqual(originalCounts);
-        await studio.getByRole('button', { name: 'Back to tasks', exact: true }).click();
+        await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Tasks', exact: true }).click();
         await selectProject(page, projectName);
 
         const draft = { title: `${rule} ${layout} corrected task`, notes: rule === 'priority-note' ? ' \t ' : 'Keep these submitted notes.',

@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { switchPerson } from '../fixtures/workspace-ui.mjs';
-import { openDeveloperTools, openSavedChanges } from '../fixtures/studio-review.mjs';
+import { openDeveloperTools, openSavedChanges, openConversation, openSummary } from '../fixtures/studio-review.mjs';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { TASK_HOOK, loadHost } from '../../src/extension-catalog.mjs';
@@ -49,11 +49,13 @@ async function seed(page, fixture, activeAlternative = false) {
   return { path, active, state, draftProof, activeTitle, draftTitle };
 }
 async function openActive(page) {
-  await studio(page).locator('#studio-view-active').click();
+  const action = studio(page).locator('#studio-view-active:visible');
+  if (!await action.count()) await openSummary(page);
+  await action.click();
 }
 async function openProof(page, id) {
   const ui = studio(page);
-  await ui.getByRole('button', { name: 'More', exact: true }).click();
+  await ui.getByRole('button', { name: 'History and versions', exact: true }).click();
   await openDeveloperTools(page);
   const lookup = ui.getByText('Open a saved sample run by ID', { exact: true });
   if (!await lookup.evaluate(node => node.parentElement.open)) await lookup.click();
@@ -85,21 +87,21 @@ test('active behavior uses its approved proof and a failed reread cannot show ca
     await activeView(page).getByRole('button', { name: 'Return to proposal', exact: true }).click();
     const beforeReview = reads.length;
     await openSavedChanges(page);
-    const decision = studio(page).getByRole('article', { name: 'Current decision', exact: true });
-    await expect(decision.getByRole('heading', { name: 'Simulation', exact: true })).toBeVisible();
+    const decision = studio(page).getByRole('region', { name: 'Rule', exact: true });
+    await expect(decision.locator('#studio-review-heading')).toBeVisible();
     const proposed = decision.getByRole('region', { name: 'Checked proposed behavior', exact: true });
-    await expect(proposed.getByRole('article', { name: /^Example:/ })).toHaveCount(6);
-    await expect(decision).toContainText('Example tasks; your tasks are unchanged.');
-    await expect(proposed.getByRole('article', { name: `Example: Task completed in ${fixture.metadata.projectName}`, exact: true })).toBeVisible();
-    await expect(proposed.getByRole('article', { name: /^Example:/ }).first()).toContainText(draftTitle);
-    expect(reads.slice(beforeReview)).toContain(draftProof);
+    await expect(proposed.getByRole('article', { name: /^Example \d+$/ })).toHaveCount(6);
+    await expect(decision).toContainText('What happened when Daymark ran the rule on example tasks. Your tasks are unchanged.');
+    await expect(decision.getByRole('article', { name: `Example: Task completed in ${fixture.metadata.projectName}`, exact: true })).toBeVisible();
+    await expect(proposed.getByRole('article', { name: /^Example \d+$/ }).first()).toContainText(draftTitle);
+    expect(reads).toContain(draftProof);
     expect(reads.slice(beforeReview)).not.toContain(state.evidence.id);
-    await expect(decision.getByRole('article', { name: /^Example:/ }).first()).toBeVisible();
+    await expect(decision.getByRole('article', { name: /^Example \d+$/ }).first()).toBeVisible();
     const missing = decision.getByRole('article', { name: 'Example: The task could not be found.', exact: true });
     await expect(missing).toBeVisible();
     await expect(missing).toContainText('No change.');
     expect(await api(page, path)).toEqual(state);
-    await decision.getByRole('button', { name: 'Hide simulation', exact: true }).click();
+    await openConversation(page);
     await page.route(`**/api/${path}/evidence/${active.approvedEvidenceId}`, route => route.fulfill({ status: 503, json: { message: 'Saved check unavailable' } }), { times: 1 });
     await openActive(page);
     await expect(activeView(page)).not.toContainText('Checked examples in use:');
@@ -144,6 +146,7 @@ for (const change of ['owner', 'selection']) test(`a late active proof cannot su
       await expect(page.getByText(activeTitle, { exact: true })).toHaveCount(0);
     } else {
       await expect(activeView(page).getByRole('status')).toContainText(/changed/i);
+      await activeView(page).getByRole('button', { name: 'Return to proposal', exact: true }).click();
       await openActive(page);
       await expect(activeView(page).getByLabel('Checked behavior in use', { exact: true })).toContainText(draftTitle);
       await expect(activeView(page).getByLabel('Checked behavior in use', { exact: true })).not.toContainText(activeTitle);
@@ -186,7 +189,7 @@ for (const activeWorkflow of ['onboarding', 'intake']) test(`clock-change covera
     else await expect(activeView(page).locator('.rs-coverage')).not.toContainText(caveat);
     await activeView(page).getByRole('button', { name: 'Return to proposal', exact: true }).click();
     await openSavedChanges(page);
-    const coverage = studio(page).getByRole('article', { name: 'Current decision', exact: true }).locator('.rs-coverage');
+    const coverage = studio(page).getByRole('region', { name: 'Rule', exact: true }).locator('.rs-coverage');
     if (activeWorkflow === 'onboarding') await expect(coverage).not.toContainText(caveat);
     else await expect(coverage).toContainText(caveat);
     expect(await api(page, path)).toEqual(state);
@@ -212,9 +215,10 @@ test('operator selection has an honest summary fallback without invented approva
     await page.reload();
     const evidenceReads = [];
     page.on('request', request => { if (new URL(request.url()).pathname.includes('/evidence/')) evidenceReads.push(request.url()); });
-    await openActive(page);
-    await expect(activeView(page)).not.toContainText('Checked examples in use:');
-    await expect(activeView(page)).toContainText(/operator|no saved|no verified/i);
+    const rule = await openSummary(page);
+    await expect(rule).toContainText('In use now');
+    await expect(rule).toContainText('This rule has no checked examples yet.');
+    await expect(studio(page)).not.toContainText(/Checked examples in use:|matched/i);
     expect(evidenceReads).toEqual([]);
     expect(await api(page, path)).toEqual(saved);
     expect(fixture.requests).toHaveLength(0);
@@ -226,7 +230,7 @@ test('an earlier revision, approved current run and newer current run retain dis
   try {
     const { path, active, state, draftProof } = await seed(page, fixture);
     const ui = studio(page);
-    await ui.getByRole('button', { name: 'More', exact: true }).click();
+    await ui.getByRole('button', { name: 'History and versions', exact: true }).click();
     await openDeveloperTools(page);
     const history = ui.getByText('Saved sample runs', { exact: true });
     await history.click();
@@ -275,13 +279,13 @@ test('case display uses scenario facts and observed results despite misleading a
     const mutations = [];
     page.on('request', request => { if (request.method() === 'POST' && new URL(request.url()).pathname.startsWith('/api/extensions')) mutations.push(request.url()); });
     await openSavedChanges(page);
-    const decision = studio(page).getByRole('article', { name: 'Current decision', exact: true });
+    const decision = studio(page).getByRole('region', { name: 'Rule', exact: true });
     const proposed = decision.getByRole('region', { name: 'Checked proposed behavior', exact: true });
-    const completed = proposed.getByRole('article', { name: `Example: Task completed in ${fixture.metadata.projectName}`, exact: true });
+    const completed = decision.getByRole('article', { name: `Example: Task completed in ${fixture.metadata.projectName}`, exact: true });
     await expect(completed).toBeVisible();
     await expect(completed).toContainText(draftTitle);
     await expect(proposed).not.toContainText('fabricated project');
-    await expect(decision.getByRole('article', { name: /^Example:/ }).first()).toBeVisible();
+    await expect(decision.getByRole('article', { name: /^Example \d+$/ }).first()).toBeVisible();
     const missing = decision.getByRole('article', { name: 'Example: The task could not be found.', exact: true });
     await expect(missing).toBeVisible();
     await expect(missing).toContainText('No change.');
@@ -290,7 +294,7 @@ test('case display uses scenario facts and observed results despite misleading a
     await expect(denied).toContainText('No change.');
     const unavailable = decision.getByRole('article', { name: 'Example: Task details temporarily unavailable', exact: true });
     await expect(unavailable).toContainText('No change.');
-    const unfinished = decision.getByRole('article', { name: 'Example: This task isn’t completed', exact: true });
+    const unfinished = decision.getByRole('article', { name: `Example: Task is still unfinished in ${fixture.metadata.projectName}`, exact: true });
     await expect(unfinished).toContainText('No change.');
     expect(await api(page, path)).toEqual(state);
     expect(await api(page, path + '/evidence/' + draftProof)).toEqual(original);

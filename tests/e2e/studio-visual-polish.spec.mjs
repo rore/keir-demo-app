@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openDeveloperTools } from '../fixtures/studio-review.mjs';
+import { openDeveloperTools, openSummary, openSimulation, openConversation, openTechnicalDetails } from '../fixtures/studio-review.mjs';
 import { openWorkspaceTool } from '../fixtures/workspace-ui.mjs';
 import { writeFileSync } from 'node:fs';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
@@ -23,7 +23,7 @@ const messages = [
 
 const ui = page => page.getByRole('region', { name: 'Customization Studio', exact: true });
 const summary = page => ui(page).getByRole('article', { name: 'About this rule', exact: true });
-const simulation = page => ui(page).getByRole('article', { name: 'Current decision', exact: true });
+const simulation = page => ui(page).getByRole('region', { name: 'Rule', exact: true });
 const composer = page => ui(page).getByLabel('Message to Daymark assistant', { exact: true });
 const log = page => ui(page).getByRole('log', { name: 'Studio conversation', exact: true });
 const domain = db => Object.fromEntries(['tasks', 'extension_revisions', 'extension_authored', 'extension_evidence', 'extension_approvals', 'extension_selections']
@@ -92,8 +92,9 @@ for (const proof of [true, false]) test(`chat-first full documents preserve read
   await page.setViewportSize(viewport);
   const fixture = await prepare(page, { proof });
   try {
-    const before = domain(fixture.db), input = composer(page), headerSummary = ui(page).locator('#studio-view-saved');
-    await expect(summary(page)).toBeHidden(); await expect(simulation(page)).toBeHidden();
+    const before = domain(fixture.db), input = composer(page), narrow = viewport.width <= 900;
+    const expectConversation = async () => { await expect(log(page)).toBeVisible(); await expect(summary(page)).toBeVisible({ visible: !narrow }); };
+    await expectConversation();
     await expect(ui(page).getByRole('button', { name: 'Send', exact: true })).toHaveCount(1);
     await input.fill('Keep this unsent correction.');
     await expect(input).toBeInViewport();
@@ -104,7 +105,7 @@ for (const proof of [true, false]) test(`chat-first full documents preserve read
     // The accepted composition uses larger distinct voices, not the rejected R3 message-count geometry.
     expect(geometry.transcriptHeight).toBeGreaterThanOrEqual(180);
     if (proof) expect(geometry.fullMessages).toBeGreaterThanOrEqual(1);
-    expect(await ui(page).evaluate(node => node.getBoundingClientRect().width)).toBeLessThanOrEqual(960);
+    expect(await ui(page).evaluate(node => node.getBoundingClientRect().width)).toBeLessThanOrEqual(1120);
     expect(await page.evaluate(() => {
       const ids = [...document.querySelectorAll('[id]')].map(node => node.id);
       return ids.filter((id, index) => ids.indexOf(id) !== index);
@@ -117,57 +118,48 @@ for (const proof of [true, false]) test(`chat-first full documents preserve read
     for (const position of ['top', 'middle', 'latest']) {
       await log(page).evaluate((node, position) => { node.scrollTop = position === 'top' ? 0 : position === 'middle' ? (node.scrollHeight - node.clientHeight) / 2 : node.scrollHeight; }, position);
       const top = await log(page).evaluate(node => node.scrollTop);
-      await headerSummary.click();
-      await expect(summary(page).getByRole('heading', { name: 'Summary', exact: true })).toBeFocused();
-      await expect(summary(page)).toBeVisible();
-      const returnToChat = ui(page).getByRole('button', { name: 'Back to conversation', exact: true });
-      await expect(returnToChat).toHaveCount(1);
-      await expect(returnToChat).toBeInViewport({ ratio: 1 });
+      await openSummary(page);
+      if (narrow) {
+        await expect(log(page)).toBeHidden();
+        await expect(ui(page).getByRole('button', { name: 'Conversation', exact: true })).toBeInViewport({ ratio: 1 });
+      }
       if (proof) {
-        await expect(summary(page)).toContainText('Whitespace-only notes');
-        if (!await summary(page).locator('.rs-rule-details').evaluate(node => node.open))
-          await summary(page).getByText('Rule details', { exact: true }).click();
-        await expect(summary(page).locator('.rs-rule-summary')).toBeVisible();
-        await expect(summary(page).locator('.rs-rule-summary')).toContainText('3');
+        await expect(simulation(page)).toContainText('Whitespace-only notes');
+        await expect(summary(page).locator('.rs-rule-facts')).toContainText('more than 3');
         if (position === 'latest') await page.screenshot({ path: info.outputPath('summary.png') });
         if (position === 'middle') {
-          await ui(page).getByRole('button', { name: 'More', exact: true }).click();
+          await ui(page).getByRole('button', { name: 'History and versions', exact: true }).click();
           await expect(ui(page).locator('#studio-more-heading')).toBeFocused();
           await ui(page).locator('.rs-preview .rs-close-review').click();
-          await expect(ui(page).getByRole('button', { name: 'More', exact: true })).toBeFocused();
+          await expect(ui(page).getByRole('button', { name: 'History and versions', exact: true })).toBeFocused();
           await expect(summary(page)).toBeVisible();
         }
-        await summary(page).getByRole('button', { name: 'View simulation', exact: true }).click();
-        await expect(simulation(page).getByRole('heading', { name: 'Simulation', exact: true })).toBeFocused();
-        await expect(returnToChat).toBeInViewport({ ratio: 1 });
-        await expect(simulation(page).getByRole('button', { name: 'Approve this change', exact: true })).toBeEnabled();
-        await expect(simulation(page)).toContainText('Approval does not turn it on');
-        await expect(simulation(page).locator('.rs-simulation-heading')).toContainText('4 examples shown');
-        const rows = simulation(page).locator('.rs-guard-case');
+        const approve = simulation(page).getByRole('button', { name: 'Approve this draft', exact: true });
+        await expect(approve).toBeEnabled();
+        await expect(approve).toBeInViewport({ ratio: 1 });
+        await expect(simulation(page)).toContainText('It does not turn it on');
+        await expect(simulation(page)).toContainText('All 4 examples matched');
+        const rows = simulation(page).getByRole('article', { name: /^Example \d+$/ });
         await expect(rows).toHaveCount(4);
-        await expect(rows.first().locator('.rs-case-situation h4')).toHaveText('New task · 3 tags · No notes');
-        await expect(rows.nth(1).locator('.rs-case-outcome strong')).toHaveText('Blocked');
-        await expect(rows.first().locator('.rs-case-overview > *')).toHaveCount(3);
-        await expect(rows.first().locator('.rs-case-disclosure')).not.toHaveAttribute('open');
-        await expect(rows.first().locator('.rs-case-support')).toBeHidden();
-        const columns = await rows.first().locator('.rs-case-overview').evaluate(node => getComputedStyle(node).gridTemplateColumns.split(' ').length);
-        expect(columns).toBe(viewport.width <= 420 ? 1 : 3);
-        await expect(simulation(page).getByText('Not covered by this simulation', { exact: true })).toBeVisible();
+        await expect(rows.first()).toContainText('Add a task in “The spring collection”, tagged');
+        await expect(rows.first()).toContainText('This rule lets it through.');
+        await expect(rows.nth(1)).toContainText('Not saved. You see “');
+        await simulation(page).getByRole('button', { name: 'What these examples cover', exact: true }).click();
+        await expect(simulation(page).locator('#studio-untested')).toBeFocused();
+        await expect(simulation(page).locator('#studio-untested')).toBeInViewport();
+        await expect(approve).toBeInViewport({ ratio: 1 });
         if (position === 'latest') await page.screenshot({ path: info.outputPath('simulation.png') });
-        await rows.first().locator('summary').first().click();
-        await expect(rows.first().locator('.rs-case-support')).toBeVisible();
-        await expect(rows.first().locator('.rs-case-support')).toContainText('Expected');
-        await expect(rows.first().locator('.rs-case-support')).toContainText('Observed');
+        const technical = await openTechnicalDetails(simulation(page));
+        await expect(technical.locator('.rs-guard-case').first()).toContainText('Expected');
+        await expect(technical.locator('.rs-guard-case').first()).toContainText('What happened');
         if (position === 'latest') await page.screenshot({ path: info.outputPath('simulation-expanded.png') });
-        await rows.first().locator('summary').first().click();
+        await technical.locator(':scope > summary').click();
       } else {
         await expect(summary(page)).toContainText('A full summary of this rule is unavailable.');
-        await expect(summary(page).getByRole('button', { name: 'View simulation', exact: true })).toHaveCount(0);
-        await expect(simulation(page)).toBeHidden();
+        await expect(simulation(page).getByRole('button', { name: 'Approve this draft', exact: true })).toHaveCount(0);
       }
-      await ui(page).getByRole('button', { name: 'Back to conversation', exact: true }).click();
-      await expect(summary(page)).toBeHidden(); await expect(simulation(page)).toBeHidden();
-      await expect(headerSummary).toBeFocused();
+      await openConversation(page);
+      await expectConversation();
       expect(Math.abs(await log(page).evaluate(node => node.scrollTop) - top)).toBeLessThan(3);
       await expect(input).toHaveValue('Keep this unsent correction.');
     }
@@ -177,27 +169,28 @@ for (const proof of [true, false]) test(`chat-first full documents preserve read
   } finally { await page.close(); await fixture.close(); }
 });
 
-test('closing a pending Simulation cannot reopen it or move returned chat focus', async ({ page }) => {
+test('leaving the rule while its examples load cannot reopen it or move conversation focus', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   const fixture = await prepare(page);
   let release;
   try {
     await composer(page).fill('Keep this draft while the evidence and viewport change.');
-    await ui(page).locator('#studio-view-saved').click();
     const started = Promise.withResolvers(), held = Promise.withResolvers();
     release = held.resolve;
     await page.route(`**/api/extensions/${fixture.state.extension.id}/evidence/${fixture.state.evidence.id}`, async route => {
       const response = await route.fetch(); started.resolve(); await held.promise; await route.fulfill({ response });
     }, { times: 1 });
-    await summary(page).getByRole('button', { name: 'View simulation', exact: true }).click();
+    await page.reload();
+    await openSummary(page);
     await started.promise;
-    await page.setViewportSize({ width: 390, height: 844 });
-    await ui(page).getByRole('button', { name: 'Back to conversation', exact: true }).click();
-    await expect(ui(page).locator('#studio-view-saved')).toBeFocused();
+    await page.setViewportSize({ width: 430, height: 780 });
+    await openConversation(page);
     await expect(composer(page)).toHaveValue('Keep this draft while the evidence and viewport change.');
+    await composer(page).focus();
     const response = page.waitForResponse(value => value.url().endsWith('/evidence/' + fixture.state.evidence.id));
     release(); await response;
     await expect(summary(page)).toBeHidden(); await expect(simulation(page)).toBeHidden();
-    await expect(ui(page).locator('#studio-view-saved')).toBeFocused();
+    await expect(composer(page)).toBeFocused();
     expect(fixture.posted).toEqual([]); expect(fixture.requests).toEqual([]);
   } finally { release?.(); await page.close(); await fixture.close(); }
 });
@@ -213,14 +206,21 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 683, height: 384
       await expect(input).toBeInViewport({ ratio: 1 });
       await expect(ui(page).getByRole('button', { name: 'Send', exact: true })).toBeInViewport({ ratio: 1 });
       await expect(log(page)).toBeInViewport({ ratio: 1 });
-      expect((await log(page).boundingBox()).height).toBeGreaterThanOrEqual(80);
-      if (viewport.width === 1440) {
-        const geometry = await measure(page);
+       const geometry = await measure(page);
+       await info.attach('chat-geometry', { body: JSON.stringify(geometry), contentType: 'application/json' });
+       expect(geometry.transcriptHeight, JSON.stringify(geometry)).toBeGreaterThanOrEqual(80);
+       if (viewport.width === 1440) {
         expect(geometry.transcriptHeight).toBeGreaterThanOrEqual(690);
-        expect((await log(page).boundingBox()).width).toBeGreaterThanOrEqual(950);
+        expect((await log(page).boundingBox()).width).toBeGreaterThanOrEqual(480);
       }
-      const more = ui(page).getByRole('button', { name: 'More', exact: true });
-      await more.click();
+       const more = ui(page).getByRole('button', { name: 'History and versions', exact: true });
+       if (viewport.height === 384) {
+         expect(await more.evaluate(node => {
+           const { left, top, width, height } = node.getBoundingClientRect();
+           return node.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+         })).toBe(true);
+       }
+       await more.click();
       await expect(ui(page).locator('#studio-more-heading')).toBeFocused();
       await ui(page).locator('.rs-preview .rs-close-review').click();
       await expect(more).toBeFocused();
@@ -232,16 +232,15 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 683, height: 384
   });
 }
 
-test('returning to chat skips an invoker that became disabled', async ({ page }) => {
+test('returning to the conversation never leaves keyboard focus on a hidden control', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   const fixture = await prepare(page);
   try {
-    const header = ui(page).locator('#studio-view-saved');
-    await header.click();
+    await openSummary(page);
     await expect(summary(page)).toBeVisible();
-    await header.evaluate(node => { node.disabled = true; });
-    await ui(page).getByRole('button', { name: 'Back to conversation', exact: true }).click();
-    await expect(composer(page)).toBeFocused();
+    await openConversation(page);
     await expect(summary(page)).toBeHidden();
+    expect(await page.evaluate(() => document.activeElement !== document.body && document.activeElement.checkVisibility())).toBe(true);
     expect(fixture.posted).toEqual([]); expect(fixture.requests).toEqual([]);
   } finally { await page.close(); await fixture.close(); }
 });
@@ -259,19 +258,18 @@ test('short active chat keeps setup notice, current-use actions and composer rea
       conversations: [], next: null,
     } }));
     await page.reload();
-    const off = ui(page).getByRole('button', { name: 'Turn off this customization', exact: true });
-    await expect(off).toBeVisible();
     await expect(ui(page).getByText('Set up the assistant to create or change a customization.', { exact: true })).toBeVisible();
     await expect(composer(page)).toBeInViewport({ ratio: 1 });
     await expect(ui(page).getByRole('button', { name: 'Configure', exact: true })).toBeInViewport({ ratio: 1 });
-    await expect(off).toBeInViewport({ ratio: 1 });
     expect((await log(page).boundingBox()).height).toBeGreaterThanOrEqual(80);
     await page.screenshot({ path: info.outputPath('short-active-setup.png') });
+    await openSummary(page);
+    await expect(ui(page).locator('#studio-turn-off')).toBeInViewport({ ratio: 1 });
     expect(fixture.errors).toEqual([]);
   } finally { await page.close(); await fixture.close(); }
 });
 
-test('Simulation count distinguishes shown examples from a truncated recorded set', async ({ page }) => {
+test('the examples say when a summary covers only some of the recorded set', async ({ page }) => {
   const fixture = await prepare(page);
   try {
     const before = domain(fixture.db);
@@ -279,9 +277,9 @@ test('Simulation count distinguishes shown examples from a truncated recorded se
       const response = await route.fetch(), proof = await response.json();
       await route.fulfill({ response, json: { ...proof, summary: { ...proof.summary, truncated: true, totalCases: 6 } } });
     });
-    await ui(page).locator('#studio-view-saved').click();
-    await summary(page).getByRole('button', { name: 'View simulation', exact: true }).click();
-    await expect(simulation(page).locator('.rs-simulation-heading')).toContainText('4 examples shown of 6 recorded');
+    await page.reload();
+    await openSimulation(page);
+    await expect(simulation(page)).not.toContainText('All 4 examples matched');
     await expect(simulation(page)).toContainText('This summary is limited; 6 examples were recorded.');
     await expect(simulation(page)).not.toContainText('confirmed by you');
     expect(domain(fixture.db)).toEqual(before);
@@ -289,60 +287,53 @@ test('Simulation count distinguishes shown examples from a truncated recorded se
   } finally { await page.close(); await fixture.close(); }
 });
 
-test('collapsed guard rows distinguish an expected unavailable check from a successful decision', async ({ page }, info) => {
+test('a deliberately unavailable check reads differently from a decision by the rule', async ({ page }, info) => {
   await page.setViewportSize({ width: 626, height: 900 });
   const fixture = await prepare(page, { fullGuardSuite: true });
   try {
     const before = domain(fixture.db);
-    await ui(page).getByRole('button', { name: 'Simulation ↗', exact: true }).click();
-    const decision = simulation(page), safety = decision.getByRole('article', { name: 'Example: Safety check: required check unavailable', exact: true });
-    await expect(safety.locator('.rs-case-disclosure')).not.toHaveAttribute('open');
-    await expect(safety.locator('.rs-case-overview')).toContainText('Required check deliberately unavailable');
-    await expect(safety.locator('.rs-case-overview')).toContainText('Saving stopped as expected');
-    await expect(safety.locator('.rs-case-support')).toBeHidden();
-    await safety.scrollIntoViewIfNeeded();
-    await page.screenshot({ path: info.outputPath('expected-unavailable-collapsed.png') });
-    await safety.locator('summary').first().click();
-    await expect(safety.locator('.rs-case-support')).toContainText('The rule did not run');
-    await expect(safety.locator('.rs-case-support')).toContainText('Expected');
-    await expect(safety.locator('.rs-case-support')).toContainText('Observed');
-    await page.screenshot({ path: info.outputPath('expected-unavailable-expanded.png') });
-    await safety.locator('summary').first().click();
-    await log(page).evaluate(node => { node.scrollTop = 0; });
-    await page.screenshot({ path: info.outputPath('eight-case-simulation.png') });
+    const decision = await openSimulation(page), story = decision.getByRole('article', { name: /^Example \d+$/ }).filter({ hasText: 'while Daymark can’t run this check' });
+    await expect(story).toHaveCount(1);
+    await expect(story).toContainText('Not saved. Daymark stops rather than skip the check.');
+    await story.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath('expected-unavailable.png') });
+    await openTechnicalDetails(decision);
+    const safety = decision.getByRole('article', { name: 'Example: Safety check: required check unavailable', exact: true });
+    await expect(safety).toContainText('The rule did not run');
+    await expect(safety).toContainText('Expected');
+    await expect(safety).toContainText('What happened');
+    await expect(safety).toContainText('Saving stopped as expected');
+    await page.screenshot({ path: info.outputPath('expected-unavailable-details.png') });
     expect(domain(fixture.db)).toEqual(before);
     expect(fixture.posted).toEqual([]); expect(fixture.requests).toEqual([]);
   } finally { await page.close(); await fixture.close(); }
 });
 
-for (const proof of [true, false]) test(`top document return stays available on short screens (${proof ? 'expanded simulation' : 'long no-proof summary'})`, async ({ page }, info) => {
+for (const proof of [true, false]) test(`the way back to the conversation stays available on short screens (${proof ? 'checked examples' : 'no checked examples'})`, async ({ page }, info) => {
   await page.setViewportSize({ width: 683, height: 384 });
   const fixture = await prepare(page, { proof });
   try {
     const before = domain(fixture.db), input = composer(page);
     await input.fill('Keep my short-screen draft.');
-    await ui(page).locator('#studio-view-saved').click();
+    await openSummary(page);
     await expect(summary(page)).toBeVisible();
-    const back = ui(page).getByRole('button', { name: 'Back to conversation', exact: true });
-    await expect(back).toHaveCount(1);
+    const back = ui(page).getByRole('button', { name: 'Conversation', exact: true });
     await expect(back).toBeInViewport({ ratio: 1 });
     if (proof) {
-      await summary(page).getByRole('button', { name: 'View simulation', exact: true }).click();
-      await simulation(page).locator('.rs-case-overview').first().click();
+      await simulation(page).getByRole('article', { name: 'Example 3', exact: true }).scrollIntoViewIfNeeded();
       await expect(back).toBeInViewport({ ratio: 1 });
     }
     await page.screenshot({ path: info.outputPath('top-document-return-short.png') });
     await back.click();
     await expect(summary(page)).toBeHidden(); await expect(simulation(page)).toBeHidden();
     await expect(input).toHaveValue('Keep my short-screen draft.');
-    await expect(ui(page).locator('#studio-view-saved')).toBeFocused();
     expect(domain(fixture.db)).toEqual(before);
     expect(fixture.posted).toEqual([]); expect(fixture.requests).toEqual([]);
   } finally { await page.close(); await fixture.close(); }
 });
 
 for (const prepend of [false, true]) test(`document return keeps its saved anchor across resize${prepend ? ' and an earlier-page arrival' : ''}`, async ({ page }, info) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.setViewportSize({ width: 390, height: 900 });
   const fixture = await prepare(page, { paged: prepend });
   const arrived = Promise.withResolvers(), release = Promise.withResolvers();
   try {
@@ -367,19 +358,17 @@ for (const prepend of [false, true]) test(`document return keeps its saved ancho
       return { text: message.querySelector('p').textContent, offset: message.getBoundingClientRect().top - bounds.top,
         logTop: node.scrollTop, logHeight: node.clientHeight, logScrollHeight: node.scrollHeight };
     });
-    const header = ui(page).locator('#studio-view-saved');
-    await header.click();
-    await expect(summary(page).getByRole('heading', { name: 'Summary', exact: true })).toBeFocused();
+    await openSummary(page);
+    await expect(summary(page).locator('#studio-saved-change')).toBeFocused();
     await page.setViewportSize({ width: 390, height: 844 });
     if (prepend) {
       release.resolve();
       await expect(ui(page).locator('[data-conversation-message]')).toHaveCount(28);
       await expect(summary(page)).toBeVisible();
-      await expect(summary(page).getByRole('heading', { name: 'Summary', exact: true })).toBeFocused();
+      await expect(summary(page).locator('#studio-saved-change')).toBeFocused();
     }
     await page.screenshot({ path: info.outputPath('document-after-resize.png') });
-    await ui(page).getByRole('button', { name: 'Back to conversation', exact: true }).click();
-    await expect(header).toBeFocused();
+    await openConversation(page);
     const retained = transcript.getByText(anchor.text, { exact: true }).locator('..');
     await expect(retained).toBeVisible();
     writeFileSync(info.outputPath('return-anchor-geometry.json'), JSON.stringify({ anchor, actual: await retained.evaluate(node => {
@@ -503,7 +492,7 @@ for (const [name, viewport, coarse] of [
     await navigate('Customizations');
     await page.locator(`[id="edit-${fixture.state.extension.id}"]`).click();
     await page.unroute('**/api/authoring**');
-    await ui(page).getByRole('button', { name: 'More', exact: true }).click();
+    await ui(page).getByRole('button', { name: 'History and versions', exact: true }).click();
     await openDeveloperTools(page);
     await ui(page).getByRole('region', { name: 'Assistant setup', exact: true }).getByRole('button', { name: 'Configure', exact: true }).click();
     const setup = page.getByRole('dialog', { name: 'Assistant settings', exact: true });

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openDeveloperTools, openSummary } from '../fixtures/studio-review.mjs';
+import { openDeveloperTools, openSummary, openSimulation, openConversation, openTechnicalDetails } from '../fixtures/studio-review.mjs';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { TASK_HOOK } from '../../src/extension-catalog.mjs';
@@ -7,7 +7,7 @@ import { admitTaskDraft } from '../fixtures/task-authoring.mjs';
 import { taskCustomizationFixture } from '../fixtures/task-customization.mjs';
 
 const studio = page => page.getByRole('region', { name: 'Customization Studio', exact: true });
-const review = page => studio(page).getByRole('article', { name: 'Current decision', exact: true });
+const review = page => studio(page).getByRole('region', { name: 'Rule', exact: true });
 const composer = page => studio(page).getByLabel('Message to Daymark assistant', { exact: true });
 const activate = page => review(page).getByRole('button', { name: /^(Turn on for tasks completed)$/ });
 async function api(page, path, body) {
@@ -54,18 +54,17 @@ async function openItem(page, id) {
   await expect(composer(page)).toBeVisible();
 }
 async function openReview(page) {
-  await studio(page).locator('#studio-view-saved').click();
-  await studio(page).getByRole('button', { name: 'View simulation', exact: true }).click();
-  await expect(review(page).getByRole('heading', { name: 'Simulation', exact: true })).toBeVisible();
+  await openSummary(page);
+  await expect(review(page).locator('#studio-review-heading')).toBeVisible();
 }
 async function closeReview(page) {
-  await review(page).getByRole('button', { name: 'Hide simulation', exact: true }).click();
-  await expect(review(page)).toBeHidden();
+  await openConversation(page);
+  if (await studio(page).locator('#studio-return-chat').isVisible()) await expect(review(page)).toBeHidden();
 }
 async function expectIllustration(page, title) {
   await openSummary(page);
   const saved = studio(page).getByRole('article', { name: 'About this rule', exact: true });
-  await expect(saved.getByRole('heading', { name: 'Summary', exact: true })).toBeVisible();
+  await expect(saved.locator('#studio-saved-change')).toBeVisible();
   await expect(saved).toContainText(`Create a task titled “${title}”`);
 }
 async function holdResponse(page, url, { fail = false } = {}) {
@@ -120,7 +119,7 @@ async function scriptTurns(page, mutate) {
   return turns;
 }
 
-test('saved review stays readable before its reachable actions at short, phone and desktop sizes', async ({ page }, testInfo) => {
+test('the decision remains reachable while reading examples at short, phone and desktop sizes', async ({ page }, testInfo) => {
   const fixture = await startAuthoringFixture({ unconfigured: true });
   try {
     const { path, state } = await seed(page, fixture);
@@ -129,28 +128,23 @@ test('saved review stays readable before its reachable actions at short, phone a
     for (const viewport of [{ width: 683, height: 384 }, { width: 390, height: 844 }, { width: 1440, height: 1000 }]) {
       await page.setViewportSize(viewport);
       await openReview(page);
-      const action = review(page).getByRole('button', { name: 'Approve this change', exact: true });
+      const action = review(page).getByRole('button', { name: 'Approve this draft', exact: true });
       await expect(action).toBeEnabled();
-      const summary = review(page).getByRole('heading', { name: 'Simulation', exact: true });
-      await summary.scrollIntoViewIfNeeded();
-      await expect(summary).toBeInViewport({ ratio: 0.99 });
-      const summaryBox = await summary.boundingBox(), actionBox = await action.boundingBox();
-      expect(summaryBox.y + summaryBox.height).toBeLessThanOrEqual(actionBox.y);
-      expect(await summary.evaluate(element => {
-        const box = element.getBoundingClientRect();
-        return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
-      })).toBe(true);
+      const summary = review(page).locator('#studio-review-heading');
+      expect((await action.boundingBox()).y).toBeLessThan((await summary.boundingBox()).y);
       await page.screenshot({ path: testInfo.outputPath(`review-summary-${viewport.width}x${viewport.height}.png`) });
-      await action.evaluate(button => button.scrollIntoView({ block: 'center' }));
+      await review(page).getByRole('article', { name: 'Example 3', exact: true }).evaluate(node => node.scrollIntoView({ block: 'end' }));
+      await expect(review(page).getByRole('article', { name: 'Example 3', exact: true })).toBeInViewport();
+      if (viewport.height <= 500) {
+        await expect(review(page).locator('.rs-rule-head')).toHaveCSS('position', 'static');
+        await review(page).getByRole('article', { name: 'Example 3', exact: true }).hover();
+        await page.mouse.wheel(0, -10000);
+      }
       await expect(action).toBeInViewport({ ratio: 0.99 });
       const reachability = await action.evaluate(element => {
         const box = element.getBoundingClientRect();
         const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
-        return { reachable: element.contains(hit), box: box.toJSON(), hit: hit?.outerHTML.slice(0, 300),
-          frame: ['.studio-main', '.rs-header', '.rs-messages', '.rs-composer'].map(selector => {
-            const node = document.querySelector(selector);
-            return { selector, box: node.getBoundingClientRect().toJSON(), top: node.scrollTop, height: node.scrollHeight };
-          }) };
+        return { reachable: element.contains(hit), box: box.toJSON(), hit: hit?.outerHTML.slice(0, 300) };
       });
       await testInfo.attach('action-reachability', { body: JSON.stringify(reachability), contentType: 'application/json' });
       await page.screenshot({ path: testInfo.outputPath(`review-actions-${viewport.width}x${viewport.height}.png`) });
@@ -163,7 +157,8 @@ test('saved review stays readable before its reachable actions at short, phone a
   } finally { await fixture.close(); }
 });
 
-for (const resource of ['proof', 'source']) test(`closing and reopening explicit review fences a late ${resource} failure`, async ({ page }) => {
+const resourcePath = (path, state, resource) => `**/api/${path}/${resource === 'proof' ? 'evidence/' + state.evidence.id : 'revisions/' + state.draft.id}`;
+for (const resource of ['proof', 'source']) test(`leaving and reopening a rule fences a late ${resource} failure`, async ({ page }) => {
   const fixture = await startAuthoringFixture({ unconfigured: true });
   let hold;
   try {
@@ -171,41 +166,57 @@ for (const resource of ['proof', 'source']) test(`closing and reopening explicit
     const session = await api(page, 'session');
     expect(session.user.id).toBe(state.owner.id);
     const decisions = decisionRequests(page), reads = [];
-    const illustrationRead = { path: `/api/${path}/revisions/${state.draft.id}`, method: 'GET', ownerScoped: true };
     page.on('request', request => {
       const pathname = new URL(request.url()).pathname;
-      if (pathname.includes('/evidence/') || pathname.includes('/revisions/')) {
+      if (pathname.includes('/evidence/') || pathname.includes('/revisions/'))
         reads.push({ path: pathname, method: request.method(), ownerScoped: request.headers()['x-session-context'] === session.contextToken });
-      }
     });
+    hold = await holdResponse(page, resourcePath(path, state, resource), { fail: true });
     await openItem(page, state.extension.id);
-    await expectIllustration(page, fixture.metadata.title);
-    await expect(review(page)).toHaveCount(0);
-    expect(reads).toEqual([illustrationRead]);
+    await hold.started;
     await composer(page).fill('Keep my unsent discussion');
-    hold = await holdResponse(page, `**/api/${path}/${resource === 'proof' ? 'evidence/' + state.evidence.id : 'revisions/' + state.draft.id}`, { fail: true });
-    await openReview(page); await hold.started;
-    await closeReview(page);
+    await openItem(page, state.extension.id);
     await expect(composer(page)).toHaveValue('Keep my unsent discussion');
     await openReview(page);
-    await expect(review(page).getByRole('button', { name: 'Approve this change', exact: true })).toBeEnabled();
+    const approve = review(page).getByRole('button', { name: 'Approve this draft', exact: true });
+    await expect(approve).toBeEnabled();
     hold.release(); await hold.finished;
-    await expect(review(page).getByRole('button', { name: 'Approve this change', exact: true })).toBeEnabled();
+    await expect(approve).toBeEnabled();
     await expect(review(page)).not.toContainText('could not be confirmed');
-    await review(page).getByText('Advanced: saved evidence', { exact: true }).click();
-    await expect(review(page).getByLabel('Saved source for approval', { exact: true })).toHaveText(fixture.metadata.source);
-    await closeReview(page);
-    await expect(composer(page)).toHaveValue('Keep my unsent discussion');
-    const explicitReadCount = reads.length;
-    await page.reload();
-    await expect(composer(page)).toBeVisible();
     await expectIllustration(page, fixture.metadata.title);
-    await expect(review(page)).toHaveCount(0);
-    expect(reads.slice(explicitReadCount)).toEqual([illustrationRead]);
+    await openTechnicalDetails(review(page));
+    await expect(review(page).getByLabel('Saved source for approval', { exact: true })).toHaveText(fixture.metadata.source);
+    // Opening a rule only reads this person's own draft and its examples.
+    const allowed = [`/api/${path}/revisions/${state.draft.id}`, `/api/${path}/evidence/${state.evidence.id}`];
+    expect(reads.length).toBeGreaterThan(0);
+    for (const read of reads) { expect(allowed).toContain(read.path); expect(read).toMatchObject({ method: 'GET', ownerScoped: true }); }
     expect(await api(page, path)).toEqual(state);
     expect(decisions).toEqual([]);
     expect(fixture.requests).toEqual([]);
   } finally { hold?.release(); await fixture.close(); }
+});
+
+for (const width of [390, 1440]) for (const resource of ['proof', 'source']) test(`an interrupted ${resource} read offers no decision until it is read again at ${width}`, async ({ page }, testInfo) => {
+  const fixture = await startAuthoringFixture({ unconfigured: true });
+  try {
+    await page.setViewportSize({ width, height: 844 });
+    const { path, state } = await seed(page, fixture), decisions = decisionRequests(page);
+    let failing = true;
+    await page.route(resourcePath(path, state, resource), route => failing ? route.fulfill({ status: 503, json: { message: 'Read unavailable' } }) : route.continue());
+    await openItem(page, state.extension.id);
+    await openReview(page);
+    const again = review(page).getByRole('button', { name: 'Check saved results again', exact: true });
+    await expect(again).toBeEnabled();
+    await expect(review(page).getByRole('button', { name: 'Approve this draft', exact: true })).toHaveCount(0);
+    await expect(review(page)).not.toContainText('examples matched');
+    await page.screenshot({ path: testInfo.outputPath('interrupted.png') });
+    failing = false;
+    await again.click();
+    await expect(review(page).getByRole('button', { name: 'Approve this draft', exact: true })).toBeEnabled();
+    await expect(again).toHaveCount(0);
+    expect(decisions).toEqual([]);
+    expect(await api(page, path)).toEqual(state);
+  } finally { await fixture.close(); }
 });
 
 for (const resource of ['proof', 'source']) test(`reading inside an explicit review does not invalidate its valid ${resource} load`, async ({ page }) => {
@@ -213,15 +224,14 @@ for (const resource of ['proof', 'source']) test(`reading inside an explicit rev
   let hold;
   try {
     const { path, state } = await seed(page, fixture);
+    hold = await holdResponse(page, resourcePath(path, state, resource));
     await openItem(page, state.extension.id);
-    await expectIllustration(page, fixture.metadata.title);
-    hold = await holdResponse(page, `**/api/${path}/${resource === 'proof' ? 'evidence/' + state.evidence.id : 'revisions/' + state.draft.id}`);
     await openReview(page); await hold.started;
-    await review(page).getByRole('heading', { name: 'Simulation', exact: true }).click();
-    await studio(page).getByRole('log').dispatchEvent('wheel', { deltaY: 80 });
+    await review(page).locator('#studio-review-heading').click();
+    await review(page).dispatchEvent('wheel', { deltaY: 80 });
     await page.keyboard.press('PageDown');
     hold.release(); await hold.finished;
-    await expect(review(page).getByRole('button', { name: 'Approve this change', exact: true })).toBeEnabled();
+    await expect(review(page).getByRole('button', { name: 'Approve this draft', exact: true })).toBeEnabled();
     await expect(review(page)).not.toContainText('could not be confirmed');
     expect(await api(page, path)).toEqual(state);
     expect(fixture.requests).toEqual([]);
@@ -232,13 +242,14 @@ for (const operation of ['approve', 'activate']) test(`a late real ${operation} 
   const fixture = await startAuthoringFixture({ unconfigured: true });
   let hold;
   try {
+    await page.setViewportSize({ width: 390, height: 844 });
     const { path, state } = await seed(page, fixture, { approved: operation === 'activate', native: true });
     const turns = await scriptTurns(page, () => api(page, path)), decisions = decisionRequests(page);
     await openItem(page, state.extension.id);
     await openReview(page);
-    await expect(operation === 'approve' ? review(page).getByRole('button', { name: 'Approve this change', exact: true }) : activate(page)).toBeEnabled();
+    await expect(operation === 'approve' ? review(page).getByRole('button', { name: 'Approve this draft', exact: true }) : activate(page)).toBeEnabled();
     hold = await holdResponse(page, `**/api/${path}/${operation}`);
-    await (operation === 'approve' ? review(page).getByRole('button', { name: 'Approve this change', exact: true }) : activate(page)).click();
+    await (operation === 'approve' ? review(page).getByRole('button', { name: 'Approve this draft', exact: true }) : activate(page)).click();
     await hold.started;
     const committed = await api(page, path);
     expect(committed.approvedEvidenceId).toBe(state.evidence.id);
@@ -256,8 +267,7 @@ for (const operation of ['approve', 'activate']) test(`a late real ${operation} 
     if (operation === 'activate') {
       await composer(page).press('Enter');
       await expect(studio(page).getByText('Continued discussion 1', { exact: true })).toBeAttached();
-      await studio(page).getByRole('button', { name: 'New messages ↓', exact: true }).click();
-      await expect(studio(page).getByText('Continued discussion 1', { exact: true })).toBeVisible();
+      await expect(studio(page).getByText('Continued discussion 1', { exact: true })).toBeInViewport();
       expect(turns).toHaveLength(1);
       expect(turns[0]).toMatchObject({ text: 'My next explicit request', target: { kind: 'revise', extensionId: state.extension.id,
         baseRevisionId: state.draft.id, selectionGeneration: committed.selection.generation } });
@@ -265,19 +275,21 @@ for (const operation of ['approve', 'activate']) test(`a late real ${operation} 
       await expect(composer(page)).toBeVisible();
       await expect(review(page)).toBeHidden();
       expect(await api(page, path)).toEqual(committed);
-      await studio(page).getByRole('button', { name: 'Back to tasks', exact: true }).click();
+      await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Tasks', exact: true }).click();
       await expect(page.getByLabel('Task title', { exact: true })).toHaveValue('Keep this unsaved task title');
     }
     expect(fixture.requests).toEqual([]);
   } finally { hold?.release(); await fixture.close(); }
 });
 
-for (const change of ['draft', 'run', 'selection']) test(`a new ${change} preserves the viewed snapshot and disables its older actions`, async ({ page }, testInfo) => {
+for (const change of ['draft', 'run', 'selection', 'approval']) test(`a late ${change} keeps expanded examples readable until fresh review`, async ({ page }, testInfo) => {
   const fixture = await startAuthoringFixture({ unconfigured: true });
+  const held = Promise.withResolvers();
   try {
     await page.setViewportSize(change === 'run' ? { width: 390, height: 844 }
       : change === 'selection' ? { width: 683, height: 384 } : { width: 1440, height: 1000 });
-    const { path, state } = await seed(page, fixture, { selectionBaseline: change === 'selection' });
+    const { path, state: first } = await seed(page, fixture, { selectionBaseline: change === 'selection' });
+    const state = change === 'approval' ? await api(page, path + '/simulate', input(first)) : first;
     let latest;
     const turns = await scriptTurns(page, async () => {
       if (change === 'draft') {
@@ -285,6 +297,7 @@ for (const change of ['draft', 'run', 'selection']) test(`a new ${change} preser
         latest = await api(page, path + '/scenarios', { ...input(latest), cases: fixture.metadata.cases });
         latest = await api(page, path + '/simulate', input(latest));
       } else if (change === 'run') latest = await api(page, path + '/simulate', input(state));
+      else if (change === 'approval') latest = await api(page, path + '/approve', { ...input(state), evidenceId: first.evidence.id });
       else {
         const active = await api(page, 'extensions/' + state.selection.revision.extensionId);
         latest = await api(page, 'extensions/' + active.extension.id + '/rollback', {
@@ -292,44 +305,57 @@ for (const change of ['draft', 'run', 'selection']) test(`a new ${change} preser
         });
         latest = await api(page, path);
       }
+      await held.promise;
       return latest;
     });
     const decisions = decisionRequests(page);
     await openItem(page, state.extension.id);
     await openReview(page);
-    await expect(review(page).getByRole('button', { name: 'Approve this change', exact: true })).toBeEnabled();
+    await expect(review(page).getByRole('button', { name: 'Approve this draft', exact: true })).toBeEnabled();
     if (!await review(page).getByLabel('Saved source for approval', { exact: true }).isVisible())
-      await review(page).getByText('Advanced: saved evidence', { exact: true }).click();
+      await review(page).getByText('Technical details', { exact: true }).click();
     await expect(review(page)).toContainText('Evidence: ' + state.evidence.id);
+    await openConversation(page);
     await composer(page).fill('Please continue checking my request');
     await composer(page).press('Enter');
+    await openSummary(page);
+    const details = await openTechnicalDetails(review(page));
+    const example = details.locator('.rs-workflow-case').last();
+    await example.scrollIntoViewIfNeeded();
+    await expect(example).toBeInViewport();
+    await expect(details.getByText('Evidence: ' + state.evidence.id, { exact: true })).toBeVisible();
+    const top = (await example.boundingBox()).y;
+    held.resolve();
     await expect(studio(page).getByText('Continued discussion 1', { exact: true })).toBeAttached();
     expect(turns).toHaveLength(1);
     if (change === 'draft') expect(latest.draft.id).not.toBe(state.draft.id);
     if (change === 'run') expect(latest.evidence.id).not.toBe(state.evidence.id);
     if (change === 'selection') expect(latest.selection.generation).toBe(state.selection.generation + 1);
+    if (change === 'approval') {
+      expect(latest.evidence.id).toBe(state.evidence.id);
+      expect(latest.approvedEvidenceId).toBe(first.evidence.id);
+      expect(latest.approvedEvidenceId).not.toBe(state.evidence.id);
+    }
     await expect(review(page)).toBeVisible();
-    await expect(review(page)).toContainText('Evidence: ' + state.evidence.id);
-    await expect(review(page).getByRole('button', { name: 'Approve this change', exact: true }).and(review(page).locator('button:enabled'))).toHaveCount(0);
-    const notice = studio(page).getByRole('button', { name: 'New messages ↓', exact: true });
-    await notice.focus();
-    await expect(notice).toBeInViewport({ ratio: 1 });
-    await page.screenshot({ path: testInfo.outputPath('pinned-review-before-explicit-return.png') });
-    await notice.press('Enter');
-    await expect(studio(page).getByText('Continued discussion 1', { exact: true })).toBeVisible();
+    await expect(review(page).getByText('Earlier examples · read-only', { exact: true })).toBeVisible();
+    await expect(details).toHaveJSProperty('open', true);
+    await expect(details).toContainText('Evidence: ' + state.evidence.id);
+    await expect(example).toBeInViewport();
+    expect(Math.abs((await example.boundingBox()).y - top)).toBeLessThanOrEqual(2);
+    await expect(review(page).getByRole('button', { name: 'Approve this draft', exact: true })).toHaveCount(0);
+    await expect(activate(page)).toHaveCount(0);
     await expect(composer(page)).toHaveValue('');
-    await expect(studio(page).locator('#studio-view-saved')).toBeFocused();
-    await expect(studio(page).locator('#studio-view-saved')).toBeEnabled();
-    await studio(page).locator('#studio-view-saved').click();
-    await studio(page).getByRole('button', { name: 'View simulation', exact: true }).click();
-    await expect(review(page).getByRole('button', { name: 'Approve this change', exact: true })).toBeEnabled();
-    if (!await review(page).getByLabel('Saved source for approval', { exact: true }).isVisible())
-      await review(page).getByText('Advanced: saved evidence', { exact: true }).click();
-    await expect(review(page)).toContainText('Evidence: ' + latest.evidence.id);
+    await page.screenshot({ path: testInfo.outputPath('rule-after-change.png') });
+    await review(page).getByRole('button', { name: 'Review latest saved examples', exact: true }).click();
+    await expect(change === 'approval' ? activate(page) : review(page).getByRole('button', { name: 'Approve this draft', exact: true })).toBeEnabled();
+    await openTechnicalDetails(review(page));
+    const freshProof = latest.approvedEvidenceId ?? latest.evidence.id;
+    await expect(review(page)).toContainText('Evidence: ' + freshProof);
+    if (freshProof !== state.evidence.id) await expect(review(page)).not.toContainText(state.evidence.id);
     expect(decisions).toEqual([]);
-    expect((await api(page, path)).approved).toBe(false);
+    expect((await api(page, path)).approved).toBe(change === 'approval');
     expect(fixture.requests).toEqual([]);
-  } finally { await fixture.close(); }
+  } finally { held.resolve(); await fixture.close(); }
 });
 
 test('an earlier run stays read-only when it becomes the approved decision until explicit review entry', async ({ page }) => {
@@ -341,7 +367,7 @@ test('an earlier run stays read-only when it becomes the approved decision until
     const decisions = decisionRequests(page);
     await scriptTurns(page, () => api(page, path));
     await openItem(page, first.extension.id);
-    await studio(page).getByRole('button', { name: 'More', exact: true }).click();
+    await studio(page).getByRole('button', { name: 'History and versions', exact: true }).click();
     await openDeveloperTools(page);
     await studio(page).getByText('Open a saved sample run by ID', { exact: true }).click();
     await studio(page).getByLabel('Evidence ID for this person', { exact: true }).fill(first.evidence.id);
@@ -361,11 +387,11 @@ test('an earlier run stays read-only when it becomes the approved decision until
     await expect(results).toBeVisible();
     await expect(results).toContainText('Evidence: ' + first.evidence.id);
     await expect(review(page)).toBeHidden();
-    await expect(results.getByRole('button', { name: 'Approve this change', exact: true })).toHaveCount(0);
+    await expect(results.getByRole('button', { name: 'Approve this draft', exact: true })).toHaveCount(0);
     await expect(results.getByRole('button', { name: /^(Turn on for tasks completed)$/ })).toHaveCount(0);
     await openReview(page);
     await expect(activate(page)).toBeEnabled();
-    await review(page).getByText('Advanced: saved evidence', { exact: true }).click();
+    await review(page).getByText('Technical details', { exact: true }).click();
     await expect(review(page)).toContainText('Evidence: ' + first.evidence.id);
     expect(decisions).toEqual([]);
     expect(await api(page, path)).toEqual(approved);

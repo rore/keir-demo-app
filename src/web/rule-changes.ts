@@ -2,7 +2,7 @@ export type Phrase = string | { all: Phrase[] } | { any: Phrase[] };
 export type Labelled = { label: string; value: string }[];
 export type RuleFacts = { entrypoint: string; event: string; refuses?: { when: Phrase; shows: Labelled }; actions: { does: string; when: Phrase; values: Labelled }[] };
 export type ComparedRules = { programs: { entrypoint: string; source: string }[]; rules: (RuleFacts & { handled?: { does: string; code: string }[] })[] };
-export type RuleChange = { event: string; label: string; before?: string; after?: string; whole?: boolean };
+export type RuleChange = { event: string; label: string; part: string; field?: string; before?: string; after?: string; whole?: boolean };
 
 function phrase(value: Phrase, inner = false): string {
   if (typeof value === "string") return value;
@@ -29,13 +29,13 @@ function compareParts(event: string, before: Part[], after: Part[]): RuleChange[
   });
   const changes = open.flatMap((part): RuleChange[] => {
     const at = left.findIndex(item => item.label === part.label);
-    if (at < 0) return [{ event, label: part.label, after: whole(part), whole: true }];
+    if (at < 0) return [{ event, label: part.label, part: part.label, after: whole(part), whole: true }];
     const [was] = left.splice(at, 1), valueOf = (items: Labelled, label: string) => items.find(item => item.label === label)?.value;
     const labels = [...new Set([...was.values, ...part.values].map(({ label }) => label))].filter(label => valueOf(was.values, label) !== valueOf(part.values, label));
-    return [...(same(was.when, part.when) ? [] : [{ event, label: part.label, before: when(was.when), after: when(part.when) }]),
-      ...labels.map(label => ({ event, label: `${part.label}, ${label}`, before: valueOf(was.values, label), after: valueOf(part.values, label) }))];
+    return [...(same(was.when, part.when) ? [] : [{ event, label: part.label, part: part.label, field: "when it applies", before: when(was.when), after: when(part.when) }]),
+      ...labels.map(label => ({ event, label: `${part.label}, ${label}`, part: part.label, field: label, before: valueOf(was.values, label), after: valueOf(part.values, label) }))];
   });
-  return [...changes, ...left.map(part => ({ event, label: part.label, before: whole(part), whole: true }))];
+  return [...changes, ...left.map(part => ({ event, label: part.label, part: part.label, before: whole(part), whole: true }))];
 }
 
 // What two versions of a customization do differently, in the same words that describe each of them.

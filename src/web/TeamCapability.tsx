@@ -448,7 +448,7 @@ export default function TeamCapability({ project, request, scopeControl, back, b
   const earlierInline = stopIn?.replacement && earlier;
   const stopTarget = stopIn && inlineGeneration !== undefined && inlineGeneration === controlGeneration
     && matchingDraft && (earlierInline || matchingDraft === state?.selection.revisionId) ? stopIn.element : null;
-  const turnOff = <button hidden={!!(stopTarget && earlierInline && (confirmation?.kind === "deactivations" || stopPending))}
+  const turnOff = <button hidden={!!(stopTarget && (confirmation?.kind === "deactivations" || stopPending))}
     disabled={!!busy || lifecycleBusy}
     onClick={e => confirmControl("deactivations", e.currentTarget)}>{neutral ? "Turn off" : "Turn off for new tasks"}</button>;
   const stopConfirmation = confirmation?.kind === "deactivations" && controlConfirmation();
@@ -560,7 +560,7 @@ export default function TeamCapability({ project, request, scopeControl, back, b
                <h2 ref={draftHeading} tabIndex={-1}>{showActive ? "Customization in use" : state.draft.agreement ? "Proposed customization" : "Earlier saved customization"}</h2>
                <p className="team-project-name">{project.name} · Team</p>
                {state.draft.agreement ? behavior(state.draft.agreement) : <p>{scriptedSummary(state.draft.parameters)}</p>}
-               <p role="status"><strong>{state.draft.revoked ? "Revoked" : showActive ? "On for new tasks" : state.approval ? "Approved · Not on yet" : "Draft · Not on"}</strong>
+               <p role="status"><strong>{state.draft.revoked ? "Revoked" : showActive ? "On for new tasks" : state.approval ? "Approved · Off" : "Draft · Off"}</strong>
                  {!showActive && <><br />{currentUse}</>}</p>
                {state.draft.revoked && <p>This saved draft is revoked. It cannot run, be approved or be activated. Prepare a fresh revision to replace it.</p>}
                 {!state.draft.revoked && !choiceEligible && <p>{approvalReason}</p>}

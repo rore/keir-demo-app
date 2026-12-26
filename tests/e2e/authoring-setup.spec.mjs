@@ -97,7 +97,7 @@ async function openConfigure(page) {
   const ui = studio(page), direct = ui.locator('#assistant-configure');
   if (await direct.isVisible()) await direct.click();
   else {
-    await ui.getByRole('button', { name: 'More', exact: true }).click();
+    await ui.getByRole('button', { name: 'History and versions', exact: true }).click();
     await openDeveloperTools(page);
     await ui.getByRole('region', { name: 'Assistant setup', exact: true }).getByRole('button', { name: 'Configure', exact: true }).click();
   }

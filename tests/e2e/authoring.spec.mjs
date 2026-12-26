@@ -1,6 +1,6 @@
 import { test as base, expect } from '@playwright/test';
 import { switchPerson } from '../fixtures/workspace-ui.mjs';
-import { openDeveloperTools, openSavedChanges } from '../fixtures/studio-review.mjs';
+import { openDeveloperTools, openSavedChanges, openSimulation } from '../fixtures/studio-review.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -134,7 +134,7 @@ async function prepareTask(page, demo) {
 
 async function openDetails(page) {
   const ui = studio(page);
-  await ui.getByRole('button', { name: 'More', exact: true }).click();
+  await ui.getByRole('button', { name: 'History and versions', exact: true }).click();
   await openDeveloperTools(page);
 }
 
@@ -387,6 +387,8 @@ for (const [eligible, width] of [[false, 1440], [true, 1440], [true, 683]]) test
     return { availability: available, conversations: [{ id: offered.id, version: 1, status: presented.status, runId: offered.runId,
       creationOperationId: 'offered-creation', operationId: offered.operation.id }], current: presented };
   } });
+  const requested = [];
+  page.on('request', request => { const path = new URL(request.url()).pathname; if (/^\/api\/extensions\/[^/]+\/evidence\//.test(path)) requested.push(path.split('/').at(-1)); });
   await openSavedItem(page, demo.extensionIds.maya);
   const ui = studio(page);
   await expect(ui.getByText('Inspect the exact offered run.', { exact: true })).toBeVisible();
@@ -394,7 +396,7 @@ for (const [eligible, width] of [[false, 1440], [true, 1440], [true, 683]]) test
   await expect(heading).toHaveText(suite.extension.name);
   await expect(heading).not.toContainText(available.provider);
   await expect(heading).not.toContainText(available.model);
-  const offerButton = eligible ? authoring(page).locator('#studio-view-saved') : authoring(page).getByRole('button', { name: 'View earlier examples', exact: true }).first();
+  const offerButton = eligible ? authoring(page).locator(width > 900 ? '#studio-saved-change' : '#studio-view-saved') : authoring(page).getByRole('button', { name: 'View earlier examples', exact: true }).first();
   await expect(offerButton).toBeInViewport();
   await expect(offerButton).toBeEnabled();
   if (width === 683) {
@@ -408,21 +410,21 @@ for (const [eligible, width] of [[false, 1440], [true, 1440], [true, 683]]) test
   await expect(ui.locator('.rs-tools')).not.toContainText(available.provider);
   await expect(ui.locator('.rs-tools')).not.toContainText(available.model);
   await openDetails(page);
-  await ui.getByRole('button', { name: 'Back to conversation', exact: true }).click();
+  await ui.getByRole('button', { name: /Back to (the rule|conversation)/ }).click();
   await ui.getByLabel('Message to Daymark assistant', { exact: true }).fill('Keep this unsent conversation draft');
-  const requested = [];
-  page.on('request', request => { const path = new URL(request.url()).pathname; if (/^\/api\/extensions\/[^/]+\/evidence\//.test(path)) requested.push(path.split('/').at(-1)); });
+  if (!eligible) requested.length = 0;
   await offerButton.click();
-  if (eligible) await ui.getByRole('button', { name: 'View simulation', exact: true }).click();
-  await expect(ui.getByRole('heading', { name: eligible ? 'Simulation' : 'Earlier examples', exact: true })).toBeVisible();
-  expect(requested).toEqual([first.evidence.id]);
+  if (eligible) await openSimulation(page);
+  await expect(ui.getByRole('heading', { name: eligible ? /^Examples/ : 'Earlier examples', exact: !eligible })).toBeVisible();
+  // An eligible offer's examples load with the rule. Either way only the offered run is read.
+  await expect.poll(() => [...new Set(requested)]).toEqual([first.evidence.id]);
   expect((await (await page.request.get(demo.origin + '/api/extensions/' + demo.extensionIds.maya, { headers: { 'x-session-context': contextToken } })).json()).approved).toBe(false);
   if (eligible) {
-    await expect(ui.getByRole('button', { name: 'Approve this change', exact: true })).toBeEnabled();
-    await ui.getByText('Advanced: saved evidence', { exact: true }).click();
+    await expect(ui.getByRole('button', { name: 'Approve this draft', exact: true })).toBeEnabled();
+    await ui.getByText('Technical details', { exact: true }).click();
     const savedSource = ui.getByLabel('Saved source for approval', { exact: true });
     await expect(savedSource).toBeVisible(); expect(await savedSource.textContent()).toBe(source);
-    await ui.getByRole('button', { name: 'Approve this change', exact: true }).click();
+    await ui.getByRole('button', { name: 'Approve this draft', exact: true }).click();
     await expect(ui.getByRole('button', { name: 'Turn on for tasks completed', exact: true })).toBeEnabled();
     const state = await (await page.request.get(demo.origin + '/api/extensions/' + demo.extensionIds.maya, { headers: { 'x-session-context': contextToken } })).json();
     expect(state.approvedEvidenceId).toBe(first.evidence.id);
@@ -430,11 +432,11 @@ for (const [eligible, width] of [[false, 1440], [true, 1440], [true, 683]]) test
   } else {
     await ui.locator('.rs-example-details > summary').click();
     await expect(ui.getByText(/Earlier run for current proposal/)).toBeVisible();
-    await ui.getByRole('button', { name: 'Back to conversation', exact: true }).click();
+    await ui.getByRole('button', { name: /Back to (the rule|conversation)/ }).click();
     await openSavedChanges(page);
-    const currentDecision = ui.getByRole('article', { name: 'Current decision', exact: true });
+    const currentDecision = ui.getByRole('region', { name: 'Rule', exact: true });
     await expect(currentDecision).toBeVisible();
-    await currentDecision.getByText('Advanced: saved evidence', { exact: true }).click();
+    await currentDecision.getByText('Technical details', { exact: true }).click();
     await expect(currentDecision).toContainText('Evidence: ' + latest.evidence.id);
     expect((await (await page.request.get(demo.origin + '/api/extensions/' + demo.extensionIds.maya, { headers: { 'x-session-context': contextToken } })).json()).approvedEvidenceId).toBe(null);
   }

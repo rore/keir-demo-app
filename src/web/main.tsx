@@ -744,12 +744,6 @@ function Workspace({
       setDestination("customizations");
     }
   }
-  function returnToTasks() {
-    if (studioOrigin === "detail") { returnFromStudio(); return; }
-    studioEntrySerial.current++;
-    currentStudioEntry.current = null;
-    setDestination("tasks");
-  }
   useLayoutEffect(() => {
     if (destinationFocus.current) {
       document.getElementById(destinationFocus.current)?.focus({ preventScroll: true });
@@ -1242,7 +1236,7 @@ function Workspace({
         history.pushState(null, "", location.pathname + location.search + (selected.mode === "TEAM"
           ? "#teamProject=" + encodeURIComponent(selected.id) : "#personal=1"));
       }}>
-        {personalScope && <option value={personalScope}>Personal · all my projects</option>}
+        {personalScope && <option value={personalScope}>Personal · all Personal projects</option>}
         {projects.some(item => item.mode === "TEAM") && <optgroup label="Team projects">
           {projects.filter(item => item.mode === "TEAM").map(item => <option key={item.id} value={item.id}>{item.name} · Team</option>)}
         </optgroup>}
@@ -1251,7 +1245,6 @@ function Workspace({
         rememberStudio(personalReturn.current!); setDestination("studio");
       }}>Return to Personal Studio</button>}
     </div>
-    {project?.mode !== "TEAM" && <p className="muted">These are yours. They work in all your Personal projects, not just one.</p>}
   </div>;
   return (
     <div className="workspace">
@@ -1301,7 +1294,7 @@ function Workspace({
               </select>
               {projectMode === "TEAM" && <p className="muted">You can invite teammates after creating the project.</p>}
               <div className="form-line">
-                <button className="primary" disabled={busy || projectCreateUncertain}>{busy ? "Saving project…" : "Save project"}</button>
+                <button className="primary" disabled={busy || projectCreateUncertain}>{busy ? "Creating project…" : "Create project"}</button>
                 <button type="button" className="quiet-button" disabled={busy} onClick={() => {
                   if (projectCreatePending.current) return;
                   restoreProjectLauncher.current = true;
@@ -1562,24 +1555,24 @@ function Workspace({
             </> : <p role="status">Checking project access…</p>}
           </CustomizationsPage>}
           {destination === "studio" && projectsReady && project?.mode !== "TEAM" && !unavailableTeam && openingNewStudio &&
-            <main className="studio-main">
+            <main className="studio-main studio-opening">
+              <button className="quiet-button" onClick={returnFromStudio}>Back to Customizations</button>
               {customizationNotice ? <p role="alert">{customizationNotice} <button onClick={() => void openStudio("overview")}>Try again</button></p>
                 : <p role="status">Opening Studio…</p>}
-              <button className="quiet-button" onClick={returnFromStudio}>Back to Customizations</button>
             </main>}
          {destination === "studio" && projectsReady && project?.mode !== "TEAM" && !unavailableTeam && studioTarget.extensionId && !studioTarget.conversationId
-           && (personalEditor?.entryId !== studioTarget.entryId || personalEditor.shared === null) && <main className="studio-main">
+           && (personalEditor?.entryId !== studioTarget.entryId || personalEditor.shared === null) && <main className="studio-main studio-opening">
+              <button className="quiet-button" onClick={returnFromStudio}>Back to Customizations</button>
              {personalEditor?.entryId === studioTarget.entryId
                ? <p role="alert">Saved customization could not be read. <button onClick={() => setStudioReadRetry(value => value + 1)}>Try again</button></p>
                : <p role="status">Opening customization…</p>}
-             <button className="quiet-button" onClick={returnFromStudio}>Back to Customizations</button>
            </main>}
           {destination === "studio" && projectsReady && project?.mode !== "TEAM" && !unavailableTeam && !openingNewStudio && (!studioTarget.extensionId || studioTarget.conversationId || personalEditor?.entryId === studioTarget.entryId && personalEditor.shared === false) && <main className="studio-main"><Studio key={studioTarget.entryId} request={studioRequest} changed={reconcileSelection} beforeSelectionChange={beforeSelectionChange}
           target={studioTarget} ownerId={session.user.id} draftScope={session.draftScope ?? null} drafts={studioDrafts.current} recoveryKey={"daymark-studio-work:" + session.user.id + ":" + studioTarget.entryId} projects={projects.filter(item => item.mode !== "TEAM")}
           targeted={next => { if (currentStudioEntry.current === studioTarget.entryId && !lifetime.current.signal.aborted) rememberStudio({ ...next, entryId: studioTarget.entryId }); }}
           openCustomization={next => { if (currentStudioEntry.current === studioTarget.entryId && !lifetime.current.signal.aborted) void openStudio("overview", next); }}
           unavailable={() => { if (currentStudioEntry.current !== studioTarget.entryId || lifetime.current.signal.aborted) return; currentStudioEntry.current = null; setCustomizationNotice("That customization or conversation is unavailable. Choose a saved item or start a new one."); setDestination("customizations"); }} task={studioOrigin === "detail" && detail ? { title: detail.title, status: detail.status } : undefined}
-           back={returnFromStudio} backToTasks={returnToTasks} createNew={() => void openStudio("overview")} backLabel={studioOrigin === "detail" ? "Back to my task" : "Back to Customizations"} /></main>}
+           back={returnFromStudio} createNew={() => void openStudio("overview")} backLabel={studioOrigin === "detail" ? "Back to my task" : "Back to Customizations"} /></main>}
       </div>
       <dialog
         ref={detailRef}
@@ -2201,6 +2194,8 @@ function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, c
       {task && <p className={`status-label ${task.status}`}>
         {task.status === "completed" ? "✓ Completed" : "○ Open"}
       </p>}
+      {task?.status === "open" && completionReason && <p className="muted tag-hint">{completionReason}</p>}
+      {task?.status === "open" && complete && <button type="button" className="secondary task-complete" disabled={busy} onClick={complete}>Complete task</button>}
       {task?.creatorId && <p className="tag-hint">{task.assigneeName ? `Assigned to ${task.assigneeName}` : "Unassigned"}</p>}
       <label htmlFor="edit-priority">Priority</label>
       <select id="edit-priority" value={draft.priority}
@@ -2242,8 +2237,6 @@ function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, c
         <button type="button" className="quiet-button" onClick={close}>
           {closeLabel}
         </button>
-        {task?.status === "open" && completionReason && <p className="muted">{completionReason}</p>}
-        {task?.status === "open" && complete && <button type="button" className="quiet-button" disabled={busy} onClick={complete}>Complete task</button>}
         <button className="primary" disabled={busy || submitBlocked}>
           {task ? "Save changes" : "Add task"}
         </button>

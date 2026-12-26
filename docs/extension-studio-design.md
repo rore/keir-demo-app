@@ -1,6 +1,12 @@
 # Customization Studio: understand a change through conversation
 
-> **This describes the earlier Studio editor.** Daymark still uses it to read and decide on customizations saved by earlier versions. New Personal and Team work uses [SharedCompletionStudio.tsx](../src/web/SharedCompletionStudio.tsx). For what people see today, read [Create and change customizations](ai-authoring.md).
+> New Personal and Team work uses [Shared Studio](../src/web/SharedCompletionStudio.tsx). Daymark still uses the earlier editor for customizations saved by earlier versions. For the user guide, see [Create and change customizations](ai-authoring.md).
+
+## Shared Studio review
+
+The latest offer appears as a Review card in Conversation and as a full proposal in Rule. The Rule pane puts untested conditions next to Confirm and check. If there is a saved version, the proposal links to that version and says whether it is in use or off. When Daymark cannot compare the versions, both are still readable. Earlier offers stay folded and read-only in their original replies.
+
+Confirm and check saves the draft and checks its examples. Approve this draft records agreement to the exact checked version. Turn on starts using it. If a decision reply is lost, check saved work before deciding again. Checking does not repeat the decision.
 
 ## Direction for the earlier editor
 
@@ -43,7 +49,7 @@ Keep independent expected results inspectable. A mismatch shows what was wanted 
 
 ## Decisions and authority
 
-“Approve this change” records agreement to the exact proposal and its checked evidence. Explain that it does not turn the change on. After approval, offer a separate “Turn on” action. Before replacing an existing selection, name the behavior that will stop and the one that will start. Other triggers keep their current selections.
+“Approve this draft” records agreement to the exact proposal and its checked evidence. Explain that it does not turn the change on. After approval, offer a separate “Turn on” action. Before replacing an existing selection, name the behavior that will stop and the one that will start. Other triggers keep their current selections.
 
 Report confirmed activation separately from a submitted request. Unknown completion is not success; use the existing explicit readback/recovery operation. A changed proposal requires the applicable renewed checks and approval. The assistant cannot approve or activate for the person.
 

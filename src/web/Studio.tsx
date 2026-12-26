@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
-import { describeRule, readableTime, type RuleCondition, type RuleDescription } from "./rule-description";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { describeRule, readableTime, type RuleDescription } from "./rule-description";
 import StudioComposer from "./StudioComposer";
+import { MoreRow } from "./MoreRow";
 import type { RuleFacts } from "./SharedCompletionStudio";
 import "./Studio.css";
 
@@ -166,7 +167,6 @@ type Props = {
   changed: (generation: number) => void;
   beforeSelectionChange: () => void;
   back: () => void;
-  backToTasks: () => void;
   createNew: () => void;
   backLabel: string;
   target: StudioTarget;
@@ -183,7 +183,6 @@ type Props = {
 const knownTask = (task?: TaskPreview) => !!task && typeof task.title === "string" && !!task.title.trim() && typeof task.projectId === "string" && !!task.projectId;
 const knownScenarioTask = (task?: TaskPreview) => !!task && typeof task.id === "string" && !!task.id && typeof task.title === "string" && !!task.title.trim();
 const knownTasks = (tasks?: TaskPreview[] | null) => Array.isArray(tasks) && tasks.every(knownTask);
-type Condition = RuleCondition;
 export async function sha256(value: string) {
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return "sha256:" + Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
@@ -497,7 +496,7 @@ function CustomizationName({ ownerId, itemId, name, suggestion, disabled, reques
   </>;
 }
 
-export default function Studio({ request, changed, beforeSelectionChange, back, backToTasks, createNew, backLabel, target, ownerId, draftScope, drafts, recoveryKey, projects, targeted, openCustomization, unavailable, task }: Props) {
+export default function Studio({ request, changed, beforeSelectionChange, back, createNew, backLabel, target, ownerId, draftScope, drafts, recoveryKey, projects, targeted, openCustomization, unavailable, task }: Props) {
   const initialTarget = useRef(target);
   const extensionId = useRef(target.extensionId);
   const requestedConversation = useRef<string | null>(null);
@@ -511,7 +510,6 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
   const [activeSnapshot, setActiveSnapshot] = useState<{ ownerId: string; extensionId: string; revision: NonNullable<State["selection"]["revision"]>; generation: number; evidenceId: string | null } | null>(null);
   const [activeProof, setActiveProof] = useState<Evidence | null>(null);
   const [activeSummaryError, setActiveSummaryError] = useState("");
-  const [restart, setRestart] = useState<{ draftVersion: number; revisionId: string; generation: number; activeLabel: string; draftLabel: string } | null>(null);
   const [recoveryError, setRecoveryError] = useState("");
   const [deleted, setDeleted] = useState(false);
   const deletedTitle = useRef<HTMLHeadingElement>(null);
@@ -523,6 +521,9 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
   const [reviewOpen, setReviewOpen] = useState(false);
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [inlineOpen, setInlineOpen] = useState(false);
+  // Turning off is confirmed for one version in use. If another takes its place, the question goes away.
+  const [offGeneration, setOffGeneration] = useState<number | null>(null);
+  const [savedOverOffer, setSavedOverOffer] = useState<string | null>(null), [seenProposal, setSeenProposal] = useState<string | null>(null);
   const [state, setState] = useState<State | null>(null);
   const [retiredOperation, setRetiredOperation] = useState(false);
   const [trusted, setTrusted] = useState(false);
@@ -532,8 +533,10 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
   const [evidence, setEvidence] = useState<Evidence | null>(null);
   const [comparison, setComparison] = useState<{ selection: State["selection"]; proof: Evidence } | null>(null);
   const [comparisonError, setComparisonError] = useState("");
-  const [reviewEvidence, setReviewEvidence] = useState<Evidence | null>(null);
-  const [savedReview, setSavedReview] = useState<SavedReview | null>(null);
+   const [reviewEvidence, setReviewEvidence] = useState<Evidence | null>(null);
+   const [savedReview, setSavedReview] = useState<SavedReview | null>(null);
+   const loadedExamples = useRef<string | null>(null);
+   const keptReview = useRef<SavedReview | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
   const reviewLoad = useRef(0);
   const [exampleId, setExampleId] = useState<string | null>(null);
@@ -593,7 +596,6 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
   const canvasScroll = useRef(0);
   const managementReturn = useRef<{ view: typeof canvasView; position: number } | null>(null);
   const readingAnchor = useRef<{ scroller: HTMLElement; element: HTMLElement; top: number; revision: number } | null>(null);
-  const inlineInvoker = useRef<HTMLElement | null>(null);
   const documentReturn = useRef<{ top: number; outerTop: number; focus: HTMLElement | null; anchor: HTMLElement | null; offset: number } | null>(null);
   const reviewInvoker = useRef<HTMLElement | null>(null);
   const conversationReturn = useRef(0);
@@ -716,7 +718,7 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     : eligibleOffer ? offer!.evidenceId : state.evidence?.passed ? state.evidence.id : null) : null;
   const reviewKey = savedReview ? `${savedReview.owner.id}/${savedReview.extension.id}/${savedReview.revision.id}/${savedReview.draftVersion}/${savedReview.evidenceId}` : "";
   const ownActive = state?.selection.revision?.extensionId === state?.extension?.id ? state?.selection.revision : null;
-  const currentUse = state?.selection.revision ? state.selection.eligible ? `“${state.selection.revision.extensionName}” is in use.`
+   const currentUse = !trusted ? "Daymark couldn’t check which version is in use." : state?.selection.revision ? state.selection.eligible ? `“${state.selection.revision.extensionName}” is in use.`
     : "The saved setup could not be checked. Its use is unverified." : "No customization is in use.";
   const inspectionRevision = activeView ? ownActive : state?.draft ?? ownActive;
   const inspectionKey = inspectionRevision ? `${state!.owner.id}/${state!.extension!.id}/${inspectionRevision.id}/${inspectionRevision.suiteDigest ?? ""}` : "";
@@ -740,19 +742,26 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
   const reviewReady = !!savedReview && (savedReview.revision.kind !== "authored" || !!reviewSource && reviewSource.key === review
     && reviewSource.ownerId === savedReview.owner.id && reviewSource.revisionId === savedReview.revision.id && reviewSource.suiteDigest === savedReview.suiteDigest);
   const reviewedApproved = viewedCurrent && !!state?.approved && state.approvedEvidenceId === savedReview?.evidenceId && review === reviewKey;
-  const reviewAllowed = !retired && !!decisionEvidenceId && !!state?.draft && !disabled && !staleConversation && !historyView
-    && !restart;
-  const showSavedBehavior = !retired && !!state?.draft && !historyView && !restart;
+  const reviewAllowed = !retired && !!decisionEvidenceId && !!state?.draft && !disabled && !staleConversation && !historyView;
+  const showSavedBehavior = !retired && !!state?.draft && !historyView;
   const inlineAvailable = showSavedBehavior && !staleConversation;
+  const liveOffer = !historyView && !staleConversation ? conversation?.offer : null;
+  const showOffer = !!liveOffer && savedOverOffer !== liveOffer.digest;
+  const hasRule = showSavedBehavior || !!liveOffer;
+  const confirmOff = !!ownActive && offGeneration === state!.selection.generation;
+  const proposal = liveOffer?.digest ?? (state?.draft && ownActive?.id !== state.draft.id ? state.draft.id : null);
   const failedEvidenceId = state?.evidence && !state.evidence.passed && state.evidence.revisionId === state.draft?.id ? state.evidence.id : null;
   const simulationAvailable = canOpenReview(decisionEvidenceId ?? failedEvidenceId);
   const viewingCurrentFailure = viewedDraft && !!failedEvidenceId && savedReview?.evidenceId === failedEvidenceId;
   const newerEvidenceId = state?.evidence?.passed && state.evidence.id !== savedReview?.evidenceId ? state.evidence.id : null;
-  const latestReviewAvailable = !!savedReview && (!viewedCurrent || !!newerEvidenceId);
-  const viewedInUse = !!savedReview && trusted && state?.owner.id === savedReview.owner.id && state.extension?.id === savedReview.extension.id
-    && state.selection.eligible && state.selection.revision?.id === savedReview.revision.id
-    && state.selection.approvedEvidenceId === savedReview.evidenceId;
-  const reviewActionDisabled = disabled || !inlineOpen || reviewOpen || !canReview || !reviewReady || review !== reviewKey || !reviewAllowed;
+  const allMatched = !!reviewEvidence?.passed && decisionObservationsKnown && !!reviewEvidence.summary?.cases.length && reviewEvidence.summary.cases.every(item => item.verification === "matched") && !reviewError;
+   const viewedInUse = !!savedReview && trusted && state?.owner.id === savedReview.owner.id && state.extension?.id === savedReview.extension.id
+     && state.selection.eligible && state.selection.revision?.id === savedReview.revision.id
+     && state.selection.approvedEvidenceId === savedReview.evidenceId;
+   const earlierReview = inlineOpen && !!reviewEvidence && !!savedReview && !viewedInUse && (
+     keptReview.current === savedReview || !viewedCurrent && !viewingCurrentFailure ||
+     savedReview.evidenceId === loadedExamples.current && !!decisionEvidenceId && savedReview.evidenceId !== decisionEvidenceId);
+   const reviewActionDisabled = disabled || earlierReview || !inlineOpen || reviewOpen || !canReview || !reviewReady || review !== reviewKey || !reviewAllowed;
   const exampleLabel = (item: Evidence["reports"][number], index: number) => {
     if (guardCase(item)) return typeof item.label === "string" && item.label.trim() && item.label.trim() !== item.id ? item.label : "New task example " + (index + 1);
     const task = item.report.scenario?.task;
@@ -797,7 +806,7 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     const simulatedFailure = matches && observed?.status === "BLOCKED" && facts?.simulatedFailure === "invalid-host-context";
     const label = simulatedFailure ? "Safety check: required check unavailable" : exampleLabel(item, index);
     function outcome(result: GuardConsumption | null) {
-      return <><p>{compact ? <strong>{guardResultLabel(result)}</strong> : guardResultLabel(result)}</p>{result?.status === "DENIED"
+      return <><p>{guardResultLabel(result)}</p>{result?.status === "DENIED"
         ? <p>{result.result.message.trim() ? result.result.message : "This sample task does not meet the rule."}</p>
         : <p>{result?.status === "ALLOWED" ? "The app may continue its normal permission, validation and save checks."
           : result?.status === "BLOCKED" ? simulatedFailure
@@ -810,33 +819,16 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
           <p>{priorityLabel(proposal!.priority)} priority · {proposal!.tags.length ? `Tags ${proposal!.tags.join(", ")}` : "No tags"}
             {` · ${proposal!.hasNotes ? "Notes present" : "No notes"} · ${proposal!.hasDueDate ? "Due date present" : "No due date"}`}</p>
         </> : "The proposed task details could not be checked."}</dd></div>;
-    const expectedBlock = <div><dt>Expected</dt><dd>{matches && !compact ? <details><summary>Expected behavior</summary>{outcome(expected)}</details> : outcome(expected)}</dd></div>;
+    const expectedBlock = <div><dt>Expected</dt><dd>{outcome(expected)}</dd></div>;
     const result = matches ? unavailable ? "Saving stopped as expected" : "Matches" : "Needs another check";
+    if (compact) return story(item, index, matches ? "match" : "problem", label,
+      observed?.status === "DENIED" ? `Not saved. You see “${observed.result.message.trim() || "This sample task does not meet the rule."}”` : `${guardResultLabel(observed)}.`, result,
+      <dl>{situation}{expectedBlock}<div><dt>What happened</dt><dd>{outcome(observed)}</dd></div></dl>);
     return <article className="rs-example rs-workflow-case rs-guard-case" key={item.id} aria-label={`Example: ${label}`}
-      data-result={compact ? matches ? "match" : facts?.verification === "mismatched" ? "mismatch" : "unavailable" : undefined}>
-      {compact ? <details className="rs-case-disclosure" open={!matches || undefined}>
-        <summary className="rs-case-overview">
-          <div className="rs-case-situation"><h4>{simulatedFailure ? label : knownProposal(proposal)
-            ? `New task · ${proposal!.tags.length} ${proposal!.tags.length === 1 ? "tag" : "tags"} · ${proposal!.hasNotes ? "Notes present" : "No notes"}`
-            : "The proposed task details could not be checked."}</h4>
-            {!simulatedFailure && <small>{label}</small>}
-            {simulatedFailure && <small>This example deliberately makes the app unable to verify that the check is authorized to run.</small>}
-          </div>
-          <div className="rs-case-outcome"><strong>{guardResultLabel(observed)}</strong>
-            {observed?.status === "DENIED" && <small>{observed.result.message.trim() || "This sample task does not meet the rule."}</small>}
-            {unavailable && <small>{simulatedFailure ? "Required check deliberately unavailable. Saving stopped; no task was added." : "No valid decision was available. This does not establish whether the task meets the rule."}</small>}
-          </div>
-          <span className={`rs-example-result ${matches ? "rs-match" : "rs-mismatch"}`}>{result}</span>
-        </summary>
-        <dl className="rs-case-support">{situation}{expectedBlock}
-          <div><dt>Observed</dt><dd>{outcome(observed)}</dd></div>
-          <div><dt>Check result</dt><dd>{result}</dd></div>
-          <div><dt>Coverage limit</dt><dd>This saved input records whether notes are present, not raw note text. It does not prove whitespace normalization. Example tasks only; your tasks are unchanged.</dd></div>
-        </dl>
-      </details> : <><h4>{label}</h4><dl>{situation}{expectedBlock}
+      ><h4>{label}</h4><dl>{situation}{expectedBlock}
         <div><dt>What happened</dt><dd>{outcome(observed)}</dd></div>
         <div><dt>Result</dt><dd><p className={matches ? "rs-match" : "rs-mismatch"}>{result}</p></dd></div>
-      </dl></>}
+      </dl>
     </article>;
   }
   function checkedWorkflowExample(item: CheckedCase, index: number, compact: boolean, facts?: CaseSummary) {
@@ -857,7 +849,6 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
       : native?.error?.code === "ACCESS_DENIED" ? "The task could not be checked because access was denied."
       : native?.error?.code === "ADAPTER_TRANSIENT" ? "The task was temporarily unavailable." : "Could not check the triggering task.";
     const unknown = observed?.effect === "UNKNOWN";
-    const failed = ["FAIL", "MISMATCH"].includes(item.report.status);
     const expected = item.expected;
     const currentRule = compact && reviewEvidence?.revisionId === summaryRevision ? workflowSummary : null;
     const uncertainWrite = unknown && currentRule?.capability === "tasks.update" && currentRule.step
@@ -930,7 +921,7 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     const lookupOutcome = `${currentRule?.capability === "tasks.create" ? "No task was created" : "No change"} because an open task matched.`;
     const observedOutcome = observed?.effect === "NOT_OBSERVED" || !observed ? "This example could not show whether a task changed."
       : writeRejected ? lastCall === "tasks.create" ? "Daymark couldn’t add the new task." : "Daymark couldn’t update the task. It stayed unchanged."
-      : noChangeReason ? `No change. ${noChangeReason}` : effects(observed, true);
+      : noChangeReason ? compact ? "No change." : `No change. ${noChangeReason}` : effects(observed, true);
     const body = <>
       <dl>
         <div><dt>Situation</dt><dd>{title}{project && ` in “${project}”`}{task?.status && !(exampleTime && task.status === "COMPLETED") && ` · ${task.status === "COMPLETED" ? "Completed" : "Unfinished"}`}
@@ -948,20 +939,37 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
         </dd></div>}
       </dl>
       {unknown && <p>The task may have changed. Check before trying again.</p>}
-      {compact && failed && viewingCurrentFailure && <button type="button" className="rs-link" disabled={sendDisabled || !authoring?.availability.available}
-        onClick={() => document.getElementById("studio-message")?.focus()}>Describe a correction</button>}
     </>;
-    return <article className="rs-example rs-workflow-case" key={item.id} aria-label={"Example: " + situation}
-      data-result={compact ? facts?.verification === "mismatched" ? "mismatch" : unknown ? "unknown" : matched ? "match" : "unavailable" : undefined}>
-      {compact ? <details className="rs-case-disclosure" open={facts?.verification === "mismatched" || facts?.outcome === "uncertain" || undefined}>
-        <summary className="rs-case-overview"><span className="rs-case-situation"><strong>{situation}</strong></span>
-          <span className="rs-case-outcome">{blockingLookup ? lookupOutcome : observedOutcome}</span>
-          <span className={`rs-example-result ${facts?.verification === "mismatched" ? "rs-mismatch" : matched && !unknown ? "rs-match" : ""}`}>{result}</span></summary>
-        <div className="rs-case-support">{body}</div>
-      </details> : body}
+    if (compact) return story(item, index, matched && !unknown ? "match" : unknown ? "unconfirmed" : "problem", <>{situation}{knownScenarioTask(task) && task!.title !== "Example task" && <span className="muted"> · Example task {title}</span>}</>,
+      blockingLookup ? lookupOutcome : `${readUnavailable && lastCall === "tasks.openMatch" ? "Daymark could not check for a matching open task. " : ""}${observedOutcome}`, result, body);
+    return <article className="rs-example rs-workflow-case" key={item.id} aria-label={"Example: " + situation}>
+      {body}
     </article>;
   }
 
+  // One example as a short story. Anything other than a match also shows what was expected, without opening anything.
+  function story(item: CheckedCase, index: number, state: "match" | "unconfirmed" | "problem", told: ReactNode, outcome: ReactNode, result?: string, detail?: ReactNode) {
+    return <article key={item.id} className="example-story" data-result={state} aria-label={`Example ${index + 1}`}><span className="example-number" aria-hidden="true">{index + 1}</span>
+      <p>{told}</p><p className="example-result">{outcome}</p>
+      {state !== "match" && <><p className="example-problem">{result}</p>{detail}</>}</article>;
+  }
+  function exampleStory(item: CheckedCase, index: number, proof: Evidence) {
+    const facts = proof.summary?.cases.find(row => row.id === item.id);
+    const proposal = item.report.scenario?.proposal, result = guardConsumption(item.report.consumption);
+    if (!guardCase(item) || facts?.verification !== "matched" || item.report.status !== "PASS" || !checkedObservation(item)) return checkedExample(item, index, true, proof);
+    const simulated = result?.status === "BLOCKED" && facts.simulatedFailure === "invalid-host-context";
+    if (!simulated && (!knownProposal(proposal) || !["DENIED", "ALLOWED"].includes(result?.status ?? ""))) return checkedExample(item, index, true, proof);
+    // Say what is usual about a task only when this rule looks at it.
+     const rule = earlierReview ? describeRule(savedReview?.revision.ruleDescription, projectName) : displayedRule;
+     const looksAt = (word: RegExp) => !rule?.complete || word.test(rule.onlyWhen ?? ""), task = knownProposal(proposal) ? proposal! : undefined;
+    const project = task && projectName(task.projectId), projects = new Set(proof.reports.map(other => other.report.scenario?.proposal?.projectId).filter(Boolean));
+    const told = task ? [`Add a task${project ? ` in “${project}”` : projects.size > 1 ? " in a project whose name is unavailable" : ""}`,
+      ...(task.priority !== "normal" || looksAt(/priority/i) ? [`${priorityLabel(task.priority).toLowerCase()} priority`] : []),
+      ...(task.tags.length ? [`tagged ${task.tags.map(tag => `“${tag}”`).join(", ")}`] : looksAt(/tag/i) ? ["no tags"] : []),
+      ...(task.hasNotes ? ["with notes"] : looksAt(/notes/i) ? ["no notes"] : []), ...(task.hasDueDate ? ["with a due date"] : looksAt(/due/i) ? ["no due date"] : [])].join(", ") : "Add a task";
+    return story(item, index, "match", simulated ? "Add a task while Daymark can’t run this check" : told,
+      simulated ? "Not saved. Daymark stops rather than skip the check." : result?.status === "DENIED" ? `Not saved. You see “${result.result.message.trim() || "This sample task does not meet the rule."}”` : "This rule lets it through.");
+  }
   function beforeAfter(proof: Evidence) {
     const item = proof.reports.find(item => proof.summary?.cases.some(row => row.id === item.id && row.verification === "matched" && row.outcome === "changed"));
     const before = item?.report.scenario?.task, observed = item?.report.observed;
@@ -1000,14 +1008,17 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     </section>;
   }
 
-  function simulationLimits(proof: Evidence, timing: string | null | undefined) {
-    const matched = proof.reports.filter(item => proof.summary?.cases.some(row => row.id === item.id && row.verification === "matched"));
-    const codes = new Set(matched.map(item => item.report.native?.error?.code));
-    const uncovered = [!codes.has("TASK_NOT_FOUND") && "a missing task", !codes.has("ACCESS_DENIED") && "denied access",
-      !matched.some(item => item.report.observed?.effect === "NONE" && item.report.native?.error && ["tasks.create", "tasks.update"].includes(item.report.calls?.at(-1)?.capability ?? "")) && "a rejected change",
-      !matched.some(item => item.report.observed?.effect === "UNKNOWN") && "a change whose result cannot be confirmed"].filter(Boolean) as string[];
-    return <p className="rs-coverage"><strong>Not covered by this simulation</strong><br />{uncovered.length
-      ? `These examples do not cover ${new Intl.ListFormat("en").format(uncovered)}.` : "Only the situations listed here were simulated. Other inputs and problems may behave differently."}
+   function uncoveredCases(proof: Evidence) {
+     const matched = proof.reports.filter(item => proof.summary?.cases.some(row => row.id === item.id && row.verification === "matched"));
+     const codes = new Set(matched.map(item => item.report.native?.error?.code));
+     // A check before saving reads no task and changes nothing, so those problems cannot happen to it.
+     return proof.reports.every(guardCase) ? [] : [!codes.has("TASK_NOT_FOUND") && "a missing task", !codes.has("ACCESS_DENIED") && "denied access",
+       !matched.some(item => item.report.observed?.effect === "NONE" && item.report.native?.error && ["tasks.create", "tasks.update"].includes(item.report.calls?.at(-1)?.capability ?? "")) && "a rejected change",
+       !matched.some(item => item.report.observed?.effect === "UNKNOWN") && "a change whose result cannot be confirmed"].filter(Boolean) as string[];
+   }
+   function simulationLimits(proof: Evidence, timing: string | null | undefined, uncovered = uncoveredCases(proof)) {
+     return <p className="rs-coverage" id={proof === reviewEvidence ? "studio-untested" : undefined} tabIndex={-1}><strong>{uncovered.length || timing ? "Not tested by these examples" : "Example coverage"}</strong><br />{uncovered.length
+      ? `These examples do not cover ${new Intl.ListFormat("en").format(uncovered)}.` : "Only the situations listed here were tried. Other tasks and problems may behave differently."}
       {timing && " They do not show whether this fixed elapsed duration fits your needs around clock changes."}</p>;
   }
   function exampleOverview(proof: Evidence) {
@@ -1058,31 +1069,15 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
       };
       const stage = item.report.mismatches?.find(mismatch => Object.hasOwn(mismatchReason, mismatch.stage ?? ""))?.stage;
       const reason = stage ? mismatchReason[stage as keyof typeof mismatchReason] : undefined;
-      return <article className="rs-example rs-compact-case" key={item.id} aria-label={"Example: " + situation}
-        data-result={failed ? "mismatch" : uncertain ? "unknown" : matches ? "match" : "unavailable"}>
-        <details className="rs-case-disclosure" open={failed || uncertain || undefined}>
-        <summary className="rs-case-overview">
-        <div className="rs-compact-situation"><strong>{situation}</strong>
-          {source?.status && knownScenarioTask(source) && <small>Sample task: “{source.title}”{source.projectName && source.status !== "COMPLETED" && ` · ${source.projectName}`}</small>}
-        </div>
-        <span className="rs-case-outcome">{failed && !observed && !uncertain ? "This check couldn’t verify whether a task was created."
-          : observedTasks(item.report.observed, actualProject ?? outcomeProject)}{differentProject && " The created task used a different project than expected."}</span>
-        <span className="rs-example-result">{failed ? stage === "STUB" && !observed && !uncertain ? "Could not check this example" : "Needs correction"
-          : matchesUncertainty ? "Matches the expected uncertainty. Task creation is not confirmed."
-          : matches ? "Matches" : uncertain ? "Unknown" : "Result unavailable"}</span>
-        </summary>
-        <div className="rs-case-support">
+      const happened = <>{failed && !observed && !uncertain ? "This check couldn’t verify whether a task was created." : observedTasks(item.report.observed, actualProject ?? outcomeProject)}{differentProject && " The created task used a different project than expected."}</>;
+      return story(item, index, matches ? "match" : uncertain && !failed ? "unconfirmed" : "problem",
+        <>{situation}{source?.status && knownScenarioTask(source) && source.title !== "Example task" && <span className="muted"> · Example task “{source.title}”{source.projectName && source.status !== "COMPLETED" && ` in “${source.projectName}”`}</span>}</>, happened,
+        failed ? stage === "STUB" && !observed && !uncertain ? "Could not check this example" : "Needs correction"
+          : matchesUncertainty ? "Matches the expected uncertainty. Task creation is not confirmed." : uncertain ? "Unknown" : "Result unavailable",
         <dl><div><dt>Situation</dt><dd>{knownScenarioTask(source) ? taskDetails(source!) || source!.title : "The task situation was not recorded."}</dd></div>
           <div><dt>Expected</dt><dd>{expectedTasks(item.expected, wantedProject ?? outcomeProject)}</dd></div>
-          <div><dt>What happened</dt><dd>{failed && !observed && !uncertain ? "This check couldn’t verify whether a task was created."
-          : observedTasks(item.report.observed, actualProject ?? outcomeProject)}{differentProject && " The created task used a different project than expected."}</dd></div>
-          {failed && <div><dt>This example needs a correction</dt><dd>{reason ?? "The saved check did not pass."}</dd></div>}
-        </dl>
-        {failed && viewingCurrentFailure && <button type="button" className="rs-link rs-case-correction" disabled={sendDisabled || !authoring?.availability.available}
-          onClick={() => document.getElementById("studio-message")?.focus()}>Describe a correction</button>}
-        </div>
-        </details>
-      </article>;
+          <div><dt>What happened</dt><dd>{happened}</dd></div>
+          {failed && <div><dt>This example needs a correction</dt><dd>{reason ?? "The saved check did not pass."}</dd></div>}</dl>);
     }
     return <article className="rs-example" key={item.id} aria-label={"Example: " + exampleLabel(item, index)}>
       {knownScenarioTask(source) ? <div className="rs-example-task"><span className="rs-task-mark" aria-hidden="true">{source!.status === "COMPLETED" ? "✓" : "○"}</span><div><small>Example task · {source!.projectName ?? (source!.projectId ? "Example project" : "Project not observed")}</small><h4>{source!.title}</h4><p>{source!.status === "COMPLETED" ? "Completed" : source!.status === "OPEN" ? "Unfinished" : "Status not recorded"}</p></div></div>
@@ -1152,8 +1147,8 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     return intent;
   }
   function visibleFocus(...nodes: (HTMLElement | null | undefined)[]) {
-    return nodes.find(node => node?.isConnected && node.getClientRects().length
-      && !node.matches(":disabled, [aria-disabled='true']") && !node.closest("[hidden], [inert]"));
+    return nodes.find(node => node?.isConnected && node.checkVisibility({ visibilityProperty: true })
+      && !node.matches(":disabled, [aria-disabled='true']") && !node.closest("[inert]"));
   }
   function closeReview() {
     developerTools.current?.removeAttribute("open");
@@ -1185,6 +1180,7 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     if (locked.current || !trusted || !state?.extension || !ownActive) return;
     const snapshot = { ownerId: state.owner.id, extensionId: state.extension.id, revision: ownActive,
       generation: state.selection.generation, evidenceId: state.selection.approvedEvidenceId };
+    setReview(""); setReviewEvidence(null); setReviewSource(null);
     setActiveSnapshot(snapshot); setActiveProof(null); setActiveSummaryError(""); setActiveView(true); openPane("active");
     if (!state.selection.eligible || snapshot.revision.provenance === "operator" || !snapshot.evidenceId) {
       setActiveSummaryError("No verified task examples are available for this version. Inspect its saved source and checks.");
@@ -1246,12 +1242,13 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     followConversation.current = log.scrollHeight - log.scrollTop - log.clientHeight < 32;
     if (followConversation.current) setNewMessages(false);
   }
-  function preserveReviewReading() {
-    const scroller = pageScroller() ?? (currentPane.current.open ? canvas.current : chatLog.current);
-    const bounds = scroller?.getBoundingClientRect();
-    readingAnchor.current = null;
-    if (!scroller || !bounds || bounds.height <= 0) return;
-    const visible = Array.from(scroller.querySelectorAll<HTMLElement>(".rs-example"))
+   function preserveReviewReading() {
+     const rule = room.current?.querySelector<HTMLElement>(".rs-decision-brief");
+     const scroller = currentPane.current.open ? canvas.current : rule?.clientHeight ? rule : conversationScroller();
+     const bounds = scroller?.getBoundingClientRect();
+     readingAnchor.current = null;
+     if (!scroller || !bounds || bounds.height <= 0 || scroller === rule && scroller.scrollTop === 0) return;
+    const visible = Array.from(scroller.querySelectorAll<HTMLElement>(".rs-example, .example-story"))
       .map(element => ({ element, rect: element.getBoundingClientRect() }))
       .filter(({ rect }) => rect.height > 0 && rect.bottom > bounds.top && rect.top < bounds.bottom);
     visible.sort((first, second) => Math.abs(first.rect.top - bounds.top) - Math.abs(second.rect.top - bounds.top));
@@ -1260,11 +1257,14 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     const anchor = visible.find(row => row.element.closest("details[open]")) ?? proposed ?? closest;
     if (anchor) readingAnchor.current = { scroller, element: anchor.element, top: anchor.rect.top, revision: readingRevision.current };
   }
-  function apply(next: State) {
-    if (next.owner.id !== ownerId || next.extension?.id !== extensionId.current && !(next.extension === null && extensionId.current === null)) throw new Error("Customization identity mismatch");
-    stateEpoch.current++;
-    setRestart(null);
-    preserveReviewReading();
+   function apply(next: State, retainReading = true) {
+     if (next.owner.id !== ownerId || next.extension?.id !== extensionId.current && !(next.extension === null && extensionId.current === null)) throw new Error("Customization identity mismatch");
+     stateEpoch.current++;
+     const nextEvidenceId = next.approved && next.approvedEvidenceId || next.evidence?.id;
+     const changedReview = savedReview && (!sameReviewDraft(next, savedReview) || nextEvidenceId !== savedReview.evidenceId);
+     if (retainReading && changedReview && reviewEvidence && !currentPane.current.open &&
+         room.current?.querySelector("#studio-review details[open]")?.getClientRects().length) keptReview.current = savedReview;
+     preserveReviewReading();
     setState(next);
     setTrusted(true);
     setRestore("");
@@ -1302,6 +1302,8 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     const inset = [...page.querySelectorAll<HTMLElement>(":scope > .rs-header, :scope > .rs-status-summary")]
       .filter(node => getComputedStyle(node).position === "sticky").reduce((height, node) => height + node.offsetHeight, 12);
     page.style.setProperty("--rs-anchor", `${inset}px`);
+    // The rule’s name, state and decision stay in view above whatever is opened below them.
+    page.style.setProperty("--rs-rule-head", `${(page.querySelector<HTMLElement>(".rs-rule-head")?.offsetHeight ?? 0) + 8}px`);
   }
   function focusInline(id: string) {
     const intent = ++focusIntent.current, reading = ++readingRevision.current;
@@ -1309,11 +1311,14 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     requestAnimationFrame(() => {
       if (!mounted.current || focusIntent.current !== intent || readingRevision.current !== reading || currentPane.current.open) return;
       syncScrollInset();
-      const heading = chatLog.current?.querySelector<HTMLElement>("#" + id);
-      if (studioPage.current?.parentElement) studioPage.current.parentElement.scrollTop = 0;
+      const heading = studioPage.current?.querySelector<HTMLElement>("#" + id);
+      const page = studioPage.current?.parentElement;
+      if (page) page.scrollTop = 0;
       heading?.focus({ preventScroll: true });
+      // On a short screen the whole page scrolls, so its top already shows the rule's name and decision.
+      if (id === "studio-saved-change" && page && getComputedStyle(page).overflowY === "auto" && page.scrollHeight > page.clientHeight) return;
       heading?.scrollIntoView({ block: "start", container: "nearest" } as ScrollIntoViewOptions & { container: "nearest" });
-      const target = heading?.querySelector<HTMLElement>("button") ?? heading, log = chatLog.current;
+      const target = heading?.querySelector<HTMLElement>("button") ?? heading, log = heading?.closest<HTMLElement>(".rs-decision-brief, .rs-messages");
       if (target && log) log.scrollTop += Math.max(0,
         target.getBoundingClientRect().bottom - Math.min(innerHeight, log.getBoundingClientRect().bottom) + 12);
       const outer = studioPage.current?.parentElement;
@@ -1334,10 +1339,9 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     followConversation.current = false;
   }
   function openSummary() {
-    if (!showSavedBehavior || !trusted) return;
-    rememberChat();
-    ++reviewLoad.current; ++viewIntent.current;
-    setReviewLoading(false); setInlineOpen(false); setSummaryOpen(true); setActiveView(false);
+    if (!hasRule || !trusted) return;
+    rememberChat(); setSeenProposal(proposal);
+    setSummaryOpen(true); setActiveView(false);
     developerTools.current?.removeAttribute("open");
     currentPane.current = { ...currentPane.current, open: false };
     setReviewOpen(false); setPane("conversation");
@@ -1346,9 +1350,9 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
   function closeDocument() {
     const saved = documentReturn.current;
     documentReturn.current = null;
-    ++reviewLoad.current; ++viewIntent.current; ++readingRevision.current;
+    ++readingRevision.current;
     const focus = ++focusIntent.current;
-    setSummaryOpen(false); setInlineOpen(false); setReviewLoading(false);
+    setSummaryOpen(false);
     requestAnimationFrame(() => {
       if (!mounted.current || focusIntent.current !== focus || currentPane.current.open) return;
       const log = conversationScroller();
@@ -1360,17 +1364,6 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
       }
       visibleFocus(saved?.focus, document.getElementById("studio-view-saved"), document.getElementById("studio-message"), log)?.focus({ preventScroll: true });
       if (log) trackConversation(log);
-    });
-  }
-  function hideInline() {
-    ++reviewLoad.current; ++viewIntent.current; ++readingRevision.current;
-    setInlineOpen(false); setReviewLoading(false);
-    const focus = ++focusIntent.current;
-    requestAnimationFrame(() => {
-      if (!mounted.current || focusIntent.current !== focus || currentPane.current.open) return;
-      const invoker = inlineInvoker.current;
-      visibleFocus(invoker, document.getElementById("studio-saved-change"), document.getElementById("studio-view-saved"),
-        document.getElementById("studio-message"), chatLog.current)?.focus({ preventScroll: true });
     });
   }
   async function readReviewState(snapshot: SavedReview, current: () => boolean, failed = false, activating = false) {
@@ -1390,31 +1383,19 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     return !!state?.draft && !!state.extension && inlineAvailable && !disabled && !locked.current && !!proofId
       && (proofId === failedEvidenceId || reviewAllowed && (savedProofEligible(state, proofId) || eligibleOffer && offer?.evidenceId === proofId));
   }
-  function cancelRestart() {
-    const intent = ++viewIntent.current, focus = ++focusIntent.current, item = extensionId.current;
-    setRestart(null);
-    requestAnimationFrame(() => {
-      if (!mounted.current || authoringLifetime.current.signal.aborted || extensionId.current !== item
-        || viewIntent.current !== intent || focusIntent.current !== focus || currentPane.current.open) return;
-      visibleFocus(document.getElementById("studio-view-active"), document.getElementById("studio-view-saved"),
-        document.getElementById("studio-message"), chatLog.current)?.focus();
-    });
-  }
-  async function openReview(evidenceId?: string, destination: "studio-saved-change" | "studio-review-heading" = "studio-review-heading") {
+  async function openReview(evidenceId?: string, destination: "studio-saved-change" | "studio-review-heading" = "studio-review-heading", quiet = false) {
     const proofId = evidenceId ?? decisionEvidenceId ?? failedEvidenceId;
     const failed = !!proofId && proofId === failedEvidenceId;
     if (!state?.draft || !state.extension || !proofId || !canOpenReview(proofId)) return;
     const snapshot: SavedReview = structuredClone({ owner: state.owner, extension: state.extension, revision: state.draft,
       draftVersion: state.draftVersion, evidenceId: proofId, suiteDigest: state.draft.suiteDigest ?? null, selection: state.selection });
-    rememberChat();
+    if (!quiet) rememberChat();
     const key = `${snapshot.owner.id}/${snapshot.extension.id}/${snapshot.revision.id}/${snapshot.draftVersion}/${proofId}`;
-    const same = !!savedReview && reviewKey === key && savedReview.suiteDigest === snapshot.suiteDigest;
     const load = ++reviewLoad.current;
-    const intent = ++viewIntent.current, epoch = stateEpoch.current, requestSerial = serial.current;
-    const invoker = document.activeElement;
-    if (invoker instanceof HTMLElement && !invoker.closest("#studio-review")) inlineInvoker.current = invoker;
+    const intent = quiet ? viewIntent.current : ++viewIntent.current;
+    const epoch = stateEpoch.current, requestSerial = serial.current;
     setSavedReview(snapshot);
-    if (!same) { setReviewEvidence(null); setReviewSource(null); }
+    setReviewEvidence(null); setReviewSource(null);
     setReview("");
     setReviewError(""); setReviewLoading(true);
     if (currentPane.current.open) {
@@ -1423,9 +1404,9 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
       setReviewOpen(false); setPane("conversation");
     }
     setActiveView(false);
-    setSummaryOpen(true);
+    if (!quiet) setSummaryOpen(true);
     setInlineOpen(true);
-    const reading = focusInline(destination);
+    const reading = quiet ? readingRevision.current : focusInline(destination);
     const current = () => mounted.current && !authoringLifetime.current.signal.aborted && reviewLoad.current === load
       && viewIntent.current === intent && !currentPane.current.open && serial.current === requestSerial && stateEpoch.current === epoch
       && extensionId.current === snapshot.extension.id && ownerId === snapshot.owner.id;
@@ -1454,13 +1435,16 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
         setReviewError("The exact saved change and its examples could not be confirmed. Approval is unavailable. Your current setup has not changed.");
       } else if (actionable) setReview(key);
     } catch {
-      if (current()) { setReview(""); setReviewError("The exact saved change and its examples could not be confirmed. Approval is unavailable. Your current setup has not changed."); }
+      if (current()) {
+        setReviewEvidence(null);
+        setReviewError("The exact saved change and its examples could not be confirmed. Approval is unavailable. Your current setup has not changed.");
+      }
     } finally {
       if (mounted.current && reviewLoad.current === load && viewIntent.current === intent) {
         setReviewLoading(false);
         // Loading can briefly put the heading at the end of the scroll area.
         // Retain this destination as results grow, unless the person moved on.
-        if (readingRevision.current === reading && document.activeElement?.id === destination) focusInline(destination);
+         if (!quiet && readingRevision.current === reading && document.activeElement?.id === destination) focusInline(destination);
       }
     }
   }
@@ -1468,7 +1452,7 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     if (locked.current) return;
     locked.current = true;
     const turn = ++serial.current;
-    setBusy("Checking saved customizations…"); setError("");
+    setBusy("Checking saved customizations…");
     try {
       let next: State;
       if (extensionId.current) next = await callbacks.current.request<State>(extensionPath());
@@ -1477,11 +1461,14 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
         next = { owner: collection.owner, selection: collection.selection, catalog: collection.catalog, executionAvailability: collection.executionAvailability, extension: null,
           draftVersion: 0, draft: null, evidence: null, approved: false, approvedEvidenceId: null, restoreTargets: [], history: [], evidenceHistory: [] };
       }
-      if (mounted.current && serial.current === turn) { apply(next); setNotice(announce ? "Saved state checked." : ""); return next; }
+       if (mounted.current && serial.current === turn) {
+         if (announce) keptReview.current = null;
+         apply(next, !announce); setError(""); setNotice(announce ? "Saved state checked." : ""); return next;
+       }
     } catch (failure) {
       if (mounted.current && serial.current === turn) {
         if ((failure as { status?: number }).status === 404 && extensionId.current) callbacks.current.unavailable();
-        setTrusted(false); setError("Saved customization could not be checked. Reload saved state before making another change.");
+        setTrusted(false); setError(previous => previous || "Saved customization could not be checked. Reload saved state before making another change.");
       }
     } finally {
       if (mounted.current && serial.current === turn) { locked.current = false; setBusy(""); }
@@ -1848,9 +1835,18 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     const log = conversationScroller();
     if (log && followConversation.current) log.scrollTop = log.scrollHeight;
   }, [conversation?.review?.evidenceId]);
-  useEffect(() => {
-    if (restart) document.getElementById("studio-restart-confirm")?.focus();
-  }, [restart]);
+  // The examples belong to the rule on screen, so they load with it. This never moves the person or their focus.
+  const ownExamples = simulationAvailable && !reviewOpen ? decisionEvidenceId ?? failedEvidenceId : null;
+  // Reading that was cut short, for example by opening History, starts again when the rule is back on screen.
+  const settled = reviewLoading || !!reviewError || !!reviewEvidence && (review === reviewKey || viewingCurrentFailure);
+  const shownExamples = settled && inlineOpen && savedReview && state?.draft && savedReview.revision.id === state.draft.id && savedReview.draftVersion === state.draftVersion
+    && (viewedInUse || savedReview.selection.generation === state.selection.generation) ? savedReview.evidenceId : null;
+   useEffect(() => {
+     if (!ownExamples || shownExamples && loadedExamples.current === ownExamples) return;
+     if (earlierReview && keptReview.current === savedReview) return;
+     loadedExamples.current = ownExamples;
+     if (shownExamples !== ownExamples) void openReview(ownExamples, undefined, true);
+   }, [ownExamples, shownExamples, earlierReview, savedReview]);
   useEffect(() => {
     const previous = document.title;
     document.title = "Customization Studio | Daymark";
@@ -1895,8 +1891,8 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
         const result = await readReviewState(savedReview, current, false, operation === "activate");
         if (!result || !current()) return;
         if (!result.currentProof) {
-          apply(result.latest); setReview("");
-          setReviewError("The saved change or its approval changed. Reopen the current checked examples before making a decision.");
+          apply(result.latest); setReview(""); setReviewEvidence(null); setReviewSource(null);
+          setError("Your decision was not sent because the saved change or its approval changed. Review the current checked examples before deciding again.");
           return;
         }
       }
@@ -1906,7 +1902,7 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
       if (!mounted.current || serial.current !== turn) return;
       const followReading = readingRevision.current === reading;
       if ((operation === "approve" || operation === "activate") && followReading && viewIntent.current === view && focusIntent.current === focus)
-        focusUse.current = { view, focus, reading, target: operation === "approve" ? "use-customization" : "studio-use-confirmed" };
+        focusUse.current = { view, focus, reading, target: operation === "approve" ? "use-customization" : "studio-customization-status" };
       if (operation === "disable" && followReading && viewIntent.current === view && focusIntent.current === focus)
         focusUse.current = { view, focus, reading, target: "studio-customization-status" };
       apply(next);
@@ -1914,11 +1910,6 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
           || next.selection.approvedEvidenceId !== savedReview.evidenceId || !next.selection.eligible)) {
         setReview(""); setReviewError("The version in use could not be confirmed from these examples. Reopen the saved changes.");
         return;
-      }
-      if (operation === "restart") {
-        historyMode.current = false; setHistoryView(false);
-        setConversation(null); setEvidence(null); setReview(""); setReviewSource(null); setInspection(null); setActiveView(false);
-        callbacks.current.targeted({ extensionId: extensionId.current, conversationId: null });
       }
       const resultMessage = operation === "approve" && next.executionAvailability?.available === false
         ? `This change is approved and saved. ${next.executionAvailability.message || "Task customizations cannot run in this installation yet. Your tasks still work."} Your current setup has not changed.` : message;
@@ -1934,21 +1925,21 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     } catch (failure) {
       if (!mounted.current || serial.current !== turn) return;
       setTrusted(false);
-      if (decision) setReview("");
-      const conflict = (failure as { status?: number })?.status === 409;
-      setError(!dispatched ? "The saved change could not be confirmed before sending a decision."
-        : conflict ? "The saved proposal or selection changed. Checking the server before you try again."
-        : "The request did not finish here. It may have reached the server. Checking saved state before you try again.");
+      if (decision) { setReview(""); setReviewEvidence(null); setReviewSource(null); }
+      const conflict = dispatched && (failure as { status?: number })?.status === 409;
+      const outcome = !dispatched ? "Your decision was not sent because the saved change could not be confirmed."
+        : conflict ? "Your decision was not saved because the saved proposal, proof or selection changed."
+        : "Daymark can’t tell whether your request was saved.";
+      setError(`${outcome} Checking saved state.`);
       try {
         const next = await callbacks.current.request<State>(extensionPath());
         if (mounted.current && serial.current === turn) {
           apply(next);
-          if (operation === "activate" && conflict && next.approvedEvidenceId !== savedReview?.evidenceId)
-            setReviewError("The approved examples changed. Reopen the current checked examples before turning this on.");
+          setError(outcome);
           setNotice("Saved state reloaded. Check the proposal, approval and In use choice before making another request.");
         }
       } catch {
-        if (mounted.current && serial.current === turn) setError("The request's outcome could not be checked. Reload saved state before retrying any change.");
+        if (mounted.current && serial.current === turn) setError(`${outcome} Saved state could not be checked.`);
       }
     } finally {
       if (mounted.current && serial.current === turn) { locked.current = false; setBusy(""); }
@@ -2104,7 +2095,7 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     }
   }
   async function openOfferedCustomization(offered: OpenCustomization) {
-    if (locked.current || activeAuthoring || pendingTurn || restart) return;
+    if (locked.current || activeAuthoring || pendingTurn) return;
     locked.current = true;
     const turn = ++serial.current, currentItem = extensionId.current;
     setBusy("Checking customization…"); setError("");
@@ -2153,6 +2144,13 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     <p role="status">This submitted request belongs to a deleted customization. It cannot be continued. Nothing was retried or created.</p>
     {recoveryError && <p role="alert">{recoveryError}</p>}
     <button className="quiet-button" onClick={() => callbacks.current.unavailable()}>Back to Customizations</button></section>;
+   const reviewTiming = describeRule(savedReview?.revision.ruleDescription, projectName)?.timing;
+   const reviewGaps = reviewEvidence ? uncoveredCases(reviewEvidence) : [];
+   const moreAboutRule = (displayedRule || beforeCreate) && <MoreRow title="More about this rule" hint="What it leaves alone, and its limits">
+     {displayedRule?.unchanged && <p>{displayedRule.unchanged}</p>}
+     {beforeCreate && <p>This rule can stop a new task from being added. Your rules for tasks added or completed run afterward.</p>}
+     {displayedRule?.timing && <p>{displayedRule.timing}</p>}
+     {displayedRule && <><h5>In full</h5><p className="rs-rule-summary">{displayedRule.summary}</p></>}</MoreRow>;
   return <section className={`read-studio${reviewOpen ? " rs-review-open" : ""}${inlineOpen ? " rs-inline-open" : ""}${summaryOpen && !reviewOpen ? " rs-document-open" : ""}`} aria-label="Customization Studio" ref={studioPage}
     onWheelCapture={() => { readingRevision.current++; }} onPointerDownCapture={() => { readingRevision.current++; }} onKeyDownCapture={() => { readingRevision.current++; }} onScroll={event => {
     if (event.target !== event.currentTarget) return;
@@ -2163,43 +2161,42 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     <header className="rs-header">
       <p className="rs-subject-context">Customizations{trigger ? ` / ${taskTriggerGroup(state?.extension?.hookId) ?? trigger}` : ""}</p>
       <h1 id="studio-title" tabIndex={-1} title={state?.extension?.name}>{state?.extension?.name ?? (target.extensionId ? "Opening customization…" : target.conversationId ? "Opening conversation…" : "New customization")}</h1>
+      <p className="rs-scope">Personal</p>
       <div className="rs-header-actions" role="group" aria-label="Customization actions">
-      {summaryOpen && !reviewOpen && <button id="studio-return-chat" aria-label="Back to conversation" onClick={closeDocument}>← Chat</button>}
-      {showSavedBehavior && <button id="studio-view-saved" aria-label={decisionEvidenceId ? latestReviewAvailable && inlineOpen ? "See current proposal" : "See proposed change" : "Return to saved change"}
-        aria-expanded={summaryOpen} disabled={!trusted} onClick={openSummary}>Proposed behavior</button>}
-      {(decisionEvidenceId || failedEvidenceId) && <button className="rs-simulation-link" disabled={!simulationAvailable} onClick={() => { if (simulationAvailable && !locked.current) void openReview(); }}>Simulation ↗</button>}
       {activeAuthoring && <button className="rs-stop" disabled={!!busy || conversation?.status === "CANCELLING"} onClick={() => void stopAuthoring()}>{conversation?.status === "CANCELLING" ? "Stopping…" : "Stop"}</button>}
-      <button className="rs-back" aria-label={backLabel} onClick={back} disabled={!!busy || !!restart}>{backLabel === "Back to Customizations" ? "All changes" : "My task"}</button>
-      {state?.extension && <CustomizationName key={state.owner.id + "/" + state.extension.id} ownerId={state.owner.id} itemId={state.extension.id} name={state.extension.name} suggestion={displayedRule?.complete ? Array.from(displayedRule.title).slice(0, 80).join("") : undefined} disabled={disabled || !!restart} request={request} saved={next => {
+      <button className="rs-back" aria-label={backLabel} onClick={back} disabled={!!busy}>← {backLabel}</button>
+      {state?.extension && <CustomizationName key={state.owner.id + "/" + state.extension.id} ownerId={state.owner.id} itemId={state.extension.id} name={state.extension.name} suggestion={displayedRule?.complete ? Array.from(displayedRule.title).slice(0, 80).join("") : undefined} disabled={disabled} request={request} saved={next => {
         if (!mounted.current || next.owner.id !== ownerId || next.extension?.id !== extensionId.current) return;
         setState(old => old?.extension?.id === next.extension!.id ? { ...old, extension: { ...old.extension, name: next.extension!.name },
           selection: { ...old.selection, revision: old.selection.revision?.extensionId === next.extension!.id ? { ...old.selection.revision, extensionName: next.extension!.name } : old.selection.revision } } : old);
       }} />}
       {state && <>
-        <button id="studio-manage" aria-label="More" disabled={!!restart} onClick={openTools}>More</button>
-        {ownActive && state.selection.eligible && <button aria-label="Back to tasks" onClick={backToTasks}>
-          <span className="rs-full-label">Back to tasks</span><span className="rs-short-label" aria-hidden="true">Tasks</span></button>}
-        {ownActive && <button aria-label="Turn off this customization" disabled={disabled || !!restart} onClick={() => void mutate("disable", { generation: state.selection.generation }, "This customization is off. Earlier tasks and receipts are kept.", true)}>
+        <button id="studio-manage" onClick={openTools}>History and versions</button>
+        {ownActive && !showSavedBehavior && <button aria-label="Turn off this customization" disabled={disabled} onClick={() => void mutate("disable", { generation: state.selection.generation }, "This customization is off. Earlier tasks and receipts are kept.", true)}>
           <span className="rs-full-label">Turn off this customization</span><span className="rs-short-label" aria-hidden="true">Turn off</span></button>}
       </>}
       </div>
-      {state && <div className="rs-status-summary" aria-label="Customization status">
-        <div><strong id="studio-customization-status" tabIndex={-1}>{state.extension ? ownActive ? state.selection.eligible
+      {state && !showSavedBehavior && <div className="rs-status-summary" aria-label="Customization status">
+         <div><strong id="studio-customization-status" tabIndex={-1}>{!trusted ? "Saved status unverified" : state.extension ? ownActive ? state.selection.eligible
           ? state.draft && !selectedDraft ? "Earlier version in use" : beforeCreate ? "On for new tasks" : "On for my tasks" : "Couldn’t check what’s in use"
-          : state.approved ? "Approved · Not on yet" : state.draft ? "Proposed change · Not on" : "In discussion · Not in use" : "New customization · In discussion"}</strong>
-          {ownActive && state.draft && !selectedDraft && <span>{!state.evidence ? "Proposed change · Examples pending" : state.approved ? "Proposed change · Approved · Not on yet" : "Proposed change · Not on"}</span>}
+          : state.approved ? "Approved · Off" : state.draft ? "Draft · Off" : "In discussion · Not in use" : "New customization · In discussion"}</strong>
+           {trusted && ownActive && state.draft && !selectedDraft && <span>{!state.evidence ? "New version · Examples not checked" : state.approved ? "New version · Approved, off" : "New version · Draft, off"}</span>}
           {trigger ? <span>{beforeCreate ? "Checks before adding · " : `For ${trigger} · `}{!trusted || state.selection.revision && !state.selection.eligible ? "Couldn’t check which rule is on"
             : state.selection.revision ? `Currently on: ${state.selection.revision.extensionName}` : `No rule is on for ${trigger}`}</span>
-            : !workflowHost && state.selection.revision && !ownActive && <span>{state.selection.eligible ? "Another customization is in use" : "Couldn’t check the saved selection"}</span>}</div>
+             : trusted && !workflowHost && state.selection.revision && !ownActive && <span>{state.selection.eligible ? "Another customization is in use" : "Couldn’t check the saved selection"}</span>}</div>
       </div>}
     </header>
-    {error && <div role="alert" className="rs-error">{error} <button onClick={() => void refresh(true)} disabled={!!busy}>Retry</button></div>}
+     {error && <div role="alert" className="rs-error">{error} <button onClick={() => void refresh(true)} disabled={!!busy}>Check saved state</button></div>}
     {executionUnavailable && <p role="status" className="rs-setup-notice">{state?.executionAvailability?.message || "Task customizations cannot run in this installation yet. Your tasks still work."}</p>}
+    {hasRule && !reviewOpen && <div className="studio-switch" role="group" aria-label="Show">
+      <button id="studio-return-chat" type="button" aria-pressed={!summaryOpen} onClick={() => { if (summaryOpen) closeDocument(); }}>Conversation</button>
+      <button id="studio-view-saved" type="button" aria-pressed={summaryOpen} disabled={!trusted} onClick={() => { if (!summaryOpen) openSummary(); }}>Rule{proposal && <span className="studio-new"> · {!liveOffer ? state?.approved ? "Approved" : "Draft" : proposal === seenProposal || summaryOpen ? "Proposed" : "Proposal ready"}</span>}</button>
+    </div>}
     <div className={`rs-room rs-show-${pane}${reviewOpen ? "" : " rs-review-closed"}`} ref={room} style={{ "--rs-chat": Math.max(limits.min, Math.min(limits.max, width)) } as CSSProperties}>
       <section className="rs-chat" aria-labelledby="studio-conversation">
         <h2 id="studio-conversation" className="sr-only" tabIndex={-1}>Conversation</h2>
         <div className="rs-chat-body">
-        <div ref={chatLog} className="rs-messages" inert={!!restart} tabIndex={0} role="log" aria-label="Studio conversation" aria-live="off"
+        <div ref={chatLog} className="rs-messages" tabIndex={0} role="log" aria-label="Studio conversation" aria-live="off"
           onWheel={() => { readingRevision.current++; }} onKeyDown={() => { readingRevision.current++; }} onPointerDown={() => { readingRevision.current++; }}
           onScroll={event => {
           trackConversation(event.currentTarget);
@@ -2225,11 +2222,11 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
               && message.conversationId === conversation?.id && messages.at(-1)?.id === message.id && reviewAllowed;
             return <article className={`rs-message ${message.who === "You" ? "rs-yours" : "rs-assistant"}`} data-conversation-message={!!message.conversationId || undefined} key={message.id}>
                <strong>{message.who === "Studio" ? "Daymark assistant" : message.who}</strong><p>{message.text}</p>{message.context && <details><summary>Earlier discussion included</summary><pre aria-label="Included earlier discussion">{message.context}</pre></details>}
-               {message.openCustomization && <button className="rs-link" disabled={!!busy || activeAuthoring || !!pendingTurn || !!restart}
+               {message.openCustomization && <button className="rs-link" disabled={!!busy || activeAuthoring || !!pendingTurn}
                  onClick={() => void openOfferedCustomization(message.openCustomization!)}>Open “{message.openCustomization.name}”</button>}
               {message.evidenceId && (currentReceipt
-                ? <button className="rs-link" disabled={!trusted} onClick={openSummary}>See proposed change</button>
-                : <button data-evidence-link={message.evidenceId} disabled={!!busy} className="rs-link" onClick={() => void (inlineAvailable && message.evidenceId === failedEvidenceId
+                ? <button className="rs-link" disabled={!trusted} onClick={openSummary}>{selectedDraft ? "See the rule" : "See proposed change"}</button>
+                : <button data-evidence-link={message.evidenceId} disabled={!!busy} className="rs-link" onClick={() => void (canOpenReview(message.evidenceId)
                   ? openReview(message.evidenceId) : showEvidence(message.evidenceId!))}>{message.evidenceId === latestCurrentEvidenceId ? "View checked examples" : "View earlier examples"}</button>)}
               {latestExplanation && <button className="rs-link" onClick={() => void openReview()}>Show example checks</button>}
             </article>;
@@ -2238,11 +2235,11 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
            {historyView && !activeAuthoring && <article className="rs-message rs-decision"><p>Earlier discussion · read-only. These messages and examples cannot change or approve your current proposal.</p>
             <button disabled={!!busy || !!pendingTurn} onClick={returnToCurrent}>Return to current changes</button></article>}
           {conversation?.review && !eligibleOffer && <article className="rs-message"><p>These saved examples do not support approval of the current changes.</p>
-            <button className="rs-link" disabled={!!busy || !trusted || !!pendingTurn} onClick={() => void (inlineAvailable && conversation.review!.evidenceId === failedEvidenceId
+            <button className="rs-link" disabled={!!busy || !trusted || !!pendingTurn} onClick={() => void (canOpenReview(conversation.review!.evidenceId)
               ? openReview(conversation.review!.evidenceId) : showEvidence(conversation.review!.evidenceId))}>{conversation.review.evidenceId === latestCurrentEvidenceId ? "View checked examples" : "View earlier examples"}</button></article>}
           {conversation && ["CANCELLED", "BLOCKED", "INTERRUPTED"].includes(conversation.status) && <p role="status">{conversation.status === "BLOCKED" ? authoringReason(conversation.code) || authoringStatus.BLOCKED : `${authoringStatus[conversation.status]} ${authoringReason(conversation.code)}`}</p>}
           {["BUDGET_EXHAUSTED", "PROVIDER_RATE_LIMIT", "EXPIRED"].includes(conversation?.code ?? "") && !activeAuthoring && !staleConversation && !historyView && !retired && <button disabled={disabled || !authoring?.availability.available} onClick={continueSaved}>{conversation?.code === "PROVIDER_RATE_LIMIT" ? "Try again from saved work" : "Continue here from saved work"}</button>}
-          {state?.extension && ownActive && !historyView && !staleConversation && <article className="rs-message">
+          {state?.extension && ownActive && !showSavedBehavior && !historyView && !staleConversation && <article className="rs-message">
             <p>{!trusted || !state.selection.eligible ? "Daymark couldn’t check which version is in use."
               : state.draft && state.draft.id !== ownActive.id ? "Your current setup is still on. Your proposed change is not on yet." : "This setup is in use."}</p>
             {state.draft && state.draft.id !== ownActive.id && checkedDraftSummary && <p>Examples for your proposal: {checkedDraftSummary}.</p>}
@@ -2250,98 +2247,99 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
             <button id="studio-view-active" className="rs-link" disabled={!!busy} onClick={() => void showActive()}>View what’s in use</button>
           </article>}
 
-           {conversation?.offer && !historyView && !staleConversation && <article className="rs-message rs-decision">
-             <p>Confirming saves a draft and checks its examples. It does not approve or turn it on.</p>
-             <button className="rs-primary" disabled={disabled || observationPaused} onClick={() => void confirmBehavior()}>Confirm this behavior</button>
-           </article>}
+           {liveOffer && <article className="rs-message"><div className="studio-card">
+             <p className="studio-card-title"><strong>{state?.draft ? "Proposed change" : "Proposed rule"}</strong><span className="state-badge">Not saved</span></p>
+             <p>Read it beside this conversation, then decide.</p>
+             <button id="studio-review-proposal" type="button" disabled={!trusted} onClick={() => { setSavedOverOffer(null); openSummary(); }}>Review</button>
+           </div></article>}
            {authoringError && <p role="alert">{authoringError}</p>}
           {recoveryError && <p role="alert">{recoveryError}</p>}
           {pendingTurn && <article className="rs-message"><strong>Submitted request</strong><p>{pendingTurn.text}</p></article>}
           {(authoringError || observationPaused || pendingTurn) && <div className="rs-recovery"><button disabled={!!busy} onClick={() => pendingTurn ? void submitAuthoring(pendingTurn, true) : void loadAuthoring()}>{!authoring && authoringError ? "Retry status" : "Check authoring status"}</button>
             {pendingTurn && retryTurn && !retired && <button disabled={!!busy} onClick={() => void submitAuthoring(pendingTurn)}>Retry submitted request</button>}</div>}
-          <div className="rs-decision-brief" hidden={!summaryOpen}>
-          {showSavedBehavior && state?.draft && <article hidden={inlineOpen} className="rs-sheet rs-inline-behavior" aria-label="About this rule">
-            <p className="rs-kicker">{selectedDraft ? "What is on now" : state.approved ? "Approved · Not on yet" : "Proposed change · Not on"}</p>
-            <h3 id="studio-saved-change" tabIndex={-1}>Summary</h3>
-            {displayedRule?.complete && <p className="rs-rule-title">{displayedRule.title}</p>}
-            {displayedRule?.scope && <p>{displayedRule.scope}</p>}
-            {trigger && <dl className="rs-rule-facts">
-              <div><dt>When</dt><dd>{displayedRule?.when ?? (beforeCreate ? "Before a new task is saved." : trigger === "tasks added" ? "A task is added." : "A task is completed.")}</dd></div>
-              <div><dt>{beforeCreate ? "Stops saving when" : "Only when"}</dt><dd>{displayedRule?.onlyWhen ?? "The saved conditions can’t be summarized here."}</dd></div>
-              <div><dt>{beforeCreate ? "Message" : "Then"}</dt><dd>{displayedRule?.then ?? (beforeCreate ? "See the example tasks and exact rule for its requirements." : "The saved action can’t be summarized here.")}</dd></div>
-            </dl>}
-            {displayedRule?.unchanged && <p className="rs-preserved">{displayedRule.unchanged}</p>}
-            {displayedRule && !displayedRule.complete && <p className="muted">The full behavior could not be described. Check the examples and exact rule before deciding.</p>}
-            {beforeCreate && <p>This rule can stop a new task from being added. Your rules for tasks added or completed run afterward.</p>}
-            {displayedRule && <details className="rs-rule-details"><summary>Rule details</summary><p className="rs-rule-summary">{displayedRule.summary}</p></details>}
-            {displayedRule?.timing && <p className="rs-timing">{displayedRule.timing}</p>}
-            {summaryPending ? <p className="muted" role="status">Reading the saved rule…</p> : !fullWorkflowSummary && <p className="muted">A full summary of this rule is unavailable. {state.evidence
-              ? "See which situations were checked and what happened in the simulation."
-              : "Sample checks show what happens in the cases you try."}</p>}
-            <div className="rs-summary-controls">
-            {!sendDisabled && authoring?.availability.available && <button className="rs-link" onClick={() => document.getElementById("studio-message")?.focus()}>{trigger ? "Ask for a change" : "Ask about this rule"}</button>}
-            {!state.evidence && !decisionEvidenceId && <p>This revision has no checked examples yet.</p>}
-            {inlineAvailable && ((decisionEvidenceId || failedEvidenceId) ? <button className="rs-primary" disabled={disabled} onClick={() => void openReview()}>View simulation</button>
-              : state.draft.suiteDigest || state.draft.kind === "prepared"
-                ? <button className="rs-primary" disabled={disabled} onClick={() => void mutate("simulate", { revisionId: state.draft!.id, draftVersion: state.draftVersion }, "Example check saved.")}>
-                  {ownActive && !selectedDraft ? "Check this revised change" : "Check examples"}</button>
-                : <button disabled={sendDisabled || !authoring?.availability.available} onClick={() => document.getElementById("studio-message")?.focus()}>Discuss example checks</button>)}
-            </div>
+          <div ref={chatEnd} />
+        </div>
+          <div className="rs-decision-brief" role="region" aria-label="Rule" hidden={!summaryOpen}>
+          {showOffer && <article className="rs-sheet rs-inline-behavior" aria-label="Current proposal">
+            <header className="rs-rule-head">
+              <div className="rs-rule-name"><h3 id="studio-saved-change" tabIndex={-1}>{state?.draft ? "Proposed change" : "Proposed rule"}</h3><span className="state-badge">Not saved</span></div>
+              <button className="rs-primary" disabled={disabled || observationPaused} onClick={() => void confirmBehavior()}>Confirm and check</button>
+              <p>Saves this as a draft and checks its examples. It does not approve it or turn it on.{showSavedBehavior && <>{" "}The saved rule stays as it is. <button className="rs-link" onClick={() => { setSavedOverOffer(liveOffer.digest); focusInline("studio-saved-change"); }}>View the saved rule</button></>}</p>
+            </header>
+            <p>{liveOffer.summary}</p>
           </article>}
-          {savedReview && state && <article id="studio-review" hidden={!inlineOpen} className="rs-sheet rs-review rs-inline-review" aria-label="Current decision">
-            <div className="rs-simulation-heading"><h3 id="studio-review-heading" tabIndex={-1}>Simulation</h3>
-              {reviewEvidence && <span>{reviewEvidence.reports.length} {reviewEvidence.reports.length === 1 ? "example" : "examples"} shown{reviewEvidence.summary?.truncated
-                ? ` of ${reviewEvidence.summary.totalCases} recorded` : ""}</span>}
-            <p className="rs-review-status">{viewedInUse ? beforeCreate ? "On for new tasks" : "On for my tasks" : reviewLoading ? "Checking saved results…"
-              : !viewedDraft || !inlineAvailable ? trigger ? "Earlier simulation · read-only" : "Earlier versions · read-only" : reviewError ? "Saved results unavailable for a decision" : viewingCurrentFailure ? "Check needs a correction"
-              : !viewedCurrent || review !== reviewKey ? "Saved examples · read-only" : reviewedApproved ? "Approved · Not on yet" : "Results ready"}</p>
-              {inlineAvailable && viewedCurrent && reviewEvidence?.passed && decisionObservationsKnown && !viewedInUse &&
-                <button className="rs-link" disabled={!reviewReady || review !== reviewKey || !canReview}
-                  onClick={() => focusInline("studio-decision-step")}>{reviewedApproved ? "Go to turn on" : "Go to approval"}</button>}
-            </div>
-            {reviewError && <div role="alert"><p>{reviewError}</p>{(viewedCurrent || viewingCurrentFailure) && <button disabled={disabled} onClick={() => void openReview(savedReview.evidenceId)}>Check saved results again</button>}</div>}
-            {!viewedCurrent && !viewingCurrentFailure && !viewedInUse && !reviewLoading && <p>Saved work or its use changed. These examples are read-only. Open the latest changes before making a decision.</p>}
-            {beforeCreate && reviewEvidence && reviewEvidence.revisionId !== state.draft?.id && <p>This rule has changed since these examples were checked.</p>}
-            {reviewEvidence && <>
-              <div className="rs-evidence-intro">
-              {exampleOverview(reviewEvidence)}
-              <p className="rs-evidence-context">Example tasks; your tasks are unchanged. {reviewedApproved && !viewedInUse
-                ? "Approved. Turn it on separately when you are ready." : !viewedInUse && "Review the examples. Approval does not turn it on."}</p>
-              </div>
-              {(viewedInUse || state.selection.revision && state.selection.generation === savedReview.selection.generation) && <p>{viewedInUse ? beforeCreate ? `“${savedReview.extension.name}” checks new tasks before saving. Actions after adding or completing keep their current selections.` : trigger ? `“${savedReview.extension.name}” is on for ${trigger}. This applies to future matching events.` : `“${savedReview.extension.name}” is now in use. New matching task completions can use this change. Turning it on does not complete or replay earlier tasks.`
-                : trusted && state.selection.eligible ? state.selection.revision!.extensionId !== savedReview.extension.id
-                  ? `Another customization is in use: “${state.selection.revision!.extensionName}”.`
-                  : state.selection.revision!.id === savedReview.revision.id
-                    ? "This version is in use from a different checked run."
-                    : `A different version of “${savedReview.extension.name}” is in use.`
-                  : "The saved selection could not be checked. Its use is unverified."}</p>}
-              {beforeAfter(reviewEvidence)}
-              <section className="rs-inline-cases" aria-label="Checked proposed behavior" key={reviewEvidence.id}>
-                {reviewEvidence.reports.map((item, index) => checkedExample(item, index, true, reviewEvidence))}
-              </section>
-              {simulationLimits(reviewEvidence, describeRule(savedReview.revision.ruleDescription, projectName)?.timing)}
-              {mainExample && savedReview.selection.revision && <button className="rs-link" disabled={!!busy} onClick={() => void showEvidence(savedReview.evidenceId)}>Inspect examples and what’s in use</button>}
-              {viewingCurrentFailure && <div className="rs-decision-actions"><p>Discuss the correction, then check the examples again.</p><button className="rs-primary" disabled={sendDisabled || !authoring?.availability.available}
-                onClick={() => document.getElementById("studio-message")?.focus()}>Ask for a correction</button></div>}
-              {reviewedApproved && !viewedInUse && !executionUnavailable && <p>Turn on “{savedReview.extension.name}”{trigger ? ` for ${trigger}. ` : ""}{savedReview.selection.revision
-                ? savedReview.selection.revision.extensionId !== savedReview.extension.id
-                  ? trigger ? `This replaces “${savedReview.selection.revision.extensionName}” for this trigger.` : ` instead of “${savedReview.selection.revision.extensionName}”. Switching turns it off and keeps it saved.`
-                  : trigger ? "This replaces the version currently in use." : ". This replaces the version currently in use." : trigger ? "" : " for your tasks."}</p>}
-              {beforeCreate && reviewedApproved && !viewedInUse && !executionUnavailable && <p>This runs before saving a new task. Actions after adding or completing keep their current selections.</p>}
-              {viewedInUse ? <p id="studio-use-confirmed" tabIndex={-1} role="status">This change is on. You can keep asking questions or describe your next change.</p>
-                : inlineAvailable && viewedCurrent && reviewReady && review === reviewKey && <div id="studio-decision-step" tabIndex={-1} className="rs-decision-actions">{reviewedApproved
+          {!showOffer && showSavedBehavior && state?.draft && <article className="rs-sheet rs-inline-behavior" aria-label="About this rule">
+            <header className="rs-rule-head">
+              {liveOffer && <p><button className="rs-link" onClick={() => { setSavedOverOffer(null); focusInline("studio-saved-change"); }}>← Back to proposal</button></p>}
+              <div className="rs-rule-name"><h3 id="studio-saved-change" tabIndex={-1}>{displayedRule?.complete ? displayedRule.title : "Rule"}</h3>
+                 <span id="studio-customization-status" tabIndex={-1} className={`state-badge${trusted && selectedDraft ? " in-use" : ""}`}>{ownActive && (!trusted || !state.selection.eligible) ? "Couldn’t check what’s in use" : !trusted ? "Saved status unverified" : selectedDraft ? "In use now" : state.approved ? "Approved · Off" : allMatched && viewedCurrent ? "Checked draft · Off" : "Draft · Off"}</span></div>
+               {trusted && (selectedDraft ? !confirmOff && <button id="studio-turn-off" disabled={disabled} onClick={() => setOffGeneration(state.selection.generation)}>Turn off</button>
+                 : savedReview && !earlierReview && !viewedInUse && inlineAvailable && viewedCurrent && reviewReady && review === reviewKey && !summaryPending && <div id="studio-decision-step" tabIndex={-1}>{reviewedApproved
                   ? <button id="use-customization" className="rs-primary" disabled={reviewActionDisabled || executionUnavailable} onClick={() => {
                     if (reviewActionDisabled || executionUnavailable) return;
                     void mutate("activate", { revisionId: savedReview.revision.id, draftVersion: savedReview.draftVersion, generation: savedReview.selection.generation, evidenceId: savedReview.evidenceId },
                       `“${savedReview.extension.name}” is now in use. Your tasks have not changed.`, true);
                   }}>{trigger ? `Turn on for ${trigger}` : savedReview.selection.revision && savedReview.selection.revision.extensionId !== savedReview.extension.id ? "Switch to this customization" : "Turn on for my tasks"}</button>
-                  : <><h4>Is this the change you want?</h4><p>Approval records your agreement to this proposal. It does not turn it on.</p><button className="rs-primary" disabled={reviewActionDisabled} onClick={() => {
+                  : <><button className="rs-primary" disabled={reviewActionDisabled} onClick={() => {
                     if (reviewActionDisabled) return;
                     void mutate("approve", { revisionId: savedReview.revision.id, draftVersion: savedReview.draftVersion, evidenceId: savedReview.evidenceId },
                       "This change is approved and ready to turn on. Your current setup has not changed.");
-                  }}>Approve this change</button></>}
-                </div>}
-               <details><summary>Advanced: saved evidence</summary>
+                  }}>Approve this draft</button></>}
+                 </div>)}
+               {trusted && !earlierReview && !selectedDraft && !ownActive && <p>{reviewLoading ? "Checking the saved examples…" : state.approved ? "Turning it on is your last step." : !viewedInUse && inlineAvailable && viewedCurrent && reviewReady && review === reviewKey ? "Approving records your agreement. It does not turn it on." : "This rule is not in use."}{" "}
+                 {state.selection.eligible && state.selection.revision && trigger ? `In use now for ${trigger}: “${state.selection.revision.extensionName}”. Turning this on replaces it.` : ""}</p>}
+                {trusted && ownActive && <p>{!selectedDraft && (state.selection.eligible ? "An earlier version stays in use until you turn this one on. " : "Daymark couldn’t check which version is in use. ")}
+                 <button id="studio-view-active" className="rs-link" disabled={!!busy} onClick={() => void showActive()}>View what’s in use</button>{" "}
+                 {!selectedDraft && !confirmOff && <button id="studio-turn-off" className="rs-link" disabled={disabled} onClick={() => setOffGeneration(state.selection.generation)}>Turn off the version in use</button>}</p>}
+               {!earlierReview && !selectedDraft && allMatched && !reviewLoading && viewedCurrent && <p className="rs-tested">{reviewEvidence!.summary!.truncated ? `${reviewEvidence!.summary!.returnedCases} of ${reviewEvidence!.summary!.totalCases} examples are shown here, and they matched` : reviewEvidence!.reports.length === 1 ? "The example matched" : `All ${reviewEvidence!.reports.length} examples matched`} · <button className="rs-link" onClick={() => focusInline("studio-untested")}>{reviewGaps.length || reviewTiming ? "See what wasn’t tested" : "What these examples cover"}</button></p>}
+              {confirmOff && <div className="rs-confirm-off" role="group" aria-label="Confirm turn off"><p><strong>Turn off “{state.extension?.name}”?</strong> It stops applying to new changes in your Personal projects. Your tasks and this saved rule stay.</p>
+                <button onClick={() => { setOffGeneration(null); requestAnimationFrame(() => document.getElementById("studio-turn-off")?.focus({ preventScroll: true })); }}>Cancel</button>
+                <button autoFocus className="rs-primary" disabled={disabled} onClick={() => { setOffGeneration(null); void mutate("disable", { generation: state.selection.generation }, "This customization is off. Earlier tasks and receipts are kept.", true); }}>Turn off</button></div>}
+            </header>
+            {displayedRule?.scope && <p>{displayedRule.scope}</p>}
+            {trigger && <dl className="rs-rule-facts">
+              <div><dt>When</dt><dd>{displayedRule?.when ?? (beforeCreate ? "Before a new task is saved." : trigger === "tasks added" ? "A task is added." : "A task is completed.")}</dd></div>
+              <div><dt>{beforeCreate ? "Stops saving when" : "Only when"}</dt><dd>{displayedRule?.onlyWhen?.replace(/^Saving is stopped only when (.)/, (_, first: string) => first.toUpperCase()).replace("distinct normalized tags", "different tags") ?? "The saved conditions can’t be summarized here."}</dd></div>
+              <div><dt>{beforeCreate ? "Message" : "Then"}</dt><dd>{(beforeCreate ? displayedRule?.then?.replace(/^Show (“[^]*”)\. Otherwise, this rule allows the normal save checks to continue\.$/, "$1") : displayedRule?.then) ?? (beforeCreate ? "See the example tasks and exact rule for its requirements." : "The saved action can’t be summarized here.")}</dd></div>
+            </dl>}
+            {displayedRule && !displayedRule.complete && <p className="muted">The full behavior could not be described. Check the examples and exact rule before deciding.</p>}
+            {summaryPending ? <p className="muted" role="status">Reading the saved rule…</p> : !fullWorkflowSummary && <p className="muted">A full summary of this rule is unavailable.</p>}
+            <div className="rs-summary-controls">
+            {!state.evidence && !decisionEvidenceId && <p>This rule has no checked examples yet.</p>}
+            {inlineAvailable && !(decisionEvidenceId || failedEvidenceId) && (
+              state.draft.suiteDigest || state.draft.kind === "prepared"
+                ? <button className="rs-primary" disabled={disabled} onClick={() => void mutate("simulate", { revisionId: state.draft!.id, draftVersion: state.draftVersion }, "Example check saved.")}>
+                  {ownActive && !selectedDraft ? "Check this revised change" : "Check examples"}</button>
+                : <button disabled={sendDisabled || !authoring?.availability.available} onClick={() => document.getElementById("studio-message")?.focus()}>Discuss example checks</button>)}
+            </div>
+             {(!(savedReview && inlineOpen && reviewEvidence) || earlierReview) && moreAboutRule}
+          </article>}
+          {!showOffer && showSavedBehavior && savedReview && state && <article id="studio-review" hidden={!inlineOpen} className="rs-sheet rs-review rs-inline-review" aria-label="Examples">
+             <h4 id="studio-review-heading" className="rs-examples-title" tabIndex={-1}>Examples <span className="state-badge">{reviewLoading ? "Checking saved results…" : earlierReview ? "Earlier examples · read-only" : reviewError ? "Could not be confirmed"
+              : viewingCurrentFailure ? "Needs a correction" : allMatched ? "All matched" : "Results saved"}</span></h4>
+            {reviewError && <div role="alert"><p>{reviewError}</p>{(viewedCurrent || viewingCurrentFailure) && <button disabled={disabled} onClick={() => void openReview(savedReview.evidenceId)}>Check saved results again</button>}</div>}
+             {earlierReview && !reviewLoading && <p>Saved work or its use changed. These examples are read-only.{" "}
+               {canOpenReview(decisionEvidenceId ?? failedEvidenceId) && <button className="rs-link" onClick={() => void openReview()}>Review latest saved examples</button>}</p>}
+            {beforeCreate && reviewEvidence && reviewEvidence.revisionId !== state.draft?.id && <p>This rule has changed since these examples were checked.</p>}
+            {reviewEvidence && <>
+              {(!allMatched || reviewEvidence.summary?.truncated) && exampleOverview(reviewEvidence)}
+              <p className="muted">What happened when Daymark ran the rule on example tasks. Your tasks are unchanged.</p>
+              <section className="rs-inline-cases example-stories" aria-label="Checked proposed behavior" key={reviewEvidence.id}>
+                {reviewEvidence.reports.map((item, index) => exampleStory(item, index, reviewEvidence))}
+              </section>
+               {simulationLimits(reviewEvidence, reviewTiming, reviewGaps)}
+              {viewingCurrentFailure && <div className="rs-decision-actions"><p>Discuss the correction, then check the examples again.</p><button className="rs-primary" disabled={sendDisabled || !authoring?.availability.available}
+                onClick={() => document.getElementById("studio-message")?.focus()}>Ask for a correction</button></div>}
+               {!earlierReview && reviewedApproved && !viewedInUse && !executionUnavailable && <p>Turn on “{savedReview.extension.name}”{trigger ? ` for ${trigger}. ` : ""}{savedReview.selection.revision
+                ? savedReview.selection.revision.extensionId !== savedReview.extension.id
+                  ? trigger ? `This replaces “${savedReview.selection.revision.extensionName}” for this trigger.` : ` instead of “${savedReview.selection.revision.extensionName}”. Switching turns it off and keeps it saved.`
+                  : trigger ? "This replaces the version currently in use." : ". This replaces the version currently in use." : trigger ? "" : " for your tasks."}</p>}
+               {beforeCreate && !earlierReview && reviewedApproved && !viewedInUse && !executionUnavailable && <p>This runs before saving a new task. Actions after adding or completing keep their current selections.</p>}
+               {!earlierReview && moreAboutRule}
+              <MoreRow title="Technical details" hint="Every recorded value in the examples, and the rule’s code">
+                {mainExample && savedReview.selection.revision && <button className="rs-link" disabled={!!busy} onClick={() => void showEvidence(savedReview.evidenceId)}>Inspect examples and what’s in use</button>}
+                {beforeAfter(reviewEvidence)}
+                {reviewEvidence.reports.map((item, index) => checkedExample(item, index, false, reviewEvidence))}
                 <p>Revision: {savedReview.revision.id}</p><p>Evidence: {savedReview.evidenceId}</p>
                 <pre aria-label="Exact checked examples">{JSON.stringify(reviewEvidence, null, 2)}</pre>
                 {reviewSource && <>
@@ -2350,15 +2348,12 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
                   <h4>Exact artifact pins</h4><pre aria-label="Artifact pins for approval">{JSON.stringify(reviewSource.pins, null, 2)}</pre>
                   <section aria-label="Saved expected examples for approval"><h4>Saved independent expected examples</h4>{reviewSource.cases.map((item, index) => <pre key={index} aria-label={`Saved example ${index + 1} for approval`}>{item}</pre>)}</section>
                 </>}
-              </details>
+              </MoreRow>
               {state.approved && newerEvidenceId && <button className="rs-link" disabled={!reviewAllowed} onClick={() => void openReview(newerEvidenceId)}>Review the newer checked examples</button>}
               {state.approved && failedEvidenceId && failedEvidenceId !== savedReview.evidenceId && <button className="rs-link" disabled={disabled} onClick={() => void openReview(failedEvidenceId)}>Inspect latest failed check</button>}
             </>}
-            <button className="rs-link" onClick={hideInline}>Hide simulation</button>
           </article>}
           </div>
-          <div ref={chatEnd} />
-        </div>
         </div>
         {newMessages && <button className="rs-new-messages" onClick={() => {
           if (documentReturn.current) closeDocument();
@@ -2368,26 +2363,17 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
             visibleFocus(document.getElementById("studio-view-saved"), document.getElementById("studio-message"), log)?.focus({ preventScroll: true });
           });
         }}>New messages ↓</button>}
-          {restart && <article id="studio-restart-confirm" tabIndex={-1} className="rs-message rs-decision rs-current-decision" aria-label="Start from version in use">
-            <div className="rs-restart-body">
-            <h3>Start changes from this version?</h3><p>Version in use: {restart.activeLabel}. Saved changes: {restart.draftLabel}. You’ll start from the version in use. Your unfinished changes and their discussion will stay in History. Your current setup will keep running.</p>
-            <details><summary>Saved version details</summary><p>Active revision: {restart.revisionId}</p><p>Saved draft version: {restart.draftVersion}</p><p>Selection generation: {restart.generation}</p></details>
-            </div><div className="rs-restart-actions">
-            <button className="rs-primary" disabled={disabled} onClick={() => void mutate("restart", { draftVersion: restart.draftVersion, revisionId: restart.revisionId, generation: restart.generation }, "New changes start from the version in use. Earlier changes and discussion remain in History. Check and approve this proposal before turning it on.")}>Start from this version</button>
-            <button disabled={!!busy} onClick={cancelRestart}>Cancel</button>
-            </div>
-          </article>}
-        {!retired && !restart && authoring && canConfigureAssistant(authoring.availability) && <div className="rs-setup-notice"><p>Set up the assistant to create or change a customization.</p><button id="assistant-configure" onClick={openSetup}>Configure</button></div>}
-        {!restart && authoring && !authoring.availability.available && !["AI_NOT_CONFIGURED", "AI_CONFIG_INVALID", "AI_CREDENTIALS_MISSING"].includes(authoring.availability.code ?? "") && <p className="rs-setup-notice" role="status">{authoringReason(authoring.availability.code)}</p>}
-        {!restart && setupNotice && <p className="rs-setup-notice" role="status">{setupNotice}</p>}
+        {!retired && authoring && canConfigureAssistant(authoring.availability) && <div className="rs-setup-notice"><p>Set up the assistant to create or change a customization.</p><button id="assistant-configure" onClick={openSetup}>Configure</button></div>}
+        {authoring && !authoring.availability.available && !["AI_NOT_CONFIGURED", "AI_CONFIG_INVALID", "AI_CREDENTIALS_MISSING"].includes(authoring.availability.code ?? "") && <p className="rs-setup-notice" role="status">{authoringReason(authoring.availability.code)}</p>}
+        {setupNotice && <p className="rs-setup-notice" role="status">{setupNotice}</p>}
         {activeAuthoring && <div className="rs-working" role="status"><span>{conversation?.status === "CANCELLING" ? "Stopping; waiting for accepted work to settle…" : "Working on your request…"}</span></div>}
-         <StudioComposer hidden={!target.extensionId || retired || historyView || !!restart} submit={submit} text={text}
+         <StudioComposer hidden={!target.extensionId || retired || historyView} submit={submit} text={text}
           canSend={!sendDisabled && !!authoring?.availability.available && !!text.trim()}
           isLocked={() => locked.current}
           onFocus={() => { readingRevision.current++; }}
           change={value => { readingRevision.current++; editText(value); setStarterNotice(""); }} />
-        {!retired && !restart && draftStorageUnavailable && draftText && <p className="rs-setup-notice" role="status">This browser could not keep this draft for reload. Your text is kept in this tab while you stay signed in.</p>}
-        <p hidden={retired || !!restart} className="rs-chat-note">{authoring?.availability.available ? "This earlier discussion can’t take new messages. To change the rule, start a new customization." : "You decide whether to approve and turn on a change."}</p>
+        {!retired && draftStorageUnavailable && draftText && <p className="rs-setup-notice" role="status">This browser could not keep this draft for reload. Your text is kept in this tab while you stay signed in.</p>}
+        <p hidden={retired} className="rs-chat-note">{authoring?.availability.available ? "This earlier discussion can’t take new messages. To change the rule, start a new customization." : "You decide whether to approve and turn on a change."}</p>
       </section>
       <div hidden={!reviewOpen} className="rs-divider" role="separator" tabIndex={0} aria-label="Resize conversation and proposal" aria-orientation="vertical"
         aria-valuemin={limits.min} aria-valuemax={limits.max} aria-valuenow={width}
@@ -2399,7 +2385,7 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
           const bounds = room.current.getBoundingClientRect(); setWidth(Math.round(Math.max(limits.min, Math.min(limits.max, (event.clientX - bounds.left) / (bounds.width - 14) * 100))));
         } }} onPointerUp={event => event.currentTarget.releasePointerCapture(event.pointerId)} />
       <section hidden={!reviewOpen} className="rs-preview" aria-label="Customization preview">
-        <button className="rs-close-review" onClick={closeReview}>Back to conversation</button>
+        <button className="rs-link rs-close-review" onClick={closeReview}>← Back to {showSavedBehavior ? "the rule" : "conversation"}</button>
 
       <section id="studio-canvas" ref={canvas} tabIndex={0} className="rs-canvas" aria-label="Customization and sample results"
         onWheel={() => { readingRevision.current++; }} onKeyDown={() => { readingRevision.current++; }} onPointerDown={() => { readingRevision.current++; }}
@@ -2410,7 +2396,6 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
             {activeProof && activeSelectionMatches && state.selection.eligible ? <><p aria-label="Checked behavior in use">Checked examples in use: {activeProof.reports.length}. {summarizeExamples(activeProof)}.</p><p>These were example tasks; your real tasks have not changed. Other situations remain untested.</p>
               {simulationLimits(activeProof, describeRule(activeSnapshot.revision.ruleDescription, projectName)?.timing)}</>
               : <p role="status">{activeSummaryError || "Checking the saved examples for this version…"}</p>}
-            <button disabled={retired || disabled || !activeSelectionMatches || !state.selection.eligible} onClick={() => { setRestart({ draftVersion: state.draftVersion, revisionId: activeSnapshot.revision.id, generation: activeSnapshot.generation, activeLabel: checkedActiveSummary || "current setup; no verified checked description is available", draftLabel: checkedDraftSummary || `saved version ${state.draftVersion}; no verified checked description is available` }); closeReview(); }}>Start changes from this version</button>
             <button onClick={() => { setActiveView(false); closeReview(); }}>Return to proposal</button>
             <button className="rs-link" disabled={disabled} onClick={() => void inspectSource(activeSelectionMatches ? undefined : activeSnapshot.revision.id)}>Inspect this version’s source</button>
             <details><summary>Saved version details</summary><p>Label: {activeSnapshot.revision.label}</p><p>Revision: {activeSnapshot.revision.id}</p><p>Saved draft version: {state.draftVersion}</p></details>
@@ -2519,6 +2504,8 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
       setSetupNotice("Settings saved. Send a message when you’re ready.");
       if (extensionId.current && !historyMode.current) void loadAuthoring();
       if (reviewOpen) closeReview();
+      // Configure disappears once setup is saved, so return to the message instead.
+      setupInvoker.current = document.getElementById("studio-message");
       closeSetup();
     }} />}
   </section>;

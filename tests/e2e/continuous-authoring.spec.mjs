@@ -69,7 +69,7 @@ async function openItem(page, extensionId) {
   await expect(studio(page)).toBeVisible();
 }
 async function details(page) {
-  await studio(page).getByRole('button', { name: 'More', exact: true }).click();
+  await studio(page).getByRole('button', { name: 'History and versions', exact: true }).click();
   await openDeveloperTools(page);
 }
 
@@ -131,14 +131,8 @@ test('collection pages merge summaries, keep global selection and expose more th
     selection: saved.selection, items: [newer, another], next: 'collection-older' }) : route.continue());
   await collection(page);
   await expect(page.getByRole('button', { name: /^Check submitted request / })).toHaveCount(10);
-  const excerpts = page.locator('details.customization-discussion');
-  await expect(excerpts).toHaveCount(2);
-  for (const [index, excerpt] of (await excerpts.all()).entries()) {
-    await expect(excerpt).toHaveJSProperty('open', false);
-    await excerpt.getByText('Discussion started with', { exact: true }).click();
-    await expect(excerpt.locator('p')).toHaveText(index ? 'Second exact original request' : 'First exact original request');
-    await expect(excerpt.locator('p')).toBeVisible();
-  }
+  await expect(page.locator('.customization-card').getByText(/^Started with: “/)).toHaveText([
+    'Started with: “First exact original request”', 'Started with: “Second exact original request”']);
   const load = page.getByRole('button', { name: 'Load more customizations', exact: true });
   await load.click();
   await expect(page.locator('.customization-card')).toHaveCount(3);
@@ -363,7 +357,7 @@ for (const approved of [false, true]) test(`saved context-blocked work permits e
     await expect(recovery).toHaveCount(0);
     await expect(ui.getByRole('button', { name: 'Continue here from saved work', exact: true })).toHaveCount(0);
     await openSavedChanges(page);
-    await expect(ui.getByRole('article', { name: 'Current decision', exact: true }).getByRole('button', { name: approved ? 'Turn on for tasks completed' : 'Approve this change', exact: true })).toBeEnabled();
+    await expect(ui.getByRole('region', { name: 'Rule', exact: true }).getByRole('button', { name: approved ? 'Turn on for tasks completed' : 'Approve this draft', exact: true })).toBeEnabled();
     await expect(ui.getByRole('button', { name: 'Continue current changes in a new conversation', exact: true })).toHaveCount(0);
     await composer.fill('Explain the saved check without changing it.');
     expect(turns).toEqual([]);
@@ -372,21 +366,21 @@ for (const approved of [false, true]) test(`saved context-blocked work permits e
     await ui.getByRole('button', { name: 'Send', exact: true }).click();
     if (!approved) {
       await expect(ui.getByRole('alert')).toContainText('Authoring progress could not be checked.');
-      await expect(ui.getByRole('article', { name: 'Current decision', exact: true }).getByRole('button', { name: 'Approve this change', exact: true })).toBeDisabled();
+      await expect(ui.getByRole('region', { name: 'Rule', exact: true }).getByRole('button', { name: 'Approve this draft', exact: true })).toBeDisabled();
       await ui.getByRole('button', { name: 'Check authoring status', exact: true }).click();
     }
     await heldPoll;
     await expect(recovery).toHaveCount(0);
-    await expect(ui.getByRole('article', { name: 'Current decision', exact: true }).getByRole('button', { name: approved ? 'Turn on for tasks completed' : 'Approve this change', exact: true })).toBeDisabled();
+    await expect(ui.getByRole('region', { name: 'Rule', exact: true }).getByRole('button', { name: approved ? 'Turn on for tasks completed' : 'Approve this draft', exact: true })).toBeDisabled();
     expect(turns).toEqual([{ target: { kind: 'resume', extensionId }, conversationId: 'context-boundary', operationId: expect.any(String),
       text: 'Explain the saved check without changing it.', expectedVersion: 1, expectedDraftVersion: before.draftVersion }]);
     releaseSettled();
     await expect(recovery).toHaveCount(0);
     await openSavedChanges(page);
-    const decision = ui.getByRole('article', { name: 'Current decision', exact: true });
+    const decision = ui.getByRole('region', { name: 'Rule', exact: true });
     await expect(decision).toBeVisible();
     await expect(recovery).toHaveCount(0);
-    await expect(decision.getByRole('button', { name: approved ? 'Turn on for tasks completed' : 'Approve this change', exact: true })).toBeEnabled();
+    await expect(decision.getByRole('button', { name: approved ? 'Turn on for tasks completed' : 'Approve this draft', exact: true })).toBeEnabled();
     if (approved) await page.screenshot({ path: testInfo.outputPath('context-limit-settled-decision.png'), fullPage: true });
     await composer.fill('Keep this independent unsent correction');
     await page.reload();
@@ -398,7 +392,7 @@ for (const approved of [false, true]) test(`saved context-blocked work permits e
     expect(demo.requests).toEqual([]);
     await page.goto(`${demo.origin}/#customization=${extensionId}&conversation=archived-context-boundary`);
     await expect(recovery).toHaveCount(0);
-    await expect(decision).toHaveCount(0);
+    await expect(decision.locator('.rs-primary:enabled')).toHaveCount(0);
     await expect(ui.getByText('Earlier discussion · read-only. These messages and examples cannot change or approve your current proposal.', { exact: true })).toBeVisible();
   } finally { releaseSettled?.(); }
 });
@@ -440,17 +434,15 @@ test('reloading ordinary Send from context-blocked work keeps the prior decision
   await page.reload();
   await expect(ui.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled();
   await expect(ui.locator('.rs-working')).toContainText('Working on your request');
-  await expect(ui.getByRole('article', { name: 'Current decision', exact: true })).toHaveCount(0);
-  await expect(ui.getByRole('button', { name: 'Turn on for tasks completed', exact: true })).toHaveCount(0);
-  await expect(ui.getByRole('button', { name: 'Approve this change', exact: true })).toHaveCount(0);
-  await expect(ui.getByLabel('Customization status', { exact: true })).toContainText('Approved · Not on yet');
+  await expect(ui.getByRole('region', { name: 'Rule', exact: true }).locator('.rs-primary:enabled')).toHaveCount(0);
+  await expect(ui.locator('#studio-customization-status')).toContainText('Approved · Off');
   // Compiled UI with a synthetic accepted run; reload reads status without repeating the paid request.
   await page.screenshot({ path: testInfo.outputPath('context-continuation-running-after-reload.png'), fullPage: true });
   expect(turns).toHaveLength(1);
   current = { ...current, status: 'REVIEW_AVAILABLE', review, messages: [message('settled-reloaded', 'The accepted continuation settled.')] };
   await expect(ui.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
   await openSavedChanges(page);
-  const decision = ui.getByRole('article', { name: 'Current decision', exact: true });
+  const decision = ui.getByRole('region', { name: 'Rule', exact: true });
   await expect(decision.getByRole('button', { name: 'Turn on for tasks completed', exact: true })).toBeEnabled();
   await expect(ui.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
   expect(turns).toHaveLength(1);

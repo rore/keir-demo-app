@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openSummary } from '../fixtures/studio-review.mjs';
 import { saveEarlierProposal } from '../fixtures/earlier-work.mjs';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
 
@@ -30,24 +31,23 @@ test('tag/notes rule reaches saved review and every native create entry', async 
     expect(saved.ruleDescription.coverage).toBe('complete');
     expect(proof.passed).toBe(true); expect(proof.reports).toHaveLength(8);
     expect(proof.reports.every(row => row.report.calls.length === 0 && row.report.native.effects.length === 0)).toBe(true);
-    await ui.locator('#studio-view-saved').click();
-    await expect(ui.locator('.rs-rule-facts')).toContainText('more than 3 distinct normalized tags');
+    await openSummary(page);
+    await expect(ui.locator('.rs-rule-facts')).toContainText('more than 3 different tags');
     await expect(ui.locator('.rs-rule-facts')).toContainText('no notes');
     for (const viewport of [{ width: 1440, height: 1000 }, { width: 320, height: 740 }, { width: 683, height: 384 }]) {
       await page.setViewportSize(viewport);
-      await expect(ui.locator('.rs-inline-behavior')).toContainText('Whitespace-only notes count as no notes');
+      await expect(ui.locator('.rs-rule-summary')).toContainText('Whitespace-only notes count as no notes');
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     }
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await ui.locator('#studio-view-saved').click();
-    await button('View simulation', ui).click();
-    const review = ui.getByRole('article', { name: 'Current decision', exact: true });
-    await expect(review).toContainText('Example tasks; your tasks are unchanged.');
+    await openSummary(page);
+    const review = ui.getByRole('region', { name: 'Rule', exact: true });
+    await expect(review).toContainText('Your tasks are unchanged.');
     await expect(review).toContainText('This example deliberately');
     await expect(review).toContainText('The rule did not run.');
-    await expect(ui.locator('.rs-rule-facts')).toContainText('more than 3 distinct normalized tags');
-    await expect(review.locator('.rs-case-overview').getByText('Saving stopped as expected', { exact: true })).toBeVisible();
-    await button('Approve this change', review).click();
+    await expect(ui.locator('.rs-rule-facts')).toContainText('more than 3 different tags');
+    await expect(review.getByText('Not saved. Daymark stops rather than skip the check.', { exact: true })).toBeVisible();
+    await button('Approve this draft', review).click();
     expect(selections()).toEqual(originalSelections); expect(counts()).toEqual(before);
     await button('Turn on for new tasks', review).click();
     expect(counts()).toEqual(before);
@@ -55,10 +55,9 @@ test('tag/notes rule reaches saved review and every native create entry', async 
     expect(selections().filter(row => row.owner_id !== 'maya' || row.hook_id !== 'TaskBeforeCreate'))
       .toEqual(originalSelections.filter(row => row.owner_id !== 'maya' || row.hook_id !== 'TaskBeforeCreate'));
     await navigate('Customizations');
-    await expect(page.getByRole('article', { name: 'Untitled customization', exact: true })).toContainText('more than 3 distinct normalized tags');
+    await expect(page.getByRole('article', { name: 'Untitled customization', exact: true })).toContainText('more than 3 different tags');
     await button('Open', page.getByRole('article', { name: 'Untitled customization', exact: true })).click();
-    await ui.locator('#studio-view-active').click();
-    await expect(ui).toContainText('more than 3 distinct normalized tags');
+    await expect(ui.getByRole('region', { name: 'Rule', exact: true })).toContainText('more than 3 different tags');
     await navigate('Tasks');
     await button(f.metadata.projectName, page.getByRole('navigation', { name: 'Projects', exact: true })).click();
     const dialog = page.getByRole('dialog', { name: 'New task', exact: true });
@@ -95,7 +94,7 @@ test('tag/notes rule reaches saved review and every native create entry', async 
     }
     expect(f.requests.length).toBe(providerCalls);
     await page.reload(); await navigate('Customizations');
-    await expect(page.getByRole('article', { name: 'Untitled customization', exact: true })).toContainText('more than 3 distinct normalized tags');
+    await expect(page.getByRole('article', { name: 'Untitled customization', exact: true })).toContainText('more than 3 different tags');
     expect((await state()).selection.revision.id).toBe(current.review.revisionId);
     expect((await read(`extensions/${id}/revisions/${current.review.revisionId}`)).pins.artifactDigest).toBe(saved.pins.artifactDigest);
     expect(f.requests.length).toBe(providerCalls); expect(errors).toEqual([]);

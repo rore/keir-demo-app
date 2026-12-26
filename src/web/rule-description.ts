@@ -65,7 +65,7 @@ export function describeRule(description: RuleDescription | null | undefined, pr
     const unchanged = "This check does not change task details. Existing tasks stay unchanged."
       + (guard.conditions.some(condition => condition.field === "tagCount")
         ? " Tags are counted after trimming, Unicode normalization, lowercasing and deduplication. Whitespace-only notes count as no notes. Later edits are not checked by this new-task rule." : "");
-    return { complete, title: "Check new tasks before saving", when: "Before a new task is saved.",
+    return { complete, line: `A new task is not saved when ${conditionText.replace("distinct normalized tags", "different tags")}.`, title: "Check new tasks before saving", when: "Before a new task is saved.",
       summary: `${complete ? "" : "The full behavior could not be described. Known details: "}${statement} ${unchanged}`,
       scope: undefined, onlyWhen: `Saving is stopped only when ${conditionText}.`,
       then: `Show “${guard.message}”. Otherwise, this rule allows the normal save checks to continue.`,
@@ -158,13 +158,13 @@ export function describeRule(description: RuleDescription | null | undefined, pr
   if (!actions.length) complete = false;
   const everyProject = complete && !conditions!.some(condition => condition.field === "projectId");
   const unrestricted = ["title", "tag", "priority"].filter(field => !conditions?.some(condition => condition.field === field));
-  const scope = everyProject ? `Applies in every project${unrestricted.length ? `, regardless of ${list(unrestricted.map(field => field === "tag" ? "tags" : field))}` : ""}.` : undefined;
+  const scope = everyProject ? `Applies in every Personal project${unrestricted.length ? `, regardless of ${list(unrestricted.map(field => field === "tag" ? "tags" : field))}` : ""}.` : undefined;
   const trigger = hook === "TaskCreated" ? "When a new task is added" : hook === "TaskCompleted" ? "When a task is completed" : "When the saved trigger runs";
   const summaryConditions = when === undefined ? conditions?.map(condition => condition.field === "dueAbsent"
     ? `${create ? "the triggering task" : "it"} still has no due date when its details are read`
     : conditionText(condition).replace(/^this task /, create ? "the triggering task " : "it ") + (condition.field === "noOpenMatch" ? " when checked" : "")) : undefined;
   const summaryCondition = grouped || (summaryConditions?.length ? list(summaryConditions) : "");
-  const statement = `${trigger}${everyProject ? " in any project" : ""}, ${actions.length ? list(actions) : "the action could not be described"}${summaryCondition ? `, but only if ${summaryCondition}` : ""}.`;
+  const statement = `${trigger}${everyProject ? " in any Personal project" : ""}, ${actions.length ? list(actions) : "the action could not be described"}${summaryCondition ? `, but only if ${summaryCondition}` : ""}.`;
   const noReplay = hook === "TaskCreated" ? create ? "Turning this on does not replay earlier task additions." : "Turning this on does not update tasks that were added earlier."
     : "Turning this on does not replay earlier task completions.";
   const preserved = ["title", "project", "notes", "status", ...(!fields.priority ? ["priority"] : []), ...(!fields.addTag ? ["tags"] : []), ...(!due ? ["due date"] : [])];
@@ -184,7 +184,7 @@ export function describeRule(description: RuleDescription | null | undefined, pr
       : due ? requiresDueAbsent ? `Give ${subject} a due date` : `Set due dates for ${subject}`
         : fields.priority ? textValue("priority") ? `Give ${subject} ${priority(textValue("priority")!)} priority` : `Copy priority for ${subject}`
           : fields.addTag ? `Tag ${subject} “${textValue("addTag")}”` : "Discuss task behavior";
-  return { complete, title, when: hook === "TaskCreated" ? "A task is added." : hook === "TaskCompleted" ? "A task is completed." : "The saved trigger runs.",
+  return { complete, line: statement, title, when: hook === "TaskCreated" ? "A task is added." : hook === "TaskCompleted" ? "A task is completed." : "The saved trigger runs.",
      summary, scope: conditions?.some(condition => condition.field === "noOpenMatch" || condition.field === "openMatch")
       ? [scope, action?.capability === "tasks.create"
         ? `The open-task check is a snapshot; simultaneous task ${hook === "TaskCreated" ? "additions" : "completions"} can still create more than one matching task.`

@@ -33,7 +33,7 @@ async function signIn(page, name) {
 async function newProject(page, name, mobile = false) {
   await page.getByRole('button', { name: 'New project', exact: true }).click();
   await page.getByLabel('New project name', { exact: true }).fill(name);
-  await page.getByRole('button', { name: 'Save project', exact: true }).click();
+  await page.getByRole('button', { name: 'Create project', exact: true }).click();
   await expect(page.getByRole('heading', { level: 1, name, exact: true })).toBeVisible();
 }
 
@@ -175,7 +175,7 @@ for (const width of [1440, 390]) {
       await page.getByRole('button', { name: 'New project', exact: true }).click();
       await page.getByLabel('Who is this for?', { exact: true }).selectOption('TEAM');
       await page.getByLabel('New project name', { exact: true }).fill('Launch team');
-      await page.getByRole('button', { name: 'Save project', exact: true }).click();
+      await page.getByRole('button', { name: 'Create project', exact: true }).click();
       await expect(page.getByRole('heading', { name: 'Launch team', exact: true })).toBeFocused();
       await expect(page.getByText('Team project', { exact: true })).toBeVisible();
       if (width === 390) {

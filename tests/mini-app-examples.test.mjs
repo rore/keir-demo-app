@@ -142,7 +142,7 @@ test('a title edit compares the exact draft in current words and preserves its o
   assert.equal(offered.comparison.version, 1);
   assert.equal(offered.comparison.rules[0].actions[0].when, 'this task is tagged “ready”');
   assert.deepEqual(ruleChanges({ programs: saved.programs, rules: offered.comparison.rules }, { programs: offered.programs, rules: offered.review.rules }),
-    [{ event: 'After a task is completed', label: 'Create a task, title', before: '“Original”', after: '“Revised”' }]);
+    [{ event: 'After a task is completed', label: 'Create a task, title', part: 'Create a task', field: 'title', before: '“Original”', after: '“Revised”' }]);
   unavailable = true;
   const { conversation } = await read();
   assert.equal(conversation.offer.miniApp.comparison, null);

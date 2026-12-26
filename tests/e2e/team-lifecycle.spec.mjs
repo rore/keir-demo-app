@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
 import { navigate, openWorkspaceTool, switchPerson } from '../fixtures/workspace-ui.mjs';
+import { showRule } from '../fixtures/studio-review.mjs';
 import { teamProjectService } from '../../src/team-native.mjs';
 import { createTeamRuntime, installTeamRevision } from '../../src/team-runtime.mjs';
 import { createTeamCapability } from '../../src/team-capability.mjs';
@@ -21,7 +22,7 @@ async function setup(page, { origin, db }) {
   await page.getByLabel('Who is this for?', { exact: true }).selectOption('TEAM');
   await page.getByLabel('New project name', { exact: true }).fill('Lifecycle team');
   const created = page.waitForResponse(r => r.url().endsWith('/api/projects') && r.request().method() === 'POST');
-  await page.getByRole('button', { name: 'Save project', exact: true }).click();
+  await page.getByRole('button', { name: 'Create project', exact: true }).click();
   const project = await (await created).json();
   await expect(page.getByRole('heading', { name: project.name, exact: true })).toBeVisible();
   const menu = await openWorkspaceTool(page, '.project-tools');
@@ -98,7 +99,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       const secondApproval = await choice(page, 'Approve this draft', 'approvals');
       expect(fixture.db.prepare('SELECT revision_id FROM team_selections WHERE project_id=?').get(project.id).revision_id).toBe(oldPin.revision_id);
       expect(secondApproval.receipt.revisionId).not.toBe(oldPin.revision_id);
-      await expect(currentUse).toContainText('Approved · Not on yet');
+      await expect(currentUse).toContainText('Approved · Off');
       await expect(currentUse).toContainText('This replaces the customization in use');
       await currentUse.screenshot({ path: info.outputPath('replacement-approved-not-in-use.png') });
       const second = await choice(page, 'Turn on for new tasks', 'activations');
@@ -343,7 +344,8 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       const active = await choice(page, 'Turn on for new tasks', 'activations');
       await page.getByRole('button', { name: 'Back to Customizations', exact: true }).click();
       await page.getByRole('button', { name: 'Open Studio', exact: true }).click();
-      await page.getByText('More', { exact: true }).click();
+      await showRule(page);
+      await page.locator('.version-tools > summary').click();
       await advanced.click();
       const label = 'Version reference: legacy-A · Earlier version · 0 open, 1 unfinished';
       await expect(control.getByRole('option', { name: 'Version reference: legacy-B · Earlier version · 0 open, 1 unfinished', exact: true })).toHaveCount(1);
@@ -377,7 +379,8 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       teamProjectService(fixture.db).setSelection('maya', project.id, null);
       teamProjectService(fixture.db).setSelection('maya', project.id, active.current.revisionId);
       await page.reload();
-      await page.getByText('More', { exact: true }).click();
+      await showRule(page);
+      await page.locator('.version-tools > summary').click();
       await page.getByRole('button', { name: 'Check saved action', exact: true }).click();
       const saved = page.getByRole('region', { name: 'Saved Team action', exact: true });
       await expect(saved).toContainText('The chosen version was permanently revoked. Saved work was not undone.');
@@ -404,6 +407,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
 }
 async function earlierTeamWork(page) {
   await page.getByRole('button', { name: 'Open Studio', exact: true }).click();
-  await page.getByText('More', { exact: true }).click();
+  await showRule(page);
+  await page.locator('.version-tools > summary').click();
   await page.getByRole('button', { name: 'Open earlier Team work' }).click();
 }
