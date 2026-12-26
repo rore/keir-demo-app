@@ -451,24 +451,24 @@
 .shared-decision [role="group"] button + button { margin-inline-start: 8px; }
 .shared-completion-studio > .shared-studio-tools > :is(.shared-readback, .shared-jump), .shared-completion-studio > :is(.shared-readback, .shared-jump) { padding-inline: 0; }
 .shared-completion-studio > .shared-jump { margin-inline-end: 20px; }
-.shared-proposal dl { margin: 4px 0 8px; }
-.shared-proposal dl > div { display: flex; gap: 8px; }
-.shared-proposal dt { color: var(--muted); flex-shrink: 0; max-width: 45%; overflow-wrap: break-word; }
-.shared-proposal dd { margin: 0; min-width: 0; }
-.shared-proposal :is(h4, h5) { margin: 12px 0 4px; }
+:is(.shared-proposal, .customization-rule) dl { margin: 4px 0 8px; }
+:is(.shared-proposal, .customization-rule) dl > div { display: flex; gap: 8px; }
+:is(.shared-proposal, .customization-rule) dt { color: var(--muted); flex-shrink: 0; max-width: 45%; overflow-wrap: break-word; }
+:is(.shared-proposal, .customization-rule) dd { margin: 0; min-width: 0; }
+:is(.shared-proposal, .customization-rule) :is(h4, h5) { margin: 12px 0 4px; }
 .short-examples ul { list-style: none; padding: 0; margin: 0; }
 .short-examples > ul > li + li { margin-top: 12px; }
 .shared-proposal .short-examples ol { margin: 4px 0 0; }
 .shared-proposal .short-examples ol > li + li { margin: 4px 0 0; padding: 0; border: 0; }
 .shared-completion-studio .rs-composer button:disabled { background: #f2f5ef; color: var(--muted); border-color: var(--line); opacity: 1; }
 .shared-proposal { padding: clamp(12px, 2vw, 20px); border: 1px solid var(--line); border-radius: 10px; margin: 12px 0; overflow-wrap: anywhere; }
-.shared-proposal :is(p, h3) { margin: 0 0 8px; }
+:is(.shared-proposal, .customization-rule) :is(p, h3) { margin: 0 0 8px; }
 .shared-decision { position: sticky; top: 0; z-index: 1; background: white; border-bottom: 1px solid var(--line); padding: 8px 0 12px; margin-bottom: 12px; }
 .shared-completion-studio:not(.shared-team-studio) .shared-decision > h3 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .shared-decision .team-control { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .shared-decision-state { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: .875rem; font-weight: 600; }
 .shared-decision .team-feedback { margin: 8px 0 0; padding: 8px; }
-.shared-proposal details { margin: 8px 0; }
+:is(.shared-proposal, .customization-rule) details { margin: 8px 0; }
 .shared-proposal summary { display: list-item; align-content: center; }
 .shared-proposal ol { padding-inline-start: 24px; }
 .shared-proposal ol > li + li { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
@@ -502,3 +502,9 @@
 }
 .team-studio-access { overflow-wrap: anywhere; }
 .team-studio-access .customization-empty { margin-top: 12px; }
+.example-gaps { margin: 12px 0; padding: 12px; background: #f6ebcf; border-radius: 8px; }
+.example-gaps :is(p, ul) { margin: 0; }
+.example-gaps > div + div { margin-top: 8px; }
+.customization-rule details > summary { color: var(--green); font-size: 13px; cursor: pointer; }
+.shared-decision:last-child { border-bottom: 0; margin-bottom: 0; padding-bottom: 0; }
+.shared-decision .shared-unfold:not(:last-child) { margin-bottom: 8px; }

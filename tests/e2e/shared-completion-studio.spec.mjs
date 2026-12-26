@@ -410,7 +410,7 @@ test('Studio prepares, checks, and replaces a Team mini-app from the pinned Core
         const panel = reopened.getByRole('region', { name: 'Saved draft' });
         await expect(panel).toContainText('Version 2');
         await panel.getByText('Checked examples', { exact: true }).click();
-        await expect(panel.getByRole('heading', { name: 'NormalBlank · PASS' })).toBeVisible();
+        await expect(panel.getByRole('heading', { name: 'Example 1 · Matched' })).toBeVisible();
         expect(await panel.getByText('Checked examples', { exact: true }).locator('xpath=ancestor::details[1]').locator('section').evaluateAll(sections => sections.map(section => section.getAttribute('aria-label')).filter(id => id !== 'TaskBeforeCreate')))
           .toEqual(examples.map(([id]) => id));
         expect(await reopened.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
@@ -1104,13 +1104,15 @@ test(`${scope} at ${width}: assistant settings reopen after setup and a real spe
       await expect(page.getByRole('heading', { name: 'Saved discussion · Read only' })).toBeVisible();
       await expect(settings).toHaveCount(0);
       // Read-only history offers no setup either when the credentials are missing.
+      await page.getByRole('button', { name: 'Back to current discussion', exact: true }).click();
       await page.route(url => url.pathname.startsWith('/api/shared-studio/'), async route => {
         const response = await route.fetch(), body = await response.json();
         await route.fulfill({ response, json: { ...body, ...(body.availability && { availability: { ...body.availability, available: false, code: 'AI_CREDENTIALS_MISSING' } }) } });
       });
       const missing = page.waitForResponse(async response => response.request().method() === 'GET'
         && new URL(response.url()).pathname.startsWith('/api/shared-studio/') && (await response.json()).availability?.code === 'AI_CREDENTIALS_MISSING');
-      await page.getByRole('button', { name: 'Check saved work', exact: true }).click();
+      await page.getByRole('button', { name: 'History', exact: true }).click();
+      await page.getByRole('region', { name: 'Discussion history' }).getByRole('button', { name: 'First question.', exact: true }).click();
       await missing;
       await expect(page.getByRole('heading', { name: 'Saved discussion · Read only' })).toBeVisible();
       await expect(settings).toHaveCount(0);
@@ -1713,6 +1715,15 @@ for (const width of [1440, 390]) test(`Team busy Confirm restores an unchanged o
   } finally { releaseCompile?.(); await other.close(); await page.close(); await host.app.close(); host.db.close(); }
 });
 
+// Studio offers the check only when something is unclear, such as after a lost reply.
+async function offerCheck(page, studio) {
+  const check = page.getByRole('button', { name: 'Check saved work', exact: true });
+  if (await check.isVisible()) return check;
+  await page.route(`${studio}/discussions`, route => route.abort(), { times: 1 });
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await expect(page.getByRole('alert')).toHaveText('Discussion history is unavailable.');
+  return check;
+}
 for (const width of [1440, 390]) test(`Team late Approved Off read preserves activation and Stop at ${width}`, async ({ page }) => {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
   const host = await sharedStudioHost();
@@ -1735,7 +1746,7 @@ for (const width of [1440, 390]) test(`Team late Approved Off read preserves act
       await release.promise;
       await route.fulfill({ response });
     }, { times: 1 });
-    await page.getByRole('button', { name: 'Check saved work' }).click();
+    await (await offerCheck(page, studio)).click();
     const old = await held.promise;
     expect(old.review.on).toBe(false);
     const activated = page.waitForResponse(response => response.url().split('?')[0] === `${studio}/activate`);
@@ -1837,7 +1848,7 @@ for (const width of [1440, 390]) test(`Team late pre-Confirm snapshot cannot reo
       await staleRelease.promise;
       await route.fulfill({ response });
     }, { times: 1 });
-    await read.click();
+    await (await offerCheck(page, studio)).click();
     const stale = await staleHeld.promise;
     expect(stale.conversation).toMatchObject({ status: 'AWAITING_USER', canConfirm: true });
     dropReply = true;
@@ -1883,7 +1894,7 @@ for (const width of [1440, 390]) test(`Team late pre-Confirm snapshot cannot reo
       const approval = await other.request.post(`${studio}/approve`, { headers, data: { token: review.token } });
       expect(approval.ok(), await approval.text()).toBe(true);
     } finally { await other.close(); }
-    await read.click();
+    await (await offerCheck(page, studio)).click();
     await expect(saved.getByText('Version 3', { exact: true })).toBeVisible();
     const open = saved.getByRole('button', { name: 'Open saved rule', exact: true });
     const activate = saved.getByRole('button', { name: 'Turn on', exact: true });
@@ -2004,6 +2015,9 @@ for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390]) {
       }
       await expect(card.getByText('Create “Initial check” after a ready task is completed.')).toBeVisible();
       await card.getByText('Expected examples · Not checked').click();
+      await expect(card.getByRole('region', { name: 'Other' })).toContainText('Uses the task from step 1.');
+      await expect(card.getByRole('region', { name: 'Other' })).not.toContainText(/none|nothing/);
+      await card.getByRole('button', { name: 'Show all values' }).click();
       await expect(card.getByRole('region', { name: 'Other' })).toContainText('what the rule didnothing');
       expect(host.compilations()).toBe(1);
       expect(host.db.prepare('SELECT (SELECT count(*) FROM extension_revisions)+(SELECT count(*) FROM team_revisions) AS n').get().n).toBe(0);
@@ -2149,9 +2163,11 @@ test(`${scope} at ${width}: shared request progress and Stop settle without repl
     await expect(stop).toHaveCount(0);
   }
   async function readSettled() {
+    // The page already says what happened, so it offers no check.
+    await expect(page.getByRole('button', { name: 'Check saved work', exact: true })).toHaveCount(0);
     const read = page.waitForResponse(response => response.request().method() === 'GET' &&
       /^\/api\/shared-studio\/[^/]+$/.test(new URL(response.url()).pathname));
-    await page.getByRole('button', { name: 'Check saved work', exact: true }).click();
+    await page.reload();
     return (await (await read).json()).conversation;
   }
   try {

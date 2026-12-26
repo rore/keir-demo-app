@@ -252,6 +252,20 @@ for (const width of [1440, 390]) {
       await expect(proposal.getByRole('region', { name: 'Examples in short' })).toBeVisible();
       const changed = proposal.getByRole('region', { name: 'Changed examples' });
       await expect(changed).toContainText('Example 1 changed in steps 1 and 2.');
+      const difference = proposal.getByRole('region', { name: 'What changes' });
+      await expect(difference.getByRole('heading', { name: 'What changes from version 1' })).toBeVisible();
+      await expect(difference.locator('strong')).toHaveText(['or', 'and']);
+      const gap = proposal.getByRole('region', { name: 'Not tested by the examples' });
+      await expect(gap).toHaveText('The examples don’t test this:“client” is one of the task’s tags');
+      // What the examples leave open is on screen together with the button that accepts them.
+      await button(proposal, 'Confirm and check').scrollIntoViewIfNeeded();
+      await expect(gap).toBeInViewport({ ratio: 1 });
+      // The version in use is folded, but it can still be read and turned off.
+      await expect(saved.getByRole('region', { name: 'What it does' })).toHaveCount(0);
+      await expect(button(saved, 'Turn off')).toBeEnabled();
+      await expect(button(page, 'Check saved work')).toHaveCount(0);
+      await button(saved, 'Show version 1').click();
+      await expect(saved.getByRole('region', { name: 'What it does' })).toBeVisible();
       await expect(changed.getByRole('heading', { name: /Ready/ })).toBeHidden();
       await changed.getByText('Every difference, value by value').click();
       await expect(changed.getByRole('heading', { name: 'Example 1 · Ready' })).toBeVisible();
@@ -297,6 +311,7 @@ for (const width of [1440, 390]) {
       await expect(button(proposal, 'Confirm and check')).toBeEnabled({ timeout: 45_000 });
       const changed = proposal.getByRole('region', { name: 'Changed examples' });
       await expect(changed).toContainText('Example 1 changed. It now has 5 steps instead of 4.');
+      await expect(proposal.getByRole('region', { name: 'What changes' })).toHaveText('What changes from version 1After a task is saved: Create a task, assigned toWasnot setNowLeo');
       await expect(proposal.getByRole('region', { name: 'Examples in short' })).toContainText('saved · created a task “Check intake” · assigned to Leo · linked to this task');
       await shot('2-team-change');
       await changed.getByText('Every difference, value by value').click();

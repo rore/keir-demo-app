@@ -8,7 +8,7 @@ You need Java 21 and the [Keir files](../README.md#turn-on-the-ai-assistant). Ta
 
 1. In **Customizations**, choose **New customization**.
 2. Describe what you want and choose **Send**. The assistant can answer, ask a question or make a proposal. A proposal with several rules can take a minute or more. While you wait, Studio shows the current step and the time so far. You can **Stop this request**, or leave the page and come back.
-3. Read the proposal. **What it does** is written by Daymark from the rules themselves, so rely on that. The assistant's summary can be wrong. **Not shown by the examples** lists parts that no example tests. To change anything, send another message.
+3. Read the proposal. **What it does** is written by Daymark from the rules themselves, so rely on that. The assistant's summary can be wrong. If you're changing a saved rule, **What changes** compares the two versions. **The examples don’t test this** lists parts that no example tests. To change anything, send another message.
 4. Choose **Confirm and check**. This saves the proposal and tries it on made-up tasks. It doesn't contact the AI provider or change your tasks.
 5. If the examples match, choose **Approve this draft**.
 6. Choose **Turn on** when you want the rule to run.
@@ -60,7 +60,7 @@ Check that the examples show each condition making a difference by itself. For a
 
 | What happened | Choose |
 | --- | --- |
-| A sent message got no reply | **Check saved result** or **Check saved work** |
+| A sent message got no reply | **Check saved result** or **Check saved work**. Studio shows these only when something is unclear |
 | **Confirm and check** got no reply | **Check saved work**. The draft can be saved even if its check couldn't run |
 | Studio says a proposal can no longer be confirmed | **Use my last message again** if Studio offers it, or write your request again. Then choose **Send**. This is a new AI request |
 | Turning off or revoking a Team rule got no reply | **Check saved action** |

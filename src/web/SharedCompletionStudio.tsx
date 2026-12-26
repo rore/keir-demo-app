@@ -1,3 +1,4 @@
+import { differingWords, ruleChanges, when, type Labelled, type Phrase, type RuleChange, type RuleFacts } from "./rule-changes";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import StudioComposer from "./StudioComposer";
 import { AssistantSetup, canConfigureAssistant } from "./Studio";
@@ -36,8 +37,6 @@ type ConditionTree<T> = ConditionGroup<T> | T;
 type GateLeaf = { field: string; value: string | boolean | null };
 type GateCondition = ConditionTree<GateLeaf>;
 type MiniAppFacts = Record<string, unknown>;
-type Phrase = string | { all: Phrase[] } | { any: Phrase[] };
-type Labelled = { label: string; value: string }[];
 type Refusal = { when: Phrase; shows: Labelled };
 type MiniAppReview = {
   rules: { entrypoint: string; event: string; startedBy?: string; refuses?: Refusal; ifFails: string; notes: string[];
@@ -46,7 +45,7 @@ type MiniAppReview = {
   gaps: { rule: string; what: string; checked: boolean }[];
   examples?: { id: string; kept: boolean; added?: boolean; changes: { step: number; added?: boolean; removed?: boolean; part?: string; name?: string; before?: unknown; after?: unknown }[] }[];
 };
-export type RuleFacts = Pick<MiniAppReview["rules"][number], "entrypoint" | "event" | "refuses"> & { actions: Pick<MiniAppReview["rules"][number]["actions"][number], "does" | "when" | "values">[] };
+export type { RuleFacts };
 type ExampleWords = { operations: Record<string, string>; fields: Record<string, string>; values: Record<string, Record<string, string>>;
   outcome?: Record<string, true | string | Record<string, string>>; done?: Record<string, Record<string, Record<string, string>>>; unchanged?: Record<string, Record<string, string>> };
 type MiniAppBehavior = {
@@ -264,12 +263,6 @@ function miniAppCheckLabel(value: MiniAppBehavior) {
   if (value.outcomes.some(({ status }) => status === "INCONCLUSIVE")) return "Checked examples · Check inconclusive";
   return historyCheckLabel.CHECKED;
 }
-function phrase(value: Phrase, inner = false): string {
-  if (typeof value === "string") return value;
-  const text = "all" in value ? value.all.map(part => phrase(part, true)).join(" and ") : value.any.map(part => phrase(part, true)).join(" or ");
-  return inner ? `(${text})` : text;
-}
-const when = (value: Phrase) => value === "always" ? "every time" : value === "never" ? "never" : `when ${phrase(value)}`;
 function Values({ items }: { items: Labelled }) {
   return items.length ? <dl>{items.map(({ label, value }) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl> : null;
 }
@@ -281,17 +274,43 @@ export function RuleLines({ rule }: { rule: RuleFacts }) {
     {rule.actions.map((action, index) => <div key={index}><p>{action.does} {when(action.when)}.</p><Values items={action.values} /></div>)}
   </>;
 }
-export function RuleSummary({ rules }: { rules: RuleFacts[] }) {
-  return <>{rules.map(rule => <div key={rule.entrypoint} className="rule-summary"><strong>{rule.event}</strong><RuleLines rule={rule} /></div>)}</>;
+// One rule whose title already names its event needs no second line that says so.
+const titled = (rules: RuleFacts[], title?: string) => rules.length === 1 && !!title?.startsWith(rules[0].event);
+export function RuleSummary({ rules, title }: { rules: RuleFacts[]; title?: string }) {
+  return <>{rules.map(rule => <div key={rule.entrypoint} className="rule-summary">{!titled(rules, title) && <strong>{rule.event}</strong>}<RuleLines rule={rule} /></div>)}</>;
 }
-function MiniAppRules({ review: { rules, gaps } }: { review: MiniAppReview }) {
-  const groups = [["Not shown by the examples", "No example would notice if these parts were missing or different.", gaps.filter(gap => gap.checked)],
-    ["Not tested", "Daymark could not tell whether the examples show these parts.", gaps.filter(gap => !gap.checked)]] as const;
+function ExampleGaps({ review: { rules, gaps } }: { review: MiniAppReview }) {
+  const groups = [["The examples don’t test this:", gaps.filter(gap => gap.checked)],
+    ["Daymark couldn’t tell whether the examples test this:", gaps.filter(gap => !gap.checked)]] as const;
+  const list = (items: MiniAppReview["gaps"]) => <ul>{items.map(({ rule, what }, index) => <li key={index}>{rules.length > 1 && `${rule}: `}{what}</li>)}</ul>;
+  return gaps.length > 0 && <section className="example-gaps" aria-label="Not tested by the examples">
+    {groups.map(([title, items]) => items.length > 0 && <div key={title}><p><strong>{title}</strong></p>{list(items.slice(0, 3))}
+      {items.length > 3 && <details><summary>{items.length - 3} more</summary>{list(items.slice(3))}</details>}</div>)}
+  </section>;
+}
+function Compared({ before, after, whole }: RuleChange) {
+  if (whole) return <p>{after === undefined ? `Removed. It was: ${before}.` : `Added: ${after}.`}</p>;
+  const texts = [before ?? "not set", after ?? "not set"], parts = differingWords(texts[0], texts[1]);
+  return <dl>{["Was", "Now"].map((label, index) => {
+    const [start, middle, end] = parts[index];
+    return <div key={label}><dt>{label}</dt><dd>{start}{start && middle && " "}{middle && <strong>{middle}</strong>}{(start || middle) && end && " "}{end}</dd></div>;
+  })}</dl>;
+}
+type Earlier = { version: number; behavior: MiniAppBehavior };
+function RuleChanges({ value, earlier }: { value: MiniAppBehavior; earlier: Earlier }) {
+  const rules = value.review!.rules, changes = ruleChanges({ programs: earlier.behavior.programs, rules: earlier.behavior.review!.rules }, { programs: value.programs, rules });
+  const events = new Set([...rules, ...earlier.behavior.review!.rules].map(({ entrypoint }) => entrypoint));
+  return <section aria-label="What changes">
+    <h4>What changes from version {earlier.version}</h4>
+    {changes.length ? changes.map((change, index) => <div key={index}><p>{events.size > 1 && `${change.event}: `}{change.label}</p><Compared {...change} /></div>)
+      : <p>The rule reads the same as before.</p>}
+  </section>;
+}
+function MiniAppRules({ review: { rules }, title, bare }: { review: MiniAppReview; title?: string; bare?: boolean }) {
   return <section aria-label="What it does">
-    <h4>What it does</h4>
-    <p className="muted">Daymark read this from the rule itself.</p>
+    {!bare && <h4>What it does</h4>}
     {rules.map(rule => <section key={rule.entrypoint} aria-label={rule.event}>
-      <h5>{rule.event}</h5>
+      {!titled(rules, title) && <h5>{rule.event}</h5>}
       {rule.startedBy && <p className="muted">Started by: {rule.startedBy}</p>}
       <RuleLines rule={rule} />
       <details><summary>Limits, and what happens if something goes wrong</summary>
@@ -308,10 +327,6 @@ function MiniAppRules({ review: { rules, gaps } }: { review: MiniAppReview }) {
           <li>If the rule itself fails: {rule.ifFails}</li>
         </ul>
       </details>
-    </section>)}
-    {groups.map(([title, text, items]) => items.length > 0 && <section key={title} aria-label={title}>
-      <h5>{title}</h5><p>{text}</p>
-      <ul>{items.map(({ rule, what }, index) => <li key={index}>{rule}. {what}.</li>)}</ul>
     </section>)}
   </section>;
 }
@@ -432,47 +447,73 @@ function ChangedExamples({ examples, cases, words }: { examples: NonNullable<Min
       <details><summary>Every difference, value by value</summary>{details}</details></> : details}
   </section>;
 }
-function MiniAppRows({ facts, words }: { facts: MiniAppFacts; words?: ExampleWords }) {
+// The empty and unchanged values say nothing about a step, so they wait behind “Show all values”.
+const quiet = (value: unknown, name: string, words: ExampleWords) => blank(value) || !!own(words.unchanged?.[name], String(value))
+  || value === false && isRecord(words.outcome?.[name]) && !Object.hasOwn(words.outcome[name], "false");
+function MiniAppRows({ facts, words, all = true, differing = [] }: { facts: MiniAppFacts; words?: ExampleWords; all?: boolean; differing?: string[] }) {
   const rows = Object.entries(facts).flatMap(([field, value]): [string, unknown][] => words && isRecord(value) && Object.keys(value).length
-    ? Object.entries(value).map(([part, item]) => [`${field}.${part}`, item]) : [[field, value]]);
+    ? Object.entries(value).map(([part, item]) => [`${field}.${part}`, item]) : [[field, value]])
+    .filter(([field, value]) => all || !words || differing.includes(field.split(".")[0]) || !quiet(value, field, words));
   return <dl>{rows.map(([field, value]) =>
     <div key={field}><dt>{fieldName(field, words)}</dt><dd>{factText(value, field, words)}</dd></div>)}</dl>;
 }
+// A step points to an earlier one by its name. People see its number.
+function ExampleInputs({ args, actions, words, all }: { args: MiniAppFacts; actions: MiniAppBehavior["cases"][number]["actions"]; words?: ExampleWords; all: boolean }) {
+  const { savedStep, ...entered } = args, [, id, made] = /^(.*?)(?:\.(child|followup))?$/s.exec(typeof savedStep === "string" && !actions.some(action => action.id === savedStep) ? savedStep : "") ?? [];
+  const step = actions.findIndex(action => made === "followup" ? action.args.savedStep === id : action.id === (made ? id : savedStep)) + 1;
+  if (!words?.outcome || !step) return <MiniAppRows facts={args} words={words} all={all} />;
+  return <><p>Uses the task {made ? "the rule created in" : "from"} step {step}.</p><MiniAppRows facts={entered} words={words} all={all} /></>;
+}
+function ExampleDetails({ value: { cases, observations, outcomes, words }, label }: { value: MiniAppBehavior; label: string }) {
+  const [everything, setEverything] = useState(false), all = everything || !words?.outcome;
+  return <details open={!words?.outcome && outcomes?.some(({ status }) => status !== "PASS") || undefined}><summary>{label}</summary>
+    {words?.outcome ? <p>{all ? "Every exact value in each example." : "Values such as “none” are left out."}{" "}
+      <button type="button" onClick={() => setEverything(!everything)}>{all ? "Show fewer values" : "Show all values"}</button></p> : <p>Every exact value in each example.</p>}
+    {cases.map((example, index) => <section key={example.id} aria-label={example.id}>
+      <h4>{words?.outcome ? `Example ${index + 1}${outcomes?.[index] ? ` · ${outcomeLabel[outcomes[index].status] ?? outcomes[index].status}` : ""}`
+        : `${example.id}${outcomes?.[index] ? ` · ${outcomes[index].status}` : ""}`}</h4>
+      {Object.keys(example.initial).length > 0 && <MiniAppRows facts={example.initial} words={words} all={all} />}
+      <ol>{example.actions.map((action, step) => {
+        const observed = observations?.[index]?.[step], expected = example.expected[step].facts;
+        const differing = observed?.facts ? Object.keys(expected).filter(name => !sameValue(expected[name], observed.facts![name])) : [];
+        return <li key={action.id}><strong>{own(words?.operations, action.operation) ?? action.operation}</strong>{!words?.outcome && ` · ${action.id}`}
+          <ExampleInputs args={action.args} actions={example.actions} words={words} all={all} />
+          <p>Expected</p><MiniAppRows facts={expected} words={words} all={all} differing={differing} />
+          {observed && (observed.state !== "KNOWN" || !observed.facts ? <><p>Observed</p><p>Could not verify this step.</p></>
+            : !differing.length ? <p>Observed the same.</p> : <><p>Observed</p><MiniAppRows facts={observed.facts} words={words} all={all} differing={differing} /></>)}
+        </li>;
+      })}</ol>
+    </section>)}
+  </details>;
+}
 
-function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" : "Expected examples · Not checked", personal, summary }: {
-  value: Behavior; checked?: Review["checked"]; exampleLabel?: string; personal?: boolean; summary?: boolean;
+function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" : "Expected examples · Not checked", personal, summary, heading, earlier }: {
+  value: Behavior; checked?: Review["checked"]; exampleLabel?: string; personal?: boolean; summary?: boolean; heading?: string; earlier?: Earlier | null;
 }) {
   if ("miniApp" in value) {
-    const { agreement, programs, cases, observations, outcomes, review, words } = value.miniApp;
+    const { agreement, programs, cases, observations, outcomes, review, words } = value.miniApp, described = !!review?.rules.length;
     const summaryText = <><ul>{agreement.outcomes.map((outcome, index) => <li key={index}>{outcome}</li>)}</ul>
       {agreement.exclusions.length > 0 && <><h4>Outside this rule</h4>
         <ul>{agreement.exclusions.map((exclusion, index) => <li key={index}>{exclusion}</li>)}</ul></>}</>;
     return <>
-      {review?.rules.length ? <><MiniAppRules review={review} />
-        <details><summary>The assistant’s summary</summary>{summaryText}</details></> : <><h4>Agreed behavior</h4>{summaryText}</>}
+      {described && !summary && <ExampleGaps review={review} />}
+      {described && !!earlier?.behavior.review?.rules.length && <RuleChanges value={value.miniApp} earlier={earlier} />}
+      {described ? <><MiniAppRules review={review} title={heading} bare={summary} />
+        <details><summary>The assistant’s summary</summary>
+          <p className="muted">The assistant wrote this, and it can be wrong. Daymark reads the description above from the rule itself.</p>{summaryText}</details></>
+        : <><h4>Agreed behavior</h4>{summaryText}</>}
+      {described && summary && <ExampleGaps review={review} />}
       {!!review?.examples?.length && <ChangedExamples examples={review.examples} cases={cases} words={words} />}
       {!summary && words?.outcome && <ShortExamples cases={cases} outcomes={outcomes} observations={observations} words={words} />}
       {!summary && <>
-        <details><summary>Programs</summary>{programs.map(program =>
-          <section key={program.entrypoint} aria-label={program.entrypoint}>
+        <ExampleDetails value={value.miniApp} label={outcomes ? miniAppCheckLabel(value.miniApp) : exampleLabel} />
+        <details><summary>Technical details</summary>
+          {words?.outcome && <><h5>Names used in the examples</h5>
+            <ul>{cases.map((example, index) => <li key={example.id}>Example {index + 1} is {example.id}. Its steps are {example.actions.map(action => action.id).join(", ")}.</li>)}</ul></>}
+          {programs.map(program => <section key={program.entrypoint} aria-label={program.entrypoint}>
+            <h5>Program {program.entrypoint}</h5>
             <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{program.source}</pre>
           </section>)}</details>
-        <details open={!words?.outcome && outcomes?.some(({ status }) => status !== "PASS") || undefined}><summary>{outcomes ? miniAppCheckLabel(value.miniApp) : exampleLabel}</summary>
-          <p>Every exact value in each example.</p>
-          {cases.map((example, index) => <section key={example.id} aria-label={example.id}>
-            <h4>{words?.outcome && `Example ${index + 1} · `}{example.id}{outcomes?.[index] && ` · ${outcomes[index].status}`}</h4>
-            {Object.keys(example.initial).length > 0 && <MiniAppRows facts={example.initial} words={words} />}
-            <ol>{example.actions.map((action, step) => {
-              const observed = observations?.[index]?.[step];
-              return <li key={action.id}><strong>{own(words?.operations, action.operation) ?? action.operation}</strong> · {action.id}<MiniAppRows facts={action.args} words={words} />
-                <p>Expected</p><MiniAppRows facts={example.expected[step].facts} words={words} />
-                {observed && (observed.state !== "KNOWN" || !observed.facts ? <><p>Observed</p><p>Could not verify this step.</p></>
-                  : Object.entries(example.expected[step].facts).every(([name, value]) => sameValue(value, observed.facts![name]))
-                    ? <p>Observed the same.</p> : <><p>Observed</p><MiniAppRows facts={observed.facts} words={words} /></>)}
-              </li>;
-            })}</ol>
-          </section>)}
-        </details>
       </>}
     </>;
   }
@@ -753,12 +794,12 @@ export function TeamActiveRule({ active }: { active: ActiveTeam | null }) {
   const name = creation && "title" in creation ? creation.title?.value
     : stages.some(stage => "gate" in stage) ? "Task completion rule"
       : stages.some(stage => "guard" in stage) ? "Task save rule" : "Task workflow";
-  return <section className="customization-empty" aria-label="What’s in use">
+  return <section className="customization-empty customization-rule" aria-label="What’s in use">
     <h2>What’s in use</h2>
     {active?.status === "on" ? <>
       <h3>{active.label ?? (generic ? behaviorLabel(active.behavior!) : name)}</h3>
       {!generic && <p>{teamScope}</p>}
-      {active.behavior && <Proposal value={active.behavior} summary />}
+      {active.behavior && <Proposal value={active.behavior} heading={active.label ?? behaviorLabel(active.behavior)} summary />}
     </> : <p>{active?.status === "off" ? active.neutral ? "No rule is in use." : "No rule is on for new tasks."
       : "The current rule could not be verified."}</p>}
   </section>;
@@ -888,7 +929,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const pendingRef = useRef(pendingConfirm);
   const [busy, setBusy] = useState(""), [atEnd, setAtEnd] = useState(true);
   const [stopPending, setStopPending] = useState(false), [missedReads, setMissedReads] = useState(0), [unavailable, setUnavailable] = useState(false);
-  const [readNotice, setReadNotice] = useState("");
+  const [readNotice, setReadNotice] = useState(""), [slow, setSlow] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false), [stopToken, setStopToken] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(false);
   const [openedEarlierRule, setOpenedEarlierRule] = useState<string | null>(null);
@@ -941,7 +982,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const earlierRule = review?.scope === "TEAM" && review.behavior && !review.on && !conversation?.offer &&
     (conversation && !review.unchecked || discussionId === "new") && confirmation?.draftVersion !== review.draftVersion
     ? `${conversation?.runId ?? "new"}:${review.draftVersion}` : null;
-  const earlierRuleClosed = !!earlierRule && openedEarlierRule !== earlierRule;
+  // While a proposal is open, the saved version stays folded, so the two are not read as one.
+  const folded = conversation?.offer && review?.behavior ? `${conversation.offer.digest}:${review.draftVersion}` : earlierRule;
+  const earlierRuleClosed = !!folded && openedEarlierRule !== folded;
   const baseDraftVersion = conversation?.baseDraftVersion;
   const confirmedVersion = confirmation?.draftVersion;
   const predatesTurn = !!review && (discussionId === "new" ||
@@ -1214,6 +1257,13 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
     rememberConfirm(pending);
     void send("confirm", input, pending);
   }
+  // An action or an automatic read that hangs leaves the result unclear, so the person can look at what was saved.
+  useEffect(() => {
+    setSlow(false);
+    if (!busy && !live) return;
+    const timer = window.setTimeout(() => setSlow(true), 2000);
+    return () => window.clearTimeout(timer);
+  }, [busy, live, snapshot]);
   async function send(command: string, body: object, pending?: PendingConfirm, firstOperation?: string) {
     if (action.current) return;
     action.current = true; setBusy(command); setError(""); setReadNotice("");
@@ -1274,6 +1324,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const visibleTeamStop = replacement && !review.replacesActive && earlierTeamStop;
   const savedMiniApp = review?.behavior && "miniApp" in review.behavior ? review.behavior.miniApp : null;
   const neutral = review?.neutral || !!savedMiniApp;
+  // After a Team rule was turned off, a new discussion starts from nothing. Then there is no earlier version to compare with until it saves one.
+  const startsFresh = activeTeam?.status === "off" && activeTeam.generation > 0 && !conversation?.messages.some(({ receipt }) => receipt?.draftVersion === review?.draftVersion);
+  const comparedWith = savedMiniApp && review && !startsFresh ? { version: review.draftVersion, behavior: savedMiniApp } : null;
   const personalStop = review?.disableToken && <div>
     {stopToken === review.disableToken ? <>
       <p>New work won’t use this rule. Changes it already made stay. Anything it has not finished will not run.</p>
@@ -1355,7 +1408,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
         </div>
         {review?.scope === "TEAM" && !("miniApp" in conversation.offer) && <p>{teamScope}</p>}
         {review?.legacyDraft && <p>Confirm saves this as the current draft. The earlier Team revision stays in saved history. Any active rule stays on.</p>}
-         <Proposal value={conversation.offer} personal={review?.scope === "PERSONAL"} />
+         <Proposal value={conversation.offer} personal={review?.scope === "PERSONAL"} heading={behaviorLabel(conversation.offer)} earlier={comparedWith} />
          {review?.scope === "TEAM" && <TeamExampleCoverage behavior={conversation.offer} ordered={!!conversation.offer.orderedExamples?.length} />}
          <OrderedExamples examples={conversation.offer.orderedExamples} />
       </section>}
@@ -1372,10 +1425,10 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
            <h3 ref={savedHeading} tabIndex={-1}>{review.scope === "PERSONAL" ? personalLabel(review, review.behavior) : behaviorLabel(review.behavior)}</h3>
            <p className="shared-decision-state"><span>Version {review.draftVersion}</span>
              <span className={`state-badge${review.on ? " in-use" : ""}`} role="status">{review.on ? "In use now" : review.revoked ? "Permanently stopped" : review.turnedOff ? "Turned off" : review.approved ? "Approved · Off" : "Draft · Off"}</span></p>
-           {earlierRuleClosed && <button type="button" onClick={() => {
-             setOpenedEarlierRule(earlierRule);
+           {earlierRuleClosed && <button type="button" className="shared-unfold" onClick={() => {
+             setOpenedEarlierRule(folded || null);
              requestAnimationFrame(() => savedHeading.current?.focus({ preventScroll: true }));
-            }}>{predatesTurn ? "Open earlier saved rule" : "Open saved rule"}</button>}
+            }}>{conversation?.offer ? `Show version ${review.draftVersion}` : predatesTurn ? "Open earlier saved rule" : "Open saved rule"}</button>}
               {!archived && !earlierRuleClosed && review.token && !uncertain && !confirmationPending && !teamStopPending && <button type="button" className="rs-primary" disabled={!!busy || live || !!conversation?.offer} onClick={() => void send(
              review.approved ? "activate" : "approve", { token: review.token },
            )}>{review.approved ? review.turnedOff ? "Turn on again" : "Turn on" : "Approve this draft"}</button>}
@@ -1403,7 +1456,8 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
              ? <>Turn off {review.occupants.length ? review.occupants.map(name => `“${name}”`).join(", ") : "the current rule"} before turning this one on.</>
              : "This Studio will not replace it automatically."}</p>}
              <Proposal value={review.behavior} checked={review.checked}
-               exampleLabel={savedMiniApp ? miniAppCheckLabel(savedMiniApp) : undefined} personal={review.scope === "PERSONAL"} />
+               exampleLabel={savedMiniApp ? miniAppCheckLabel(savedMiniApp) : undefined} personal={review.scope === "PERSONAL"}
+               heading={review.scope === "PERSONAL" ? personalLabel(review, review.behavior) : behaviorLabel(review.behavior)} />
             {review.scope === "TEAM" && <TeamExampleCoverage behavior={review.behavior} ordered={!!review.orderedExamples?.length}
               saved eligible={review.eligible} />}
            <OrderedExamples examples={review.orderedExamples} />
@@ -1456,7 +1510,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
           : checkedReply ? "Daymark couldn’t check saved work." : "See what Daymark kept."}{" "}
         Checking won’t send your message again.
       </p>}
-       {(!!conversation || !!review?.behavior || !!error || !!firstTurn || uncertain) && <button type="button" className="shared-readback" aria-describedby={replyRecovery ? "studio-reply-recovery" : undefined}
+       {(!!error || slow || !!legacyPending || !!firstTurn || uncertain || unavailable || unreachable || replyFailed || !!confirmationNeedsAttention || !!readNotice) && <button type="button" className="shared-readback" aria-describedby={replyRecovery ? "studio-reply-recovery" : undefined}
          disabled={!!firstTurn && !!busy} onClick={() => void readSavedState()}>{firstTurn ? "Check saved result" : "Check saved work"}</button>}
        {readNotice && <p role="status">{readNotice}</p>}
        {legacyControl}

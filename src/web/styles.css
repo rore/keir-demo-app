@@ -75,11 +75,6 @@ h2 {
 p {
   line-height:1.55;
 }
-.eyebrow,.section-number {
-  font-size:11px;
-  font-weight:650;
-  letter-spacing:.03em;
-}
 .muted {
   color:var(--muted);
   font-size:13px;
@@ -152,6 +147,18 @@ p {
 .primary:hover:not(:disabled) {
   background:#35533e;
 }
+.secondary {
+  min-height:44px;
+  padding:7px 12px;
+  background:white;
+  border:1px solid var(--control);
+  border-radius:8px;
+  font-size:14px;
+  font-weight:600;
+}
+.secondary:hover:not(:disabled) {
+  background:#f0f2eb;
+}
 .quiet-button {
   background:transparent;
   min-height:44px;
@@ -212,9 +219,6 @@ p {
   align-items:center;
   justify-content:space-between;
 }
-.welcome-header>.eyebrow {
-  color:var(--muted);
-}
 .welcome-main {
   flex:1;
   display:grid;
@@ -224,35 +228,16 @@ p {
   margin:48px auto 72px;
   width:min(1080px,88%);
 }
-.welcome-copy>.eyebrow {
-  margin-bottom:24px;
-  color:var(--muted);
-}
 .welcome-copy h1 {
-  font-size:clamp(48px,5.3vw,76px);
-  letter-spacing:-3px;
+  font-size:clamp(32px,3.6vw,48px);
+  line-height:1.15;
+  letter-spacing:-1.5px;
   font-weight:600;
-}
-.welcome-copy em {
-  font-style:normal;
-  color:var(--muted);
 }
 .intro {
   font-size:17px;
   color:var(--muted);
   margin-top:24px;
-}
-.paper-note {
-  display:flex;
-  gap:14px;
-  margin-top:40px;
-  color:var(--muted);
-}
-.paper-note>span {
-  font-size:24px;
-}
-.paper-note small {
-  font-size:13px;
 }
 .people-card {
   padding:24px;
@@ -483,6 +468,7 @@ p {
 .project-tools .tool-menu-content { right:auto; left:0; }
 .task-surface { display:flex; flex-direction:column; min-width:0; min-height:0; background:white; border:1px solid #d2d9cf; border-radius:18px; box-shadow:0 12px 40px #253b2410; }
 .task-content { min-height:80px; }
+.task-content > .task-list:last-child, .completed-section:last-child > .task-list { border-radius:0 0 17px 17px; }
 .project-title {
   display:flex;
   align-items:center;
@@ -945,6 +931,7 @@ p {
     padding:20px 16px;
   }
   .task-surface, .customization-list { border-radius:13px; }
+  .task-content > .task-list:last-child, .completed-section:last-child > .task-list { border-radius:0 0 12px 12px; }
   .collection-heading { flex-wrap:wrap; gap:8px 12px; }
   .customizations-main h1 { font-size:25px; }
   .customization-card { grid-template-columns:minmax(0,1fr) auto; gap:16px; padding:24px; }
@@ -1005,17 +992,11 @@ p {
     width:88%;
     margin:24px auto 40px;
   }
-  .welcome-copy h1 {
-    font-size:54px;
-  }
   .intro {
     font-size:16px;
     margin-top:20px;
   }
-  .paper-note {
-    display:none;
-  }
-  .people-card {
+    .people-card {
     padding:24px;
   }
   .welcome-footer {

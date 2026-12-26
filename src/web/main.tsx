@@ -313,23 +313,8 @@ function App() {
         </header>
         <main className="welcome-main">
           <div className="welcome-copy">
-            <p className="eyebrow">PROJECTS AND TASKS</p>
-            <h1>
-              Your tasks.
-              <br />
-              A clear <em>next step.</em>
-            </h1>
-            <p className="intro">
-              A local space for projects, tasks and notes.
-            </p>
-            <div className="paper-note">
-              <span aria-hidden="true">✓</span>
-              <p>
-                Your work stays here.
-                <br />
-                <small>Saved locally. Ready when you return.</small>
-              </p>
-            </div>
+            <h1>A task app you can change by describing what you want.</h1>
+            <p className="intro">Your projects, tasks and notes are saved locally.</p>
           </div>
           <section className="people-card" aria-labelledby="welcome-title">
             <h2 id="welcome-title">Choose a demo person.</h2>
@@ -1482,7 +1467,7 @@ function Workspace({
               </div>
               </details>
               <div className="task-search-actions">
-                <button className="quiet-button" aria-label="Search" disabled={!filters.q.trim() && !filters.tag.trim()}><span aria-hidden="true">⌕</span></button>
+                <button className="quiet-button" aria-label="Search" disabled={!filters.q.trim() && !filters.tag.trim()}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><circle cx="8.5" cy="8.5" r="5.5" /><path d="m13 13 4 4" /></svg></button>
                 {search && <button type="button" className="quiet-button" aria-label="Clear"
                   onClick={event => { closeTaskFilter(event.currentTarget.form); resetSearch(); document.getElementById("task-search-text")?.focus(); }}>
                   <span aria-hidden="true">×</span>

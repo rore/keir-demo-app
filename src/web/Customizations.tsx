@@ -190,8 +190,8 @@ export default function Customizations({ request, changed, beforeSelectionChange
           <div className="customization-copy"><h2>{name}</h2>
             {waiting && <p className="customization-waiting"><strong>{waiting}</strong></p>}
             {item.retired && <p>This earlier customization cannot run or be resumed. Its saved source, examples and history remain available.</p>}
-           {!item.retired && inUse && selected?.rules && <div className="customization-behavior"><h3>What’s in use</h3><RuleSummary rules={selected.rules} /></div>}
-           {!item.retired && item.draft?.rules && (!inUse || item.draft.id !== selected?.id) && <div className="customization-behavior"><h3>{item.turnedOff ? "What it did" : item.approved ? "What it will do when on" : "Saved draft"}</h3><RuleSummary rules={item.draft.rules} /></div>}
+           {!item.retired && inUse && selected?.rules && <div className="customization-behavior"><h3>What’s in use</h3><RuleSummary rules={selected.rules} title={name} /></div>}
+           {!item.retired && item.draft?.rules && (!inUse || item.draft.id !== selected?.id) && <div className="customization-behavior"><h3>{item.turnedOff ? "What it did" : item.approved ? "What it will do when on" : "Saved draft"}</h3><RuleSummary rules={item.draft.rules} title={name} /></div>}
            {!item.retired && behavior && !selected?.rules && <div className="customization-behavior" style={selected?.ruleDescription?.when !== undefined ? { whiteSpace: "break-spaces" } : undefined}><h3>What’s in use: {behavior.title}</h3><p>{behavior.complete ? [behavior.onlyWhen, behavior.then].filter(Boolean).join(" ") : behavior.summary}
               {!behavior.complete && " Open the conversation for the remaining details and limits."}</p>
               {behavior.complete && <details><summary>Full behavior and limits</summary><p>{behavior.summary}</p></details>}</div>}
@@ -202,7 +202,7 @@ export default function Customizations({ request, changed, beforeSelectionChange
             {!item.retired && !proposed && item.draft && !item.draft.rules && (!inUse || item.draft.id !== selected?.id) && <p>The proposed behavior description is unavailable. Open the conversation to inspect this proposal.</p>}
             {item.requestExcerpt && <details className="customization-discussion"><summary>Discussion started with</summary><p>{item.requestExcerpt}</p></details>}
           </div>
-          <div className="customization-actions"><button id={`edit-${item.extension!.id}`} className="primary" disabled={deleting} onClick={() => open({ extensionId: item.extension!.id })}>{item.retired ? "Open history" : item.waiting === "proposal" ? "Review proposal" : item.waiting === "expired" ? "Open and ask again" : changes && !item.turnedOff ? "Continue changes" : "Open"}<span aria-hidden="true"> →</span></button>
+          <div className="customization-actions"><button id={`edit-${item.extension!.id}`} className="secondary" disabled={deleting} onClick={() => open({ extensionId: item.extension!.id })}>{item.retired ? "Open history" : item.waiting === "proposal" ? "Review proposal" : item.waiting === "expired" ? "Open and ask again" : changes && !item.turnedOff ? "Continue changes" : "Open"}<span aria-hidden="true"> →</span></button>
             <button id={`delete-${item.extension!.id}`} className="quiet-button" disabled={deleting || !!loadingMore} onClick={() => void confirmDeletion(item.extension!.id)}>Delete</button></div>
           {deletion?.id === item.extension!.id && <section className="customization-delete" aria-labelledby="customization-delete-title" onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); cancelDeletion(); } }}>
             <h3 id="customization-delete-title">Delete “{deletion.shown}”?</h3>

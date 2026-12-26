@@ -39,7 +39,7 @@ Provider configuration/setup tests use temporary synthetic credentials and setti
 
 `retained-work.test.mjs` opens 32 databases recorded from the last version with the earlier generator. It compares every saved discussion, review, source and receipt with the recorded reading, checks that new source and an earlier Confirm are refused, and checks that settled work never runs again. The databases do not contain every retained check format or an unconfirmed first-generation Team offer; the native settlement suites cover many, but not all, of the other formats. Do not regenerate these files from current code.
 
-`task-rule-description.test.mjs`, `task-follow-up-summary.test.mjs` and `task-rule-projection.test.mjs` cover checked-artifact descriptions, old/current JSON/YAML compatibility, aliases, elapsed offsets, unsupported constructs and exact read-only lifecycle associations. `evidence-summary.test.mjs` separates verification, availability and effect certainty; `rule-description-view.test.mjs` checks human wording without interpreting executable source.
+`task-rule-description.test.mjs`, `task-follow-up-summary.test.mjs` and `task-rule-projection.test.mjs` cover checked-artifact descriptions, old/current JSON/YAML compatibility, aliases, elapsed offsets, unsupported constructs and exact read-only lifecycle associations. `evidence-summary.test.mjs` separates verification, availability and effect certainty; `rule-description-view.test.mjs` checks human wording without interpreting executable source. `rule-changes.test.mjs` checks how two versions of a rule are compared.
 
 ## Browser checks
 
