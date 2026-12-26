@@ -5,7 +5,11 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { readAuthoringConfig } from '../src/authoring-config.mjs';
 import { openData, taskService } from '../src/data.mjs';
-import { daymarkExampleWords } from '../src/feasibility-catalog.mjs';
+import { daymarkExampleWords, daymarkFeasibilityCatalog } from '../src/feasibility-catalog.mjs';
+import { daymarkSemantics } from '../src/host-semantics.mjs';
+import { loadPreparationPacket, readDaymarkPreparationPacket } from '../src/preparation-packet.mjs';
+import { ruleChanges } from '../src/web/rule-changes.ts';
+import { followUpCandidate } from './fixtures/shared-studio-host.mjs';
 import { personalMiniAppIsolation, teamEventIsolation } from '../src/mini-app-native-check.mjs';
 import { createCompiler } from '../src/compiler.mjs';
 import { compileInTurn } from '../src/mini-app-preparation.mjs';
@@ -35,7 +39,8 @@ const complete = [refused, withNotes, normal, otherTask];
 async function propose(t, replies, revise = [], compiler) {
   const bytes = path => readFileSync(join(directory, path)), db = openData(':memory:'), requests = [];
   const projectId = taskService(db).createProject('maya', { name: 'Orders', mode: 'TEAM' }).id;
-  const { app, login } = await openStudio(db, { ...(compiler && { compiler }), authoring: {
+  let semantics = replies[0].semantics ?? daymarkSemantics;
+  const { app, login } = await openStudio(db, { ...(compiler && { compiler }), semantics: scope => semantics(scope), authoring: {
     config: readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra', KEIR_AI_MAX_USD: '50', OPENAI_API_KEY: 'synthetic' }),
     preparation: { manifestDigest, manifestBytes: bytes('docs/agents/keir-authoring-skill-v3.json'), skillBytes: bytes('docs/agents/keir-authoring-skill-v3.md'),
       referenceBytes: bytes('docs/specs/language.md'), toolBytes: bytes('authoring/prepare-candidate-v3.mjs'),
@@ -65,6 +70,7 @@ async function propose(t, replies, revise = [], compiler) {
     const { review } = (await call(path + '/confirm', { runId, expectedVersion: version, offerDigest: offer.digest })).json();
     assert.equal(review.eligible, true);
     const { version: expectedVersion } = (await call(path)).json().conversation;
+    semantics = revise[0].semantics ?? daymarkSemantics;
     conversation = await send(studioInput({ expectedVersion, expectedDraftVersion: review.draftVersion, text: 'Normal orders need notes too.' }));
     assert.equal(requests.length, replies.length + revise.length);
     requests.splice(0, replies.length);
@@ -91,6 +97,61 @@ test('the assistant is told once what the examples do not show, and may only add
   assert.match(told[0].next, /nothing shows this happening[^]*Add examples after the existing ones/);
   assert.deepEqual(ids(offered), ['WithNotes', 'NormalOrder', 'OtherTask', 'RushOrder']);
   assert.deepEqual(offered.review.gaps, []);
+});
+
+test('negating either tag leaves two separate negative conditions in both scopes', { skip }, async () => {
+  const packet = await loadPreparationPacket(await readDaymarkPreparationPacket(directory));
+  for (const [target, isolation] of [['PERSONAL:x', personalMiniAppIsolation], ['TEAM:x', teamEventIsolation]]) {
+    const { entries, semantics } = packet.readHostSemantics(daymarkSemantics({ target }), daymarkFeasibilityCatalog({ target }).entries);
+    const { programs } = followUpCandidate({ entries, isolation }, 'Follow up');
+    const source = JSON.parse(programs[0].source);
+    source.steps[1].let.cel = '! ("client" in source.tags || "due-soon" in source.tags)';
+    programs[0].source = JSON.stringify(source);
+    assert.deepEqual(packet.reviewPrograms(programs, entries, semantics).rules[0].actions[0].when,
+      { all: ['this task is not tagged “client”', 'this task is not tagged “due-soon”'] });
+  }
+});
+
+test('two checks with identical words retry only the untested occurrence', { skip }, async t => {
+  const rule = '("order" in input.tags && input.priority == "high") || ("order" in input.tags && input.priority == "low")';
+  const examples = [refused, normal, otherTask, ['LowOrder', 'low', ['order'], '', true]];
+  const batches = [], real = createCompiler();
+  const compiler = { compile: real.compile, compileBatch(jobs, options) {
+    batches.push(jobs.map(job => JSON.parse(job.source).steps[0].let.cel));
+    return real.compileBatch(jobs, options);
+  } };
+  const { offered, told } = await propose(t, [{ rule, examples }, { rule, examples: [...examples, ['LowOther', 'low', [], '', false]] }], [], compiler);
+  assert.match(told[0].next, /this task is tagged “order”/);
+  assert.deepEqual(batches[1], ['("order" in input.tags && input.priority == "high") || (true && input.priority == "low")']);
+  assert.deepEqual(offered.review.gaps, []);
+});
+
+test('a title edit compares the exact draft in current words and preserves its original review', { skip }, async t => {
+  const old = scope => {
+    const doc = structuredClone(daymarkSemantics(scope));
+    doc.fields['tasks.get.tags'].contains = { true: '{#item} is one of the task’s tags', false: '{#item} is not one of the task’s tags' };
+    return doc;
+  };
+  let unavailable = false;
+  const { offered, call, path, db, projectId } = await propose(t,
+    [{ semantics: old, write: context => followUpCandidate(context, 'Original') }],
+    [{ semantics: scope => unavailable ? old(scope) : daymarkSemantics(scope), write: context => followUpCandidate(context, 'Revised') }]);
+  const read = async () => (await call(path)).json();
+  const saved = (await read()).review.behavior.miniApp;
+  assert.equal(saved.review.rules[0].actions[0].when, '“ready” is one of the task’s tags');
+  assert.equal(offered.comparison.version, 1);
+  assert.equal(offered.comparison.rules[0].actions[0].when, 'this task is tagged “ready”');
+  assert.deepEqual(ruleChanges({ programs: saved.programs, rules: offered.comparison.rules }, { programs: offered.programs, rules: offered.review.rules }),
+    [{ event: 'After a task is completed', label: 'Create a task, title', before: '“Original”', after: '“Revised”' }]);
+  unavailable = true;
+  const { conversation } = await read();
+  assert.equal(conversation.offer.miniApp.comparison, null);
+  assert.equal(conversation.canConfirm, true);
+  unavailable = false;
+  db.prepare('UPDATE team_drafts SET draft_version=draft_version+1 WHERE project_id=?').run(projectId);
+  const stale = (await read()).conversation;
+  assert.equal(stale.offer, null);
+  assert.equal(stale.offerStale, true);
 });
 
 test('the person reads names, and the provider receives only identities', { skip }, async t => {

@@ -13,7 +13,8 @@ const writeOutcomes = (confirmed, none, unknown) => ({ CONFIRMED: confirmed, NON
 const relationship = (kind, from, to, fact, sameObject, condition, holds, otherwise, scope) => ({ kind, from, to, fact, sameObject, condition, holds, ...(otherwise && { otherwise }), ...scope });
 
 const priorities = { values: { low: 'low', normal: 'normal', high: 'high' } };
-const tags = { label: 'the task’s tags', means: 'Tags are saved in lowercase without surrounding spaces, and must match exactly.' };
+const tags = { label: 'the task’s tags', means: 'Tags are saved in lowercase without surrounding spaces, and must match exactly.',
+  contains: { true: 'this task is tagged {#item}', false: 'this task is not tagged {#item}' } };
 const presence = {
   hasNotes: { label: 'whether the task has notes', means: 'Notes that contain only spaces or line breaks count as no notes.', values: { true: 'the task has notes', false: 'the task has no notes' } },
   hasDueDate: { label: 'whether the task has a due date', values: { true: 'the task has a due date', false: 'the task has no due date' } },

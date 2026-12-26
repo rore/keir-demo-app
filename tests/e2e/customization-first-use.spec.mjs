@@ -201,7 +201,7 @@ for (const width of [1440, 390]) {
       const named = 'After a task is completed: create a task, title “Send thank-you note”';
       await expect(proposal.getByRole('heading', { level: 3 })).toHaveText(named);
       const rule = proposal.getByRole('region', { name: /completed/i }).first();
-      await expect(rule).toContainText('client'); await expect(rule).toContainText('due-soon');
+      await expect(rule).toContainText('this task is tagged “client” or this task is tagged “due-soon”');
       await expect(proposal.getByRole('region', { name: 'Examples in short' })).toContainText('created a task “Send thank-you note”');
       await expect(proposal.getByRole('region', { name: 'Examples in short' })).toContainText('expected: completed · no other change');
       await expect(proposal.getByRole('region', { name: 'Examples in short' })).toContainText('expected: saved · no other change');
@@ -256,7 +256,7 @@ for (const width of [1440, 390]) {
       await expect(difference.getByRole('heading', { name: 'What changes from version 1' })).toBeVisible();
       await expect(difference.locator('strong')).toHaveText(['or', 'and']);
       const gap = proposal.getByRole('region', { name: 'Not tested by the examples' });
-      await expect(gap).toHaveText('The examples don’t test this:“client” is one of the task’s tags');
+      await expect(gap).toHaveText('The examples don’t test this:this task is tagged “client”');
       // What the examples leave open is on screen together with the button that accepts them.
       await button(proposal, 'Confirm and check').scrollIntoViewIfNeeded();
       await expect(gap).toBeInViewport({ ratio: 1 });
@@ -270,6 +270,15 @@ for (const width of [1440, 390]) {
       await changed.getByText('Every difference, value by value').click();
       await expect(changed.getByRole('heading', { name: 'Example 1 · Ready' })).toBeVisible();
       expect(await fits(page)).toBe(true); await shot('9-change');
+      // A comparison failure must never appear as an unchanged rule or change the approval gate.
+      await page.route(url => /^\/api\/shared-studio\/[^/]+$/.test(url.pathname), async route => {
+        const response = await route.fetch(), json = await response.json();
+        json.conversation.offer.miniApp.comparison = null;
+        await route.fulfill({ response, json });
+      }, { times: 1 });
+      await page.reload();
+      await expect(proposal.getByText('Comparison unavailable. Read both versions before confirming.')).toBeVisible();
+      await expect(proposal.getByText('The rule reads the same as before.')).toHaveCount(0);
       await button(proposal, 'Confirm and check').click();
       await expect(button(saved, 'Approve this draft')).toBeEnabled();
       await button(page, 'Back to Customizations').click();

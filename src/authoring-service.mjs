@@ -326,7 +326,7 @@ export function createAuthoringService({ db, lifecycle, teamCapability, config =
     },
   });
    const shared = sharedCompletionCompiler !== undefined && sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
-    preparationAdapter: ready && sharedCompletionCompiler ? preparationAdapter : undefined,
+    preparationPacket, preparationAdapter: ready && sharedCompletionCompiler ? preparationAdapter : undefined,
     assertLease: lease => { if (closing) stop('STALE_CONTEXT'); assertLease(lease); }, fault: checkpointFault });
   return {
     list, read, turn, confirm, cancel, availability, allowance, messages: messagePage, transcript, team,

@@ -52,6 +52,7 @@ type MiniAppBehavior = {
   name?: string;
   words?: ExampleWords;
   review?: MiniAppReview;
+  comparison?: { version: number; rules: MiniAppReview["rules"] } | null;
   agreement: { outcomes: string[]; exclusions: string[] };
   programs: { entrypoint: string; source: string }[];
   cases: { id: string; initial: MiniAppFacts; actions: { id: string; operation: string; args: MiniAppFacts }[];
@@ -297,9 +298,11 @@ function Compared({ before, after, whole }: RuleChange) {
   })}</dl>;
 }
 type Earlier = { version: number; behavior: MiniAppBehavior };
-function RuleChanges({ value, earlier }: { value: MiniAppBehavior; earlier: Earlier }) {
-  const rules = value.review!.rules, changes = ruleChanges({ programs: earlier.behavior.programs, rules: earlier.behavior.review!.rules }, { programs: value.programs, rules });
-  const events = new Set([...rules, ...earlier.behavior.review!.rules].map(({ entrypoint }) => entrypoint));
+function RuleChanges({ value, earlier }: { value: MiniAppBehavior; earlier?: Earlier | null }) {
+  const prior = value.comparison;
+  if (!prior || !earlier || prior.version !== earlier.version) return <p>Comparison unavailable. Read both versions before confirming.</p>;
+  const rules = value.review!.rules, changes = ruleChanges({ programs: earlier.behavior.programs, rules: prior.rules }, { programs: value.programs, rules });
+  const events = new Set([...rules, ...prior.rules].map(({ entrypoint }) => entrypoint));
   return <section aria-label="What changes">
     <h4>What changes from version {earlier.version}</h4>
     {changes.length ? changes.map((change, index) => <div key={index}><p>{events.size > 1 && `${change.event}: `}{change.label}</p><Compared {...change} /></div>)
@@ -497,7 +500,7 @@ function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" 
         <ul>{agreement.exclusions.map((exclusion, index) => <li key={index}>{exclusion}</li>)}</ul></>}</>;
     return <>
       {described && !summary && <ExampleGaps review={review} />}
-      {described && !!earlier?.behavior.review?.rules.length && <RuleChanges value={value.miniApp} earlier={earlier} />}
+      {described && value.miniApp.comparison !== undefined && <RuleChanges value={value.miniApp} earlier={earlier} />}
       {described ? <><MiniAppRules review={review} title={heading} bare={summary} />
         <details><summary>The assistant’s summary</summary>
           <p className="muted">The assistant wrote this, and it can be wrong. Daymark reads the description above from the rule itself.</p>{summaryText}</details></>
@@ -1324,9 +1327,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const visibleTeamStop = replacement && !review.replacesActive && earlierTeamStop;
   const savedMiniApp = review?.behavior && "miniApp" in review.behavior ? review.behavior.miniApp : null;
   const neutral = review?.neutral || !!savedMiniApp;
-  // After a Team rule was turned off, a new discussion starts from nothing. Then there is no earlier version to compare with until it saves one.
-  const startsFresh = activeTeam?.status === "off" && activeTeam.generation > 0 && !conversation?.messages.some(({ receipt }) => receipt?.draftVersion === review?.draftVersion);
-  const comparedWith = savedMiniApp && review && !startsFresh ? { version: review.draftVersion, behavior: savedMiniApp } : null;
+  const comparedWith = savedMiniApp && review ? { version: review.draftVersion, behavior: savedMiniApp } : null;
   const personalStop = review?.disableToken && <div>
     {stopToken === review.disableToken ? <>
       <p>New work won’t use this rule. Changes it already made stay. Anything it has not finished will not run.</p>

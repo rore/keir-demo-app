@@ -52,7 +52,7 @@ function offerProblem(code, inUse) {
   }
 }
 
-export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live, assertLease, fault, preparationAdapter }) {
+export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live, assertLease, fault, preparationAdapter, preparationPacket }) {
   const target = key => {
     const parts = typeof key === 'string' && /^(PERSONAL|TEAM):([A-Za-z0-9_-]{1,128})$/.exec(key);
     if (!parts) throw new AppError(400, 'Open an exact customization target.');
@@ -258,7 +258,22 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       })) };
     });
   }
-  function confirmableOffer(actor, key, lease, row, proposal) {
+  // Only for the comparison on screen. Neither saved review is replaced.
+  function comparison(scope, proposal, catalog) {
+    try {
+      const prior = preparationAdapter.readPrior(scope);
+      if (!prior?.programs || prior.draftVersion !== proposal.base.draftVersion) return null;
+      const { entries, semantics, problem } = preparationPacket.readHostSemantics(preparationAdapter.semantics(scope), catalog);
+      if (problem || !semantics) return null;
+      const names = preparationAdapter.names?.(scope);
+      const describe = programs => preparationPacket.reviewPrograms(programs, entries, semantics, names).rules;
+      const current = describe(proposal.source.programs);
+      if (!current || json(current) !== json(proposal.source.review.rules)) return null;
+      const rules = describe(prior.programs);
+      return rules ? { version: prior.draftVersion, rules } : null;
+    } catch { return null; }
+  }
+  function confirmableOffer(actor, key, lease, row, proposal, compare = false) {
     if (row.status !== 'AWAITING_USER' || row.cancel_requested || proposal?.target !== key) return null;
     const prior = JSON.parse(row.state);
     // Earlier offers belong to a session that ended with the previous app. They stay readable as history.
@@ -282,6 +297,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     if (!canPrepareWith(preparationAdapter) || proposal.hostId !== preparationAdapter.id
         || json(current) !== json(offered)) return null;
     const scope = { actor, target: key, authorize, legacyPrepared };
+    let comparisonRules;
     try {
        let catalog = readAuthoringCatalog(preparationAdapter, scope);
        let isolation = preparationAdapter.isolation(scope);
@@ -297,8 +313,11 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         resolvePublishedDefinition(preparationAdapter, scope, entries, model, entrypoint))) return null;
       validateScopedOperations(proposal.source.cases, isolation, entries);
       preparationAdapter.validatePlan({ ...scope, programs: proposal.source.programs, cases: proposal.source.cases, base });
+      if (compare && base.revisionId && !base.fresh) comparisonRules = comparison(scope, proposal, entries);
     } catch { return null; }
-    return miniAppPresentation(actor, key, proposal.source);
+    const behavior = miniAppPresentation(actor, key, proposal.source);
+    if (comparisonRules !== undefined) behavior.miniApp.comparison = comparisonRules;
+    return behavior;
   }
   function revision(actor, key, state, authorize) {
     const { scope, id } = target(key), team = scope === 'TEAM';
@@ -592,7 +611,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     readView(actor, key, lease, proposal, view, row) {
       const confirmation = view.confirmation?.status === 'PREPARING' && !live.has(row.run_id) || view.confirmationDigest && !view.confirmation
         ? empty('UNKNOWN') : view.confirmation ?? null;
-      const behavior = confirmableOffer(actor, key, lease, row, proposal);
+      const behavior = confirmableOffer(actor, key, lease, row, proposal, true);
       const state = JSON.parse(row.state), diagnostic = state.offerDiagnostic;
       let blockedBy;
       if (key.startsWith('PERSONAL:') && row.status === 'BLOCKED' && diagnostic?.code === 'SELECTION_OCCUPIED'
