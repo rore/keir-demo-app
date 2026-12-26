@@ -591,6 +591,49 @@ test('three people create, rename, edit and complete tasks; all data survives re
   }
 });
 
+for (const viewport of [{ width: 390, height: 844 }, { width: 683, height: 384 }, { width: 1440, height: 900 }]) {
+  test(`task edit validation is visible and correctable by keyboard at ${viewport.width}x${viewport.height}`, async ({ page, demo }, info) => {
+    await page.setViewportSize(viewport);
+    await page.goto(demo.origin);
+    await signIn(page, 'Maya');
+    const original = 'Gather material references';
+    const corrected = 'Gather revised material references';
+    const note = 'Keep this unsaved note.';
+    await taskButton(page, original).press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Task details' });
+    const title = dialog.getByLabel('Task title', { exact: true });
+    const notes = dialog.getByLabel('Notes', { exact: true });
+    const save = dialog.getByRole('button', { name: 'Save changes', exact: true });
+    await title.fill('   ');
+    await notes.fill(note);
+    const rejected = page.waitForResponse(response => response.request().method() === 'PATCH' && /\/api\/tasks\/[^/]+$/.test(new URL(response.url()).pathname));
+    await save.press('Enter');
+    expect((await rejected).status()).toBe(400);
+    const error = dialog.getByRole('alert');
+    await expect(error).toContainText('Task title must be 1');
+    await expect(error).toBeFocused();
+    await expect(error).toBeInViewport({ ratio: 1 });
+    expect(await error.evaluate(node => {
+      const { left, right, top, bottom } = node.getBoundingClientRect();
+      const x = (left + right) / 2;
+      return [top + 1, (top + bottom) / 2, bottom - 1].every(y => node.contains(document.elementFromPoint(x, y)));
+    })).toBe(true);
+    await expect(title).toHaveValue('   ');
+    await expect(notes).toHaveValue(note);
+    await page.screenshot({ path: info.outputPath('validation.png') });
+
+    await page.keyboard.press('Tab');
+    await expect(title).toBeFocused();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.insertText(corrected);
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeHidden();
+    await taskButton(page, `${corrected} ${note}`).press('Enter');
+    await expect(title).toHaveValue(corrected);
+    await expect(notes).toHaveValue(note);
+  });
+}
+
 test('mobile, keyboard/detail focus, empty, validation and API error states', async ({ page, demo }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(demo.origin); await signIn(page, 'Maya');

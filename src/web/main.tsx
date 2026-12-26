@@ -2123,8 +2123,8 @@ function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, c
   const dueTimeInput = useRef<HTMLInputElement>(null);
   const errorSummary = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!task && error) errorSummary.current?.focus();
-  }, [task, error]);
+    if (error) errorSummary.current?.focus();
+  }, [error]);
   function editDueTime(dueTime: string) {
     setDueTimeError("");
     setDraft({ ...draft, dueTime, dueTimeEdited: true });
@@ -2158,7 +2158,7 @@ function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, c
         </button>
       </div>
       <div className="task-form-notices">
-      {!task && error && <div ref={errorSummary} className="error" role="alert" tabIndex={-1}>{error}</div>}
+      {error && <div ref={errorSummary} className="error" role="alert" tabIndex={-1}>{error}</div>}
       {recovery}
       </div>
       <div className="task-form-layout">
@@ -2226,11 +2226,6 @@ function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, c
       )}
       </aside>
       </div>
-      {task && error && (
-        <div className="error" role="alert">
-          {error}
-        </div>
-      )}
       {children && <div className="task-form-extras">{children}</div>}
       <div className="detail-actions">
         {closeNotice && <p className="detail-close-notice" role="status">{closeNotice}</p>}
