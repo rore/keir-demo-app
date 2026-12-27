@@ -112,6 +112,7 @@ type Review = { scope: "PERSONAL" | "TEAM"; name: string; unnamed?: boolean; dra
   orderedExamples?: OrderedExample[];
   eligible: boolean; approved: boolean; on: boolean; occupied: boolean; occupants: string[]; token: string | null; inUse: string | null; disableToken: string | null;
   replacesActive?: boolean; turnedOff?: boolean; revoked?: boolean; recheckToken?: string; unchecked?: boolean; selectionChanged?: boolean; semanticsChanged?: boolean;
+  reviewBlocked?: "project" | "description";
   neutral?: boolean;
    legacyDraft: boolean; activeTeam: ActiveTeam | null; earlierPersonal?: LiveVersion };
 type Snapshot = { availability: { available: boolean; code?: string | null; tasks?: boolean }; conversation: Conversation | null; review: Review; savedControls?: boolean; canContinue?: boolean;
@@ -551,16 +552,19 @@ function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" 
     const summaryText = <><ul>{agreement.outcomes.map((outcome, index) => <li key={index}>{outcome}</li>)}</ul>
       {agreement.exclusions.length > 0 && <><h4>Outside this rule</h4>
         <ul>{agreement.exclusions.map((exclusion, index) => <li key={index}>{exclusion}</li>)}</ul></>}</>;
+    const summaryNote = view ? "This is the assistant’s original summary. See the rule above for current project names."
+      : "The assistant wrote this, and it can be wrong. Daymark reads the description above from the rule itself.";
     return <>
       {described && !summary && <ExampleGaps review={review} />}
       {described && value.miniApp.comparison !== undefined && <RuleChanges value={value.miniApp} earlier={earlier} />}
        {described ? <MiniAppRules review={review} title={heading} bare={summary} changed={!summary && !!compare(value.miniApp, earlier)} view={view} />
-         : <><h4>Agreed behavior</h4>{summaryText}{view && <ReviewSections view={view} />}</>}
+          : view ? <><p>The current rule description is unavailable.</p><ReviewSections view={view} /></>
+            : <><h4>Agreed behavior</h4>{summaryText}</>}
       {described && summary && <ExampleGaps review={review} />}
       {described && summary && <MoreRow title="More about this rule" hint="What happens if something goes wrong, and the assistant’s own summary">
           <RuleLimits rules={review.rules} />
           <h4>The assistant’s summary</h4>
-          <p className="muted">The assistant wrote this, and it can be wrong. Daymark reads the description above from the rule itself.</p>{summaryText}</MoreRow>}
+           <p className="muted">{summaryNote}</p>{summaryText}</MoreRow>}
       {!summary && <>
         {words?.outcome ? <section className="studio-examples" aria-label="Examples in short">
           <h4>{cases.length === 1 ? "Example" : "Examples"} <span className="state-badge">{outcomes ? outcomes.every(item => item.status === "PASS") ? "All matched" : miniAppCheckLabel(value.miniApp) : exampleLabel === "Expected examples · Not checked" ? "Not checked yet" : exampleLabel.replace("Expected examples · ", "")}</span></h4>
@@ -570,7 +574,7 @@ function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" 
         {described && <MoreRow title="More about this rule" hint="What happens if something goes wrong, and the assistant’s own summary">
           <RuleLimits rules={review.rules} />
           <h4>The assistant’s summary</h4>
-          <p className="muted">The assistant wrote this, and it can be wrong. Daymark reads the description above from the rule itself.</p>{summaryText}</MoreRow>}
+           <p className="muted">{summaryNote}</p>{summaryText}</MoreRow>}
         <MoreRow title="Technical details" hint="Every exact value in the examples, and the rule’s code">
            {!!review?.examples?.length && <ChangedExamples examples={review.examples} cases={cases} words={value.miniApp.words} />}
            {words?.outcome && <ExampleDetails value={examples} label="Every value in the examples" />}
@@ -1487,7 +1491,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const visibleTeamStop = replacement && !review.replacesActive && earlierTeamStop;
   const savedMiniApp = review?.behavior && "miniApp" in review.behavior ? review.behavior.miniApp : null;
   const neutral = review?.neutral || !!savedMiniApp;
-  const savedStatus = review && (decisionUnverified ? "Saved status unverified" : review.on ? "In use now" : review.revoked ? "Permanently stopped" : review.activeTeam?.status === "unavailable" ? "Live status unverified" : review.turnedOff ? "Turned off" : review.approved ? "Approved · Off" : review.eligible ? "Checked draft · Off" : "Draft · Off");
+  const savedStatus = review && (decisionUnverified ? "Saved status unverified" : review.on ? "In use now" : review.revoked ? "Permanently stopped" : review.activeTeam?.status === "unavailable" ? "Live status unverified" : review.turnedOff ? "Turned off" : review.reviewBlocked ? "Draft unavailable · Off" : review.approved ? "Approved · Off" : review.eligible ? "Checked draft · Off" : "Draft · Off");
   const hasSavedDraft = !archived && (!recoveredSaved || recoveredSaved.current) && !!review?.behavior;
   const livePane = liveVersion && (presentedOffer || hasSavedDraft && !review.on) ? liveVersion : null;
   const versions = {
@@ -1716,7 +1720,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
          {!earlierRuleClosed && <>
             {review.scope === "TEAM" && !savedMiniApp && <p>{teamScope}</p>}
               {!decisionUnverified && !review.on && !!conversation?.offer && (review.token || review.recheckToken) && <p className="shared-action-note">This version can’t be turned on while a new proposal is open. Confirm the proposal, or send a message to replace it.</p>}
-              {!decisionUnverified && !review.on && <p className="shared-action-note">{review.revoked ? "This version was permanently stopped. It cannot be turned on again. Ask for a new version."
+               {!decisionUnverified && !review.on && <p className="shared-action-note">{review.revoked ? "This version was permanently stopped. It cannot be turned on again. Ask for a new version."
+                : review.reviewBlocked === "project" ? "A Personal project referenced by this draft is deleted or unavailable. Revise the draft before approving or turning it on."
+                : review.reviewBlocked === "description" ? "Daymark can’t describe this draft right now. Read it again before approving or turning it on."
                : review.unchecked ? "This version is saved, but its check did not finish, so it cannot be turned on yet. Check it, then approve it. This runs its saved examples and does not use the assistant."
                : review.recheckToken ? `${review.selectionChanged ? "The rule in use changed since this version was checked."
                  : "Something this version’s check relied on, such as the project’s members, has changed."} Check it again, then approve it. This runs its saved examples and does not use the assistant.`

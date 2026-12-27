@@ -127,9 +127,12 @@ test('two people author distinct Personal reviews, preview exact drafts and turn
     const review = page => page.getByRole('main', { name: 'Weekly review' });
     const live = actor => host.db.prepare("SELECT revision_id FROM extension_selections WHERE owner_id=? AND hook_id='PersonalReview'").get(actor)?.revision_id;
     const studio = page => page.getByRole('region', { name: 'Customization Studio' });
-    async function readApi(page, path = '') {
+    async function sessionHeaders(page) {
       const { contextToken } = await (await page.request.get(host.origin + '/api/session')).json();
-      return page.request.get(host.origin + '/api/personal-review' + path, { headers: { 'x-session-context': contextToken } });
+      return { 'x-session-context': contextToken, origin: host.origin };
+    }
+    async function readApi(page, path = '') {
+      return page.request.get(host.origin + '/api/personal-review' + path, { headers: await sessionHeaders(page) });
     }
     async function begin(context, name) {
       const page = await context.newPage();
@@ -178,6 +181,7 @@ test('two people author distinct Personal reviews, preview exact drafts and turn
       return picked;
     }
     async function activate(page, actor, expected, previous) {
+      await expect(button(page, 'Approve this draft')).toBeEnabled();
       await button(page, 'Approve this draft').click();
       await expect(button(page, 'Turn on')).toBeEnabled();
       assert.equal(live(actor), previous);
@@ -272,6 +276,73 @@ test('two people author distinct Personal reviews, preview exact drafts and turn
     await expect(overlap.getByText('Missing tags (due)', { exact: true })).toHaveCount(2);
     assert.equal(live('maya'), revised);
     assert.deepEqual(durable().slice(0, 4), nativeBefore.slice(0, 4));
+
+    const { extensionId } = await (await readApi(maya)).json();
+    const studioUrl = `${host.origin}/api/shared-studio/PERSONAL:${extensionId}`;
+    const readStudio = async () => {
+      const response = await maya.request.get(studioUrl, { headers: await sessionHeaders(maya) });
+      assert.equal(response.status(), 200);
+      return (await response.json()).review;
+    };
+    const decide = async (command, token) => (await maya.request.post(`${studioUrl}/${command}`, {
+      headers: await sessionHeaders(maya), data: { token },
+    })).status();
+    const evidence = host.db.prepare("SELECT * FROM extension_evidence WHERE owner_id='maya' ORDER BY rowid");
+    const savedEvidence = evidence.all(), requestsBeforeProjectChanges = providerCalls.length;
+    const beforeRename = await readStudio();
+    assert.ok(beforeRename.token);
+    await expect(saved.getByRole('region', { name: 'What it does' })).toContainText('Someday');
+    await expect(saved.getByRole('region', { name: 'Examples in short' })).toContainText('Someday');
+    tasks.renameProject('maya', seeded.maya.work, { name: 'Work renamed' });
+    assert.equal((await readStudio()).token, beforeRename.token, 'Unreferenced project changes leave the token valid');
+
+    const originalProject = seeded.maya.someday;
+    tasks.renameProject('maya', originalProject, { name: 'Now' });
+    const replacement = tasks.createProject('maya', { name: 'Someday' });
+    await tasks.createTask('maya', { title: 'Task in the new Someday', projectId: replacement.id }, { operationId: randomUUID() });
+    assert.equal(await decide('approve', beforeRename.token), 409);
+    const renamed = await readStudio();
+    assert.notEqual(renamed.token, beforeRename.token);
+    assert.equal(renamed.approved, false);
+    const liveBehavior = renamed.earlierPersonal.behavior.miniApp;
+    assert.equal(liveBehavior.words.values.projectId[originalProject], 'Now');
+    assert.match(JSON.stringify(liveBehavior.review.rules), /\bNow\b/);
+    assert.doesNotMatch(JSON.stringify(liveBehavior.review.rules), /Someday/);
+    const liveRows = (await (await readApi(maya, `/revisions/${revised}`)).json()).sections.flatMap(section => section.tasks);
+    assert.ok(liveRows.some(task => task.title === 'Task in the new Someday'));
+    assert.ok(!liveRows.some(task => task.title === 'Someday project task'));
+    assert.equal(await decide('approve', renamed.token), 200);
+
+    const beforeDuplicate = await readStudio();
+    tasks.createProject('maya', { name: 'now' });
+    const duplicate = await readStudio();
+    assert.notEqual(duplicate.token, beforeDuplicate.token);
+    const disambiguated = `Now (project ID ${originalProject})`;
+    assert.equal(duplicate.behavior.miniApp.words.values.projectId[originalProject], disambiguated);
+    assert.ok(JSON.stringify(duplicate.behavior.miniApp.review.rules).includes(disambiguated));
+    assert.equal(await decide('activate', beforeDuplicate.token), 409);
+    assert.equal(live('maya'), revised);
+
+    tasks.deleteProject('maya', originalProject);
+    assert.equal(await decide('activate', duplicate.token), 409);
+    const deleted = await readStudio();
+    assert.equal(deleted.token, null);
+    assert.equal(deleted.eligible, false);
+    assert.equal(deleted.recheckToken, undefined);
+    assert.equal(deleted.behavior.miniApp.words.values.projectId[originalProject], 'Now (deleted)');
+    await maya.reload();
+    await readLive(maya, revised, '5 shown · 1 hidden · 0 failed · 6 scanned.', 'Missing due date (3)');
+    await review(maya).getByRole('button', { name: 'Edit in Studio' }).click();
+    await showRule(maya);
+    await expect(saved.getByRole('region', { name: 'What it does' })).toContainText('Now (deleted)');
+    await expect(saved.getByRole('region', { name: 'Examples in short' })).toContainText('Now (deleted)');
+    await expect(saved.getByText('A Personal project referenced by this draft is deleted or unavailable.', { exact: false })).toBeVisible();
+    for (const name of ['Approve this draft', 'Turn on', 'Check this version again'])
+      await expect(button(maya, name)).toHaveCount(0);
+    assert.equal(live('maya'), revised);
+    assert.equal(live('leo'), different);
+    assert.equal(providerCalls.length, requestsBeforeProjectChanges);
+    assert.deepEqual(evidence.all(), savedEvidence);
   } finally {
     await desktop.close();
     await phone.close();

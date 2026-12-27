@@ -1,15 +1,15 @@
 {
   "repository": "https://github.com/rore/keir-core",
-  "revision": "731e5b9a37da92197aa86ad813e0609923e04b56",
+  "revision": "4c18758c1c217c739075d39c598d8aea450e48b3",
   "status": "verified-candidate",
   "release": null,
   "package": "@keir/authoring",
   "version": "0.1.3",
   "compilerAndRuntimeBase": "41472f5554b4f9de43dba1e45c9d722b56f7c087",
-  "evaluationPacket": "sha256:fc680ec0c1dcb135011c014f66ea39a6fe22f500423965d8d96cdc981ed050ed",
+  "evaluationPacket": "sha256:97e0d470b9d1367a490c17b983efb9be7f94eb3d4f2e069c6c78da38ae5ab964",
   "archive": "keir-authoring-0.1.3.tgz",
-  "sha256": "sha256:fd0fb08048f0e6d9639e8e5308096527e5e4d6ab2a57b08de77caaf0af9f13c8",
-  "integrity": "sha512-NOwc+/f+AXGjaslxYwP75V2y3TS/7tp8CkSTCHv97TDBnwJSgXIVAw0jDTPf15srXza2MvSXTEfgLTcfnNbrYQ==",
+  "sha256": "sha256:70740f5c1719ee0315ae09220c99a02853d326306552b5b64838f4154433cd15",
+  "integrity": "sha512-Qrxv/WGQCoti68C1VNlpp9itu43uyZzUiO5OQgea6JEpkyxuFhcnoYtxKqdmZBB16ME878viUHRmcw3YsVDkEw==",
   "files": [
     {
       "path": "LICENSE",
@@ -109,15 +109,15 @@
     },
     {
       "path": "dist/evaluationInstructions",
-      "sha256": "sha256:8e12b243f1dd660f74484ed54a35859f2b3d5bf99a3adcda62778bc72d04214e"
+      "sha256": "sha256:d910cea3e7a5f86624e08831a44fcd918b58eccfb34c6e262dd370594c6a6ca4"
     },
     {
       "path": "dist/evaluationManifest",
-      "sha256": "sha256:fc680ec0c1dcb135011c014f66ea39a6fe22f500423965d8d96cdc981ed050ed"
+      "sha256": "sha256:97e0d470b9d1367a490c17b983efb9be7f94eb3d4f2e069c6c78da38ae5ab964"
     },
     {
       "path": "dist/evaluationReview",
-      "sha256": "sha256:e1edfe8238284d96acf09e6c6e81348452d2687aa2b11b90db9bfcdcdf02db3a"
+      "sha256": "sha256:027eae8c278c8e7ddd92636406435d77b74836571d6382d7e10693e7c7132470"
     },
     {
       "path": "dist/evaluationTools",
@@ -233,7 +233,7 @@
     },
     {
       "path": "preparation-packet.mjs",
-      "sha256": "sha256:2b469e9b16ec48e9b21f6e3d6918545287e84e90695f17b271ac2ba60ead5d87"
+      "sha256": "sha256:a140552b01f46c57b84630d51396f6cbb52fd6fd670f46ffede5ac20e7892c3c"
     },
     {
       "path": "sqlite.mjs",

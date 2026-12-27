@@ -1,6 +1,6 @@
 import { digest, json, personalReviewDefinition, sharedBeforeCompleteDefinition, sharedBeforeCreateDefinition,
   sharedCompletionDefinition, sharedCreatedDefinition } from './extension-catalog.mjs';
-import { PERSONAL_REVIEW_SAMPLE_PROJECT } from './personal-review.mjs';
+import { PERSONAL_REVIEW_SAMPLE_PROJECT, reviewProjectNameKey } from './personal-review.mjs';
 
 function definitionsFor(target, legacyPrepared) {
   const scope = target.split(':', 1)[0];
@@ -41,13 +41,12 @@ export function daymarkTeamMembers(db, projectId) {
 
 // Match only complete names in the person's current request. Never publish the project list.
 export function mentionedPersonalReviewProjects(db, actor, text) {
-  const normalized = value => value.normalize('NFC').toLowerCase();
-  const requested = normalized(text);
+  const requested = reviewProjectNameKey(text);
   const adjacent = String.raw`[\p{L}\p{M}\p{N}\p{Pc}\p{Pd}]`;
   const matches = new Map();
   const projects = db.prepare("SELECT id,name FROM projects WHERE owner_id=? AND mode='PERSONAL' AND deleted_at IS NULL");
   for (const { id, name } of projects.iterate(actor)) {
-    const key = normalized(name);
+    const key = reviewProjectNameKey(name);
     if (!key || !requested.includes(key) || !new RegExp(`(?<!${adjacent})${RegExp.escape(key)}(?!${adjacent})`, 'u').test(requested)) continue;
     // Identical names after normalization are ambiguous even if their capitalization differs.
     if (matches.has(key)) matches.set(key, null);
@@ -74,7 +73,6 @@ export function daymarkExampleWords(db, scope) {
     operations: { 'tasks.review': 'Review a sample task' },
     fields: { projectId: 'project', status: 'status', tags: 'tags', hasDueDate: 'has a due date', priority: 'priority',
       visible: 'shown', sectionId: 'section', reason: 'reason' },
-    values: { projectId: daymarkNames(db, scope).ProjectId },
     outcome: { visible: { true: 'shown', false: 'hidden' }, sectionId: true, reason: true },
   };
   const people = daymarkNames(db, scope).UserId, priority = { low: 'low', normal: 'normal', high: 'high' };

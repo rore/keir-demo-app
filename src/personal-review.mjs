@@ -6,6 +6,7 @@ import { bindModel, invokeProgram, prepareProgram } from '@keir/runtime-node';
 const reviewModel = readFileSync(new URL('../extensions/personal-review/dcm.json', import.meta.url));
 export const PERSONAL_REVIEW = 'PersonalReview';
 export const PERSONAL_REVIEW_SAMPLE_PROJECT = 'example-personal-project';
+export const reviewProjectNameKey = name => name.normalize('NFC').toLowerCase();
 const compareText = (left, right) => left < right ? -1 : left > right ? 1 : 0;
 const reviewText = value => typeof value === 'string' && value.trim() && value.isWellFormed() && Buffer.byteLength(value) <= 256;
 
@@ -29,25 +30,61 @@ export function validPersonalReviewView(view) {
 }
 
 // Nominal project constants only enter this capability-free model through typed lets.
-export function unavailableReviewProject(db, owner, programs, cases) {
-  const owned = db.prepare("SELECT 1 FROM projects WHERE id=? AND owner_id=? AND mode='PERSONAL' AND deleted_at IS NULL");
+function* reviewProjectReferences(programs, cases) {
   for (const [index, program] of programs.entries()) {
     let source;
-    try { source = JSON.parse(program.source); } catch { return `/programs/${index}/source`; }
-    if (!Array.isArray(source?.steps)) return `/programs/${index}/source/steps`;
+    try { source = JSON.parse(program.source); }
+    catch { yield { path: `/programs/${index}/source` }; continue; }
+    if (!Array.isArray(source?.steps)) {
+      yield { path: `/programs/${index}/source/steps` };
+      continue;
+    }
     for (const [step, statement] of source.steps.entries()) {
       const binding = statement?.let;
-      if (binding?.type === 'ProjectId' && (typeof binding.literal !== 'string' || !owned.get(binding.literal, owner)))
-        return `/programs/${index}/source/steps/${step}/let/literal`;
+      if (binding?.type === 'ProjectId')
+        yield { id: binding.literal, path: `/programs/${index}/source/steps/${step}/let/literal` };
     }
   }
   for (const [index, { actions }] of cases.entries()) {
     for (const [step, { args: { projectId } }] of actions.entries()) {
-      if (projectId !== PERSONAL_REVIEW_SAMPLE_PROJECT && !owned.get(projectId, owner))
-        return `/cases/${index}/actions/${step}/args/projectId`;
+      if (projectId !== PERSONAL_REVIEW_SAMPLE_PROJECT)
+        yield { id: projectId, path: `/cases/${index}/actions/${step}/args/projectId` };
     }
   }
+}
+
+export function unavailableReviewProject(db, owner, programs, cases) {
+  const owned = db.prepare("SELECT 1 FROM projects WHERE id=? AND owner_id=? AND mode='PERSONAL' AND deleted_at IS NULL");
+  for (const { id, path } of reviewProjectReferences(programs, cases)) {
+    if (typeof id !== 'string' || !owned.get(id, owner)) return path;
+  }
   return null;
+}
+
+// These are display labels for the exact saved IDs, never bindings by name.
+export function reviewProjectPresentation(db, owner, { programs, cases }) {
+  const ids = new Set([...reviewProjectReferences(programs, cases)].map(({ id }) => id));
+  const labels = Object.create(null);
+  if (!ids.size) return { labels, unavailable: false };
+  const projects = new Map(), counts = new Map();
+  const owned = db.prepare("SELECT id,name,deleted_at FROM projects WHERE owner_id=? AND mode='PERSONAL'");
+  for (const project of owned.iterate(owner)) {
+    if (ids.has(project.id)) projects.set(project.id, project);
+    if (project.deleted_at === null) {
+      const key = reviewProjectNameKey(project.name);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  let unavailable = false;
+  for (const id of ids) {
+    const project = projects.get(id);
+    if (!project || project.deleted_at !== null) unavailable = true;
+    if (typeof id !== 'string') continue;
+    if (!project) labels[id] = 'Unavailable Personal project';
+    else if (project.deleted_at !== null) labels[id] = `${project.name} (deleted)`;
+    else labels[id] = counts.get(reviewProjectNameKey(project.name)) > 1 ? `${project.name} (project ID ${id})` : project.name;
+  }
+  return { labels, unavailable };
 }
 
 // A stored revision must already have been matched to its proof by the caller.
