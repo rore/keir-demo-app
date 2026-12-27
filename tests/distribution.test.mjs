@@ -34,7 +34,7 @@ test('runtime archive, lock integrity and installed bytes match staged provenanc
     ['LICENSE', 'README.md', 'package.json', 'src/canonical.js', 'src/cel.js', 'src/index.js', 'src/mini-app.js', 'src/model.js', 'src/numeric.js', 'src/validation.js']);
 });
 
-test('authoring SDK archive, lock integrity and installed bytes match staged provenance', () => {
+test('authoring SDK archive, lock integrity and installed bytes match release provenance', () => {
   const provenance = JSON.parse(readFileSync('vendor/keir-authoring-0.1.0-provenance.json'));
   assert.equal(provenance.revision, 'd95df86e894f87e793bf5b92a2091d37353be5e2');
   assert.equal(provenance.archive, 'keir-authoring-0.1.0.tgz');
@@ -44,7 +44,9 @@ test('authoring SDK archive, lock integrity and installed bytes match staged pro
   assert.equal(retained.release, 'authoring-sdk-v0.1.1');
   assert.equal('sha256:' + hash('sha256', readFileSync('vendor/' + retained.archive), 'hex'), retained.sha256);
   const current = JSON.parse(readFileSync('vendor/keir-authoring-0.1.2-provenance.json'));
-  assert.equal(current.status, 'local-candidate');
+  assert.equal(current.status, 'verified-release');
+  assert.equal(current.release, 'authoring-sdk-v0.1.2');
+  assert.equal(current.revision, 'b5941c256c653d54fe6a4448bbad257f8dbfe86c');
   assert.equal(current.compilerAndRuntimeBase, 'v0.5.2');
   checkPackageArchive('@keir/authoring', '0.1.2', current);
 });

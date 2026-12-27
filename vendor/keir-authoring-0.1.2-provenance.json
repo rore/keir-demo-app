@@ -1,5 +1,7 @@
 {
-  "status": "local-candidate",
+  "status": "verified-release",
+  "release": "authoring-sdk-v0.1.2",
+  "revision": "b5941c256c653d54fe6a4448bbad257f8dbfe86c",
   "compilerAndRuntimeBase": "v0.5.2",
   "archive": "keir-authoring-0.1.2.tgz",
   "sha256": "sha256:a023ed1bcc9e3c77b39dad2063289f92aa2a998d8e3684465534414153e97fe0",
