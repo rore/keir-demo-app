@@ -8,6 +8,28 @@ const digest = value => createHash('sha256').update(value).digest('hex').slice(0
 // Studio also explains a saved record: whether it was turned off or stopped, and why there is no proposal.
 const stable = value => JSON.stringify(value, (key, item) => {
   if (['token', 'disableToken', 'contextToken', 'availability', 'executionAvailability', 'neutral', 'notPrepared'].includes(key)) return undefined;
+  // Compare the original API projection. Studio tests separately assert the new
+  // read-only offer and selected-version fields against the exact saved versions.
+  if (key === 'conversation' && item && Object.hasOwn(item, 'unsavedHistoryOffer')) {
+    const { unsavedHistoryOffer, ...saved } = item;
+    return saved;
+  }
+  if (key === 'activeTeam' && item && Object.hasOwn(item, 'orderedExamples')) {
+    const { orderedExamples, ...saved } = item;
+    return saved;
+  }
+  if (key === 'earlierPersonal' && item && Object.hasOwn(item, 'orderedExamples')) {
+    const { orderedExamples, ...saved } = item;
+    return saved;
+  }
+  if (key === 'offer' && item && Object.hasOwn(item, 'messageId')) {
+    const { messageId, ...saved } = item;
+    return saved;
+  }
+  if (item?.role === 'assistant' && item.offer && Object.hasOwn(item, 'offerDigest')) {
+    const { offerDigest, ...saved } = item;
+    return saved;
+  }
   if (key !== 'review' || !item) return item;
   const { turnedOff, revoked, ...saved } = item;
   return saved;

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { openData } from '../src/data.mjs';
 import { createScopedAuthoringTurns } from '../src/team-authoring-turns.mjs';
 import { estimateAuthoringMicros } from '../src/authoring-config.mjs';
+import { digest, json } from '../src/extension-catalog.mjs';
 
 test('Studio history stays within 64 KiB for combined presentation and examples', t => {
   const db = openData(':memory:');
@@ -13,8 +14,9 @@ test('Studio history stays within 64 KiB for combined presentation and examples'
     VALUES (?,'maya','new',1,'run','REVIEW_AVAILABLE',0,0,?,'[]','{}',0)`)
     .run(id, JSON.stringify({ definitionId, targetKey }));
   const insert = db.prepare('INSERT INTO authoring_messages VALUES (?,\'maya\',?,?,?)');
-  const messages = [{ id: 'question', role: 'user' }, { id: 'run-assistant', role: 'assistant', offer: { text: 'a'.repeat(32700) } },
-    { id: 'run-confirm', role: 'host', receipt: { status: 'CHECK_FAILED' } }];
+  const offer = { text: 'a'.repeat(32700) };
+  const messages = [{ id: 'question', role: 'user' }, { id: 'run-assistant', role: 'assistant', offer },
+    { id: 'run-confirm', role: 'host', receipt: { status: 'CHECK_FAILED', offerDigest: digest(json(offer)) } }];
   for (const [i, item] of messages.entries()) insert.run(id, i + 1, item.id, JSON.stringify(item));
   const turns = createScopedAuthoringTurns({ db, access() {}, shared: {
     definitionId, message(_actor, _key, item, receipt) {
