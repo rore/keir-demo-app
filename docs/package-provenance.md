@@ -1,6 +1,6 @@
 # Package provenance
 
-Daymark installs the staged Keir Core 0.5.2 runtime and authoring SDK from Core revision `d95df86e894f87e793bf5b92a2091d37353be5e2`. The planned release tag is `v0.5.2`. Both archives were checked against the staged `SHA256SUMS` and are vendored for `npm ci`.
+Daymark installs the runtime and authoring SDK from [Keir Core 0.5.2](https://github.com/rore/keir-core/releases/tag/v0.5.2), source revision `d95df86e894f87e793bf5b92a2091d37353be5e2`. Both published archives match the staged `SHA256SUMS` and the vendored files used by `npm ci`. The JSON records retain their original qualification status. [Daymark CI](https://github.com/rore/keir-demo-app/actions/runs/52095486678) passed with these exact bytes.
 
 | Archive | Checked provenance |
 | --- | --- |

@@ -1,6 +1,6 @@
 # Embedding Extension Studio in a host application
 
-**Proposal, not an integration API or released package.** Daymark is the reference host. The goal is for another application with scoped authoring and lifecycle services to embed the same conversation and review experience, supply its own domain views, and keep control of what can run.
+**Historical design proposal.** For the released authoring engine and optional React components, see [Embed Keir authoring](https://github.com/rore/keir-core/blob/v0.5.2/authoring-sdk/README.md). The local Seerr request-creation pilot is the second-host check. This proposal describes a broader Studio embedding design.
 
 Define this boundary now; a second host is not a prerequisite for design. Implementation, the alternate-domain fixture and independent packaging are separate delivery decisions. This proposal does not expand the active general-Studio implementation scope or claim that today's component already meets the boundary.
 
