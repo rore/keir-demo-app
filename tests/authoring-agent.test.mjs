@@ -709,6 +709,41 @@ test('synchronous admission precedes the first await and each dispatch/result pr
   assert.ok(snapshots.every((state, index) => !index || state.activeMs >= snapshots[index - 1].activeMs));
 });
 
+test('async admission and dispatch wait for durable reservation before provider work', async () => {
+  const f = fixture(), saved = [];
+  let releaseCurrent, releaseDispatch, currentCalls = 0;
+  f.context.current = () => ++currentCalls === 1 ? new Promise(resolve => { releaseCurrent = () => resolve(true); }) : true;
+  f.context.checkpoint = async state => {
+    saved.push(state.checkpoint.phase);
+    if (state.checkpoint.phase === 'DISPATCH') await new Promise(resolve => { releaseDispatch = resolve; });
+  };
+  const running = f.run();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(saved, []);
+  assert.equal(f.requests.length, 0);
+  releaseCurrent();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(saved, ['ADMIT', 'DISPATCH']);
+  assert.equal(f.requests.length, 0);
+  releaseDispatch();
+  assert.equal((await running).status, 'IDLE');
+  assert.ok(f.requests.length > 0);
+});
+
+test('async dispatch checkpoint failure never reaches the provider', async () => {
+  const f = fixture();
+  let reject;
+  f.context.checkpoint = state => state.checkpoint.phase === 'DISPATCH'
+    ? new Promise((_resolve, fail) => { reject = fail; }) : undefined;
+  const running = f.run();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.requests.length, 0);
+  reject(new Error('private async write failure'));
+  assert.deepEqual(await running, { status: 'BLOCKED', code: 'TOOL_FAILED' });
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.context.budget.remainingMicros, 990);
+});
+
 test('checkpoint is mandatory and a thenable admission never dispatches or leaks rejection', async () => {
   const missing = fixture(); delete missing.context.checkpoint;
   assert.deepEqual(await missing.run(), { status: 'BLOCKED', code: 'CONFIG_INVALID' });

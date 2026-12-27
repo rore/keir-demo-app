@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import Ajv from 'ajv';
 import { compareMiniApp } from '@keir/runtime-node/mini-app';
+import { observeHost, validInvocations } from '../sdk/verification.mjs';
 import { AppError, normalizeCreate, openData, prepareSequenceTaskCreate, taskService, transaction } from './data.mjs';
 import { BEFORE_COMPLETE, BEFORE_CREATE, TASK_CREATED, TASK_HOOK, digest, json } from './extension-catalog.mjs';
 import { daymarkPublishedDefinition } from './feasibility-catalog.mjs';
@@ -202,25 +203,6 @@ function verdicts(bundle, observations) {
   });
 }
 
-function validInvocations(bundle, actions, invocations, isolation) {
-  if (!Array.isArray(invocations) || invocations.length > actions.length * Object.keys(bundle.bindings).length) return false;
-  const seen = new Set();
-  let previous = -1;
-  for (const invocation of invocations) {
-    if (!invocation || Object.keys(invocation).length !== 2) return false;
-    const { step, entrypoint } = invocation;
-    const index = actions.findIndex(action => action.id === step);
-    if (index < 0 || index < previous || typeof entrypoint !== 'string' || !Object.hasOwn(bundle.bindings, entrypoint)) return false;
-    if (isolation && !isolation.operations.find(({ id }) => id === actions[index].operation)?.entrypoints?.includes(entrypoint))
-      return false;
-    const identity = json([step, entrypoint]);
-    if (seen.has(identity)) return false;
-    seen.add(identity);
-    previous = index;
-  }
-  return true;
-}
-
 const invocationDigest = (bundle, { caseDigest, invocations }) =>
   digest(json({ executableIdentity: bundle.executableIdentity, caseDigest, invocations }));
 const usesPersonalEvents = bundle => bundle.manifest.scope === 'PERSONAL' && !bundle.bindings[BEFORE_CREATE];
@@ -293,16 +275,8 @@ export async function checkMiniApp(bundle, actor, check, signal, adapter, isolat
 export async function observePreparedCase(bundle, { actor, initial, actions, caseDigest, check, signal, isolation }, adapter) {
   check();
   if (bundle.manifest.hostId) {
-    const observed = await adapter.observeCase({ actor, target: `TEAM:${bundle.manifest.subject}`,
-      initial: structuredClone(initial), actions: structuredClone(actions), caseDigest,
-      manifestBytes: Buffer.from(bundle.manifestBytes),
-      artifacts: Object.fromEntries(Object.entries(bundle.bindings).map(([hook, { artifact }]) => [hook, Buffer.from(artifact)])), signal });
-    check();
-    if (observed?.bundleDigest !== bundle.bundleDigest || observed.caseDigest !== caseDigest)
-      throw new PreparationError('ARTIFACT_MISMATCH', '/cases');
-    if (!validInvocations(bundle, actions, observed.invocations, isolation))
-      throw new PreparationError('INVALID_INVOCATION_EVIDENCE', '/cases');
-    return observed;
+    return observeHost(bundle, { actor, target: `TEAM:${bundle.manifest.subject}`, host: adapter,
+      initial, actions, caseDigest, check, signal, isolation });
   }
   if (usesTeamEvents(bundle)) return observeTeamEventCase(bundle, { actor, actions, caseDigest, check, signal, members: isolation?.members });
   if (usesPersonalEvents(bundle)) return observePersonalEventCase(bundle, { actor, actions, caseDigest, check, signal });

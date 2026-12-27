@@ -373,7 +373,7 @@ const qualifiedJava = checked.status === 0 && /version "(?:2[1-9]|[3-9][0-9])\./
 test('actual pinned compiler works from a standalone directory and preserves raw/canonical identity distinction', { skip: !qualifiedJava && !process.env.CI }, async t => {
   assert.ok(qualifiedJava, 'Qualified Java 21 is required for compiler qualification in CI.');
   const directory = await temporary(t);
-  await cp(join(root, 'src/compiler.mjs'), join(directory, 'src/compiler.mjs'));
+  await cp(join(root, 'sdk/compiler.mjs'), join(directory, 'src/compiler.mjs'));
   for (const name of [jarName, 'compiler-provenance.json']) await cp(join(vendor, name), join(directory, 'vendor', name));
   const imported = await import(pathToFileURL(join(directory, 'src/compiler.mjs')));
   const compiler = imported.createCompiler({ modelBytes: model, javaExecutable: java });

@@ -5,6 +5,7 @@ import { AppError, notFound, transaction } from './data.mjs';
 import { projectAccess } from './team-native.mjs';
 import { teamModel, teamModelBytes, validateTeamBundle } from './team-runtime.mjs';
 import { createCompiler } from './compiler.mjs';
+import { checkReceipt } from '../sdk/verification.mjs';
 import { BEFORE_CREATE, digest, json } from './extension-catalog.mjs';
 import { normalizeTeamCases, simulateTeam, TEAM_HARNESS } from './team-simulation.mjs';
 import { normalizeTeamAgreement, qualifyAuthoredTeam, teamAgreementUsers, TEAM_BINDINGS, TEAM_QUALIFICATION } from './team-qualification.mjs';
@@ -697,9 +698,7 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
         const report = await checkMiniApp(bundle, actor, after, lease.signal, miniAppHost,
           authority?.isolation ?? (members && { ...teamEventIsolation, members }));
         if (!miniAppReportMatches(bundle, report)) throw conflict();
-        const result = { revisionId, draftVersion: base.draftVersion + 1, evidenceId: randomUUID(),
-           passed: report.passed, eligible: miniAppEligible(bundle, report),
-          status: report.passed ? 'CHECKED' : report.outcomes.some(result => result.status === 'FAIL') ? 'CHECK_FAILED' : 'CHECK_INCONCLUSIVE' };
+        const result = checkReceipt(revisionId, base.draftVersion + 1, report, miniAppEligible(bundle, report));
         transaction(db, () => {
           after();
           db.prepare(`INSERT INTO team_evidence(id,project_id,revision_id,executable_identity,case_digest,harness,cases,report,passed,created_at)

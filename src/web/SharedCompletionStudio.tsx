@@ -1,6 +1,9 @@
-import { differingWords, ruleChanges, when, type Labelled, type Phrase, type RuleChange, type RuleFacts } from "./rule-changes";
+import { differingWords, ruleChanges, type Labelled, type Phrase, type RuleFacts } from "./rule-changes";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import StudioComposer from "./StudioComposer";
+import { RuleChangeList, DecisionButton } from "../../sdk/studio/rules";
+import { RuleLines } from "./DaymarkRules";
+export { RuleLines, RuleSummary } from "./DaymarkRules";
 import { MoreRow } from "./MoreRow";
 import { AssistantSetup, canConfigureAssistant } from "./Studio";
 import TeamCapability, { replyText } from "./TeamCapability";
@@ -265,32 +268,8 @@ function miniAppCheckLabel(value: MiniAppBehavior) {
   if (value.outcomes.some(({ status }) => status === "INCONCLUSIVE")) return "Checked examples · Check inconclusive";
   return historyCheckLabel.CHECKED;
 }
-function Values({ items }: { items: Labelled }) {
-  // What a new task gets reads as one sentence. Longer values keep a line each.
-  const order = ["title", "project", "assigned to", "linked to", "due"], said = (value: string) => value.replace(/^\((.*)\)$/, "$1");
-  const reads = ({ label, value }: Labelled[number]) => label === "title" ? `titled ${said(value).replace(/^(“[^”]*”) \+ the task’s title$/, "$1 followed by the original title").replace(/^the task’s title$/, "the same as the original")}`
-    : label !== "project" ? `${label} ${said(value).replace("the time the task was added", "the task was added")}` : value === "the task’s project" ? "in the same project" : `in project ${value}`;
-  const inline = items.every(({ label, value }) => order.includes(label) && value.length < 60);
-  if (inline && items.length) return <p className="rule-with">{sentence([...items].sort((a, b) => order.indexOf(a.label) - order.indexOf(b.label)).map(reads).join(", "))}.</p>;
-  return items.length ? <dl>{items.map(({ label, value }) => <div key={label}><dt>{label === "message" ? "People see" : label}</dt><dd>{value.replace(/^\(([^()]*)\)$/, "$1")}</dd></div>)}</dl> : null;
-}
-// The host's own reading of a rule. Lists, Studio and members all show these same lines.
-export function RuleLines({ rule }: { rule: RuleFacts }) {
-  return <>
-    {rule.refuses && (rule.refuses.when === "never" ? <p>If the check completes, the action can continue.</p>
-      : <><p>Stops the action {when(rule.refuses.when)}.</p><Values items={rule.refuses.shows} /></>)}
-    {rule.actions.map((action, index) => {
-      // A fixed title reads best as part of the sentence: Create a task “Return check” when …
-      const name = action.values.find(({ label, value }) => label === "title" && value.startsWith("“"));
-      return <div key={index}><p>{action.does}{name && <> <strong>{name.value}</strong></>} {when(action.when)}.</p><Values items={action.values.filter(item => item !== name)} /></div>;
-    })}
-  </>;
-}
 // One rule whose title already names its event needs no second line that says so.
 const titled = (rules: RuleFacts[], title?: string) => rules.length === 1 && !!title?.startsWith(rules[0].event);
-export function RuleSummary({ rules, title }: { rules: RuleFacts[]; title?: string }) {
-  return <>{rules.map(rule => <div key={rule.entrypoint} className="rule-summary">{!titled(rules, title) && <strong>{rule.event}</strong>}<RuleLines rule={rule} /></div>)}</>;
-}
 function ExampleGaps({ review: { rules, gaps } }: { review: MiniAppReview }) {
   const groups = [["The examples don’t test this:", gaps.filter(gap => gap.checked)],
     ["Daymark couldn’t tell whether the examples test this:", gaps.filter(gap => !gap.checked)]] as const;
@@ -300,14 +279,6 @@ function ExampleGaps({ review: { rules, gaps } }: { review: MiniAppReview }) {
       {items.length > 3 && <details><summary>{items.length - 3} more</summary>{list(items.slice(3))}</details>}</div>)}
   </section>;
 }
-function Compared({ before, after, whole, field, inUse }: RuleChange & { inUse: boolean }) {
-  if (whole) return <p>{after === undefined ? `Removed. It was: ${before}.` : `Added: ${after}.`}</p>;
-  const parts = differingWords(comparisonText(before, field), comparisonText(after, field));
-  return <dl>{[inUse ? "In use" : "Saved", "Proposed"].map((label, index) => {
-    const [start, middle, end] = parts[index];
-    return <div key={label}><dt>{label}</dt><dd>{start}{start && middle && " "}{middle && <strong>{middle}</strong>}{(start || middle) && end && " "}{end}</dd></div>;
-  })}</dl>;
-}
 type Earlier = { version: number; behavior: MiniAppBehavior; inUse: boolean };
 // A quoted message that already ends its sentence needs no second full stop.
 const closed = (text: string) => /[.!?]”?$/.test(text) ? text : `${text}.`;
@@ -316,7 +287,7 @@ const comparisonText = (value: string | undefined, field: string | undefined) =>
   field === "due" ? value ?? "No due date" : field === "due date" ? value ?? "Not specified"
     : field === "when it applies" && value ? sentence(value) : value ?? "not set";
 // The part is named only where the same moment has more than one.
-const changeName = ({ part, field }: RuleChange, several: boolean) => {
+const changeName = ({ part, field }: import("../../sdk/studio/rule-changes").RuleChange, several: boolean) => {
   if (!field) return part;
   const label = field === "due" ? "due date" : field;
   return several ? `${part}: ${label}` : sentence(label);
@@ -345,13 +316,8 @@ function ProposalCard({ offer, earlier, open }: { offer: Behavior; earlier: Earl
 function RuleChanges({ value, earlier }: { value: MiniAppBehavior; earlier?: Earlier | null }) {
   const changes = compare(value, earlier);
   if (!changes || !earlier) return <p>Comparison unavailable. Read both versions before confirming.</p>;
-  const both = [value.review!.rules, value.comparison!.rules];
-  const parts = (event: string) => Math.max(...both.map(items => items.filter(item => item.event === event).reduce((sum, item) => sum + item.actions.length + (item.refuses ? 1 : 0), 0)));
-  return <section aria-label="What changes">
-    <h4>What changes from version {earlier.version}</h4>
-    {changes.length ? changes.map((change, index) => <section key={index}><h5>{changes[index - 1]?.event !== change.event && change.event}</h5><p>{changeName(change, parts(change.event) > 1)}</p><Compared {...change} inUse={earlier.inUse} /></section>)
-      : <p>The rule reads the same as before.</p>}
-  </section>;
+  return <RuleChangeList changes={changes} before={value.comparison!.rules} after={value.review!.rules} version={earlier.version} inUse={earlier.inUse}
+    formatValue={comparisonText} formatField={field => field === "due" ? "due date" : field} />;
 }
 function RuleLimits({ rules }: { rules: MiniAppReview["rules"] }) {
   const notes = [...new Set(rules.flatMap(rule => rule.notes))];
@@ -1582,9 +1548,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
         <div className="shared-decision">
             <h3>{archived ? "Proposed in this discussion" : revising ? "Proposed change" : "Proposed rule"}</h3>
            <p className="state-badge">Not saved</p>
-             {!uncertain && !archived && !legacyMatches && <button type="button" className="rs-primary" disabled={!conversation.canConfirm || !!busy || !!decisionUnverified} onClick={() => confirmOffer({
+             {!uncertain && !archived && !legacyMatches && <DecisionButton disabled={!conversation.canConfirm || !!busy || !!decisionUnverified} onClick={() => confirmOffer({
              runId: conversation.runId, expectedVersion: conversation.version, offerDigest: conversation.offer!.digest,
-           })}>Confirm and check</button>}
+            })}>Confirm and check</DecisionButton>}
            {!archived && <p className="shared-action-note">Saves this draft and checks the examples.{review?.behavior && <>{" "}
              <button type="button" className="studio-link" onClick={() => showVersion(true)}>View saved version {review.draftVersion}</button> · {savedStatus}</>}</p>}
         </div>
@@ -1605,9 +1571,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
              setOpenedEarlierRule(earlierRule);
              requestAnimationFrame(() => savedHeading.current?.focus({ preventScroll: true }));
             }}>View version {review.draftVersion}</button>}
-                {!archived && !earlierRuleClosed && review.token && !uncertain && !confirmationPending && !teamStopPending && <button type="button" className="rs-primary" disabled={!!busy || live || !!conversation?.offer || !!decisionUnverified} onClick={() => void send(
+                {!archived && !earlierRuleClosed && review.token && !uncertain && !confirmationPending && !teamStopPending && <DecisionButton disabled={!!busy || live || !!conversation?.offer || !!decisionUnverified} onClick={() => void send(
              review.approved ? "activate" : "approve", { token: review.token },
-           )}>{review.approved ? review.turnedOff ? "Turn on again" : "Turn on" : "Approve this draft"}</button>}
+            )}>{review.approved ? review.turnedOff ? "Turn on again" : "Turn on" : "Approve this draft"}</DecisionButton>}
               {!earlierRuleClosed && review.recheckToken && !uncertain && !confirmationPending && !teamStopPending && <button type="button" className="rs-primary"
                  disabled={!!busy || live || !!conversation?.offer || !!decisionUnverified} onClick={() => void send("recheck", { token: review.recheckToken })}>{review.unchecked ? "Check this version" : "Check this version again"}</button>}
             {!decisionUnverified && (teamControls ? <div ref={setTeamStopSlot} /> : review.on && personalStop)}

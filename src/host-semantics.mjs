@@ -1,5 +1,4 @@
 import { AppError } from './data.mjs';
-import { digest, json } from './extension-catalog.mjs';
 import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
 import { daymarkFeasibilityCatalog } from './feasibility-catalog.mjs';
 
@@ -121,7 +120,7 @@ export function daymarkSemantics({ target }) {
   };
 }
 
-export const semanticsIdentity = document => document ? { version: document.version, digest: digest(json(document)) } : undefined;
+export { semanticsIdentity } from '../sdk/identity.mjs';
 
 // The same rule as compareSemantics in the Core packet. Turning a customization on must work without that packet.
 export function semanticsStatus(source, document) {

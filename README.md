@@ -56,6 +56,7 @@ A business request becomes a Keir extension, using only the capabilities Daymark
 ## More
 
 - [All Daymark documentation](docs/README.md)
+- [Embed the local authoring SDK](sdk/README.md)
 - [Keir](https://github.com/rore/keir-core): the language, compiler and runtime
 - [Contributing](CONTRIBUTING.md)
 

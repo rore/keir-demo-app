@@ -1,4 +1,5 @@
 import { AppError } from './data.mjs';
+import { canonicalSourceDigest as sourceDigest } from '../sdk/identity.mjs';
 import { admitArtifact, BEFORE_CREATE, BEFORE_COMPLETE, TASK_CREATED, TASK_HOOK, digest, json, ownedProjectDefinition, sharedBeforeCompleteDefinition, sharedBeforeCreateDefinition, sharedCompletionDefinition, sharedCreatedDefinition } from './extension-catalog.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
 import { normalizeTaskTags, normalizeWorkflowTitle } from './task-workflow-values.mjs';
@@ -46,15 +47,9 @@ export const SAME_PROJECT = 'SAME_PROJECT';
 const hooks = ['TaskBeforeComplete', 'TaskBeforeCreate', 'TaskCompleted', 'TaskCreated'];
 const unavailable = () => new AppError(503, 'The exact shared completion revision is unavailable.');
 const keys = (value, names) => value && Object.keys(value).length === names.length && names.every(key => Object.hasOwn(value, key));
-// The exact installed 0.5.0 package ships the compiler-compatible JSON codec but doesn't export it at its entry point.
-// Keep the private import isolated here; if the pinned layout changes, shared authoring fails closed.
-const codec = await import(new URL('./canonical.js', import.meta.resolve('@keir/runtime-node'))).catch(() => null);
 export function canonicalSourceDigest(source) {
-  if (!codec) throw unavailable();
-  try {
-    const bytes = Buffer.from(source);
-    return digest(codec.canonicalBytes(codec.parseModelJson(bytes)));
-  } catch { throw new AppError(400, 'Use Keir JSON source for shared completion.'); }
+  try { return sourceDigest(source); }
+  catch { throw new AppError(400, 'Use Keir JSON source for shared completion.'); }
 }
 
 export function sharedHost(scope, harness) {

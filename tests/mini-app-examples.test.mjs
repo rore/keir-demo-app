@@ -63,7 +63,10 @@ async function propose(t, replies, revise = [], compiler) {
     });
   };
   let conversation = await send(studioInput());
-  assert.equal(requests.length, replies.length);
+  assert.equal(requests.length, replies.length, JSON.stringify({
+    expectedCalls: replies.length, calls: requests.length, status: conversation.status,
+    code: conversation.code, diagnostic: conversation.offerDiagnostic,
+  }));
   assert.equal(db.prepare('SELECT count(*) AS n FROM team_revisions').get().n, 0);
   if (revise.length) {
     const { runId, version, offer } = conversation;

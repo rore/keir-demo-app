@@ -9,6 +9,7 @@ import { checkSharedCompletion } from './shared-completion.mjs';
 import { BUNDLE_MANIFEST, COMPOSED_MANIFEST, isTaskBundle, bundleDescriptionOptions, bundleHooks, presentHooks, primaryHook, cachedBundleProof, cachedTaskBundle, checkTaskBundle, compileTaskBundle } from './shared-task-bundle.mjs';
 import { checkMiniApp, miniAppEligible, miniAppReportMatches, preparedPersonalPins, readPersonalMiniApp, validatePersonalMiniAppPlan } from './mini-app-native-check.mjs';
 import { PREPARED_MINI_APP, PreparationError } from './mini-app-preparation.mjs';
+import { checkReceipt } from '../sdk/verification.mjs';
 import { daymarkSemantics, requireCompatibleSemantics, semanticsStatus } from './host-semantics.mjs';
 
 const conflict = () => { throw new AppError(409, 'This extension changed. Review the current version before trying again.'); };
@@ -875,9 +876,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       const checkSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000);
       const report = await checkMiniApp(miniApp, owner, () => { abort(checkSignal); after(); }, checkSignal);
       if (!miniAppReportMatches(miniApp, report)) conflict();
-      const result = { revisionId: id, draftVersion: base.draftVersion + 1, evidenceId: randomUUID(),
-        passed: report.passed, eligible: miniAppEligible(miniApp, report),
-        status: report.passed ? 'CHECKED' : report.outcomes.some(({ status }) => status === 'FAIL') ? 'CHECK_FAILED' : 'CHECK_INCONCLUSIVE' };
+      const result = checkReceipt(id, base.draftVersion + 1, report, miniAppEligible(miniApp, report));
       commit(owner, extensionId, () => { abort(checkSignal); after(); }, () => {
         db.prepare('INSERT INTO extension_evidence VALUES (?,?,?,?,?,?,?)')
           .run(result.evidenceId, owner, id, json(miniApp.manifest), miniApp.manifest.caseDigest, json(report), Number(report.passed));

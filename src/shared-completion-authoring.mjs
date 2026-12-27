@@ -19,6 +19,8 @@ import { taskRuleDescription } from './task-rule-description.mjs';
 import { PREPARED_MINI_APP, validateScopedOperations } from './mini-app-preparation.mjs';
 import { authorizedSelectionHook, canPrepareWith, readAuthoringCatalog, resolvePublishedDefinition } from './mini-app-authoring.mjs';
 
+import { savedReceipt } from '../sdk/verification.mjs';
+
 const definitionId = 'daymark.shared-completion-authoring/1';
 const hash = proposal => digest(json(proposal));
 const conflict = () => new AppError(409, 'The saved offer, draft or access changed. Read it before continuing.');
@@ -416,7 +418,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       try {
         const controls = { signal: active, saved(identity) {
           authorize();
-          update('RUNNING', { ...empty('SAVED_UNCHECKED'), ...identity });
+          update('RUNNING', savedReceipt(identity));
         }, checked(proof) {
           authorize();
            update('RUNNING', { ...proof, status: proof.status ?? (proof.passed ? 'CHECKED' : 'CHECK_FAILED') });
