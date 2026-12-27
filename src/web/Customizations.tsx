@@ -72,7 +72,9 @@ export default function Customizations({ request, changed, beforeSelectionChange
       const next = await callbacks.current.request<Collection>("extensions?before=" + encodeURIComponent(cursor));
       if (lifetime.current !== turn) return;
       if (next.owner.id !== ownerId) throw new Error("Customization owner mismatch");
-      setState(old => old ? { ...old, items: [...old.items, ...next.items.filter(item => !old.items.some(row => row.extension?.id === item.extension?.id))], next: next.next } : old);
+      setState(old => old ? { ...old, items: [...old.items, ...next.items.filter(item => !old.items.some(row => row.extension?.id === item.extension?.id))],
+        ...(next.items.some(item => item.extension?.hookId === "PersonalReview") &&
+          { selections: { ...old.selections, PersonalReview: next.selections?.PersonalReview } }), next: next.next } : old);
       setLoadedItems(true);
     } catch {
       if (lifetime.current === turn) setMoreError("Earlier saved work could not be loaded. Your current list is kept; try Load more again.");
@@ -179,7 +181,11 @@ export default function Customizations({ request, changed, beforeSelectionChange
         const changes = !!item.draft && (!selectedItem || item.draft.id !== selected?.id);
         const proposed = item.draft && (!inUse || item.draft.id !== selected?.id)
           ? describeRule(item.draft.ruleDescription, projectName) : null;
-        const status = item.retired ? "Retired · history only" : selectedItem ? inUse ? changes ? item.approved ? "In use · Approved changes ready to turn on" : "In use · Changes in progress" : "In use" : "Couldn’t check what’s in use"
+         const personalReview = item.extension!.hookId === "PersonalReview";
+         const draftBlocked = changes && item.reviewBlocked;
+         const status = item.retired ? "Retired · history only" : draftBlocked && inUse ? "In use · Draft unavailable"
+           : draftBlocked && !selectedItem ? "Draft unavailable · Off"
+           : selectedItem ? inUse ? changes ? item.approved ? "In use · Approved changes ready to turn on" : "In use · Changes in progress" : "In use" : "Couldn’t check what’s in use"
           : item.turnedOff ? "Turned off" : item.approved ? "Approved · Off" : item.draft ? "Draft · Off" : item.extension!.hookId ? "Off" : item.unused ? "Not sent yet" : "In discussion";
         const name = item.displayName ?? item.extension!.name;
         const waiting = !item.retired && (item.waiting === "proposal" ? "A new proposal is waiting for your review." : item.waiting === "expired" ? "The last proposal can no longer be confirmed. Open it to ask again." : item.waiting === "reply" ? "The assistant replied. It is waiting for you." : "");
@@ -187,8 +193,9 @@ export default function Customizations({ request, changed, beforeSelectionChange
           <div className="customization-copy"><div className="customization-title"><h2>{name}</h2><span className={`state-badge ${inUse ? "in-use" : ""}`}>{status}</span></div>
             {waiting && <p className="customization-waiting"><strong>{waiting}</strong></p>}
             {item.retired && <p>This earlier customization cannot run or be resumed. Its saved source, examples and history remain available.</p>}
-           {!item.retired && inUse && selected?.rules && <div className="customization-behavior"><h3>What’s in use</h3><RuleSummary rules={selected.rules} title={name} /></div>}
-           {!item.retired && item.draft?.rules && (!inUse || item.draft.id !== selected?.id) && <div className="customization-behavior"><h3>{item.turnedOff ? "What it did" : item.approved ? "What it will do when on" : "Saved draft"}</h3><RuleSummary rules={item.draft.rules} title={name} /></div>}
+            {!item.retired && inUse && selected?.rules && <div className="customization-behavior"><h3>What’s in use</h3><RuleSummary rules={selected.rules} title={name} showReturns={personalReview} /></div>}
+            {draftBlocked === "project" && <p>A Personal project referenced by this draft is deleted or unavailable. Open Studio to revise it.</p>}
+            {!item.retired && item.draft?.rules && (!inUse || item.draft.id !== selected?.id) && <div className="customization-behavior"><h3>{item.turnedOff ? "What it did" : item.approved && !draftBlocked ? "What it will do when on" : "Saved draft"}</h3><RuleSummary rules={item.draft.rules} title={name} showReturns={personalReview} /></div>}
            {!item.retired && behavior && !selected?.rules && <p className="customization-line">{proposed && <span>In use </span>}{behavior.complete ? behavior.line : behavior.summary}</p>}
            {!item.retired && proposed && !item.draft?.rules && <p className="customization-line">{selectedItem && <span>New version </span>}{proposed.complete ? proposed.line : proposed.summary}</p>}
             {!item.retired && !behavior && !selected?.rules && inUse && <p>The behavior description is unavailable. Open the conversation to inspect what’s in use.</p>}
@@ -196,7 +203,7 @@ export default function Customizations({ request, changed, beforeSelectionChange
             {item.requestExcerpt && /^Untitled/.test(name) && <p className="muted">Started with: “{item.requestExcerpt}”</p>}
           </div>
           <div className="customization-actions"><button id={`edit-${item.extension!.id}`} className="secondary" disabled={deleting} onClick={() => open({ extensionId: item.extension!.id })}>{item.retired ? "Open history" : item.waiting === "proposal" ? "Review proposal" : item.waiting === "expired" ? "Open and ask again" : changes && !item.turnedOff ? "Continue changes" : "Open"}<span aria-hidden="true"> →</span></button>
-             {item.extension!.hookId !== "PersonalReview" && <button id={`delete-${item.extension!.id}`} className="quiet-button" disabled={deleting || !!loadingMore} onClick={() => void confirmDeletion(item.extension!.id)}>Delete<span className="sr-only"> {name}</span></button>}</div>
+             {!personalReview && <button id={`delete-${item.extension!.id}`} className="quiet-button" disabled={deleting || !!loadingMore} onClick={() => void confirmDeletion(item.extension!.id)}>Delete<span className="sr-only"> {name}</span></button>}</div>
           {deletion?.id === item.extension!.id && <section className="customization-delete" aria-labelledby="customization-delete-title" onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); cancelDeletion(); } }}>
             <h3 id="customization-delete-title">Delete “{deletion.shown}”?</h3>
             <p>This removes the customization from your saved work. You cannot undo this here. Your tasks stay unchanged.</p>

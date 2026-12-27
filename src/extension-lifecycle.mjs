@@ -611,9 +611,17 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         hook: host.pins.hook, consumer: host.pins.consumer, compiler: host.pins.compiler } } : { hooks: [] };
     },
     // An offer can be confirmed only in the session it was made in, so the caller says whether one still is.
-    collection(owner, { before, offerReady = () => false } = {}) {
-       const selections = Object.fromEntries([...TASK_HOOKS, ...(reviewExtension(owner) ? [PERSONAL_REVIEW] : [])]
+    collection(owner, { before, offerReady = () => false, reviewPresentation } = {}) {
+       const reviewId = reviewExtension(owner);
+       const selections = Object.fromEntries([...TASK_HOOKS, ...(reviewId ? [PERSONAL_REVIEW] : [])]
          .map(hook => [hook, selectionView(owner, hook)]));
+      let review;
+      const readReview = () => review ??= reviewPresentation?.(`PERSONAL:${reviewId}`) ?? {};
+      const live = selections[PERSONAL_REVIEW]?.revision;
+      if (reviewPresentation && live?.extensionId === reviewId) {
+        const { on, behavior, earlierPersonal } = readReview();
+        live.rules = (on ? behavior : earlierPersonal?.behavior)?.miniApp?.review?.rules;
+      }
       const base = { owner: ownerView(owner), selection: selections[TASK_HOOK], selections, catalog: choices(), hostCatalog: host?.catalog ?? { hooks: [] }, executionAvailability: api.executionAvailability() };
       const anchor = readCursor(before, 'collection', owner);
       if (anchor && !db.prepare('SELECT 1 FROM extensions WHERE owner_id=? AND created_at=? AND id=?').get(owner, anchor.at, anchor.id)) invalidCursor();
@@ -627,13 +635,20 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
          const reply = latest && latest.status === 'AWAITING_USER' && JSON.parse(latest.view);
          const waiting = reply && !reply.confirmation && (!reply.proposal ? 'reply'
            : (JSON.parse(latest.state).baseDraft?.draftVersion ?? 0) === state.draft_version && (offerReady(`PERSONAL:${row.id}`, latest) ? 'proposal' : 'expired'));
-         const request = excerpt ?? (sharedStudio ? firstRequest(owner, row.id) : undefined);
-         return { ...(sharedStudio && { displayName: displayName(owner, state.id, state.name) }), ...(waiting && { waiting }),
+          const request = excerpt ?? (sharedStudio ? firstRequest(owner, row.id) : undefined);
+          const draftView = view(candidate);
+          let reviewBlocked;
+          if (reviewPresentation && row.id === reviewId && draftView) {
+            const { behavior, reviewBlocked: blocker } = readReview();
+            draftView.rules = behavior?.miniApp?.review?.rules;
+            reviewBlocked = blocker ?? (!draftView.rules ? 'description' : undefined);
+          }
+          return { ...(sharedStudio && { displayName: displayName(owner, state.id, state.name) }), ...(waiting && { waiting }),
            ...(sharedStudio && !candidate && !latest && state.name === UNNAMED && { unused: true }),
             ...(sharedStudio && state.hook_id !== PERSONAL_REVIEW && candidate && wasActivated(owner, candidate.id) && { turnedOff: true }),
            retired: !sharedStudio && !taskItem(owner, state.id), ...(sharedStudio && { sharedStudio }),
            extension: { id: state.id, name: state.name, hookId: state.hook_id, creationOperationId: state.creation_operation_id },
-          draftVersion: state.draft_version, draft: view(candidate), approved: approved(candidate),
+           draftVersion: state.draft_version, draft: draftView, approved: approved(candidate), ...(reviewBlocked && { reviewBlocked }),
           ...(request === undefined ? {} : { requestExcerpt: request }) };
       }, row => cursor('collection', owner, undefined, row), base, 'items');
     },

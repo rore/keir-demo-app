@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { RuleSummary as SharedRuleSummary } from "@keir/authoring/studio/rules";
 import { when, type Labelled, type RuleFacts } from "@keir/authoring/studio/rule-changes";
 
@@ -23,6 +24,14 @@ export function RuleLines({ rule }: { rule: RuleFacts }) {
   </>;
 }
 
-export function RuleSummary({ rules, title }: { rules: RuleFacts[]; title?: string }) {
-  return <SharedRuleSummary rules={rules} title={title} renderRule={rule => <RuleLines rule={rule} />} />;
+export function RuleReturns({ rule }: { rule: RuleFacts }) {
+  return rule.returns && <dl>{rule.returns.map(({ label, value }) => <Fragment key={label}>
+    <dt>{label}</dt><dd>{value}</dd>
+  </Fragment>)}</dl>;
+}
+
+export function RuleSummary({ rules, title, showReturns }: { rules: RuleFacts[]; title?: string; showReturns?: boolean }) {
+  return <SharedRuleSummary rules={rules} title={title} renderRule={rule => <>
+    <RuleLines rule={rule} />{showReturns && <RuleReturns rule={rule} />}
+  </>} />;
 }

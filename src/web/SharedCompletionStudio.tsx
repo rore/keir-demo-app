@@ -2,7 +2,7 @@ import { differingWords, ruleChanges, type Labelled, type Phrase, type RuleFacts
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import StudioComposer from "./StudioComposer";
 import { RuleChangeList, DecisionButton, RuleVersionSwitch, type RulePane } from "@keir/authoring/studio/rules";
-import { RuleLines } from "./DaymarkRules";
+import { RuleLines, RuleReturns } from "./DaymarkRules";
 export { RuleLines, RuleSummary } from "./DaymarkRules";
 import { MoreRow } from "./MoreRow";
 import { AssistantSetup, canConfigureAssistant } from "./Studio";
@@ -366,9 +366,7 @@ function MiniAppRules({ review: { rules }, title, bare, changed, view }: {
     {rules.map(rule => <section key={rule.entrypoint} aria-label={rule.event}>
       {!titled(rules, title) && <h5>{rule.event}</h5>}
        <RuleLines rule={rule} />
-       {rule.returns && <dl>{rule.returns.map(({ label, value }) => <Fragment key={label}>
-         <dt>{label}</dt><dd>{value}</dd>
-       </Fragment>)}</dl>}
+       <RuleReturns rule={rule} />
        {view?.entrypoint === rule.entrypoint && <ReviewSections view={view} />}
     </section>)}
   </section>;

@@ -272,7 +272,8 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
   app.get('/api/extensions', request => {
     const { userId } = authorize(request), lease = authoringLease(request);
     return lifecycleResponse(lifecycle.collection(userId, { before: pageQuery(request),
-      offerReady: (key, row) => !!ai.sharedCompletion?.offerReady(userId, key, lease, row) }));
+      offerReady: (key, row) => !!ai.sharedCompletion?.offerReady(userId, key, lease, row),
+      reviewPresentation: key => ai.sharedCompletion?.review(userId, key, lease) }));
   });
   app.get('/api/extensions/creation/:operationId', request => { noQuery(request); return lifecycleResponse(lifecycle.findCreation(authorize(request).userId, request.params.operationId)); });
   app.get('/api/extensions/catalog', request => { authorize(request); noQuery(request); return lifecycleResponse(lifecycle.hostCatalog()); });

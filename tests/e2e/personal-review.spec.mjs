@@ -339,6 +339,21 @@ test('two people author distinct Personal reviews, preview exact drafts and turn
     await expect(saved.getByText('A Personal project referenced by this draft is deleted or unavailable.', { exact: false })).toBeVisible();
     for (const name of ['Approve this draft', 'Turn on', 'Check this version again'])
       await expect(button(maya, name)).toHaveCount(0);
+
+    const beforeCollection = durable();
+    await button(maya, 'Customizations').click();
+    const card = maya.getByRole('article', { name: 'Weekly review', exact: true });
+    await expect(card.getByText('In use · Draft unavailable', { exact: true })).toBeVisible();
+    await expect(card.getByText('Approved changes ready to turn on', { exact: false })).toHaveCount(0);
+    await expect(card.getByText('A Personal project referenced by this draft is deleted or unavailable.', { exact: false })).toBeVisible();
+    for (const [heading, section] of [['What’s in use', 'Missing due date (“due”)'], ['Saved draft', 'Missing tags (“due”)']]) {
+      const rules = card.getByRole('heading', { name: heading, exact: true }).locator('..');
+      await expect(rules.locator('dt')).toHaveText(['reason', 'section', 'shown']);
+      await expect(rules.locator('dd').filter({ hasText: section })).toHaveCount(1);
+      await expect(rules).toContainText('Now (deleted)');
+      await expect(rules).not.toContainText('Someday');
+    }
+    assert.deepEqual(durable(), beforeCollection);
     assert.equal(live('maya'), revised);
     assert.equal(live('leo'), different);
     assert.equal(providerCalls.length, requestsBeforeProjectChanges);
