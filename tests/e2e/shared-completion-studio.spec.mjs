@@ -549,19 +549,21 @@ test('ordinary Team Studio checks and replaces an event workflow from the pinned
       const receipt = (await reply.json()).conversation.confirmation;
        confirmations.push(reply.request().postDataJSON());
        expect(receipt).toMatchObject({ status: 'CHECKED', eligible: true, draftVersion: index + 2 });
-       expect(selected()).toEqual(base);
-      if (index === 1) {
-        const inUse = page.locator('summary').filter({ hasText: 'Read the Team rule in use' });
-        await inUse.press('Enter');
-        const earlier = inUse.locator('..');
+        expect(selected()).toEqual(base);
+        await saved.getByRole('button', { name: 'Approve this draft' }).click();
+       await expect(saved.getByRole('button', { name: 'Turn on', exact: true })).toBeEnabled();
+       if (index === 1) {
+         const switcher = page.getByRole('group', { name: 'Rule version' });
+         await switcher.getByRole('button', { name: 'Live (version 2)', exact: true }).press('Enter');
+         const earlier = page.getByRole('region', { name: 'Earlier version in use' });
         const rule = earlier.getByRole('region', { name: 'What it does' });
         await expect(rule).toBeVisible();
         await expect(rule).toContainText('saved-1');
-        await expect(rule).not.toContainText('saved-2');
-        await expect(earlier.getByRole('button', { name: /Confirm|Approve|Turn on/ })).toHaveCount(0);
-      }
-       await saved.getByRole('button', { name: 'Approve this draft' }).click();
-      await expect(saved.getByRole('button', { name: 'Turn on', exact: true })).toBeEnabled();
+         await expect(rule).not.toContainText('saved-2');
+         await expect(earlier.getByRole('button', { name: /Confirm|Approve|Turn on/ })).toHaveCount(0);
+         await switcher.getByRole('button', { name: 'Draft (version 3)', exact: true }).press('Enter');
+         await expect(saved.getByRole('button', { name: 'Turn on', exact: true })).toBeEnabled();
+       }
       expect(selected()).toEqual(base);
       const duringApproval = await save('While replacement is approved');
       await native(duringApproval, hooks[0], index ? receipts[0].revisionId : original);
@@ -2241,14 +2243,17 @@ for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390]) {
         await card.getByRole('button', { name: 'Confirm and check' }).click();
         await expect(page.getByRole('alert')).toContainText('confirmation reply is unavailable');
         await page.getByRole('button', { name: 'Check saved work' }).click();
-        await expect(saved.getByText(/Create “Queue check”/).first()).toBeVisible();
-        await expect(saved.getByText('Version 2', { exact: true })).toBeVisible();
-        const earlier = studio.getByRole('region', { name: 'Earlier version in use' });
+         await expect(saved.getByText(/Create “Queue check”/).first()).toBeVisible();
+         await expect(saved.getByText('Version 2', { exact: true })).toBeVisible();
+         const switcher = studio.getByRole('group', { name: 'Rule version' });
+         await switcher.getByRole('button', { name: 'Live (version 1)', exact: true }).click();
+         const earlier = studio.getByRole('region', { name: 'Earlier version in use' });
         await expect(earlier.getByRole('heading', { level: 3 })).toBeVisible();
         await expect(earlier.getByText('Version 1 · In use now')).toBeVisible();
         await earlier.getByRole('button', { name: 'Turn off', exact: true }).click();
-        await earlier.getByRole('button', { name: 'Confirm turn off', exact: true }).click();
-        await expect(earlier).toHaveCount(0);
+         await earlier.getByRole('button', { name: 'Confirm turn off', exact: true }).click();
+         await expect(earlier).toHaveCount(0);
+         await expect(switcher).toHaveCount(0);
         await expect(saved.getByRole('status')).toHaveText('Checked draft · Off');
       } else {
         await saved.getByRole('button', { name: stopName, exact: true }).press('Enter');
@@ -2567,6 +2572,7 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: switch between the liv
     await button('Approve this draft').click();
     await button('Turn on').click();
     await expect(button('Turn off')).toBeEnabled();
+    await expect(switcher).toHaveCount(0);
 
     const { contextToken } = await (await page.request.get(host.origin + '/api/session')).json();
     const headers = { 'x-session-context': contextToken, origin: host.origin };
@@ -2675,6 +2681,37 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: switch between the liv
       expectedVersion: afterText.version, receipt: { status: 'CHECKED', draftVersion: 2 } });
     expect(nativeState().selections).toEqual(nativeV1.selections);
 
+    const earlier = page.getByRole('region', { name: 'Earlier version in use' });
+    const checkedState = nativeState(), checkedCalls = host.requests.length, checkedCompilations = host.compilations();
+    const mutations = [];
+    const recordMutation = request => {
+      if (request.method() !== 'GET' && new URL(request.url()).pathname.startsWith('/api/')) mutations.push(request.url());
+    };
+    page.on('request', recordMutation);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.reload();
+      await showRule(page);
+      await expect(pick('Draft (version 2)')).toHaveAttribute('aria-pressed', 'true');
+      await expect(button('Approve this draft')).toBeEnabled();
+      await openExactExamples(saved);
+      await expect(saved.getByRole('region', { name: 'Ready' })).toContainText('Queue check');
+      await pick('Live (version 1)').press('Enter');
+      await expect(pick('Live (version 1)')).toBeFocused();
+      await expect(earlier).toContainText('Version 1 · In use now');
+      await openExactExamples(earlier);
+      await expect(earlier.getByRole('region', { name: 'Ready' })).toContainText('Initial check');
+      await expect(earlier.getByRole('region', { name: 'Ready' })).toContainText('Observed');
+      await expect(saved).toHaveCount(0);
+      await pick('Draft (version 2)').press('Enter');
+      await expect(button('Approve this draft')).toBeEnabled();
+    }
+    page.off('request', recordMutation);
+    expect(mutations).toEqual([]);
+    expect(nativeState()).toEqual(checkedState);
+    expect(host.requests).toHaveLength(checkedCalls);
+    expect(host.compilations()).toBe(checkedCompilations);
+
     await send(page, otherRequest);
     await showRule(page);
     await expect(confirm).toBeEnabled(proposed);
@@ -2682,7 +2719,6 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: switch between the liv
     await expect(saved).toContainText('Queue check');
     await expect(button('Approve this draft')).toBeDisabled();
     await pick('Live (version 1)').click();
-    const earlier = page.getByRole('region', { name: 'Earlier version in use' });
     await expect(earlier.getByText('In use now', { exact: true }).first()).toBeVisible();
     await openExactExamples(earlier);
     await expect(earlier.getByRole('region', { name: 'Ready' })).toContainText('Initial check');
