@@ -418,7 +418,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
         const catalog = readCatalog();
         if (catalogAtDiscovery !== undefined && catalogAtDiscovery !== catalog) throw new AuthoringError('STALE_CONTEXT');
         catalogAtDiscovery = catalog;
-        const declarations = JSON.parse(catalog), described = preparationPacket && describe(declarations.entries), caseFacts = adapter.caseFacts?.(hostScope);
+         const declarations = JSON.parse(catalog), described = preparationPacket && describe(declarations.entries), caseFacts = adapter.caseFacts?.(hostScope, input.text);
         if (describedAtDiscovery && meaningOf(describedAtDiscovery) !== meaningOf(described)) throw new AuthoringError('STALE_CONTEXT');
         describedAtDiscovery = described || undefined;
         const incomplete = described && (described.undescribed.events.length > 0 || described.undescribed.operations.length > 0);
@@ -434,7 +434,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
              && canExport(liveSource, described.entries)
              && !packet.undescribedUse(liveSource.programs, described.entries)) {
            // Only the human-facing review substitutes teammate display names.
-           liveRules = packet.reviewPrograms(liveSource.programs, described.entries, described.semantics).rules;
+            liveRules = packet.reviewPrograms(liveSource.programs, described.entries, described.semantics, undefined, liveSource.view).rules;
          }
         const facts = { ...declarations,
           ...(described && { entries: described.entries, semantics: described.semantics, ...(incomplete && { status: 'PARTIAL' }) }),

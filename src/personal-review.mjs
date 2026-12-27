@@ -5,6 +5,7 @@ import { bindModel, invokeProgram, prepareProgram } from '@keir/runtime-node';
 
 const reviewModel = readFileSync(new URL('../extensions/personal-review/dcm.json', import.meta.url));
 export const PERSONAL_REVIEW = 'PersonalReview';
+export const PERSONAL_REVIEW_SAMPLE_PROJECT = 'example-personal-project';
 const compareText = (left, right) => left < right ? -1 : left > right ? 1 : 0;
 const reviewText = value => typeof value === 'string' && value.trim() && value.isWellFormed() && Buffer.byteLength(value) <= 256;
 
@@ -25,6 +26,28 @@ function validSections(sections) {
 export function validPersonalReviewView(view) {
   return !!view && Object.keys(view).length === 3 && view.entrypoint === PERSONAL_REVIEW
     && view.sectionField === 'sectionId' && validSections(view.sections);
+}
+
+// Nominal project constants only enter this capability-free model through typed lets.
+export function unavailableReviewProject(db, owner, programs, cases) {
+  const owned = db.prepare("SELECT 1 FROM projects WHERE id=? AND owner_id=? AND mode='PERSONAL' AND deleted_at IS NULL");
+  for (const [index, program] of programs.entries()) {
+    let source;
+    try { source = JSON.parse(program.source); } catch { return `/programs/${index}/source`; }
+    if (!Array.isArray(source?.steps)) return `/programs/${index}/source/steps`;
+    for (const [step, statement] of source.steps.entries()) {
+      const binding = statement?.let;
+      if (binding?.type === 'ProjectId' && (typeof binding.literal !== 'string' || !owned.get(binding.literal, owner)))
+        return `/programs/${index}/source/steps/${step}/let/literal`;
+    }
+  }
+  for (const [index, { actions }] of cases.entries()) {
+    for (const [step, { args: { projectId } }] of actions.entries()) {
+      if (projectId !== PERSONAL_REVIEW_SAMPLE_PROJECT && !owned.get(projectId, owner))
+        return `/cases/${index}/actions/${step}/args/projectId`;
+    }
+  }
+  return null;
 }
 
 // A stored revision must already have been matched to its proof by the caller.

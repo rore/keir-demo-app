@@ -1,5 +1,6 @@
 import { digest, json, personalReviewDefinition, sharedBeforeCompleteDefinition, sharedBeforeCreateDefinition,
   sharedCompletionDefinition, sharedCreatedDefinition } from './extension-catalog.mjs';
+import { PERSONAL_REVIEW_SAMPLE_PROJECT } from './personal-review.mjs';
 
 function definitionsFor(target, legacyPrepared) {
   const scope = target.split(':', 1)[0];
@@ -36,6 +37,24 @@ export function daymarkPublishedDefinition(target, model, entrypoint) {
 
 export function daymarkTeamMembers(db, projectId) {
   return db.prepare('SELECT user_id AS id,role FROM project_members WHERE project_id=? ORDER BY user_id LIMIT 33').all(projectId);
+}
+
+// Match only complete names in the person's current request. Never publish the project list.
+export function mentionedPersonalReviewProjects(db, actor, text) {
+  const normalized = value => value.normalize('NFC').toLowerCase();
+  const requested = normalized(text);
+  const adjacent = String.raw`[\p{L}\p{M}\p{N}\p{Pc}\p{Pd}]`;
+  const matches = new Map();
+  const projects = db.prepare("SELECT id,name FROM projects WHERE owner_id=? AND mode='PERSONAL' AND deleted_at IS NULL");
+  for (const { id, name } of projects.iterate(actor)) {
+    const key = normalized(name);
+    if (!key || !requested.includes(key) || !new RegExp(`(?<!${adjacent})${RegExp.escape(key)}(?!${adjacent})`, 'u').test(requested)) continue;
+    // Identical names after normalization are ambiguous even if their capitalization differs.
+    if (matches.has(key)) matches.set(key, null);
+    else matches.set(key, { name, projectId: id });
+    if (matches.size > 8) return { matched: [], ambiguous: [], tooMany: true };
+  }
+  return { matched: [...matches.values()].filter(Boolean), ambiguous: [...matches].filter(([, match]) => !match).map(([name]) => name) };
 }
 
 // The names a person sees in place of the exact IDs a rule can hold.
@@ -83,7 +102,8 @@ export function daymarkCaseFacts({ target, personalReview }) {
   if (personalReview) return {
     operations: 'tasks.review evaluates one independently supplied sample task per action. It does not read or change saved tasks.',
     facts: 'Expect the exact visible, sectionId and reason. Hidden tasks return false and two empty strings. Visible tasks return a reviewed section ID and a reason.',
-    start: 'Use an empty initial state. Use the exact authorized project ID when a rule names a Personal project.',
+    start: 'Use an empty initial state. Use the ID from projectReferences.matched when the request names a Personal project, or keep an existing reference from the saved rule. Ask which project the person means if a required name is missing or ambiguous. If tooMany is true, ask for fewer named projects. Never guess an ID.',
+    sampleProject: `Use ${PERSONAL_REVIEW_SAMPLE_PROJECT} for an ordinary synthetic task whose project does not matter. Never use that ID as a literal in a program.`,
   };
   const team = target.startsWith('TEAM:');
   return {

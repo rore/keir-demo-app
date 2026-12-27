@@ -50,7 +50,8 @@ export const combinedSourceUpdate = definitionId => createdSourceUpdate(definiti
 // Persisted definitions retain the original runtime identity.
 const packageIntegrity = 'sha512-tntrT/85XmNV0wmTyW0qG+4BREvsKaBGQt+CF16KssvhhD1sa9TM5I2dzm3TZjJXQ01sdYiPZgnHKFWt4PQ/hA==';
 const installedArchive = 'keir-runtime-node-0.6.0.tgz';
-const installedIntegrity = 'sha512-m1S/wrcyvceS7vINTIXp+Dpo7yVIr08Dx9WBy7/i42EvkxvDJSApvO1oNbQMRhDD5sWgNfZbKCNl/eVnFZgVsw==';
+const core060Integrity = 'sha512-m1S/wrcyvceS7vINTIXp+Dpo7yVIr08Dx9WBy7/i42EvkxvDJSApvO1oNbQMRhDD5sWgNfZbKCNl/eVnFZgVsw==';
+const installedIntegrity = core060Integrity;
 const installedFilesDigest = 'sha256:e1bf8e43f2cf318cadfbac1a616ab8c723309271890d80202f84d82bdfa6355f';
 const core040Integrity = 'sha512-BmA7SC7gIYHFmqVlDPcG4Cv51OYRsGRNAImh3AraBZQ2BVhE7YpKIQbkTTSz/wTiZDpIrl1EV9aYxdZ2anDmTw==';
 const core031Integrity = 'sha512-LZZjmNa3zeKE+BDqOzFPPXlQcIzeN/Ah8wohvaRjIc1rGh46hPFriL4E4z8sVNvHlYaAlVMd2yffjLR2qTs90g==';
@@ -67,7 +68,7 @@ export function personalReviewDefinition() {
     digest: modelDigest, descriptorRecipe: 'keir-record-descriptors/3' };
   return { definitionId: reviewDefinitionId, dcmBytes,
     pins: { modelDigest, modelRef, definitionId: reviewDefinitionId, compiler: 'keir-compiler-java/0.6.0', environment,
-      packageIntegrity: installedIntegrity,
+      packageIntegrity: core060Integrity,
       hook: PERSONAL_REVIEW, consumer: model.entrypoints[PERSONAL_REVIEW].consumer, adapter: 'native-personal-review/1' } };
 }
 const sharedDigests = { 1: {

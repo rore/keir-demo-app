@@ -5,7 +5,7 @@ Daymark’s Personal review candidate installs these independently packaged Keir
 | Package | Source revision | Checksums and file hashes |
 | --- | --- | --- |
 | `keir-runtime-node-0.6.0.tgz` | [Core `41472f5`](https://github.com/rore/keir-core/commit/41472f5554b4f9de43dba1e45c9d722b56f7c087) | [Runtime provenance](../vendor/keir-0.6.0-provenance.json) |
-| `keir-authoring-0.1.3.tgz` | [Authoring SDK `7b85fed`](https://github.com/rore/keir-core/commit/7b85fed9a66f197381f425106c45f2e21818de6b) | [SDK provenance](../vendor/keir-authoring-0.1.3-provenance.json) |
+| `keir-authoring-0.1.3.tgz` | [Authoring SDK `731e5b9`](https://github.com/rore/keir-core/commit/731e5b9a37da92197aa86ad813e0609923e04b56) | [SDK provenance](../vendor/keir-authoring-0.1.3-provenance.json) |
 
 The SDK includes the compiler and instructions for the assistant. Personal reviews use producer `keir-compiler-java/0.6.0` and preparation edition 4. Existing task rules keep producer `keir-compiler-java/0.5.0` and edition 3.
 

@@ -52,8 +52,8 @@ test('authoring SDK archive, lock integrity and installed bytes match release pr
   const candidate = JSON.parse(readFileSync('vendor/keir-authoring-0.1.3-provenance.json'));
   assert.equal(candidate.status, 'verified-candidate');
   assert.equal(candidate.release, null);
-  assert.equal(candidate.revision, '7b85fed9a66f197381f425106c45f2e21818de6b');
-  assert.equal(candidate.sha256, 'sha256:0f5ea2026042c4b1b1be30a9c150c67250b7a841f6210dedf9a7402d3a39f67c');
+  assert.equal(candidate.revision, '731e5b9a37da92197aa86ad813e0609923e04b56');
+  assert.equal(candidate.sha256, 'sha256:fd0fb08048f0e6d9639e8e5308096527e5e4d6ab2a57b08de77caaf0af9f13c8');
   checkPackageArchive('@keir/authoring', '0.1.3', candidate);
 });
 

@@ -49,6 +49,7 @@ function offerProblem(code, inUse) {
       inUse ? 'Turn off the rule in use, then start a new discussion for the different rule.' : 'Ask for a change that keeps when the saved rule runs.');
     case 'EXAMPLES_FAILED': return problem('The rule gave different results than its examples expected.', 'Say what should happen in one example, then send your request again.');
     case 'EXAMPLES_INCOMPLETE': case 'EXAMPLES_UNAVAILABLE': return problem('The examples didn’t show every part of the rule working.', 'Ask for a simpler rule, or describe an example for each case.');
+    case 'PROJECT_UNAVAILABLE': return problem('The proposal names a Personal project Daymark couldn’t verify.', 'Use the exact name of an available Personal project.');
     case 'CAPABILITY_UNAVAILABLE': case 'MODEL_NOT_AVAILABLE': case 'OPERATION_NOT_AVAILABLE': return problem('The rule needs something Daymark can’t do.', 'Ask what a rule can do here, then change the request.');
     case 'CANDIDATE_TOO_LARGE': return problem('The rule and its examples were too large.', 'Ask for a smaller rule.');
     default: return problem('The assistant’s proposal didn’t pass Daymark’s checks.', 'Send your request again, with the exact result you want.');
@@ -270,10 +271,10 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
        const { entries, semantics, problem } = preparationPacket.readHostSemantics(preparationAdapter.semantics(scope), catalog);
       if (problem || !semantics) return null;
       const names = preparationAdapter.names?.(scope);
-      const describe = programs => preparationPacket.reviewPrograms(programs, entries, semantics, names).rules;
-      const current = describe(proposal.source.programs);
+       const describe = ({ programs, view }) => preparationPacket.reviewPrograms(programs, entries, semantics, names, view).rules;
+       const current = describe(proposal.source);
       if (!current || json(current) !== json(proposal.source.review.rules)) return null;
-      const rules = describe(prior.programs);
+       const rules = describe(prior);
       return rules ? { version: prior.draftVersion, rules } : null;
     } catch { return null; }
   }

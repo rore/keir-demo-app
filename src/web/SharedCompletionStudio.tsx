@@ -351,7 +351,15 @@ function RuleLimits({ rules }: { rules: MiniAppReview["rules"] }) {
     </ul>
   </>;
 }
-function MiniAppRules({ review: { rules }, title, bare, changed }: { review: MiniAppReview; title?: string; bare?: boolean; changed?: boolean }) {
+function ReviewSections({ view }: { view: NonNullable<MiniAppBehavior["view"]> }) {
+  return <section aria-label="Review sections">
+    <h4>Sections in display order</h4>
+    <ol>{view.sections.map(({ id, label }) => <li key={id}>{label} (<code>{id}</code>)</li>)}</ol>
+  </section>;
+}
+function MiniAppRules({ review: { rules }, title, bare, changed, view }: {
+  review: MiniAppReview; title?: string; bare?: boolean; changed?: boolean; view?: MiniAppBehavior["view"];
+}) {
   return <section aria-label="What it does" className="rule-parts">
     {!bare && <h4>{changed ? "The whole rule with this change" : "What it does"}</h4>}
     {rules.map(rule => <section key={rule.entrypoint} aria-label={rule.event}>
@@ -360,6 +368,7 @@ function MiniAppRules({ review: { rules }, title, bare, changed }: { review: Min
        {rule.returns && <dl>{rule.returns.map(({ label, value }) => <Fragment key={label}>
          <dt>{label}</dt><dd>{value}</dd>
        </Fragment>)}</dl>}
+       {view?.entrypoint === rule.entrypoint && <ReviewSections view={view} />}
     </section>)}
   </section>;
 }
@@ -507,7 +516,7 @@ function ExampleInputs({ args, actions, words, all }: { args: MiniAppFacts; acti
   if (!words?.outcome || !step) return <MiniAppRows facts={args} words={words} all={all} />;
   return <><p>Uses the task {made ? "the rule created in" : "from"} step {step}.</p><MiniAppRows facts={entered} words={words} all={all} /></>;
 }
-function ExampleDetails({ value: { cases, observations, outcomes, words }, label }: { value: MiniAppBehavior; label: string }) {
+function ExampleDetails({ value: { cases, observations, outcomes, words, view }, label }: { value: MiniAppBehavior; label: string }) {
   const [everything, setEverything] = useState(false), all = everything || !words?.outcome;
   return <details open={!words?.outcome && outcomes?.some(({ status }) => status !== "PASS") || undefined}><summary>{label}</summary>
     {words?.outcome ? <p>{all ? "Every exact value in each example." : "Values such as “none” are left out."}{" "}
@@ -523,7 +532,7 @@ function ExampleDetails({ value: { cases, observations, outcomes, words }, label
           <ExampleInputs args={action.args} actions={example.actions} words={words} all={all} />
           <p>Expected</p><MiniAppRows facts={expected} words={words} all={all} differing={differing} />
           {observed && (observed.state !== "KNOWN" || !observed.facts ? <><p>Observed</p><p>Could not verify this step.</p></>
-            : !differing.length ? <p>Observed the same.</p> : <><p>Observed</p><MiniAppRows facts={observed.facts} words={words} all={all} differing={differing} /></>)}
+             : !differing.length && !view ? <p>Observed the same.</p> : <><p>Observed</p><MiniAppRows facts={observed.facts} words={words} all={all} differing={differing} /></>)}
         </li>;
       })}</ol>
     </section>)}
@@ -534,19 +543,19 @@ function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" 
   value: Behavior; checked?: Review["checked"]; exampleLabel?: string; personal?: boolean; summary?: boolean; heading?: string; earlier?: Earlier | null;
 }) {
   if ("miniApp" in value) {
-    const { agreement, programs, cases, observations, outcomes, review, words, view } = value.miniApp, described = !!review?.rules.length;
+    const { agreement, programs, cases, observations, outcomes, review, view } = value.miniApp, described = !!review?.rules.length;
+    let { words } = value.miniApp;
+    if (view && words) words = { ...words, values: { ...words.values,
+      [view.sectionField]: Object.fromEntries(view.sections.map(({ id, label }) => [id, `${label} (${id})`])) } };
+    const examples = { ...value.miniApp, words };
     const summaryText = <><ul>{agreement.outcomes.map((outcome, index) => <li key={index}>{outcome}</li>)}</ul>
       {agreement.exclusions.length > 0 && <><h4>Outside this rule</h4>
         <ul>{agreement.exclusions.map((exclusion, index) => <li key={index}>{exclusion}</li>)}</ul></>}</>;
     return <>
       {described && !summary && <ExampleGaps review={review} />}
       {described && value.miniApp.comparison !== undefined && <RuleChanges value={value.miniApp} earlier={earlier} />}
-      {described ? <><MiniAppRules review={review} title={heading} bare={summary} changed={!summary && !!compare(value.miniApp, earlier)} /></>
-        : <><h4>Agreed behavior</h4>{summaryText}</>}
-      {view && <section aria-label="Review sections">
-        <h4>Sections in display order</h4>
-        <ol>{view.sections.map(section => <li key={section.id}>{section.label}</li>)}</ol>
-      </section>}
+       {described ? <MiniAppRules review={review} title={heading} bare={summary} changed={!summary && !!compare(value.miniApp, earlier)} view={view} />
+         : <><h4>Agreed behavior</h4>{summaryText}{view && <ReviewSections view={view} />}</>}
       {described && summary && <ExampleGaps review={review} />}
       {described && summary && <MoreRow title="More about this rule" hint="What happens if something goes wrong, and the assistant’s own summary">
           <RuleLimits rules={review.rules} />
@@ -557,14 +566,14 @@ function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" 
           <h4>{cases.length === 1 ? "Example" : "Examples"} <span className="state-badge">{outcomes ? outcomes.every(item => item.status === "PASS") ? "All matched" : miniAppCheckLabel(value.miniApp) : exampleLabel === "Expected examples · Not checked" ? "Not checked yet" : exampleLabel.replace("Expected examples · ", "")}</span></h4>
           <p className="muted">{outcomes ? "What happened when Daymark ran the rule." : "What should happen, step by step."}</p>
           <ShortExamples cases={cases} outcomes={outcomes} observations={observations} words={words} changes={review?.examples} />
-        </section> : <ExampleDetails value={value.miniApp} label={outcomes ? miniAppCheckLabel(value.miniApp) : exampleLabel} />}
+         </section> : <ExampleDetails value={examples} label={outcomes ? miniAppCheckLabel(value.miniApp) : exampleLabel} />}
         {described && <MoreRow title="More about this rule" hint="What happens if something goes wrong, and the assistant’s own summary">
           <RuleLimits rules={review.rules} />
           <h4>The assistant’s summary</h4>
           <p className="muted">The assistant wrote this, and it can be wrong. Daymark reads the description above from the rule itself.</p>{summaryText}</MoreRow>}
         <MoreRow title="Technical details" hint="Every exact value in the examples, and the rule’s code">
-          {!!review?.examples?.length && <ChangedExamples examples={review.examples} cases={cases} words={words} />}
-          {words?.outcome && <ExampleDetails value={value.miniApp} label="Every value in the examples" />}
+           {!!review?.examples?.length && <ChangedExamples examples={review.examples} cases={cases} words={value.miniApp.words} />}
+           {words?.outcome && <ExampleDetails value={examples} label="Every value in the examples" />}
           {words?.outcome && <><h5>Names used in the examples</h5>
             <ul>{cases.map((example, index) => <li key={example.id}>Example {index + 1} is {example.id}. Its steps are {example.actions.map(action => action.id).join(", ")}.</li>)}</ul></>}
           {programs.map(program => <section key={program.entrypoint} aria-label={program.entrypoint}>

@@ -15,6 +15,8 @@ const requests = {
   tags: 'Exclude completed tasks and Someday. Group by missing tags first, missing due date second, then Ready.',
   due: 'Keep the same sections and exclusions, but place a task missing both in Missing due date.',
   priority: 'Show all open tasks including Someday. Put high priority first, then Other open.',
+  invented: 'Exclude the Missing workshop project. Group by missing tags, then missing due date, then Ready.',
+  labels: 'Keep how tasks are placed. Swap the display labels of the Missing tags and Missing due date sections.',
 };
 const section = (id, label) => ({ id, label });
 const tags = section('tags', 'Missing tags'), due = section('due', 'Missing due date'), ready = section('ready', 'Ready');
@@ -22,7 +24,7 @@ const high = section('high', 'High priority'), other = section('other', 'Other o
 const reasons = { tags: 'No tags', due: 'No due date', ready: 'Tagged and dated', high: 'High priority', other: 'Other open task' };
 const entrypoint = 'PersonalReview';
 
-function makeCandidate(request, projects) {
+function makeCandidate(request) {
   const { currentContext, currentUserMessage } = JSON.parse(request.input.find(item => item.role === 'user').content);
   const { entries, snapshot, base, isolation, prior } = currentContext;
   assert.deepEqual(isolation.operations.map(op => op.id), ['tasks.review']);
@@ -30,10 +32,18 @@ function makeCandidate(request, projects) {
   assert.equal(entries[0].entrypoints[entrypoint].consumer.kind, 'EVALUATION');
   assert.match(request.instructions, /edition 4/);
   const model = entries[0].model.digest;
-  const priority = currentUserMessage === requests.priority, dueFirst = currentUserMessage === requests.due;
-  assert.ok(priority || dueFirst || currentUserMessage === requests.tags);
+  const priority = currentUserMessage === requests.priority, swapped = currentUserMessage === requests.labels;
+  const dueFirst = currentUserMessage === requests.due || swapped;
+  const invented = currentUserMessage === requests.invented;
+  assert.ok(priority || dueFirst || invented || currentUserMessage === requests.tags);
   if (dueFirst) assert.deepEqual(prior.view.sections, [tags, due, ready]);
-  const { work, someday } = priority ? projects.leo : projects.maya;
+  const { matched, ambiguous } = isolation.facts.projectReferences;
+  assert.deepEqual(ambiguous, []);
+  assert.deepEqual(matched.map(project => project.name), dueFirst || invented ? [] : ['Someday']);
+  const someday = invented ? 'invented-personal-project'
+    : dueFirst ? JSON.parse(prior.programs[0].source).steps.find(step => step.let?.type === 'ProjectId').let.literal
+      : matched[0].projectId;
+  const work = 'example-personal-project';
   const condition = priority ? 'input.status == "OPEN"' : 'input.status == "OPEN" && input.projectId != excluded';
   const order = dueFirst ? [due, tags] : [tags, due];
   const bySection = priority ? 'urgent ? "high" : "other"'
@@ -55,7 +65,8 @@ function makeCandidate(request, projects) {
     ['Excluded', someday, 'OPEN', [], false, 'normal', priority ? other : null],
     ['Completed', work, 'COMPLETED', [], false, 'high', null],
   ];
-  return { snapshot, base, view: { entrypoint, sectionField: 'sectionId', sections: priority ? [high, other] : [tags, due, ready] },
+  const sections = priority ? [high, other] : swapped ? [section(tags.id, due.label), section(due.id, tags.label), ready] : [tags, due, ready];
+  return { snapshot, base, view: { entrypoint, sectionField: 'sectionId', sections },
     agreement: { outcomes: [currentUserMessage], exclusions: ['Completed tasks are hidden.'] },
     programs: [{ model, entrypoint, source: programSource({ domain: { ...entries[0].domain, fingerprint: model },
       entrypoint, name: priority ? 'priority-review' : dueFirst ? 'due-review' : 'tags-review', steps,
@@ -76,14 +87,14 @@ test('two people author distinct Personal reviews, preview exact drafts and turn
   await new Promise((resolve, reject) => { socket.once('error', reject); socket.listen(0, '127.0.0.1', resolve); });
   const { port } = socket.address();
   await new Promise(resolve => socket.close(resolve));
-  const directory = mkdtempSync(join(tmpdir(), 'daymark-review-')), projects = {}, providerCalls = [];
+  const directory = mkdtempSync(join(tmpdir(), 'daymark-review-')), providerCalls = [], seeded = {};
   const authoring = {
     config: readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
       KEIR_AI_MAX_USD: '5', OPENAI_API_KEY: 'offline-fixture' }),
     async fetchImpl(_, { body }) {
       const request = JSON.parse(body);
       providerCalls.push(request);
-      const candidate = makeCandidate(request, projects);
+      const candidate = makeCandidate(request);
       return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
         output: [{ type: 'function_call', name: 'prepare_candidate', call_id: randomUUID(),
           arguments: JSON.stringify(candidateArgs(candidate, requestTool(request))) }] });
@@ -97,7 +108,7 @@ test('two people author distinct Personal reviews, preview exact drafts and turn
     const tasks = taskService(host.db);
     for (const actor of ['maya', 'leo']) {
       const work = tasks.createProject(actor, { name: 'Work' }).id, someday = tasks.createProject(actor, { name: 'Someday' }).id;
-      projects[actor] = { work, someday };
+      seeded[actor] = { work, someday };
       const add = (title, fields, projectId = work) => tasks.createTask(actor, { title, projectId, ...fields }, { operationId: randomUUID() });
       const dueAt = '2027-01-01T00:00:00.000Z';
       await add('Send proposal', { priority: 'high' });
@@ -107,7 +118,7 @@ test('two people author distinct Personal reviews, preview exact drafts and turn
       await add('Someday project task', {}, someday);
       await tasks.completeTask(actor, (await add('Completed task', { priority: 'high' })).id);
     }
-    const team = tasks.createProject('maya', { name: 'Excluded Team project', mode: 'TEAM' });
+    const team = tasks.createProject('maya', { name: 'Someday', mode: 'TEAM' });
     await tasks.createTask('maya', { title: 'Team-only task', projectId: team.id }, { operationId: randomUUID() });
     const durable = () => ['tasks', 'task_events', 'task_effect_receipts', 'shared_completion_events', 'extension_selections']
       .map(table => host.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
@@ -136,7 +147,9 @@ test('two people author distinct Personal reviews, preview exact drafts and turn
       await showRule(page);
       await expect(button(page, 'Confirm and check')).toBeEnabled({ timeout: 45000 });
       const order = page.getByRole('region', { name: 'Review sections' }).last().getByRole('listitem');
-      await expect(order).toHaveText(text === requests.priority ? ['High priority', 'Other open'] : ['Missing tags', 'Missing due date', 'Ready']);
+      await expect(order).toHaveText(text === requests.priority ? ['High priority (high)', 'Other open (other)']
+        : text === requests.labels ? ['Missing due date (tags)', 'Missing tags (due)', 'Ready (ready)']
+          : ['Missing tags (tags)', 'Missing due date (due)', 'Ready (ready)']);
       const before = durable(), requestCount = providerCalls.length;
       const listing = await (await readApi(page)).json();
       const proposal = listing.versions.at(-1);
@@ -183,6 +196,14 @@ test('two people author distinct Personal reviews, preview exact drafts and turn
     }
 
     const maya = await begin(desktop, 'Maya');
+    const revisions = host.db.prepare('SELECT count(*) AS count FROM extension_revisions');
+    const beforeRejected = revisions.get().count;
+    await maya.getByRole('textbox', { name: 'Message to Daymark assistant' }).fill(requests.invented);
+    await button(maya, 'Send').click();
+    await showRule(maya);
+    await expect(maya.getByText('The proposal names a Personal project Daymark couldn’t verify.')).toBeVisible();
+    await expect(button(maya, 'Confirm and check')).toHaveCount(0);
+    assert.equal(revisions.get().count, beforeRejected, 'An invented project ID cannot save a revision');
     await send(maya, requests.tags);
     const original = await preview(maya, '4 shown · 2 hidden · 0 failed · 6 scanned.', 'Missing tags (2)', 'maya-checked-draft.png');
     await activate(maya, 'maya', original);
@@ -209,6 +230,14 @@ test('two people author distinct Personal reviews, preview exact drafts and turn
     await maya.screenshot({ path: info.outputPath('maya-live-short.png') });
     await readLive(leo, different, '5 shown · 1 hidden · 0 failed · 6 scanned.', 'High priority (1)');
     await expect(review(leo).getByText('Someday project task', { exact: true })).toBeVisible();
+    for (const [actor, text] of [['maya', requests.tags], ['leo', requests.priority]]) {
+      const payload = providerCalls.map(request => JSON.parse(request.input.find(item => item.role === 'user').content))
+        .find(input => input.currentUserMessage === text);
+      assert.deepEqual(payload.currentContext.isolation.facts.projectReferences.matched, [{ name: 'Someday', projectId: seeded[actor].someday }]);
+      const opposite = actor === 'maya' ? 'leo' : 'maya', providerInput = JSON.stringify(payload);
+      for (const privateId of [seeded[actor].work, seeded[opposite].someday, seeded[opposite].work, team.id])
+        assert.ok(!providerInput.includes(privateId), 'Only the resolved Personal project is sent');
+    }
     const dated = host.db.prepare("SELECT id,tags FROM tasks WHERE owner_id='maya' AND title='Sign contract'").get();
     const updateTags = host.db.prepare('UPDATE tasks SET tags=? WHERE id=?');
     try {
@@ -229,6 +258,19 @@ test('two people author distinct Personal reviews, preview exact drafts and turn
       assert.equal((await readApi(maya, `/revisions/${revised}`)).status(), 503);
       assert.equal(live('maya'), revised);
     } finally { updateSource.run(authored.suite, revised); }
+    await review(maya).getByRole('button', { name: 'Edit in Studio' }).click();
+    await send(maya, requests.labels);
+    const saved = maya.getByRole('region', { name: 'Saved draft' });
+    await expect(saved.getByRole('region', { name: 'Review sections' })).toContainText('Missing tags (due)');
+    await expect(saved.getByRole('region', { name: 'What it does' })).toContainText('Missing tags (“due”)');
+    await expect(saved.getByRole('region', { name: 'Examples in short' })).toContainText('Missing tags (due)');
+    await saved.getByText('Technical details', { exact: true }).click();
+    await saved.getByText('Every value in the examples', { exact: true }).click();
+    const overlap = saved.getByRole('region', { name: 'Both', exact: true });
+    await expect(overlap.getByText('Expected', { exact: true })).toBeVisible();
+    await expect(overlap.getByText('Observed', { exact: true })).toBeVisible();
+    await expect(overlap.getByText('Missing tags (due)', { exact: true })).toHaveCount(2);
+    assert.equal(live('maya'), revised);
     assert.deepEqual(durable().slice(0, 4), nativeBefore.slice(0, 4));
   } finally {
     await desktop.close();

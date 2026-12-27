@@ -11,7 +11,7 @@ import { checkMiniApp, miniAppEligible, miniAppReportMatches, preparedPersonalPi
 import { PREPARED_MINI_APP, PreparationError } from './mini-app-preparation.mjs';
 import { checkReceipt } from '@keir/authoring/verification';
 import { daymarkSemantics, requireCompatibleSemantics, semanticsStatus } from './host-semantics.mjs';
-import { PERSONAL_REVIEW } from './personal-review.mjs';
+import { PERSONAL_REVIEW, unavailableReviewProject } from './personal-review.mjs';
 
 const conflict = () => { throw new AppError(409, 'This extension changed. Review the current version before trying again.'); };
 const deleted = () => { const error = new AppError(410, 'This customization was deleted. Return to your customizations.'); error.code = 'CUSTOMIZATION_DELETED'; throw error; };
@@ -874,6 +874,10 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       const primary = preparedPrimary({ hooks: models });
       if (state.hook_id !== null && state.hook_id !== primary || primary === PERSONAL_REVIEW && state.hook_id !== PERSONAL_REVIEW)
         throw new PreparationError('CASE_COVERAGE_UNAVAILABLE', '/programs');
+      if (primary === PERSONAL_REVIEW) {
+        const unavailable = unavailableReviewProject(db, owner, programs, cases);
+        if (unavailable) throw new PreparationError('PROJECT_UNAVAILABLE', unavailable);
+      }
       if (state.draft_id) {
         const prior = stored(revision(owner, state.draft_id, extensionId));
         // A narrower native check cannot replace a composed rule or switch the saved model's grants.
@@ -1025,6 +1029,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         const row = currentDraft(owner, input), proof = evidence(owner, input.evidenceId, input.extensionId);
         const item = stored(row);
         if (item.miniApp) {
+          if (item.pins.hook === PERSONAL_REVIEW && unavailableReviewProject(db, owner, item.sourceBundle.programs, item.sourceBundle.cases)) conflict();
           requireCompatibleSemantics(item.sourceBundle, semantics({ target: `PERSONAL:${input.extensionId}` }));
           exactPreparedSelection(owner, input.extensionId, item.sourceBundle.selectionBase);
         }
@@ -1038,6 +1043,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         const item = stored(row);
         if (item.binding && latestEvidence(row)?.id !== input.evidenceId) conflict();
         if (item.miniApp) {
+          if (item.pins.hook === PERSONAL_REVIEW && unavailableReviewProject(db, owner, item.sourceBundle.programs, item.sourceBundle.cases)) conflict();
           requireCompatibleSemantics(item.sourceBundle, semantics({ target: `PERSONAL:${input.extensionId}` }));
           const bases = stoppedSelection(owner, row, item)
             ?? exactPreparedSelection(owner, input.extensionId, item.sourceBundle.selectionBase);

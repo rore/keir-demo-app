@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import model from '../extensions/personal-review/dcm.json' with { type: 'json' };
-import { evaluatePersonalReview } from '../src/personal-review.mjs';
+import { evaluatePersonalReview, unavailableReviewProject } from '../src/personal-review.mjs';
 import { personalReviewIsolation, validatePersonalMiniAppPlan } from '../src/mini-app-native-check.mjs';
 import { createApp } from '../src/app.mjs';
-import { openData } from '../src/data.mjs';
+import { openData, taskService } from '../src/data.mjs';
+import { mentionedPersonalReviewProjects } from '../src/feasibility-catalog.mjs';
+import { personalReviewDefinition } from '../src/extension-catalog.mjs';
 
 const sections = [{ id: 'tags', label: 'Missing tags' }, { id: 'due', label: 'Missing due date' }];
 const task = (id, title, fields = {}) => ({
@@ -87,6 +91,54 @@ test('a Personal review example requires the projected input and all three expec
     { code: 'TYPE_MISMATCH' });
   assert.throws(() => validatePersonalMiniAppPlan([...programs, { entrypoint: 'TaskCreated' }], [scenario(args, facts)], view),
     { code: 'CASE_COVERAGE_UNAVAILABLE' });
+});
+
+test('review authoring resolves only uniquely named, available owned Personal projects', t => {
+  const db = openData(':memory:'), tasks = taskService(db);
+  t.after(() => db.close());
+  const someday = tasks.createProject('maya', { name: 'Someday' });
+  const duplicate = tasks.createProject('maya', { name: 'someday' });
+  const deleted = tasks.createProject('maya', { name: 'Lost' });
+  const team = tasks.createProject('maya', { name: 'Shared', mode: 'TEAM' });
+  const other = tasks.createProject('leo', { name: 'Foreign' });
+  tasks.deleteProject('maya', deleted.id);
+  const resolve = text => mentionedPersonalReviewProjects(db, 'maya', text);
+  assert.deepEqual(resolve('Exclude Someday, Lost, Foreign, Shared, and Missing.'), { matched: [], ambiguous: ['someday'] });
+  tasks.deleteProject('maya', duplicate.id);
+  assert.deepEqual(resolve('Exclude someday, Lost, Foreign, Shared, and Missing.'), {
+    matched: [{ name: 'Someday', projectId: someday.id }], ambiguous: [],
+  });
+  assert.deepEqual(resolve('Exclude Somedayish.'), { matched: [], ambiguous: [] });
+
+  const programs = literal => [{ source: JSON.stringify({ steps: [{ let: { type: 'ProjectId', literal } }] }) }];
+  const cases = projectId => [{ actions: [{ args: { projectId } }] }];
+  assert.equal(unavailableReviewProject(db, 'maya', programs(someday.id), cases('example-personal-project')), null);
+  for (const id of [deleted.id, team.id, other.id, 'invented']) {
+    assert.equal(unavailableReviewProject(db, 'maya', programs(id), []), '/programs/0/source/steps/0/let/literal');
+    assert.equal(unavailableReviewProject(db, 'maya', [], cases(id)), '/cases/0/actions/0/args/projectId');
+  }
+  assert.equal(unavailableReviewProject(db, 'maya', programs('example-personal-project'), []), '/programs/0/source/steps/0/let/literal');
+});
+
+test('saved review pins survive a compatible installed runtime metadata change', async () => {
+  const saved = personalReviewDefinition();
+  const savedPins = JSON.parse(JSON.stringify(saved.pins));
+  const url = new URL('../src/extension-catalog.mjs?runtime-metadata-upgrade', import.meta.url);
+  const before = readFileSync(url, 'utf8');
+  const upgradedIntegrity = `sha512-${Buffer.alloc(64, 1).toString('base64')}`;
+  const source = before.replace(/^const installedIntegrity = .*;$/m, `const installedIntegrity = '${upgradedIntegrity}';`);
+  assert.notEqual(source, before);
+  const hook = registerHooks({
+    load(location, context, next) {
+      return location === url.href ? { format: 'module', source, shortCircuit: true } : next(location, context);
+    },
+  });
+  try {
+    const catalog = await import(url.href);
+    const reopened = catalog.readDefinitionForPins(savedPins);
+    assert.deepEqual(reopened, saved);
+    assert.throws(() => catalog.readDefinitionForPins({ ...saved.pins, packageIntegrity: upgradedIntegrity }), /Host definition mismatch/);
+  } finally { hook.deregister(); }
 });
 
 test('review routes only admit the signed-in person’s own review and never create a selection by reading', async t => {
