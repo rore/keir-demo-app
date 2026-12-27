@@ -833,6 +833,13 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
     await saved.getByText('Checked examples', { exact: true }).click();
     await expect(saved.getByRole('heading', { name: 'LotSequence · PASS' })).toBeVisible();
+    const newerEvidence = randomUUID();
+    host.db.prepare(`INSERT INTO team_evidence(id,project_id,revision_id,executable_identity,case_digest,harness,cases,report,passed,created_at)
+      SELECT ?,project_id,revision_id,executable_identity,case_digest,harness,cases,report,passed,created_at FROM team_evidence WHERE id=?`)
+      .run(newerEvidence, checked.evidence.id);
+    expect(await review()).toMatchObject({ on: false, activeTeam: { status: 'unavailable' } });
+    await assert.rejects(team.observeSelectedMiniApp('maya', host.team.id, { initial: {}, actions }, () => 'maya'), { status: 409 });
+    host.db.prepare('DELETE FROM team_evidence WHERE id=?').run(newerEvidence);
     expect(requests).toHaveLength(1);
     phase = 'withdrawn';
     withdrawn = true;
@@ -900,6 +907,8 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     }, () => 'maya');
     await page.reload();
     await showRule(page);
+    await expect(proposal.getByRole('button', { name: 'Confirm and check' })).toHaveCount(0);
+    await page.getByRole('group', { name: 'Rule version' }).getByRole('button', { name: 'Draft (version 2)', exact: true }).click();
     await expect(saved.getByText('Version 2', { exact: true })).toBeVisible();
     await expect.poll(() => state().evidence?.passed).toBe(1);
     expect(state().eligibility.eligible).toBe(false);
@@ -1628,7 +1637,9 @@ for (const width of [1440, 390]) test(`Team fresh discussion recovers its first 
     const before = host.requests.length;
     await showConversation(page);
     await box.fill('Unsent edit in the first discussion');
+    const binding = page.waitForResponse(response => response.url() === `${studio}/current-discussion?discussion=new`);
     await page.getByRole('button', { name: 'New discussion', exact: true }).click();
+    expect(await (await binding).json()).toMatchObject({ id: null });
     await expect(box).toHaveValue('');
     await showRule(page);
     await expect(saved.getByRole('button', { name: /^View version \d+$/ })).toBeVisible();

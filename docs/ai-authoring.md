@@ -23,6 +23,8 @@ A Personal rule works in all your Personal projects. You can have one on for eac
 
 In a Team project, every discussion works on the project's latest saved version. **History** opens an older discussion as read only, and its proposals can't be confirmed. If you choose **Resume this discussion**, your next request also starts from the latest saved version, even if that discussion was about a different rule. The one exception is a **New discussion** when a rule was turned off and nothing is on. It starts without any earlier rule until it saves a draft of its own.
 
+If an earlier proposal was never saved, open its discussion and choose **Resume this discussion** if needed. Choose **Prepare again** when it appears beside the proposal. Daymark checks the retained rule and examples against the current project without sending another AI request. Review the fresh proposal before choosing **Confirm and check**. The active rule stays in use until you approve the new draft and choose **Turn on**.
+
 <a id="team-projects"></a>
 ### In a Team project
 
@@ -62,7 +64,7 @@ Check that the examples show each condition making a difference by itself. For a
 | --- | --- |
 | A sent message got no reply | **Check saved result** or **Check saved work**. Studio shows these only when something is unclear |
 | **Confirm and check** got no reply | **Check saved work**. The draft can be saved even if its check couldn't run |
-| Studio says a proposal can no longer be confirmed | **Use my last message again** if Studio offers it, or write your request again. Then choose **Send**. This is a new AI request |
+| Studio says a proposal can no longer be confirmed | Use **Prepare again** if offered. Otherwise use **Use my last message again** or write a new request. Choosing **Send** makes a new AI request |
 | Turning off or revoking a Team rule got no reply | **Check saved action** |
 | A saved version's check didn't finish | **Check this version**, then approve it |
 | Studio says that what this version relies on has changed | **Check this version again** if Studio offers it. Otherwise send a new request, then review and check the new proposal. A rule that is already on keeps running |

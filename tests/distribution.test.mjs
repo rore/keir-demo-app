@@ -40,11 +40,13 @@ test('authoring SDK archive, lock integrity and installed bytes match staged pro
   assert.equal(provenance.archive, 'keir-authoring-0.1.0.tgz');
   assert.equal(provenance.sha256, 'sha256:c0550f81fee8474db5955e1e10db9961e3d2c4593b30354c3649dcf63e6d0d5b');
   assert.equal('sha256:' + hash('sha256', readFileSync('vendor/' + provenance.archive), 'hex'), provenance.sha256);
-  const current = JSON.parse(readFileSync('vendor/keir-authoring-0.1.1-provenance.json'));
-  assert.equal(current.status, 'verified-release');
-  assert.equal(current.release, 'authoring-sdk-v0.1.1');
+  const retained = JSON.parse(readFileSync('vendor/keir-authoring-0.1.1-provenance.json'));
+  assert.equal(retained.release, 'authoring-sdk-v0.1.1');
+  assert.equal('sha256:' + hash('sha256', readFileSync('vendor/' + retained.archive), 'hex'), retained.sha256);
+  const current = JSON.parse(readFileSync('vendor/keir-authoring-0.1.2-provenance.json'));
+  assert.equal(current.status, 'local-candidate');
   assert.equal(current.compilerAndRuntimeBase, 'v0.5.2');
-  checkPackageArchive('@keir/authoring', '0.1.1', current);
+  checkPackageArchive('@keir/authoring', '0.1.2', current);
 });
 
 test('the retained 0.5.1 runtime archive still matches its original release provenance', () => {

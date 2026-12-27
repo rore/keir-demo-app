@@ -123,7 +123,7 @@ test(`an interrupted ${scope} recheck stays truthful and recoverable after reope
   } finally { await page.close(); await host.app.close(); host.db.close(); }
 });
 
-test('a proposal from an earlier session is not offered as ready to review', async ({ page }, info) => {
+test('a proposal from an earlier session can be prepared again without the assistant', async ({ page }, info) => {
   const host = await open(page, 390), card = page.locator('.customization-card'), proposal = page.getByRole('region', { name: 'Current proposal' });
   const personal = async () => { await destination(page, 'Customizations'); await page.getByLabel('Personal or Team project').selectOption({ label: 'Personal · all Personal projects' }); };
   try {
@@ -139,15 +139,18 @@ test('a proposal from an earlier session is not offered as ready to review', asy
     await expect(card).not.toContainText('waiting for your review');
     await page.screenshot({ path: info.outputPath('list.png'), fullPage: true });
     await button(card, 'Open and ask again').click();
-    await expect(page.getByRole('status', { name: 'Why this proposal cannot be confirmed' })).toBeVisible();
-    await expect(button(page, 'Confirm and check')).toHaveCount(0);
-    await button(page, 'Use my last message again').click();
-    await expect(box(page)).toHaveValue(either);
-    expect(host.requests).toHaveLength(requests);
-    await page.screenshot({ path: info.outputPath('studio.png'), fullPage: true });
-    await button(page, 'Send').click();
     await showRule(page);
+    await expect(button(proposal, 'Confirm and check')).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath('studio.png'), fullPage: true });
+    await button(proposal, 'Prepare again').click();
     await expect(button(proposal, 'Confirm and check')).toBeEnabled({ timeout: 45_000 });
+    await page.route('**/current-discussion', route => route.fulfill({ status: 503, json: { message: 'Temporarily unavailable' } }), { times: 1 });
+    await page.reload();
+    await showRule(page);
+    await expect(button(proposal, 'Confirm and check')).toBeDisabled();
+    await button(proposal, 'Check current discussion').click();
+    await expect(button(proposal, 'Confirm and check')).toBeEnabled();
+    expect(host.requests).toHaveLength(requests);
   } finally { await page.close(); await host.app.close(); host.db.close(); }
 });
 
@@ -493,7 +496,7 @@ for (const width of [1440, 390]) {
       await destination(page, 'Customizations'); await scope.selectOption(host.team.id);
       await button(page, 'Open Studio').click();
       await showRule(page);
-      await expect(proposal.getByText('This proposal is here for reference and cannot be confirmed.')).toBeVisible();
+      await expect(button(proposal, 'Prepare again')).toBeEnabled();
       await button(page.getByRole('group', { name: 'Rule version' }), 'Live (version 1)').click();
       await button(saved, 'Turn off').click();
       await expect(page.getByText('New tasks won’t use this rule. Tasks already started keep it and will still follow it.', { exact: true })).toBeVisible();

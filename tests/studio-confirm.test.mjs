@@ -13,8 +13,9 @@ import { followUpCandidate } from './fixtures/shared-studio-host.mjs';
 // Each test stops the app's work at one of those commits. The compiler, checks and database are real.
 const config = readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra', KEIR_AI_MAX_USD: '50', OPENAI_API_KEY: 'synthetic' });
 const context = body => JSON.parse(JSON.parse(body).input.find(item => item.role === 'user').content);
-const prepare = (user, title) => Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [{ type: 'function_call',
-  call_id: randomUUID(), name: 'prepare_candidate', arguments: JSON.stringify({ candidate: JSON.stringify(followUpCandidate(user.currentContext, title)) }) }] });
+const prepare = (user, title, change = candidate => candidate) => Response.json({ status: 'completed',
+  usage: { input_tokens: 20, output_tokens: 10 }, output: [{ type: 'function_call', call_id: randomUUID(),
+    name: 'prepare_candidate', arguments: JSON.stringify({ candidate: JSON.stringify(change(followUpCandidate(user.currentContext, title))) }) }] });
 const authoring = { config, preparation: preparingPacket, fetchImpl: async (_, { body }) => prepare(context(body), 'Initial check') };
 const offline = { config, preparation: preparingPacket, fetchImpl() { assert.fail('Recovery must not contact the assistant.'); } };
 
@@ -158,6 +159,11 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: a later message carrie
   const { app, login } = await openStudio(db, { authoring: { ...authoring, async fetchImpl(_, { body }) {
     const user = context(body);
     requests.push(user.currentContext);
+    if (user.currentUserMessage === 'A reply gets interrupted') throw new Error('Synthetic provider disconnect');
+    if (user.currentUserMessage === 'Propose a broken change') return prepare(user, 'Broken change', candidate => {
+      candidate.cases[0].expected.at(-1).facts.createdTitle = 'This is not what the rule creates';
+      return candidate;
+    });
     return user.currentUserMessage.startsWith('Propose ') ? prepare(user, user.currentUserMessage.slice('Propose '.length)) : textReply('It matches ready tasks.');
   } } });
   t.after(async () => { await app.close(); db.close(); });
@@ -173,7 +179,10 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: a later message carrie
   await turn('Propose First title', 'AWAITING_USER');
   const pending = await turn('Why only ready tasks?', 'AWAITING_USER');
   assert.equal(pending.canConfirm, true);
-  const { runId, offer } = await turn('Propose Second title', 'AWAITING_USER');
+  const interrupted = await turn('A reply gets interrupted', 'AWAITING_USER');
+  assert.equal(interrupted.canConfirm, true);
+  assert.equal(interrupted.offer.digest, pending.offer.digest);
+  assert.equal(interrupted.offer.messageId, pending.offer.messageId);
   assert.equal(Object.hasOwn(requests[0], 'unsavedProposal'), false);
   for (const later of requests.slice(1)) {
     assert.equal(later.prior, null, 'An unsaved proposal is not a revision base.');
@@ -181,11 +190,34 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: a later message carrie
     assert.deepEqual(later.unsavedProposal.agreement.outcomes, ['Create “First title” after a ready task is completed.']);
     assert.equal(later.unsavedProposal.cases.length, 2);
   }
+  const withdrawn = await turn('Propose a broken change', 'BLOCKED');
+  assert.equal(withdrawn.canConfirm, false);
+  const explained = await turn('Just explain the error', 'IDLE');
+  assert.equal(explained.unsavedHistoryOffer?.recoveryDigest, undefined);
+  assert.equal(requests.at(-1).unsavedProposal, undefined);
+  const { runId, offer } = await turn('Propose Second title', 'AWAITING_USER');
   const confirmed = await call(path + '/confirm', { runId, expectedVersion: version, offerDigest: offer.digest });
   assert.equal(confirmed.json().conversation.confirmation.status, 'CHECKED', confirmed.body);
   await turn('What does it do now?', 'IDLE', 1);
   assert.equal(Object.hasOwn(requests.at(-1), 'unsavedProposal'), false);
   assert.match(requests.at(-1).prior.agreement.outcomes[0], /Second title/);
+  assert.deepEqual(requests.at(-1).selection, { status: 'OFF' });
+  assert.equal(requests.at(-1).draft.checked, true);
+  const saved = (await call(path)).json().review;
+  const approved = (await call(path + '/approve', { token: saved.token })).json().review;
+  assert.equal((await call(path + '/activate', { token: approved.token })).json().review.on, true);
+  await turn('What is in use?', 'IDLE', 1);
+  assert.deepEqual(requests.at(-1).selection, { status: 'LIVE', version: 1 });
+  assert.equal(requests.at(-1).draft.approved, true);
+  if (scope === 'TEAM') {
+    db.prepare("UPDATE team_selections SET generation=generation+1 WHERE revision_id IS NOT NULL").run();
+    const { review } = (await call(path)).json();
+    assert.equal(review.on, false);
+    assert.equal(review.activeTeam.status, 'unavailable');
+    await turn('Can this rule still run?', 'IDLE', 1);
+    assert.deepEqual(requests.at(-1).selection, { status: 'BLOCKED' });
+    assert.equal(requests.at(-1).liveRules, undefined);
+  }
 });
 
 test('a proposal too large to repeat never blocks a later message', async t => {
@@ -222,4 +254,28 @@ test('a proposal too large to repeat never blocks a later message', async t => {
   assert.ok(later[0].unsavedProposal, 'It is sent while it fits.');
   assert.equal(later.at(-1).unsavedProposal, undefined);
   assert.equal(later.at(-1).unsavedProposalOmitted, true);
+});
+
+test('signing out during a follow-up settles the discussion without carrying the old offer', async t => {
+  const db = openData(':memory:');
+  const dispatched = Promise.withResolvers(), respond = Promise.withResolvers();
+  const { app, login } = await openStudio(db, { authoring: { ...authoring, async fetchImpl(_, { body }) {
+    const user = context(body);
+    if (user.currentUserMessage === 'Propose') return prepare(user, 'Pending follow-up');
+    dispatched.resolve();
+    return respond.promise;
+  } } });
+  t.after(async () => { respond.resolve(textReply()); await app.close(); db.close(); });
+  const call = await login('maya');
+  const path = studioPath(`TEAM:${taskService(db).createProject('maya', { name: 'Session turnover', mode: 'TEAM' }).id}`);
+  assert.equal((await call(path + '/turn', studioInput({ text: 'Propose' }))).statusCode, 200);
+  const { id, version } = await settled(call, path, 'AWAITING_USER');
+  assert.equal((await call(`${path}/turn?discussion=${id}`, studioInput({ text: 'Explain', expectedVersion: version }))).statusCode, 200);
+  await dispatched.promise;
+  const logout = await app.inject({ url: '/api/session', method: 'DELETE', headers: call.headers, payload: {} });
+  assert.equal(logout.statusCode, 200, logout.body);
+  respond.resolve(textReply());
+  const reopened = await settled(await login('maya'), `${path}?discussion=${id}`, 'CANCELLED');
+  assert.equal(reopened.canConfirm, false);
+  assert.ok(reopened.messages.some(message => message.offer));
 });

@@ -1,0 +1,21 @@
+{
+  "status": "local-candidate",
+  "compilerAndRuntimeBase": "v0.5.2",
+  "archive": "keir-authoring-0.1.2.tgz",
+  "sha256": "sha256:a023ed1bcc9e3c77b39dad2063289f92aa2a998d8e3684465534414153e97fe0",
+  "integrity": "sha512-/aHM5uiiZ/TQP7f/Ztd+AOQE1mklDqFhROzjFtNpzvpHm8sepbsyC0zEAoESdNX8Rvj/HgYrRtJXU+B5E+fkAw==",
+  "files": [
+    { "path": "LICENSE", "sha256": "sha256:1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6" },
+    { "path": "package.json", "sha256": "sha256:9419ba60b6c1feb8c28dbc65c9dc29c89cca9a5e5ed5b2084fe1e19b14a3f498" },
+    { "path": "index.mjs", "sha256": "sha256:c1e4143d477bed4a946b3126df2ed3fe4e484120f74cc32227e9c2acc7c58b65" },
+    { "path": "index.d.ts", "sha256": "sha256:96111adcff24bdd6dd4c12688f6e74b4ad3ff13ba2496c6b1c3a2aa3f20d3d99" },
+    { "path": "keir-authoring-agent.mjs", "sha256": "sha256:1040801852af08624dbe164420616abd907197c33b6077ec79da13a1490a8233" },
+    { "path": "dist/manifestBytes", "sha256": "sha256:31eb1773c3aeda291d7c7fa06eccb13336886fafc8edda3f3425b5c1ed831d7d" },
+    { "path": "dist/compiler-provenance.json", "sha256": "sha256:63bca6b7b901eade69deb0de2c192801b46c563297bbd6c531b7b2044cbfc8ee" },
+    { "path": "dist/compiler-batch-provenance.json", "sha256": "sha256:48fd652aa8b524e2531122b820ef2554f6b0146c24035e02d793c2d8a0607dcd" },
+    { "path": "dist/studio/index.js", "sha256": "sha256:a5949fd0902a26141251234810739e6b0d1f048c2828c51d1216f265b1fc97ba" },
+    { "path": "dist/studio/rules.js", "sha256": "sha256:449da5313b397b7d86860af33a03dcd5ab985980ac5e16806541595638ad61fd" },
+    { "path": "sqlite.mjs", "sha256": "sha256:e67a6519e4ef7c22c580a61e3510f7329f3b2bd99a33ba6ed9995b371535b1a2" },
+    { "path": "preparation-packet.mjs", "sha256": "sha256:4b0504a55068dddee5ab72500c3f575ca3f973af7c2a624a0f954c9b9f0ecbad" }
+  ]
+}

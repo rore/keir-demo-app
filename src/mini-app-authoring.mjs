@@ -4,3 +4,27 @@ import { miniAppAuthoringHandler as handler } from '@keir/authoring/mini-app-aut
 
 export * from '@keir/authoring/mini-app-authoring';
 export const miniAppAuthoringHandler = (packet, options) => handler(packet, { ...options, admit, kind });
+
+const rows = bindings => Object.entries(bindings ?? {}).map(([name, value]) => ({ name, value }));
+
+// Restate retained source in the current packet's wire format before running preparation.
+export function candidateArgs(candidate, tool) {
+  const { items } = tool.parameters.properties.candidate.properties.cases;
+  const text = (schema, value) => schema.type === 'string' ? JSON.stringify(value) : value;
+  const rowSchema = operation => items.properties.actions.items.anyOf
+    .find(({ properties }) => properties.operation.enum.includes(operation))?.properties ?? { args: {}, facts: {} };
+  return { candidate: { ...candidate,
+    programs: candidate.programs.map(({ model, entrypoint, source }) => {
+      const { domain, name, steps, return: result } = JSON.parse(source);
+      return { model, entrypoint, domain: { id: domain.id, version: domain.version }, name, return: rows(result.record),
+        steps: steps.map(({ id, call, args, when, onError, ...step }) => call === undefined ? { id, ...step } : {
+          id, call, args: rows(args), when: when ?? null,
+          onError: Object.entries(onError ?? {}).map(([code, { record }]) => ({ code, record: rows(record) })) }) };
+    }),
+    cases: candidate.cases.map(({ id, initial, actions, expected }) => ({ id, initial: text(items.properties.initial, initial),
+      actions: actions.map((action, index) => {
+        const schema = rowSchema(action.operation);
+        return { ...action, args: text(schema.args, action.args), facts: text(schema.facts, expected[index].facts) };
+      }) })),
+  } };
+}

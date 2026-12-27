@@ -424,6 +424,16 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
       if (!Number.isSafeInteger(before) || before < 1) throw new AppError(400, 'Use an exact history cursor.');
       return lifecycleResponse(studio.older(actor, key, before, lease, id));
     });
+    app.post('/api/shared-studio/:target/current-discussion', { bodyLimit: 2048 }, request => {
+      if (!request.body || Array.isArray(request.body) || typeof request.body !== 'object' || Object.keys(request.body).length)
+        throw new AppError(400, 'Open an exact current discussion.');
+      return studio.chooseDiscussion(...context(request), discussion(request));
+    });
+    app.post('/api/shared-studio/:target/prepare-again', { bodyLimit: 2048 }, async (request, reply) => {
+      const args = context(request), [actor, key, lease] = args, id = discussion(request);
+      const result = await withSignal(request, reply, signal => studio.prepareAgain(actor, key, request.body, lease, signal, id));
+      return studioResponse(args, result);
+    });
     for (const command of ['turn', 'confirm', 'cancel', 'approve', 'activate', 'disable', 'recheck']) app.post(`/api/shared-studio/:target/${command}`, async (request, reply) => {
       const args = context(request), [actor, key, lease] = args, id = discussion(request);
       if (['approve', 'activate', 'disable', 'recheck'].includes(command)) {

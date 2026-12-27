@@ -16,6 +16,7 @@ export const replacesOnly = () => false;
 export const prepareCandidateTool = () => ({ name: 'prepare_candidate', description: 'Synthetic preparation.',
   parameters: { type: 'object', properties: { candidate: { type: 'string' } }, required: ['candidate'], additionalProperties: false } });`),
     semanticsBytes: Buffer.from(`export const readHostSemantics = (semantics, entries) => ({ semantics, entries, undescribed: { events: [], operations: [] } });
+export const compareSemantics = () => { throw new Error('This fixture only describes semantics.'); };
 export const undescribedUse = () => null;`),
     reviewBytes: Buffer.from('export const reviewPrograms = () => ({ rules: [] });\nexport const alteredPrograms = () => [];\nexport const changedExamples = () => [];\n'
       + `export async function verifyExamples({ programs, cases, artifacts }, altered, { run }) {

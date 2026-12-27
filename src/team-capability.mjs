@@ -306,6 +306,17 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
     }
     return proof;
   }
+  function qualifiedSharedSelection(projectId, revisionId, activationId, manifest) {
+    const row = revision(projectId, revisionId);
+    if (row.manifest !== manifest || row.revoked_at !== null) throw conflict();
+    const activated = db.prepare(`SELECT p.evidence_id FROM team_activations a JOIN team_approvals p
+      ON a.approval_id=p.id AND a.project_id=p.project_id AND a.revision_id=p.revision_id
+      WHERE a.id=? AND a.project_id=? AND a.revision_id=?`).get(activationId, projectId, revisionId);
+    const proof = activated && db.prepare('SELECT * FROM team_evidence WHERE id=?').get(activated.evidence_id);
+    const exact = executable(projectId, row);
+    qualify(projectId, row, proof, undefined, exact);
+    return { ...exact, approvalEvidenceId: proof.id };
+  }
   function state(actor, projectId, authorize) {
     const project = access(actor, projectId, authorize), d = draft(projectId);
     const rev = d.revision_id ? revision(projectId, d.revision_id) : null;
@@ -608,18 +619,18 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
         return proof;
       });
     },
-    sharedCompletionBinding(projectId, revisionId, activationId, manifest) {
-      const row = revision(projectId, revisionId);
-      if (row.manifest !== manifest || row.revoked_at !== null) throw conflict();
-      const activated = db.prepare(`SELECT a.id, p.evidence_id FROM team_activations a JOIN team_approvals p
-        ON a.approval_id=p.id AND a.project_id=p.project_id AND a.revision_id=p.revision_id
-        WHERE a.id=? AND a.project_id=? AND a.revision_id=?`).get(activationId, projectId, revisionId);
-      const proof = activated && db.prepare('SELECT * FROM team_evidence WHERE id=?').get(activated.evidence_id);
-      const exact = executable(projectId, row);
-      if (exact.manifest.hostId || !exact.binding && !exact.bundle && !exact.miniApp) throw conflict();
-      qualify(projectId, row, proof, undefined, exact);
-      return exact.miniApp ?? exact.bundle ?? exact.binding;
-    },
+     sharedCompletionBinding(projectId, revisionId, activationId, manifest) {
+       const exact = qualifiedSharedSelection(projectId, revisionId, activationId, manifest);
+       if (exact.manifest.hostId || !exact.binding && !exact.bundle && !exact.miniApp) throw conflict();
+       return exact.miniApp ?? exact.bundle ?? exact.binding;
+     },
+     verifyAlternateSelection(actor, projectId, revisionId, activationId, manifest, authorize) {
+       const exact = qualifiedSharedSelection(projectId, revisionId, activationId, manifest);
+       if (!exact.miniApp || !miniAppHost || exact.manifest.hostId !== miniAppHost.id
+           || latestEvidence(projectId, revisionId)?.id !== exact.approvalEvidenceId) throw conflict();
+       currentMiniAppAuthority(actor, projectId, authorize, exact.source);
+       return exact;
+     },
     preparedPrior(actor, projectId, authorize) {
       access(actor, projectId, authorize);
       const { revision_id: revisionId, draft_version: draftVersion } = draft(projectId);
@@ -729,15 +740,12 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
         artifacts: JSON.parse(row.artifacts), bundleDigest: manifest.bundleDigest, hostId: manifest.hostId, isolationDigest: source.isolationDigest },
       authorize, { ...controls, recheck: true });
     },
-    async observeSelectedMiniApp(actor, projectId, input, authorize, { signal } = {}) {
-      access(actor, projectId, authorize);
-      const selected = selectionView(projectId);
-      if (!selected.revisionId || !selected.activation || !miniAppHost) throw conflict();
-      const row = revision(projectId, selected.revisionId), exact = executable(projectId, row);
-      if (exact.manifest.hostId !== miniAppHost.id) throw conflict();
-      const proof = latestEvidence(projectId, row.revision_id);
-      if (proof?.id !== selected.activation.evidenceId) throw conflict();
-      qualify(projectId, row, proof, undefined, exact);
+     async observeSelectedMiniApp(actor, projectId, input, authorize, { signal } = {}) {
+       access(actor, projectId, authorize);
+       const selected = selectionView(projectId);
+       if (!selected.revisionId || !selected.activation || !miniAppHost) throw conflict();
+       const row = revision(projectId, selected.revisionId);
+       const exact = this.verifyAlternateSelection(actor, projectId, selected.revisionId, selected.activation.id, row.manifest, authorize);
       const check = () => {
         signal?.throwIfAborted();
         access(actor, projectId, authorize);

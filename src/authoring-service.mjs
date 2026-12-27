@@ -340,10 +340,11 @@ export function createAuthoringService({ db, lifecycle, teamCapability, config =
    const shared = sharedCompletionCompiler !== undefined && sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     preparationPacket, preparationAdapter: ready && sharedCompletionCompiler ? preparationAdapter : undefined,
     assertLease: lease => { if (closing) stop('STALE_CONTEXT'); assertLease(lease); }, fault: checkpointFault });
+  const sharedTurns = shared ? createScopedAuthoringTurns({ ...scopedTurns, access: shared.access, shared, authoring,
+    availability: () => ({ ...availability(), ...(preparationAdapter?.tasks && { tasks: true }) }) }) : null;
   return {
     list, read, turn, confirm, cancel, availability, allowance, messages: messagePage, transcript, team,
-    ...(shared && { sharedCompletion: { ...createScopedAuthoringTurns({ ...scopedTurns, access: shared.access, shared, authoring,
-      availability: () => ({ ...availability(), ...(preparationAdapter?.tasks && { tasks: true }) }) }),
+    ...(sharedTurns && { sharedCompletion: { ...sharedTurns,
       review: shared.review, decide: shared.decide, offerReady: shared.offerReady } }),
     assertItemIdle(owner, extensionId) {
       if ([...live.values()].some(ctx => ctx.owner === owner && ctx.extensionId === extensionId)) {
@@ -371,6 +372,7 @@ export function createAuthoringService({ db, lifecycle, teamCapability, config =
       persist(); config = next;
     },
     invalidateSession(sessionId) {
+      sharedTurns?.forgetDiscussion(sessionId);
       for (const ctx of live.values()) if (ctx.lease.sessionId === sessionId) {
         db.prepare("UPDATE authoring_conversations SET cancel_requested=1,status='CANCELLING' WHERE id=? AND run_id=?").run(ctx.id, ctx.runId);
         ctx.controller.abort();
