@@ -464,6 +464,7 @@ function Workspace({
   const [customizationNotice, setCustomizationNotice] = useState(entryLink.valid ? "" : "That customization link is invalid. Choose a saved item or start a new one.");
   const studioEntrySerial = useRef(0);
   const currentStudioEntry = useRef<string | null>(studioTarget.entryId);
+  const currentStudioHash = useRef(location.hash);
   const startingShared = useRef<{ operationId: string; running: boolean } | null>(null);
   const personalReturn = useRef<(StudioTarget & { entryId: string }) | null>(null);
   const projectsRef = useRef(projects); projectsRef.current = projects;
@@ -501,7 +502,12 @@ function Workspace({
     } else params.set("new", "1");
     const hash = !next.extensionId && next.conversationId ? "" : "#" + params.toString();
     if (location.hash !== hash) history.replaceState(null, "", location.pathname + location.search + hash);
+    currentStudioHash.current = location.hash;
     setStudioTarget(next);
+  }
+  function isCurrentStudioEntry(entryId: string) {
+    // The browser changes the hash before handling the new link.
+    return currentStudioEntry.current === entryId && currentStudioHash.current === location.hash && !lifetime.current.signal.aborted;
   }
   useEffect(() => {
     try {
@@ -1569,9 +1575,9 @@ function Workspace({
            </main>}
           {destination === "studio" && projectsReady && project?.mode !== "TEAM" && !unavailableTeam && !openingNewStudio && (!studioTarget.extensionId || studioTarget.conversationId || personalEditor?.entryId === studioTarget.entryId && personalEditor.shared === false) && <main className="studio-main"><Studio key={studioTarget.entryId} request={studioRequest} changed={reconcileSelection} beforeSelectionChange={beforeSelectionChange}
           target={studioTarget} ownerId={session.user.id} draftScope={session.draftScope ?? null} drafts={studioDrafts.current} recoveryKey={"daymark-studio-work:" + session.user.id + ":" + studioTarget.entryId} projects={projects.filter(item => item.mode !== "TEAM")}
-          targeted={next => { if (currentStudioEntry.current === studioTarget.entryId && !lifetime.current.signal.aborted) rememberStudio({ ...next, entryId: studioTarget.entryId }); }}
-          openCustomization={next => { if (currentStudioEntry.current === studioTarget.entryId && !lifetime.current.signal.aborted) void openStudio("overview", next); }}
-          unavailable={() => { if (currentStudioEntry.current !== studioTarget.entryId || lifetime.current.signal.aborted) return; currentStudioEntry.current = null; setCustomizationNotice("That customization or conversation is unavailable. Choose a saved item or start a new one."); setDestination("customizations"); }} task={studioOrigin === "detail" && detail ? { title: detail.title, status: detail.status } : undefined}
+           targeted={next => { if (isCurrentStudioEntry(studioTarget.entryId)) rememberStudio({ ...next, entryId: studioTarget.entryId }); }}
+           openCustomization={next => { if (isCurrentStudioEntry(studioTarget.entryId)) void openStudio("overview", next); }}
+           unavailable={() => { if (!isCurrentStudioEntry(studioTarget.entryId)) return; currentStudioEntry.current = null; setCustomizationNotice("That customization or conversation is unavailable. Choose a saved item or start a new one."); setDestination("customizations"); }} task={studioOrigin === "detail" && detail ? { title: detail.title, status: detail.status } : undefined}
            back={returnFromStudio} createNew={() => void openStudio("overview")} backLabel={studioOrigin === "detail" ? "Back to my task" : "Back to Customizations"} /></main>}
       </div>
       <dialog

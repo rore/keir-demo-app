@@ -328,11 +328,23 @@ for (const approved of [false, true]) test(`saved context-blocked work permits e
   const turns = [], recoveries = [], mutations = [];
   let releaseSettled, pollEntered, failedPoll = false;
   const heldPoll = new Promise(resolve => { pollEntered = resolve; });
+  const reloadRead = Promise.withResolvers(), finishReloadRead = Promise.withResolvers();
+  let holdReloadRead = false, archivedReads = 0;
   page.on('request', request => { if (request.method() === 'POST' && /\/(approve|activate)$/.test(new URL(request.url()).pathname)) mutations.push(request.url()); });
   await page.route('**/api/authoring**', async route => {
     const request = route.request(), url = new URL(request.url());
-    if (url.pathname === '/api/authoring') return reply(route, { availability: available, current, conversations: [summary(current), summary(archived)], next: null });
-    if (url.pathname.endsWith('/archived-context-boundary')) return reply(route, archived);
+    if (url.pathname === '/api/authoring') {
+      if (holdReloadRead && url.searchParams.get('extensionId') === extensionId) {
+        holdReloadRead = false;
+        reloadRead.resolve();
+        await finishReloadRead.promise;
+      }
+      return reply(route, { availability: available, current, conversations: [summary(current), summary(archived)], next: null });
+    }
+    if (url.pathname.endsWith('/archived-context-boundary')) {
+      archivedReads++;
+      return reply(route, archived);
+    }
     if (url.pathname.endsWith('/turn')) {
       const body = request.postDataJSON(); turns.push(body);
       current = { ...current, version: 2, status: 'RUNNING', code: null,
@@ -389,18 +401,29 @@ for (const approved of [false, true]) test(`saved context-blocked work permits e
     await expect(decision.getByRole('button', { name: approved ? 'Turn on for tasks completed' : 'Approve this draft', exact: true })).toBeEnabled();
     if (approved) await page.screenshot({ path: testInfo.outputPath('context-limit-settled-decision.png'), fullPage: true });
     await composer.fill('Keep this independent unsent correction');
+    holdReloadRead = true;
     await page.reload();
+    await reloadRead.promise;
     await expect(composer).toHaveValue('Keep this independent unsent correction');
     expect(recoveries).toEqual(approved ? [turns[0]] : []);
     expect(turns).toHaveLength(1);
     expect(await api(page, demo.origin, `extensions/${extensionId}`)).toEqual(before);
     expect(mutations).toEqual([]);
     expect(demo.requests).toEqual([]);
-    await page.goto(`${demo.origin}/#customization=${extensionId}&conversation=archived-context-boundary`);
+    const archivedHash = `#customization=${extensionId}&conversation=archived-context-boundary`;
+    // Split the URL change from hashchange so the old read can settle between them.
+    await page.evaluate(hash => history.replaceState(null, '', hash), archivedHash);
+    finishReloadRead.resolve();
+    await expect(ui.getByText(current.messages[0].text, { exact: true })).toBeVisible();
+    expect(new URL(page.url()).hash).toBe(archivedHash);
+    await page.evaluate(() => window.dispatchEvent(new HashChangeEvent('hashchange')));
+    await expect(ui.getByText('Earlier discussion · read-only. These messages and examples cannot change or approve your current proposal.', { exact: true })).toBeVisible();
     await expect(recovery).toHaveCount(0);
     await expect(decision.locator('.rs-primary:enabled')).toHaveCount(0);
-    await expect(ui.getByText('Earlier discussion · read-only. These messages and examples cannot change or approve your current proposal.', { exact: true })).toBeVisible();
-  } finally { releaseSettled?.(); }
+    expect(archivedReads).toBe(1);
+    expect(new URL(page.url()).hash).toBe(archivedHash);
+    expect(mutations).toEqual([]);
+  } finally { releaseSettled?.(); finishReloadRead.resolve(); }
 });
 
 test('reloading ordinary Send from context-blocked work keeps the prior decision hidden until settlement', async ({ page, demo }, testInfo) => {
