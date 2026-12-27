@@ -16,6 +16,20 @@ Most of the page describes Personal customizations. [Team rules](#team-projects)
 
 The user's identity and the key that prevents duplicate writes always come from Daymark. They never come from the AI or the browser.
 
+<a id="authoring-sdk"></a>
+### What comes from the authoring SDK
+
+Daymark builds its assistant with Keir's [authoring SDK](https://github.com/rore/keir-core/blob/main/authoring-sdk/README.md). It uses the SDK's separate parts instead of `createAuthoring`, because it needs more than one shared conversation: private work for each person, Team projects with roles, a history of discussions and rules saved by earlier versions.
+
+| From the SDK | Daymark's own |
+| --- | --- |
+| The assistant's instructions and its two tools | The published operations and [what they mean](#what-the-operations-mean) |
+| The AI turn, with one correction at most | Conversations, history, roles and the spending limit |
+| Compiling, describing a rule and testing its examples | Running each example on synthetic tasks |
+| Screen parts: the message box, the rule description and the list of changes | Studio's layout, and every approval and activation |
+
+If you're starting a new Node.js application, begin with `createAuthoring`. Use the separate parts only if you need more than it offers.
+
 The same compiled bytes run in examples and in real use. Only the services behind them differ.
 
 A rule has fixed limits and can make at most one change. It can't call arbitrary URLs, scripts or SQL, schedule work, wait or retry. Adding an operation means changing Daymark's published model and testing it. There is no manual editor for source or examples.
@@ -251,4 +265,4 @@ A new message to an earlier-format discussion is refused, and its unconfirmed pr
 <a id="package-and-verification"></a>
 ## Related
 
-[Package versions](package-provenance.md) · [Tests and what they prove](../tests/README.md) · [AI setup, costs and privacy](ai-authoring.md) · [Proposal for a reusable Studio](studio-embedding.md)
+[Package versions](package-provenance.md) · [Tests and what they prove](../tests/README.md) · [AI setup, costs and privacy](ai-authoring.md)

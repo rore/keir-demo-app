@@ -7,7 +7,7 @@ The [README](../README.md#run-locally) has the quick start. This page covers sep
 | To | You need |
 | --- | --- |
 | Use tasks | Node.js 24.14.1 |
-| Create rules with the assistant | Also Java 21, the [Keir files](../README.md#turn-on-the-ai-assistant) and a [provider key](ai-authoring.md#configure-a-provider). The provider may charge you |
+| Create rules with the assistant | Also Java 21 and a [provider key](ai-authoring.md#configure-a-provider). The provider may charge you |
 | Run browser tests | Also the [test browser](../tests/README.md#browser-checks) |
 
 There is no offline mode for creating rules in Daymark. To write and compile an extension without AI, use Keir's [getting started guide](https://github.com/rore/keir-core/blob/main/docs/quickstart.md).

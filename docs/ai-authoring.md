@@ -2,7 +2,7 @@
 
 How to describe a rule, what a rule can do, and how to set up the AI provider. To see it with screenshots first, follow the [walkthrough](customization-walkthrough.md).
 
-You need Java 21 and the [Keir files](../README.md#turn-on-the-ai-assistant). Tasks and saved work are available without AI.
+You need [Java 21 and a provider key](../README.md#turn-on-the-ai-assistant). Tasks and saved work are available without AI.
 
 ## Create or change a rule
 
@@ -97,11 +97,13 @@ Set `KEIR_AI_PROVIDER`, `KEIR_AI_MODEL`, the key from the table and, optionally,
 
 Settings saved in the app win over environment variables. If the saved file is damaged, the assistant stays off; Daymark doesn't fall back to the environment.
 
+The assistant's instructions come with Daymark. To load the same files from another folder, set `KEIR_PREPARATION_PACKET` to it. If the files there differ, the assistant stays off. Tasks and existing customizations keep working.
+
 ## What is sent to the provider
 
 **Sent with each message:**
 
-- the [Keir authoring instructions](../README.md#turn-on-the-ai-assistant)
+- the Keir authoring instructions, which are the same for everyone
 - your message and the current discussion, up to a size limit
 - the events and operations Daymark makes available in this project, and what they mean
 - the saved draft and your latest unsaved proposal, if there are any
