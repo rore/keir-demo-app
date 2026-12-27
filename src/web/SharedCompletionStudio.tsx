@@ -106,6 +106,7 @@ export type ActiveTeam = { status: "off"; generation: number; neutral?: boolean 
    status: "on"; label: string | null; generation: number;
  } & Omit<LiveVersion, "behavior"> & { behavior: Behavior | null };
 type Review = { scope: "PERSONAL" | "TEAM"; name: string; unnamed?: boolean; draftVersion: number; behavior: Behavior | null; checked: Check[] | Check[][] | null;
+   personalReviewRevisionId?: string;
   orderedExamples?: OrderedExample[];
   eligible: boolean; approved: boolean; on: boolean; occupied: boolean; occupants: string[]; token: string | null; inUse: string | null; disableToken: string | null;
   replacesActive?: boolean; turnedOff?: boolean; revoked?: boolean; recheckToken?: string; unchecked?: boolean; selectionChanged?: boolean; semanticsChanged?: boolean;
@@ -119,6 +120,7 @@ type Request = <T>(path: string, method?: string, body?: object, signal?: AbortS
 type Discussions = { items: { id: string; title: string; createdAt: number }[]; before: string | null };
 type StudioProps = {
   target: string; request: Request; back: () => void; backLabel?: string; drafts: Map<string, string | null>; draftScope: string | null;
+  previewPersonalReview?: (invoker: HTMLElement, revisionId: string) => void;
   teamControls?: { project: { id: string; name: string }; operationScope: string | null; openEarlier: () => void };
 };
 const discussionIdValid = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
@@ -964,7 +966,7 @@ function TeamDiscussions(props: StudioProps) {
 
 type Anchor = { sequence: string; offset: number };
 type Place = { discussion: string; view: string; anchor: Anchor | null };
-function Discussion({ target, request, back, backLabel = "Back to Customizations", drafts, draftScope, teamControls,
+function Discussion({ target, request, back, backLabel = "Back to Customizations", drafts, draftScope, teamControls, previewPersonalReview,
   discussionId, archived, place, initial = null, selectDiscussion, viewDiscussion, returnToDiscussion, legacyPending, legacyControl }: StudioProps & {
   discussionId?: string; archived?: boolean; initial?: Snapshot | null; selectDiscussion?: (id: string, snapshot?: Snapshot) => void;
   place?: Place; viewDiscussion?: (id: string, from: Omit<Place, "discussion">) => void; returnToDiscussion?: () => void;
@@ -1678,8 +1680,10 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
           <div className={`shared-decision${visibleTeamStop || teamStopPending ? " shared-replacement-decision" : ""}`}>
             {failedTeamOffer && <p>This request created no draft.{review.draftVersion === baseDraftVersion && " The earlier saved rule is unchanged."}</p>}
            <h3 ref={savedHeading} tabIndex={-1}>{review.scope === "PERSONAL" ? personalLabel(review, review.behavior) : teamControls ? teamControls.project.name : paneTitle(behaviorLabel(review.behavior))}</h3>
-           <p className="shared-decision-state"><span>Version {review.draftVersion}</span>
-              <span className={`state-badge${!decisionUnverified && review.on ? " in-use" : ""}`} role="status">{savedStatus}</span></p>
+            <p className="shared-decision-state"><span>Version {review.draftVersion}</span>
+               <span className={`state-badge${!decisionUnverified && review.on ? " in-use" : ""}`} role="status">{savedStatus}</span></p>
+            {previewPersonalReview && review.personalReviewRevisionId && review.scope === "PERSONAL" && !earlierRuleClosed && !decisionUnverified &&
+              <button type="button" className="quiet-button" onClick={event => previewPersonalReview(event.currentTarget, review.personalReviewRevisionId!)}>Preview draft</button>}
            {earlierRuleClosed && <button type="button" className="shared-unfold" onClick={() => {
              setOpenedEarlierRule(earlierRule);
              requestAnimationFrame(() => savedHeading.current?.focus({ preventScroll: true }));

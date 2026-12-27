@@ -22,6 +22,7 @@ import { createTaskDispatcher } from '../src/task-effects.mjs';
 import { teamProjectService } from '../src/team-native.mjs';
 import { createTeamRuntime } from '../src/team-runtime.mjs';
 import { admitTaskDraft } from './fixtures/task-authoring.mjs';
+import { restoreEventSelectionSchema } from './fixtures/task-effect-schema.mjs';
 import { taskCustomizationFixture } from './fixtures/task-customization.mjs';
 import { sharedBundleTables, sharedPersonalAdmissionTable } from '../src/shared-completion-schema.mjs';
 
@@ -1355,6 +1356,7 @@ for (const version of [21, 22, 23]) test(`populated v${version} keeps event and 
     }
   }
   const before = snapshot(db);
+  restoreEventSelectionSchema(db);
   db.exec(`DROP TRIGGER shared_created_update_personal; DROP TRIGGER shared_created_update_team; DROP TRIGGER shared_created_update_edit;
     ${['shared_created_updates', ...(version < 23 ? [sharedPersonalAdmissionTable] : []), ...(version === 21 ? sharedBundleTables : [])]
       .map(table => 'DROP TABLE ' + table).join(';')}; ALTER TABLE projects DROP COLUMN deleted_at; PRAGMA user_version=${version}`);
@@ -1364,7 +1366,7 @@ for (const version of [21, 22, 23]) test(`populated v${version} keeps event and 
   assert.deepEqual(readFileSync(path), bytes);
   const exec = DatabaseSync.prototype.exec;
   DatabaseSync.prototype.exec = function (sql) {
-    if (sql === 'PRAGMA user_version=25') throw new Error('Bundle migration interrupted');
+    if (sql === 'PRAGMA user_version=26') throw new Error('Bundle migration interrupted');
     return exec.call(this, sql);
   };
   try { assert.throws(() => openData(path), /Bundle migration interrupted/); }
@@ -1372,7 +1374,7 @@ for (const version of [21, 22, 23]) test(`populated v${version} keeps event and 
   assert.deepEqual(readFileSync(path), bytes);
   db = openData(path);
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 25);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 26);
     assert.deepEqual(snapshot(db), before);
     assert.equal(db.prepare(`SELECT count(*) n FROM ${sharedPersonalAdmissionTable}`).get().n, 0);
     assert.equal(db.prepare('SELECT count(*) n FROM shared_created_updates').get().n, 0);

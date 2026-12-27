@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Temporal } from "temporal-polyfill";
 import "./styles.css";
 import Studio, { pendingRequests, sha256, type Collection, type State, type StudioTarget } from "./Studio";
@@ -7,6 +7,7 @@ import SharedCompletionStudio, { offerTime, RuleSummary, Suggestions, TeamActive
 import type { ActiveTeam } from "./SharedCompletionStudio";
 import Customizations, { CustomizationsPage } from "./Customizations";
 import TeamCapability from "./TeamCapability";
+import PersonalReview, { type PersonalReviewResult, type PersonalReviewVersion } from "./PersonalReview";
 import { normalizeTaskTags } from "../task-workflow-values.mjs";
 
 type User = { id: string; name: string; description?: string };
@@ -456,6 +457,8 @@ function Workspace({
     return stored;
   });
   const [destination, setDestination] = useState<"tasks" | "customizations" | "studio">(savedRoute || entryLink.teamStudio ? "studio" : !entryLink.valid || entryLink.teamProject || entryLink.personal ? "customizations" : "tasks");
+  const [reviewPage, setReviewPage] = useState<{ revisionId?: string } | null>(null);
+  const reviewReturn = useRef<{ invoker: HTMLElement; scroll: { element: HTMLElement; top: number }[] } | null>(null);
   const [studioOrigin, setStudioOrigin] = useState<"detail" | "overview">("overview");
   const [studioTarget, setStudioTarget] = useState(savedRoute ?? { extensionId: null, entryId: crypto.randomUUID() });
   const [teamLegacy, setTeamLegacy] = useState(entryLink.teamStudio === "legacy");
@@ -518,6 +521,8 @@ function Workspace({
   }, [destination, studioTarget, routeKey]);
   useEffect(() => {
     const changed = () => {
+      reviewReturn.current = null;
+      setReviewPage(null);
       studioEntrySerial.current++;
       const link = studioLink();
       if (link.teamProject) {
@@ -544,7 +549,7 @@ function Workspace({
     window.addEventListener("hashchange", changed);
     return () => window.removeEventListener("hashchange", changed);
   }, [routeKey]);
-  const tasksVisible = destination === "tasks" && !newProject;
+  const tasksVisible = destination === "tasks" && !newProject && !reviewPage;
   const detailVisible = useRef(false);
   detailVisible.current = tasksVisible && !!detail;
   const createVisible = useRef(false);
@@ -598,6 +603,31 @@ function Workspace({
     signal = lifetime.current.signal,
     createId?: string,
   ) => api<T>(path, session.contextToken, method, body, signal, createId);
+  const requestReview = useCallback(async <T,>(path: string, signal: AbortSignal) => {
+    const current = AbortSignal.any([signal, lifetime.current.signal]);
+    try { return await api<T>(path, session.contextToken, "GET", undefined, current); }
+    catch (error) {
+      if (!current.aborted && error instanceof ApiError && error.status === 401) expired();
+      throw error;
+    }
+  }, [session.contextToken, expired]);
+  const loadReviewVersions = useCallback((signal: AbortSignal) =>
+    requestReview<{ versions: PersonalReviewVersion[]; extensionId: string | null }>("personal-review", signal), [requestReview]);
+  const loadReviewResult = useCallback((revisionId: string, signal: AbortSignal) =>
+    requestReview<PersonalReviewResult>(`personal-review/revisions/${encodeURIComponent(revisionId)}`, signal), [requestReview]);
+  function openReviewPage(invoker: HTMLElement, revisionId?: string) {
+    const page = invoker.closest("main");
+    reviewReturn.current = { invoker, scroll: page ? [page, ...page.querySelectorAll<HTMLElement>(".rs-messages, .studio-rule-body")]
+      .map(element => ({ element, top: element.scrollTop })) : [] };
+    setReviewPage({ revisionId });
+  }
+  useLayoutEffect(() => {
+    if (reviewPage || !reviewReturn.current) return;
+    const { invoker, scroll } = reviewReturn.current;
+    reviewReturn.current = null;
+    for (const { element, top } of scroll) element.scrollTop = top;
+    if (invoker.isConnected) invoker.focus({ preventScroll: true });
+  }, [reviewPage]);
   async function studioRequest<T>(path: string, method?: string, body?: object, signal?: AbortSignal) {
     const capturedScope = scope.current;
     // Setup is shared; Personal drafts and authoring remain outside Team scope.
@@ -671,6 +701,8 @@ function Workspace({
     searchFocus.current = null;
   }, [search, destination]);
   function navigate(next: "tasks" | "customizations") {
+    reviewReturn.current = null;
+    setReviewPage(null);
     if (destination === "studio" && scope.current === "PERSONAL") personalReturn.current = studioTarget;
     studioEntrySerial.current++;
     currentStudioEntry.current = null;
@@ -1317,7 +1349,8 @@ function Workspace({
             <div className="project-name">
               {project && <span className="project-type">{project.mode === "TEAM" ? "Team project" : "Personal project"}</span>}
               <h1 id="tasks-heading" tabIndex={-1}>{project?.name ?? "Tasks"}</h1>
-            </div>
+          </div>
+          <button type="button" className="quiet-button" onClick={event => openReviewPage(event.currentTarget)}>Personal review</button>
           {project?.mode === "TEAM" && project.role !== "ADMIN" ? <button className="quiet-button" onClick={() => setMembersOpen(true)}>View members</button>
             : project && <details className="tool-menu project-tools" onKeyDown={dismissTool}>
             <summary>Project settings <span aria-hidden="true">⌄</span></summary>
@@ -1540,10 +1573,11 @@ function Workspace({
               hasUnsentText={id => !!studioDrafts.current.get("shared-studio/" + encodeURIComponent("PERSONAL:" + id))?.trim()} open={target => void openStudio("overview", target)} projects={projects.filter(item => item.mode !== "TEAM")} focusAction={destinationFocus.current ?? ""} notice={customizationNotice} scopeControl={scopeControl} />)}
           {destination === "studio" && projectsReady && !unavailableTeam && project?.mode !== "TEAM"
             && personalEditor?.entryId === studioTarget.entryId && personalEditor.shared &&
-           <main className="studio-main"><SharedCompletionStudio
-             key={studioTarget.extensionId} target={`PERSONAL:${studioTarget.extensionId}`}
-             request={studioRequest} drafts={studioDrafts.current} draftScope={session.draftScope ?? null}
-             back={returnFromStudio} backLabel={studioOrigin === "detail" ? "Back to my task" : "Back to Customizations"} /></main>}
+           <main className="studio-main" hidden={!!reviewPage}><SharedCompletionStudio
+              key={studioTarget.extensionId} target={`PERSONAL:${studioTarget.extensionId}`}
+              request={studioRequest} drafts={studioDrafts.current} draftScope={session.draftScope ?? null}
+              previewPersonalReview={openReviewPage}
+              back={returnFromStudio} backLabel={studioOrigin === "detail" ? "Back to my task" : "Back to Customizations"} /></main>}
           {destination === "studio" && projectsReady && project?.mode === "TEAM" && !unavailableTeam &&
             <TeamStudioAccess key={session.contextToken + project.id} project={project} request={studioRequest} backToTasks={() => navigate("tasks")}>
               {request => <main className="studio-main">{teamLegacy ? <TeamCapability
@@ -1579,7 +1613,17 @@ function Workspace({
            openCustomization={next => { if (isCurrentStudioEntry(studioTarget.entryId)) void openStudio("overview", next); }}
            unavailable={() => { if (!isCurrentStudioEntry(studioTarget.entryId)) return; currentStudioEntry.current = null; setCustomizationNotice("That customization or conversation is unavailable. Choose a saved item or start a new one."); setDestination("customizations"); }} task={studioOrigin === "detail" && detail ? { title: detail.title, status: detail.status } : undefined}
            back={returnFromStudio} createNew={() => void openStudio("overview")} backLabel={studioOrigin === "detail" ? "Back to my task" : "Back to Customizations"} /></main>}
-      </div>
+          {reviewPage && <PersonalReview initialId={reviewPage.revisionId} loadVersions={loadReviewVersions} loadResult={loadReviewResult}
+            back={() => setReviewPage(null)} backLabel={destination === "studio" ? "Back to Studio" : "Back to Tasks"}
+            edit={destination === "tasks" ? extensionId => {
+              const personal = projects.find(item => item.mode !== "TEAM");
+              if (!personal) return;
+              reviewReturn.current = null;
+              setReviewPage(null);
+              if (scope.current !== "PERSONAL") selectProject(personal.id);
+              void openStudio("overview", { extensionId });
+            } : undefined} />}
+       </div>
       <dialog
         ref={detailRef}
         className="detail"

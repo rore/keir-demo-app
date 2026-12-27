@@ -8,6 +8,15 @@ import { taskEffectSyntax, taskEffectScenarioExamples, taskEffectVersions } from
 const artifact = readFileSync(new URL('./current-task-workflow-artifact.json', import.meta.url));
 const reports = JSON.parse(readFileSync(new URL('./current-task-workflow-reports.json', import.meta.url), 'utf8'));
 const original = JSON.parse(artifact), priorPackage = JSON.parse(readFileSync(new URL('../../vendor/keir-0.2.0-provenance.json', import.meta.url)));
+export function restoreEventSelectionSchema(db) {
+  const { sql } = db.prepare("SELECT sql FROM sqlite_schema WHERE name='extension_selections'").get();
+  db.exec(`ALTER TABLE extension_selections RENAME TO current_selections;
+    ${sql.replace(",'PersonalReview'", '')};
+    INSERT INTO extension_selections(rowid,owner_id,hook_id,revision_id,generation,binding_pins)
+      SELECT rowid,owner_id,hook_id,revision_id,generation,binding_pins FROM current_selections;
+    DROP TABLE current_selections;`);
+}
+
 export function seedTaskEffectBinding(db, owner = 'maya') {
   const extensionId = randomUUID(), revisionId = randomUUID(), evidenceId = randomUUID();
   const host = definitionForPins({ modelDigest: original.modelRef.digest, modelRef: original.modelRef, definitionId: TASK_DEFINITION,

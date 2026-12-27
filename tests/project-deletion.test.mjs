@@ -18,6 +18,7 @@ import { createTeamCapability } from '../src/team-capability.mjs';
 import { createTeamRuntime } from '../src/team-runtime.mjs';
 import { ownedProjectOffer, ownedProjectTitle } from './fixtures/shared-task-bundle.mjs';
 import { admitTaskDraft } from './fixtures/task-authoring.mjs';
+import { restoreEventSelectionSchema } from './fixtures/task-effect-schema.mjs';
 
 const gone = { status: 404 };
 const tables = db => Object.fromEntries(db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name<>'projects' ORDER BY name").all()
@@ -85,10 +86,11 @@ test('a database from the previous version gains deletion without changing saved
   let db = openData(path);
   t.after(() => { db.close(); rmSync(directory, { recursive: true, force: true }); });
   taskService(db).createProject('maya', { name: 'Saved Team', mode: 'TEAM' });
+  restoreEventSelectionSchema(db);
   db.exec('ALTER TABLE projects DROP COLUMN deleted_at; PRAGMA user_version=24');
   const before = tables(db), projects = db.prepare('SELECT * FROM projects').all();
   db.close(); db = openData(path);
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 25);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 26);
   assert.deepEqual(tables(db), before);
   assert.deepEqual(db.prepare('SELECT * FROM projects').all().map(row => ({ ...row })), projects.map(row => ({ ...row, deleted_at: null })));
 });

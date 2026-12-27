@@ -1,0 +1,43 @@
+{
+  "format": "keir-dcm/4",
+  "domain": { "id": "daymark.personal-review", "version": "1" },
+  "hostKey": { "source": "requestKey", "type": "daymark.PersonalReviewKey/1" },
+  "types": {
+    "ReviewRequestId": { "kind": "nominal", "base": "String" },
+    "TaskId": { "kind": "nominal", "base": "String" },
+    "ProjectId": { "kind": "nominal", "base": "String" },
+    "TaskStatus": { "kind": "enum", "values": ["OPEN", "COMPLETED"] },
+    "Priority": { "kind": "enum", "values": ["low", "normal", "high"] },
+    "Tags": { "kind": "list", "element": "String", "maxItems": 8 },
+    "TaskReviewInput": {
+      "kind": "record",
+      "fields": {
+        "projectId": "ProjectId",
+        "status": "TaskStatus",
+        "tags": "Tags",
+        "hasDueDate": "Boolean",
+        "priority": "Priority"
+      }
+    },
+    "TaskReviewOutput": {
+      "kind": "record",
+      "fields": {
+        "visible": "Boolean",
+        "sectionId": { "type": "String", "optional": true },
+        "reason": { "type": "String", "optional": true }
+      }
+    }
+  },
+  "capabilities": {},
+  "entrypoints": {
+    "PersonalReview": {
+      "input": "TaskReviewInput",
+      "output": "TaskReviewOutput",
+      "trigger": "REQUEST",
+      "placement": "ON_READ",
+      "consumer": { "id": "daymark.personal.review", "version": "1", "kind": "EVALUATION" },
+      "event": { "idType": "ReviewRequestId", "sourceType": "TaskId" },
+      "effectGrant": 0
+    }
+  }
+}

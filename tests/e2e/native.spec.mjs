@@ -48,6 +48,76 @@ async function search(page, text, tag = '') {
   await expect(page.locator('.task-filter')).toHaveJSProperty('open', false);
 }
 
+for (const [width, height] of [[390, 844], [683, 384], [1440, 900]]) {
+  test(`Personal review keeps Tasks intact and isolates version reads at ${width}x${height}`, async ({ page, demo }, info) => {
+    await page.setViewportSize({ width, height });
+    await page.goto(demo.origin);
+    await signIn(page, 'Maya');
+    await search(page, 'Gather');
+    await expect(searchHeading(page)).toBeVisible();
+    const launcher = taskButton(page, 'Personal review');
+    const read = Promise.withResolvers(), release = Promise.withResolvers();
+    const calls = [], writes = [];
+    page.on('request', request => {
+      const url = new URL(request.url());
+      if (request.method() !== 'GET' && url.pathname.startsWith('/api/')) writes.push(url.pathname);
+    });
+    await page.route('**/api/personal-review', route => route.fulfill({ json: {
+      extensionId: 'review', versions: [
+        { id: 'live', kind: 'live', version: 1 },
+        { id: 'draft', kind: 'draft', version: 2, approved: true },
+        { id: 'proposal', kind: 'proposal', summary: 'Proposed grouping', examples: ['One expected result'] },
+      ],
+    } }));
+    let draftFailed = false;
+    await page.route('**/api/personal-review/revisions/*', async route => {
+      const id = new URL(route.request().url()).pathname.split('/').at(-1);
+      calls.push(id);
+      if (id === 'live') { read.resolve(); await release.promise; }
+      if (id === 'draft' && !draftFailed) {
+        draftFailed = true;
+        return route.fulfill({ status: 503, json: { message: 'Fixture could not read the snapshot.' } });
+      }
+      await route.fulfill({ json: {
+        scanned: 3, shown: 1, hidden: 1, failed: 1, truncated: true,
+        sections: [{ id: 'due', label: id === 'draft' ? 'Missing due date' : 'Live section', tasks: [
+          { id: 'task', title: 'A'.repeat(120), projectName: 'Work', reason: 'No due date' },
+        ] }],
+      } }).catch(() => {});
+    });
+    try {
+      await launcher.press('Enter');
+      await read.promise;
+      await expect(page.getByRole('heading', { name: 'Weekly review', exact: true })).toBeFocused();
+      const versions = page.getByLabel('Review version');
+      await expect(versions).toHaveValue('live');
+      await versions.press('ArrowDown');
+      await expect(versions).toHaveValue('draft');
+      const review = page.getByRole('main', { name: 'Weekly review', exact: true });
+      await expect(review.getByRole('status')).toHaveText('Review unavailable.');
+      const retry = review.getByRole('button', { name: 'Retry review' });
+      await retry.press('Enter');
+      await expect(review.getByRole('status')).toHaveText(/Review incomplete.*1 shown.*1 hidden.*1 failed.*3 scanned.*not checked/);
+      await expect(retry).toBeFocused();
+      await expect(retry).toBeInViewport({ ratio: 1 });
+      release.resolve();
+      await expect(review.getByRole('heading', { name: 'Missing due date (1)', exact: true })).toBeVisible();
+      await expect(review.getByText('Live section')).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.screenshot({ path: info.outputPath('personal-review-incomplete.png') });
+      await versions.selectOption('proposal');
+      await expect(review.getByRole('region', { name: 'Proposed review' })).toContainText('One expected result');
+      await expect(review.getByRole('heading', { name: 'Missing due date (1)', exact: true })).toHaveCount(0);
+      await taskButton(page, 'Back to Tasks').press('Enter');
+      await expect(launcher).toBeFocused();
+      await expect(page.getByLabel('Search tasks', { exact: true })).toHaveValue('Gather');
+      await expect(searchHeading(page)).toBeVisible();
+      expect(calls).toEqual(['live', 'draft', 'draft']);
+      expect(writes).toEqual([]);
+    } finally { release.resolve(); }
+  });
+}
+
 for (const [layout, viewport] of Object.entries({ desktop: { width: 1440, height: 1000 }, phone: { width: 390, height: 844 } })) {
   test(`native task fields persist across restart and search restores focus when a match is removed on ${layout}`, async ({ page, demo }) => {
     await page.setViewportSize(viewport);

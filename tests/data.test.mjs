@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AppError, USERS, acquireDataLock, openData, resetData, taskService } from '../src/data.mjs';
 import { DatabaseSync, backup } from 'node:sqlite';
+import { restoreEventSelectionSchema, seedTaskEffectBinding } from './fixtures/task-effect-schema.mjs';
 
 function sandbox() {
   const dir = mkdtempSync(join(tmpdir(), 'keir-native-data-'));
@@ -67,7 +68,7 @@ test('services validate CRUD, bounds, ownership and completion without partial w
 test('initial seed is idempotent and all three users persist through reopen', t => {
   const dir = sandbox(), path = join(dir, 'app.sqlite');
   let db = openData(path);
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 25);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 26);
   assert.deepEqual(db.prepare('SELECT owner_id,hook_id,revision_id,generation,binding_pins FROM extension_selections ORDER BY owner_id,hook_id').all()
     .map(row => Object.values(row)), ['leo', 'maya', 'sam'].flatMap(id => ['TaskBeforeCreate', 'TaskCompleted', 'TaskCreated'].map(hook => [id, hook, null, 0, null])));
   assert.equal(db.prepare('SELECT count(*) n FROM extension_revisions').get().n, 0);
@@ -78,6 +79,81 @@ test('initial seed is idempotent and all three users persist through reopen', t 
   db = openData(path);
   cleanup(t, dir, () => db.close());
   for (const user of USERS) assert.equal(taskService(db).listProjects(user.id).length, 2);
+});
+
+test('a Personal review snapshots only that person’s available Personal tasks and marks a capped scan', async t => {
+  const db = openData(':memory:'), tasks = taskService(db);
+  t.after(() => db.close());
+  const home = tasks.listProjects('maya')[0];
+  const other = tasks.createProject('maya', { name: 'Another Personal project' });
+  const removed = tasks.createProject('maya', { name: 'Deleted project' });
+  const team = tasks.createProject('maya', { name: 'Shared work', mode: 'TEAM' });
+  const foreign = tasks.listProjects('leo')[0];
+  const create = (owner, projectId, fields) => tasks.createTask(owner, {
+    projectId, title: 'Not part of the review', ...fields,
+  }, { operationId: randomUUID() });
+  const title = '📝'.repeat(58) + '\0end';
+  const keep = await create('maya', other.id, { title, notes: 'Only the task app needs this', tags: ['work'], priority: 'high',
+    dueAt: '2027-01-01T00:00:00.000Z' });
+  await tasks.completeTask('maya', keep.id);
+  const deletedTask = await create('maya', removed.id);
+  tasks.deleteProject('maya', removed.id);
+  const teamTask = await create('maya', team.id);
+  const leoTask = await create('leo', foreign.id);
+  const counts = () => ['tasks', 'task_events', 'task_effect_receipts'].map(table => db.prepare(`SELECT count(*) n FROM ${table}`).get().n);
+  const before = counts();
+  const snapshot = tasks.personalReviewSnapshot('maya');
+  assert.equal(snapshot.truncated, false);
+  assert.deepEqual(new Set(snapshot.tasks.map(task => task.projectId)), new Set([home.id, other.id]));
+  assert.ok(!snapshot.tasks.some(task => [deletedTask.id, teamTask.id, leoTask.id].includes(task.id)));
+  assert.deepEqual(snapshot.tasks.find(task => task.id === keep.id), {
+    id: keep.id, projectId: other.id, projectName: other.name, title, status: 'completed', tags: ['work'], priority: 'high', hasDueDate: true,
+  });
+  assert.deepEqual(new Set(tasks.personalReviewSnapshot('leo').tasks.map(task => task.projectId)), new Set([foreign.id]));
+  assert.deepEqual(counts(), before);
+
+  const insert = db.prepare(`INSERT INTO tasks(id,owner_id,project_id,title,notes,status,created_at,updated_at)
+    VALUES (?,'maya',?,'Additional task','','open','2027-01-01','2027-01-01')`);
+  for (let index = 0; index < 250; index++) insert.run(`additional-${index}`, home.id);
+  const capped = tasks.personalReviewSnapshot('maya');
+  assert.equal(capped.truncated, true);
+  assert.equal(capped.tasks.length, 250);
+  assert.equal(new Set(capped.tasks.map(task => task.id)).size, 250);
+  assert.deepEqual(tasks.personalReviewSnapshot('maya'), capped);
+});
+
+test('adding the Personal review slot to a v25 copy preserves task selections and approvals', t => {
+  const dir = sandbox(), path = join(dir, 'app.sqlite');
+  let db = openData(path);
+  cleanup(t, dir, () => db.close());
+  const binding = seedTaskEffectBinding(db);
+  db.prepare("UPDATE extension_selections SET revision_id=?, generation=4, binding_pins=? WHERE owner_id='maya' AND hook_id='TaskCompleted'")
+    .run(binding.revisionId, JSON.stringify(binding.pins));
+  restoreEventSelectionSchema(db);
+  db.exec('PRAGMA user_version=25');
+  const saved = () => ['extension_selections', 'extension_approvals', 'extension_evidence', 'extension_history'].map(table =>
+    db.prepare(`SELECT rowid, * FROM ${table} ORDER BY rowid`).all());
+  const before = saved();
+  db.close();
+  const original = readFileSync(path);
+  const exec = DatabaseSync.prototype.exec;
+  DatabaseSync.prototype.exec = function (sql) {
+    const result = exec.call(this, sql);
+    if (sql === 'PRAGMA user_version=26') throw new Error('Review migration interrupted');
+    return result;
+  };
+  try { assert.throws(() => openData(path), /Review migration interrupted/); }
+  finally { DatabaseSync.prototype.exec = exec; }
+  assert.deepEqual(readFileSync(path), original);
+  db = openData(path);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 26);
+  assert.deepEqual(saved(), before);
+  const insert = db.prepare('INSERT INTO extension_selections(owner_id,hook_id,generation) VALUES (?,?,0)');
+  insert.run('maya', 'PersonalReview');
+  insert.run('leo', 'PersonalReview');
+  assert.throws(() => insert.run('maya', 'PersonalReview'), /UNIQUE/);
+  assert.throws(() => insert.run('maya', 'UnsupportedReview'), /CHECK/);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
 });
 
 test('exact open-task lookup covers the full authorized project and fails explicitly on incomplete reads', async t => {
@@ -110,7 +186,7 @@ test('fresh schema, seed and current marker roll back together on initialization
   const exec = DatabaseSync.prototype.exec;
   DatabaseSync.prototype.exec = function (sql) {
     const result = exec.call(this, sql);
-    if (sql === 'PRAGMA user_version=25') throw new Error('initialization blocked');
+    if (sql === 'PRAGMA user_version=26') throw new Error('initialization blocked');
     return result;
   };
   try { assert.throws(() => openData(path), /initialization blocked/); }

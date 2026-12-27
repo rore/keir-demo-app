@@ -17,7 +17,7 @@ const lifecycleTables = ['extension_conversation_links', 'extension_approvals', 
 const authoringHistoryTables = ['authoring_dispatches', 'authoring_messages', 'authoring_operations'];
 const taskEffectTables = ['task_create_operations', 'task_effect_receipts', 'task_events'];
 const createdHook = 'TaskCreated';
-export const schemaVersion = 25;
+export const schemaVersion = 26;
 const addAuthoringSettlement = `
   ALTER TABLE authoring_dispatches ADD COLUMN estimated_micros INTEGER
     CHECK(estimated_micros IS NULL OR (kind='provider' AND outcome IS 'SUCCESS'
@@ -298,6 +298,19 @@ const addTaskCreateGuard = `
     BEGIN SELECT RAISE(ABORT,'Task creation results are immutable'); END;
 `;
 
+const addPersonalReviewSelection = `
+  ALTER TABLE extension_selections RENAME TO previous_review_selections;
+  CREATE TABLE extension_selections(
+    owner_id TEXT NOT NULL REFERENCES users(id), hook_id TEXT NOT NULL CHECK(hook_id IN ('TaskCreated','TaskCompleted','TaskBeforeCreate','PersonalReview')),
+    revision_id TEXT, generation INTEGER NOT NULL CHECK(generation BETWEEN 0 AND 9007199254740991),
+    binding_pins TEXT CHECK(binding_pins IS NULL OR length(CAST(binding_pins AS BLOB))<=32768),
+    PRIMARY KEY(owner_id,hook_id), FOREIGN KEY(revision_id,owner_id) REFERENCES extension_revisions(id,owner_id),
+    CHECK(revision_id IS NOT NULL OR binding_pins IS NULL)) STRICT;
+  INSERT INTO extension_selections(rowid,owner_id,hook_id,revision_id,generation,binding_pins)
+    SELECT rowid,owner_id,hook_id,revision_id,generation,binding_pins FROM previous_review_selections;
+  DROP TABLE previous_review_selections;
+`;
+
 export const USERS = [
   { id: 'maya', name: 'Maya', description: 'A small design practice', project: 'The spring collection', tasks: ['Gather material references', 'Refine the packaging sketches', 'Send the first concept'] },
   { id: 'leo', name: 'Leo', description: 'Good things, made together', project: 'Neighbourhood workshop', tasks: ['Plan the Saturday session', 'Check the tool cupboard', 'Share the workshop notes'] },
@@ -414,7 +427,8 @@ function assertDatabase(db, allowUpgrade = false) {
         if (version >= 22) expected.exec(addSharedTaskBundles);
          if (version >= 23) expected.exec(addSharedPersonalCompletionPins);
          if (version >= 24) expected.exec(addSharedCreatedUpdates);
-         if (version >= 25) expected.exec(addProjectDeletion);
+          if (version >= 25) expected.exec(addProjectDeletion);
+          if (version >= 26) expected.exec(addPersonalReviewSelection);
       schemaIdentities.set(version, schemaIdentity(expected));
     }
     finally { expected.close(); }
@@ -482,7 +496,8 @@ export function openData(path, { allowUpgrade = true, seed = true } = {}) {
          if (version < 22) db.exec(addSharedTaskBundles);
           if (version < 23) db.exec(addSharedPersonalCompletionPins);
           if (version < 24) db.exec(addSharedCreatedUpdates);
-          db.exec(addProjectDeletion);
+           if (version < 25) db.exec(addProjectDeletion);
+           db.exec(addPersonalReviewSelection);
         db.exec('PRAGMA user_version=' + schemaVersion);
         assertDatabase(db);
       });
@@ -503,7 +518,8 @@ export function openData(path, { allowUpgrade = true, seed = true } = {}) {
         db.exec(addSharedTaskBundles);
          db.exec(addSharedPersonalCompletionPins);
          db.exec(addSharedCreatedUpdates);
-         db.exec(addProjectDeletion);
+          db.exec(addProjectDeletion);
+          db.exec(addPersonalReviewSelection);
       db.exec('INSERT INTO authoring_budget (id,reserved_micros) VALUES (1, 0)');
       if (seed) seedRows(db);
       db.exec('PRAGMA user_version=' + schemaVersion);
@@ -891,6 +907,18 @@ export function taskService(db, { guard, team, sharedCompletion, now: timestamp 
       });
     },
     listTasks(owner, id) { const scope = projectAccess(db, owner, id); return db.prepare(`SELECT ${taskColumns} FROM tasks WHERE owner_id = ? AND project_id = ? ORDER BY created_at, id`).all(scope.owner_id, id).map(taskDto); },
+    personalReviewSnapshot(owner) {
+      const limit = 250;
+      // One bounded snapshot. Only task facts used by the rule and labels used by the page are read.
+      const rows = db.prepare(`SELECT tasks.id, project_id AS projectId, ${taskTitleColumn}, projects.name AS projectName,
+        tasks.status, tasks.tags, tasks.priority, tasks.due_at IS NOT NULL AS hasDueDate
+        FROM tasks JOIN projects ON projects.id=tasks.project_id AND projects.owner_id=tasks.owner_id
+        WHERE tasks.owner_id=? AND projects.mode='PERSONAL' AND projects.deleted_at IS NULL
+        ORDER BY tasks.project_id, tasks.created_at, tasks.id LIMIT ?`).all(owner, limit + 1);
+      return { truncated: rows.length > limit, tasks: rows.slice(0, limit).map(row => ({
+        ...row, title: taskText(row.title), tags: JSON.parse(row.tags), hasDueDate: Boolean(row.hasDueDate),
+      })) };
+    },
     searchTasks(owner, id, input, { allowAll = false, searchNotes = true } = {}) {
       const scope = projectAccess(db, owner, id);
       fields(input, ['q', 'tag', 'after']);
