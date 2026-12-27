@@ -25,17 +25,17 @@ The v11 migration fixture, `fixtures/daymark-shipped-v11.sqlite.gz`, was created
 
 Relevant files include `data.test.mjs`, `api.test.mjs`, `session-race.test.mjs`, `startup.test.mjs`, `distribution.test.mjs`, `compiler.test.mjs`, `task-effect-simulation.test.mjs`, `native-task-effect-storage.test.mjs`, `native-task-effect-persistence.test.mjs`, `native-task-effect-process.test.mjs`, `task-effects.test.mjs` and `task-effects-runtime.test.mjs`. The authoring and lifecycle suites cover current revisions, and the cutover tests exercise rejection of obsolete inputs.
 
-`compiler.test.mjs` also covers the [batch launcher](../vendor/compiler-batch-provenance.json) that compiles the altered copies of a proposal in one process: the same bytes and rejections as the compiler CLI, incomplete output, its limits, Stop and the shared compiler slot.
+`compiler.test.mjs` also covers the SDK's packaged batch launcher. It compiles the altered copies of a proposal in one process. Tests check the same bytes and rejections as the compiler CLI, incomplete output, limits, Stop and the shared compiler slot.
 
 `keir-scenario.test.mjs` checks the pinned historical Core assets and runs all 45 Keir 1 raw vectors through the shared lexical, structural and UTF-8 byte checks. `task-workflow-simulation.test.mjs` preserves scenario `/1`–`/3` reading and checks current `/4` admission. Fixture, typing, artifact admission and dispatch checks use the task-effect and task-workflow simulation suites. [Core input provenance](../vendor/keir-verification/provenance.json)
 
 Provider configuration/setup tests use temporary synthetic credentials and settings. They cover local persistence, precedence, validation and fresh-conversation behavior without contacting providers. The allowance ledger preserves reservations across cancellation, reset and settings changes. Authoring boundary tests distinguish exact saved proof from latest evidence, exclude protected host authority, and retain exact current operation recovery after deletion. History pagination and continuity tests preserve older work without sending it automatically to a provider.
 
-`studio-turns.test.mjs` covers Studio sends with a synthetic packet: exact replay, spending limits, Stop, late replies, lost access and a missing packet. `studio-confirm.test.mjs` interrupts Confirm after each durable write by restart, Stop, lost access and a failed final write. `mini-app-preparation.test.mjs` covers preparation against the staged Core packet when `KEIR_PREPARATION_PACKET` and `KEIR_PREPARATION_MANIFEST_DIGEST` are set, and skips those cases otherwise. `mini-app-examples.test.mjs` needs them too. It covers the check before a proposal is shown: complete examples, a refusal nobody showed, an untested condition, a wrong rule, and attempts to change an expected result.
+`studio-turns.test.mjs` covers Studio sends with a synthetic packet: exact replay, spending limits, Stop, late replies, lost access and a missing packet. `studio-confirm.test.mjs` interrupts Confirm after each durable write by restart, Stop, lost access and a failed final write. `mini-app-preparation.test.mjs` checks the installed SDK's preparation packet, a valid explicit override and an invalid override. `mini-app-examples.test.mjs` uses the installed packet to check complete examples, a refusal nobody showed, an untested condition, a wrong rule, and attempts to change an expected result.
 
-`studio-restart.test.mjs` covers turning a rule off and on again, rechecking it, interrupted rechecks, fresh discussions after a stop, and the rules a Team member can read. `customization-first-use.spec.mjs` follows a new person through Personal and Team work at 1440 and 390 pixels. It needs the staged packet.
+`studio-restart.test.mjs` covers turning a rule off and on again, rechecking it, interrupted rechecks, fresh discussions after a stop, and the rules a Team member can read. `customization-first-use.spec.mjs` follows a new person through Personal and Team work at 1440 and 390 pixels using the installed packet.
 
-`host-semantics.test.mjs` tests every relationship Daymark declares against the real app, including what happens when the first write fails. It also covers version compatibility, versions that older tasks still use, and an operation nobody described. When you add or change a relationship in `src/host-semantics.mjs`, add or change its test here. The checks on the inventory host need Java and the staged packet.
+`host-semantics.test.mjs` tests every relationship Daymark declares against the real app, including what happens when the first write fails. It also covers version compatibility, versions that older tasks still use, and an operation nobody described. When you add or change a relationship in `src/host-semantics.mjs`, add or change its test here. The optional inventory-host check needs the JVM fixture described below.
 
 `retained-work.test.mjs` opens 32 databases recorded from the last version with the earlier generator. It compares every saved discussion, review, source and receipt with the recorded reading, checks that new source and an earlier Confirm are refused, and checks that settled work never runs again. The databases do not contain every retained check format or an unconfirmed first-generation Team offer; the native settlement suites cover many, but not all, of the other formats. Do not regenerate these files from current code.
 
@@ -45,25 +45,19 @@ Provider configuration/setup tests use temporary synthetic credentials and setti
 
 `studio-unsent-draft.spec.mjs` checks exact same-item draft retention across navigation and reload, person/item/authentication-session isolation, storage and fingerprint failures, first-item binding, and newer identical or empty edits across delayed acceptance, rejection and recovery. It uses synthetic saved items and scripted provider responses; retained drafts never become turns without an explicit send.
 
-`shared-completion-studio.spec.mjs` runs Shared Studio with scripted assistant replies and the real compiler, checks and database: proposal, Confirm, approval, activation, native effect, replacement, history, Stop, and lost or late replies. It also reopens the assistant settings after setup and after a real spending refusal. Its packet-backed cases need the [staged Core packet](#full-browser-run). The other `studio-*` specs cover reading, reviewing and deciding on saved earlier work and do not contact an assistant.
+`shared-completion-studio.spec.mjs` runs Shared Studio with scripted assistant replies and the installed packet, real compiler, checks and database: proposal, Confirm, approval, activation, native effect, replacement, history, Stop, and lost or late replies. It also reopens the assistant settings after setup and after a real spending refusal. The other `studio-*` specs cover reading, reviewing and deciding on saved earlier work and do not contact an assistant.
 
-From a checkout with the documented Node/npm runtime:
+From a checkout with the documented Node/npm runtime and Java 21:
 
 ```sh
+npm ci
 npm run build
 npm run test:browser:install
 npm run test:e2e
 ```
 
 <a id="full-browser-run"></a>
-Without more setup, that command **skips** some Studio cases. To include them, set these variables first:
-
-| Cases | Variables |
-| --- | --- |
-| Studio with the pinned Core packet | `KEIR_PREPARATION_PACKET`: the folder from the [README setup](../README.md#turn-on-the-ai-assistant). `KEIR_PREPARATION_MANIFEST_DIGEST`: that packet's digest, computed as in [test.yml](../.github/workflows/test.yml) |
-| A second host on the JVM | `KEIR_JVM_FIXTURE`: the root of a Core checkout. `KEIR_JVM_LOT_FIXTURE`: its `examples/java-host/lot-verification` directory. `KEIR_JVM_RUNTIME_JAR`: the packaged Java runtime 0.5.1 JAR |
-
-Hosted CI sets the first group but not the JVM variables, so a passing CI run doesn't cover the JVM cases.
+The Personal and Team journeys use the installed SDK in local runs and CI. To also test the optional JVM host, set `KEIR_JVM_FIXTURE` to the root of a Core checkout, `KEIR_JVM_LOT_FIXTURE` to its `examples/java-host/lot-verification` directory, and `KEIR_JVM_RUNTIME_JAR` to the packaged Java runtime 0.5.1 JAR. Hosted CI leaves those variables unset.
 
 Browser setup downloads pinned Chromium into ignored `.tools/playwright/`, separate from installed browsers and profiles. Browser fixtures own their loopback ports, app processes and temporary databases. Screenshots and traces live under ignored `build/` output. Mobile viewports do not certify physical devices or other browser engines. Download/setup is separate from warm test execution.
 

@@ -1,6 +1,17 @@
 # Package provenance
 
-Daymark installs the released [Core 0.5.1 Node runtime](https://github.com/rore/keir-core/releases/tag/v0.5.1) from source revision `e9bc9b9ee86bb8c138a02df622ca21ef1dd67b70`. The vendored archive `keir-runtime-node-0.5.1.tgz` has SHA-256 `41a28df95aaa74d61bce416de7ecd348a503b83fc0aad83d4a940ede3a1c5366`. The compiler JAR and producer `keir-compiler-java/0.5.0`, the edition 9 companion, and Daymark's saved definition and proof identities retain their original pins.
+Daymark installs the staged Keir Core 0.5.2 runtime and authoring SDK from Core revision `d95df86e894f87e793bf5b92a2091d37353be5e2`. The planned release tag is `v0.5.2`. Both archives were checked against the staged `SHA256SUMS` and are vendored for `npm ci`.
+
+| Archive | Checked provenance |
+| --- | --- |
+| `keir-runtime-node-0.5.2.tgz` | [Runtime SHA-256 and installed file hashes](../vendor/keir-0.5.2-provenance.json) |
+| `keir-authoring-0.1.0.tgz` | [SDK SHA-256 and installed file hashes](../vendor/keir-authoring-0.1.0-provenance.json) |
+
+The SDK contains the edition-3 preparation packet, compiler and batch launcher, with compiler provenance and notices under `dist/`. The compiler archive version is 0.5.2 and its producer remains `keir-compiler-java/0.5.0`.
+
+## Retained Core 0.5.1 runtime
+
+The previous Node runtime came from [Core 0.5.1](https://github.com/rore/keir-core/releases/tag/v0.5.1), source revision `e9bc9b9ee86bb8c138a02df622ca21ef1dd67b70`. The retained `keir-runtime-node-0.5.1.tgz` has SHA-256 `41a28df95aaa74d61bce416de7ecd348a503b83fc0aad83d4a940ede3a1c5366`. Saved definitions and proofs retain their original pins.
 
 ## Retained Core 0.5.0 inputs
 
@@ -14,11 +25,11 @@ The original downloaded package input was Core `b9782d1cb7dd7106d44878f7199cbd47
 | `keir-compiler-cli-0.5.0.zip` | `ec36271caaa55714257601c2f8bc7aa19f2ced76858f02b15021dacd3a138e76` |
 | Extracted `keir-compiler-java-0.5.0-cli.jar` | `1561dd1cce36c2eb3521442dcedbfd3a0ba4f1781b1e052a079ecdab32366c36` |
 
-Normal builds use the independently packaged vendored archive, not a sibling Core source checkout. All five package assets match [package-only run 43438170269](https://github.com/rore/keir-core/actions/runs/43438170269) at actual Core package source `3a383c2d0c6227eedc9c03927c2dd1910360d5b9`. Existing installed-consumer evidence is reused; new host integration checks must establish Daymark behavior separately.
+All five 0.5.0 package assets match [package-only run 43438170269](https://github.com/rore/keir-core/actions/runs/43438170269) at actual Core package source `3a383c2d0c6227eedc9c03927c2dd1910360d5b9`.
 
 ## Replacement companion 9
 
-The vendored authoring guides and companion archives are historical records. New authoring loads only the separately staged [Core edition-3 packet](../README.md#turn-on-the-ai-assistant).
+The vendored authoring guides and companion archives are historical records. New authoring uses the [SDK's edition-3 packet](../README.md#turn-on-the-ai-assistant).
 
 The working tree retains the corrected archive from [companion-only run 43451868303](https://github.com/rore/keir-core/actions/runs/43451868303), source `9435dfef2ade61af2d7617754c761775502d68b5`. It replaces the earlier candidate that omitted a guide-linked offline index. This packet passed its 23 recipe checks, archive build, offline verification and exact-package checks upstream. Local adoption checks verify bytes and relative guide links; they do not establish Daymark execution.
 

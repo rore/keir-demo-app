@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { backup } from 'node:sqlite';
@@ -13,7 +14,7 @@ import { daymarkCaseFacts, daymarkFeasibilityCatalog, daymarkPublishedDefinition
 import { PREPARED_MINI_APP, PreparationError, preparePublishedMiniApp, validateScopedOperations } from '../src/mini-app-preparation.mjs';
 import { checkMiniApp, miniAppEligible, observeTeamMiniAppCase, personalMiniAppIsolation, readPersonalMiniApp, teamMiniAppIsolation,
   validatePersonalMiniAppPlan, validateTeamMiniAppPlan } from '../src/mini-app-native-check.mjs';
-import { loadPreparationPacket } from '../src/preparation-packet.mjs';
+import { DAYMARK_PACKET_PIN, loadPreparationPacket, readDaymarkPreparationPacket, readPackagedPreparationPacket } from '../src/preparation-packet.mjs';
 import { beforeCreateOffer, correction } from './fixtures/shared-before-create.mjs';
 import { createApp } from '../src/app.mjs';
 import { createAuthoringService } from '../src/authoring-service.mjs';
@@ -101,23 +102,39 @@ test('ordinary cutover fails closed and reopens only exact legacy Send operation
   }
 });
 
-function preparationInput(t) {
-  const { KEIR_PREPARATION_PACKET: directory, KEIR_PREPARATION_MANIFEST_DIGEST: manifestDigest } = process.env;
-  if (!directory && !manifestDigest) {
-    t.skip('Stage the exact Core preparation packet and its independent manifest digest.');
-    return null;
-  }
-  assert.ok(directory && /^sha256:[a-f0-9]{64}$/.test(manifestDigest ?? ''));
-  const bytes = path => readFileSync(join(directory, path));
-  return { manifestDigest, manifestBytes: bytes('docs/agents/keir-authoring-skill-v3.json'),
-    skillBytes: bytes('docs/agents/keir-authoring-skill-v3.md'), referenceBytes: bytes('docs/specs/language.md'),
-    toolBytes: bytes('authoring/prepare-candidate-v3.mjs'), semanticsBytes: bytes('authoring/host-semantics.mjs'),
-    reviewBytes: bytes('authoring/review.mjs') };
+async function preparationInput() {
+  const packet = await readPackagedPreparationPacket();
+  assert.ok(packet, 'The installed authoring SDK must supply the preparation packet.');
+  return packet;
 }
 
+test('Daymark defaults to the installed packet and honors a pinned explicit override without fallback', async t => {
+  const installed = await preparationInput();
+  assert.deepEqual(await readDaymarkPreparationPacket(), installed);
+  assert.equal(installed.manifestDigest, DAYMARK_PACKET_PIN);
+  assert.equal(DAYMARK_PACKET_PIN, 'sha256:31eb1773c3aeda291d7c7fa06eccb13336886fafc8edda3f3425b5c1ed831d7d');
+
+  const directory = mkdtempSync(join(tmpdir(), 'daymark-packet-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  for (const folder of ['docs/agents', 'docs/specs', 'authoring']) mkdirSync(join(directory, folder), { recursive: true });
+  const skill = join(directory, 'docs/agents/keir-authoring-skill-v3.md');
+  for (const [path, bytes] of [
+    [skill, installed.skillBytes],
+    [join(directory, 'docs/agents/keir-authoring-skill-v3.json'), installed.manifestBytes],
+    [join(directory, 'docs/specs/language.md'), installed.referenceBytes],
+    [join(directory, 'authoring/prepare-candidate-v3.mjs'), installed.toolBytes],
+    [join(directory, 'authoring/host-semantics.mjs'), installed.semanticsBytes],
+    [join(directory, 'authoring/review.mjs'), installed.reviewBytes],
+  ]) writeFileSync(path, bytes);
+  assert.ok(await loadPreparationPacket(await readDaymarkPreparationPacket(directory)));
+  writeFileSync(skill, 'corrupt skill');
+  assert.equal(await loadPreparationPacket(await readDaymarkPreparationPacket(directory)), null);
+  assert.equal(await readDaymarkPreparationPacket(''), null);
+  assert.equal(await readDaymarkPreparationPacket(join(directory, 'missing')), null);
+});
+
 test('Personal selection diagnostics use captured and current native catalog keys', async t => {
-  const input = preparationInput(t);
-  if (!input) return;
+  const input = await preparationInput();
   const packet = await loadPreparationPacket(input), db = openData(':memory:'), actor = 'maya';
   const lifecycle = createLifecycle(db), extensionId = randomUUID(), operationId = randomUUID();
   const target = `PERSONAL:${extensionId}`, lease = { sessionId: randomUUID(), current: () => true };
@@ -226,8 +243,7 @@ test('Personal proof readers keep the scalar and per-hook formats distinct', asy
 });
 
 test('prepared Personal lifecycle events settle exact V1 and V2 admissions through Shared Studio and native Tasks', async t => {
-  const preparation = preparationInput(t);
-  if (!preparation) return;
+  const preparation = await preparationInput();
   const db = openData(':memory:'), actor = 'maya', origin = 'http://127.0.0.1:32089';
   const projectId = taskService(db).listProjects(actor).find(item => item.mode === 'PERSONAL').id;
   const hooks = ['TaskCreated', 'TaskCompleted'], candidates = [];
@@ -430,9 +446,8 @@ test('standalone prepared Personal hooks keep independent selection timing', asy
   assert.equal(shared.reaction(actor, saved.id).receipt.effect, 'CONFIRMED');
 });
 
-test('loads the exact Core preparation tool only with the independently pinned edition-3 packet', async t => {
-  const input = preparationInput(t);
-  if (!input) return;
+test('loads the exact Core preparation tool only with the independently pinned edition-3 packet', async () => {
+  const input = await preparationInput();
   const packet = await loadPreparationPacket(input);
   assert.equal(packet.instructions, `${input.skillBytes.toString('utf8')}\n\n${input.referenceBytes.toString('utf8')}`);
   assert.deepEqual(packet.prepareCandidateTool(teamMiniAppIsolation).parameters.required, ['candidate']);
@@ -456,8 +471,7 @@ test('loads the exact Core preparation tool only with the independently pinned e
 });
 
 test('edition-3 rejects malformed and unknown calls without another dispatch', async t => {
-  const preparation = preparationInput(t);
-  if (!preparation) return;
+  const preparation = await preparationInput();
   const db = openData(':memory:');
   const { id } = taskService(db).createProject('maya', { name: 'Preparation Team', mode: 'TEAM' });
   const origin = 'http://127.0.0.1:32089', base = `/api/shared-studio/${encodeURIComponent(`TEAM:${id}`)}`;
@@ -531,9 +545,8 @@ test('edition-3 rejects malformed and unknown calls without another dispatch', a
   assert.equal(requests.length, 6);
 });
 
-test('a diagnosed literal annotation cannot be used to change the candidate', async t => {
-  const input = preparationInput(t);
-  if (!input) return;
+test('a diagnosed literal annotation cannot be used to change the candidate', async () => {
+  const input = await preparationInput();
   const packet = await loadPreparationPacket(input);
   const projectId = 'team-example', target = `TEAM:${projectId}`, entrypoint = 'TaskBeforeCreate';
   const { snapshot, entries } = daymarkFeasibilityCatalog({ target });
@@ -580,9 +593,8 @@ test('a diagnosed literal annotation cannot be used to change the candidate', as
   }
 });
 
-test('one correction may change only the place that was rejected', async t => {
-  const input = preparationInput(t);
-  if (!input) return;
+test('one correction may change only the place that was rejected', async () => {
+  const input = await preparationInput();
   const packet = await loadPreparationPacket(input);
   const target = 'PERSONAL:example', entrypoint = 'TaskCreated', { snapshot, entries } = daymarkFeasibilityCatalog({ target });
   const { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));

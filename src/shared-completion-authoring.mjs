@@ -19,7 +19,7 @@ import { taskRuleDescription } from './task-rule-description.mjs';
 import { PREPARED_MINI_APP, validateScopedOperations } from './mini-app-preparation.mjs';
 import { authorizedSelectionHook, canPrepareWith, readAuthoringCatalog, resolvePublishedDefinition } from './mini-app-authoring.mjs';
 
-import { savedReceipt } from '../sdk/verification.mjs';
+import { savedReceipt } from '@keir/authoring/verification';
 
 const definitionId = 'daymark.shared-completion-authoring/1';
 const hash = proposal => digest(json(proposal));

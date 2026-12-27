@@ -1,5 +1,5 @@
-import { RuleSummary as SharedRuleSummary } from "../../sdk/studio/rules";
-import { when, type Labelled, type RuleFacts } from "../../sdk/studio/rule-changes";
+import { RuleSummary as SharedRuleSummary } from "@keir/authoring/studio/rules";
+import { when, type Labelled, type RuleFacts } from "@keir/authoring/studio/rule-changes";
 
 const sentence = (text: string) => text[0].toUpperCase() + text.slice(1);
 

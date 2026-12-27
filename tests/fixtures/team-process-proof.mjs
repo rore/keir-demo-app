@@ -17,17 +17,17 @@ const modelBytes = read('./team-process-model.json');
 const model = JSON.parse(modelBytes);
 const fingerprint = sha(JSON.stringify(sorted(model)));
 const programs = JSON.parse(read('./team-process-programs.json'));
-const jar = fileURLToPath(new URL('../../vendor/keir-compiler-java-0.5.0-cli.jar', import.meta.url));
-const jarHash = 'sha256:1561dd1cce36c2eb3521442dcedbfd3a0ba4f1781b1e052a079ecdab32366c36';
-const runtimeHash = 'sha256:41a28df95aaa74d61bce416de7ecd348a503b83fc0aad83d4a940ede3a1c5366';
+const jar = fileURLToPath(new URL('./dist/keir-compiler-java-0.5.2-cli.jar', import.meta.resolve('@keir/authoring/compiler')));
+const jarHash = 'sha256:f8a60badba77c0c9975ab6eea543df6b5a4bef1f3141891c1dbbdccc53a1529a';
+const runtimeHash = 'sha256:aaa98369930f3a5b29318890bf18d389e1d32d06c97627998536e735b6843e13';
 
 function compileAll() {
   assert.equal(sha(readFileSync(jar)), jarHash);
-  assert.equal(sha(read('../../vendor/keir-runtime-node-0.5.1.tgz')), runtimeHash);
-  const provenance = JSON.parse(read('../../vendor/keir-0.5.1-provenance.json'));
+  assert.equal(sha(read('../../vendor/keir-runtime-node-0.5.2.tgz')), runtimeHash);
+  const provenance = JSON.parse(read('../../vendor/keir-0.5.2-provenance.json'));
   assert.equal(provenance.sha256, runtimeHash);
   const runtime = new URL('../', import.meta.resolve('@keir/runtime-node'));
-  assert.equal(JSON.parse(readFileSync(new URL('package.json', runtime))).version, '0.5.1');
+  assert.equal(JSON.parse(readFileSync(new URL('package.json', runtime))).version, '0.5.2');
   for (const file of provenance.files) {
     assert.equal(sha(readFileSync(new URL(file.path, runtime))), file.sha256, file.path);
   }

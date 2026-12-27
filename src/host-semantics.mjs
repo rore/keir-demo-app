@@ -120,7 +120,7 @@ export function daymarkSemantics({ target }) {
   };
 }
 
-export { semanticsIdentity } from '../sdk/identity.mjs';
+export { semanticsIdentity } from '@keir/authoring/identity';
 
 // The same rule as compareSemantics in the Core packet. Turning a customization on must work without that packet.
 export function semanticsStatus(source, document) {

@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import test from 'node:test';
 import { readAuthoringConfig } from '../src/authoring-config.mjs';
 import { openData, taskService } from '../src/data.mjs';
 import { daymarkExampleWords, daymarkFeasibilityCatalog } from '../src/feasibility-catalog.mjs';
 import { daymarkSemantics } from '../src/host-semantics.mjs';
-import { loadPreparationPacket, readDaymarkPreparationPacket } from '../src/preparation-packet.mjs';
+import { loadPreparationPacket, readPackagedPreparationPacket } from '../src/preparation-packet.mjs';
 import { ruleChanges } from '../src/web/rule-changes.ts';
 import { followUpCandidate } from './fixtures/shared-studio-host.mjs';
 import { personalMiniAppIsolation, teamEventIsolation } from '../src/mini-app-native-check.mjs';
@@ -17,8 +15,8 @@ import { candidateArgs, requestTool } from './fixtures/candidate-wire.mjs';
 import { openStudio, studioInput, studioPath, until } from './fixtures/scoped-studio.mjs';
 
 // The published packet, compiler, isolated checks and database are real. Only the assistant's replies are scripted.
-const { KEIR_PREPARATION_PACKET: directory, KEIR_PREPARATION_MANIFEST_DIGEST: manifestDigest } = process.env;
-const skip = !directory && 'Stage the Core preparation packet.';
+const preparation = await readPackagedPreparationPacket();
+assert.ok(preparation, 'The installed authoring SDK must supply the preparation packet.');
 const cel = text => ({ cel: text }), refusal = 'Add notes for a rush order.';
 
 function reply({ snapshot, base, entries }, projectId, { rule = 'input.priority == "high" && "order" in input.tags && !input.hasNotes', project, inline, examples }) {
@@ -37,14 +35,12 @@ const complete = [refused, withNotes, normal, otherTask];
 
 // Sends one request and answers each provider call with the next scripted proposal.
 async function propose(t, replies, revise = [], compiler) {
-  const bytes = path => readFileSync(join(directory, path)), db = openData(':memory:'), requests = [];
+  const db = openData(':memory:'), requests = [];
   const projectId = taskService(db).createProject('maya', { name: 'Orders', mode: 'TEAM' }).id;
   let semantics = replies[0].semantics ?? daymarkSemantics;
   const { app, login } = await openStudio(db, { ...(compiler && { compiler }), semantics: scope => semantics(scope), authoring: {
     config: readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra', KEIR_AI_MAX_USD: '50', OPENAI_API_KEY: 'synthetic' }),
-    preparation: { manifestDigest, manifestBytes: bytes('docs/agents/keir-authoring-skill-v3.json'), skillBytes: bytes('docs/agents/keir-authoring-skill-v3.md'),
-      referenceBytes: bytes('docs/specs/language.md'), toolBytes: bytes('authoring/prepare-candidate-v3.mjs'),
-      semanticsBytes: bytes('authoring/host-semantics.mjs'), reviewBytes: bytes('authoring/review.mjs') },
+    preparation,
     async fetchImpl(_, { body }) {
       const request = JSON.parse(body), { currentContext } = JSON.parse(request.input.find(item => item.role === 'user').content);
       const next = [...replies, ...revise][requests.push(request) - 1];
@@ -83,7 +79,7 @@ async function propose(t, replies, revise = [], compiler) {
 }
 const ids = offered => offered.cases.map(({ id }) => id);
 
-test('examples that show every part are offered at once, with what the rule does', { skip }, async t => {
+test('examples that show every part are offered at once, with what the rule does', async t => {
   const { offered, conversation, call, path } = await propose(t, [{ examples: complete }]);
   assert.deepEqual(offered.review.gaps, []);
   const text = JSON.stringify(offered.review.rules);
@@ -95,15 +91,15 @@ test('examples that show every part are offered at once, with what the rule does
   assert.deepEqual(review.behavior.miniApp.review, offered.review);
 });
 
-test('the assistant is told once what the examples do not show, and may only add examples', { skip }, async t => {
+test('the assistant is told once what the examples do not show, and may only add examples', async t => {
   const { offered, told } = await propose(t, [{ examples: [withNotes, normal, otherTask] }, { examples: [withNotes, normal, otherTask, refused] }]);
   assert.match(told[0].next, /nothing shows this happening[^]*Add examples after the existing ones/);
   assert.deepEqual(ids(offered), ['WithNotes', 'NormalOrder', 'OtherTask', 'RushOrder']);
   assert.deepEqual(offered.review.gaps, []);
 });
 
-test('negating either tag leaves two separate negative conditions in both scopes', { skip }, async () => {
-  const packet = await loadPreparationPacket(await readDaymarkPreparationPacket(directory));
+test('negating either tag leaves two separate negative conditions in both scopes', async () => {
+  const packet = await loadPreparationPacket(preparation);
   for (const [target, isolation] of [['PERSONAL:x', personalMiniAppIsolation], ['TEAM:x', teamEventIsolation]]) {
     const { entries, semantics } = packet.readHostSemantics(daymarkSemantics({ target }), daymarkFeasibilityCatalog({ target }).entries);
     const { programs } = followUpCandidate({ entries, isolation }, 'Follow up');
@@ -115,7 +111,7 @@ test('negating either tag leaves two separate negative conditions in both scopes
   }
 });
 
-test('two checks with identical words retry only the untested occurrence', { skip }, async t => {
+test('two checks with identical words retry only the untested occurrence', async t => {
   const rule = '("order" in input.tags && input.priority == "high") || ("order" in input.tags && input.priority == "low")';
   const examples = [refused, normal, otherTask, ['LowOrder', 'low', ['order'], '', true]];
   const batches = [], real = createCompiler();
@@ -129,7 +125,7 @@ test('two checks with identical words retry only the untested occurrence', { ski
   assert.deepEqual(offered.review.gaps, []);
 });
 
-test('a title edit compares the exact draft in current words and preserves its original review', { skip }, async t => {
+test('a title edit compares the exact draft in current words and preserves its original review', async t => {
   const old = scope => {
     const doc = structuredClone(daymarkSemantics(scope));
     doc.fields['tasks.get.tags'].contains = { true: '{#item} is one of the task’s tags', false: '{#item} is not one of the task’s tags' };
@@ -157,7 +153,7 @@ test('a title edit compares the exact draft in current words and preserves its o
   assert.equal(stale.offerStale, true);
 });
 
-test('the person reads names, and the provider receives only identities', { skip }, async t => {
+test('the person reads names, and the provider receives only identities', async t => {
   const rule = 'input.projectId == project && !input.hasNotes';
   const { offered, told, projectId } = await propose(t, [{ rule, project: true, examples: [refused, withNotes] },
     { rule, project: true, examples: [refused, withNotes, ['Same', 'low', [], 'Packed.', false]] }]);
@@ -165,7 +161,7 @@ test('the person reads names, and the provider receives only identities', { skip
   assert.ok(told[0].next.includes(projectId) && !told[0].next.includes('Orders'), told[0].next);
 });
 
-test('a refusal that no example shows is never offered', { skip }, async t => {
+test('a refusal that no example shows is never offered', async t => {
   const without = { examples: [withNotes, normal, otherTask] };
   const { conversation } = await propose(t, [without, { examples: [...without.examples, ['Again', 'low', [], '', false]] }]);
   assert.equal(conversation.status, 'BLOCKED');
@@ -176,7 +172,7 @@ for (const [name, second] of [
   ['adds nothing that shows it', { examples: [refused, withNotes, normal, ['Low', 'low', ['order'], '', false]] }],
   ['changes an expected result', { examples: [refused, withNotes, ['NormalOrder', 'normal', ['order'], '', true], otherTask] }],
   ['changes the rule', { rule: 'input.priority == "high" && !input.hasNotes', examples: [refused, withNotes, normal, otherTask] }],
-]) test(`a condition that no example tests is shown to the person when the second reply ${name}`, { skip }, async t => {
+]) test(`a condition that no example tests is shown to the person when the second reply ${name}`, async t => {
   const { offered } = await propose(t, [{ examples: [refused, withNotes, normal] }, second]);
   assert.equal(offered.review.gaps.length, 1);
   assert.equal(offered.review.gaps[0].kind, 'condition');
@@ -186,7 +182,7 @@ for (const [name, second] of [
 });
 
 const wrong = 'input.priority != "low" && "order" in input.tags && !input.hasNotes';
-test('a rule that fails its own example is not offered, and no second request is made to fit one to the other', { skip }, async t => {
+test('a rule that fails its own example is not offered, and no second request is made to fit one to the other', async t => {
   const { conversation, requests } = await propose(t, [{ rule: wrong, examples: complete }]);
   assert.equal(requests.length, 1);
   assert.equal(conversation.status, 'BLOCKED');
@@ -211,7 +207,7 @@ for (const [name, change] of [
   ['does not compile', () => false],
   // Past the last supported date the rule fails, so nobody can tell what it would have decided.
   ['gives an unknown result', program => program.steps.unshift({ id: 'late', let: cel('timestamp("9999-12-31T23:59:59.999Z") + duration("1s") == timestamp("2026-01-01T00:00:00.000Z")') })],
-]) test(`a refusal is not offered when the copy without it ${name}`, { skip }, async t => {
+]) test(`a refusal is not offered when the copy without it ${name}`, async t => {
   const compiler = forNever(change), { conversation, requests } = await propose(t, [{ examples: complete }], [], compiler);
   assert.equal(compiler.seen.length, 1);
   assert.equal(requests.length, 1);
@@ -219,7 +215,7 @@ for (const [name, change] of [
   assert.equal(conversation.offer, null);
 });
 
-test('any other part that could not be tested is shown as such', { skip }, async t => {
+test('any other part that could not be tested is shown as such', async t => {
   const real = createCompiler(), compiler = { compile: real.compile, compileBatch: async (jobs, options) => (await real.compileBatch(jobs, options))
     .map((result, at) => String(jobs[at].source).includes("'DENY'") ? { artifact: null, diagnostics: [] } : result) };
   const { offered, requests } = await propose(t, [{ examples: complete }], [], compiler);
@@ -227,7 +223,7 @@ test('any other part that could not be tested is shown as such', { skip }, async
   assert.deepEqual(offered.review.gaps.map(({ kind, checked }) => [kind, checked]), [['always', false]]);
 });
 
-test('when the copies cannot be compiled at all, no example counts as proof and nothing is offered', { skip }, async t => {
+test('when the copies cannot be compiled at all, no example counts as proof and nothing is offered', async t => {
   const real = createCompiler(), compiler = { compile: real.compile, async compileBatch() { throw new Error('The run was incomplete.'); } };
   const { conversation, requests } = await propose(t, [{ examples: complete }], [], compiler);
   assert.equal(requests.length, 1);
@@ -235,7 +231,7 @@ test('when the copies cannot be compiled at all, no example counts as proof and 
   assert.equal(conversation.offer, null);
 });
 
-test('a condition written in place leaves the same gap as a named one', { skip }, async t => {
+test('a condition written in place leaves the same gap as a named one', async t => {
   const examples = [refused, withNotes, normal], again = [...examples, ['Low', 'low', ['order'], '', false]];
   const gaps = [];
   for (const inline of [false, true]) gaps.push((await propose(t, [{ inline, examples }, { inline, examples: again }])).offered.review.gaps);
@@ -243,7 +239,7 @@ test('a condition written in place leaves the same gap as a named one', { skip }
   assert.deepEqual(gaps[1], gaps[0]);
 });
 
-test('an action that always runs is proved by its effect, also when the rule keeps reporting it', { skip }, async t => {
+test('an action that always runs is proved by its effect, also when the rule keeps reporting it', async t => {
   const write = ({ snapshot, base, entries }) => {
     const entrypoint = 'TaskCreated', { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
     return { snapshot, base, agreement: { outcomes: ['Tag every new task.'], exclusions: [] },
@@ -257,7 +253,7 @@ test('an action that always runs is proved by its effect, also when the rule kee
   assert.equal(offered.review.rules[0].startedBy, 'A person adding a task.');
 });
 
-test('one message makes at most two requests, and the next message has its own two', { skip }, async t => {
+test('one message makes at most two requests, and the next message has its own two', async t => {
   const short = { examples: [refused, withNotes, normal] }, still = { examples: [...short.examples, ['Low', 'low', ['order'], '', false]] };
   const script = [short, still], { conversation, requests, send, db, call } = await propose(t, script);
   const providers = runId => db.prepare("SELECT outcome,reserved_micros AS held FROM authoring_dispatches WHERE run_id=? AND kind='provider'").all(runId);
@@ -272,7 +268,7 @@ test('one message makes at most two requests, and the next message has its own t
   assert.ok(next.offer);
 });
 
-test('while a person waits, the app says which step is running and for how long', { skip }, async t => {
+test('while a person waits, the app says which step is running and for how long', async t => {
   const seen = [], real = createCompiler();
   let read;
   const look = async () => { seen.push((await read()).json().conversation.progress); };
@@ -285,7 +281,7 @@ test('while a person waits, the app says which step is running and for how long'
   assert.equal(conversation.progress, undefined);
 });
 
-test('Stop during the follow-up keeps one hold, offers nothing and repeats nothing', { skip }, async t => {
+test('Stop during the follow-up keeps one hold, offers nothing and repeats nothing', async t => {
   let runId;
   const stop = async ({ call, path }) => {
     const { conversation } = (await call(path)).json();
@@ -308,7 +304,7 @@ const changedOrder = [{ id: 'NormalOrder', kept: true, changes: [
   { step: 1, part: 'facts', name: 'taskSaved', before: true, after: false }] }];
 const byName = examples => examples?.map(item => ({ ...item, changes: item.changes.toSorted((a, b) => a.name < b.name ? -1 : 1) }));
 
-test('a saved example that contradicts the request can be replaced once, and the person sees the change', { skip }, async t => {
+test('a saved example that contradicts the request can be replaced once, and the person sees the change', async t => {
   const { offered, told, conversation, call, path } = await propose(t, [{ examples: complete }], [{ rule: wrong, examples: [...complete, low] }, { rule: wrong, examples: revised }]);
   assert.match(told[0].next, /unchanged from the saved version: NormalOrder/);
   assert.deepEqual(byName(offered.review.examples), [...changedOrder, { id: 'LowOrder', kept: true, added: true, changes: [] }]);
@@ -318,7 +314,7 @@ test('a saved example that contradicts the request can be replaced once, and the
   assert.deepEqual(review.behavior.miniApp.review, offered.review);
 });
 
-test('an unknown second action prevents replacing a saved example with a known mismatch', { skip }, async t => {
+test('an unknown second action prevents replacing a saved example with a known mismatch', async t => {
   const write = (...args) => {
     const candidate = reply(...args), scenario = candidate.cases.find(item => item.id === 'NormalOrder');
     const first = scenario.actions[0];
@@ -337,12 +333,12 @@ test('an unknown second action prevents replacing a saved example with a known m
   assert.equal(conversation.offer, null);
 });
 
-test('a revision that updates or drops a saved example at once shows that too', { skip }, async t => {
+test('a revision that updates or drops a saved example at once shows that too', async t => {
   const { offered } = await propose(t, [{ examples: complete }], [{ rule: wrong, examples: [refused, withNotes, nowRefused, low, ['Other', 'high', [], '', false]] }]);
   assert.deepEqual(byName(offered.review.examples), [...changedOrder, { id: 'OtherTask', kept: false, changes: [] }, { id: 'LowOrder', kept: true, added: true, changes: [] }, { id: 'Other', kept: true, added: true, changes: [] }]);
 });
 
-test('a revision that keeps every saved example says nothing about changes', { skip }, async t => {
+test('a revision that keeps every saved example says nothing about changes', async t => {
   const { offered } = await propose(t, [{ examples: complete }], [{ examples: complete }]);
   assert.equal(offered.review.examples, undefined);
 });
@@ -353,13 +349,13 @@ for (const [name, first, second] of [
   ['a saved example by changing the rule instead', { rule: wrong, examples: complete }, { examples: complete }],
   ['the rule together with a saved example', { rule: wrong, examples: [...complete, low] }, { rule: 'input.priority != "low" && !input.hasNotes', examples: revised }],
   ['another example', { rule: wrong, examples: [...complete, low] }, { rule: wrong, examples: [refused, withNotes, nowRefused, otherTask, ['LowOrder', 'low', ['order'], '', true]] }],
-]) test(`a revision may not change the expected result of ${name}`, { skip }, async t => {
+]) test(`a revision may not change the expected result of ${name}`, async t => {
   const { conversation } = await propose(t, [{ examples: complete }], [first, second].filter(Boolean));
   assert.equal(conversation.status, 'BLOCKED');
   assert.equal(conversation.offer, null);
 });
 
-test('an added example that fails withdraws the earlier proposal', { skip }, async t => {
+test('an added example that fails withdraws the earlier proposal', async t => {
   const first = { rule: wrong, examples: [refused, withNotes, otherTask] };
   const added = { rule: wrong, examples: [...first.examples, normal] };
   const { conversation } = await propose(t, [first, added]);

@@ -5,7 +5,7 @@ import { AppError, notFound, transaction } from './data.mjs';
 import { projectAccess } from './team-native.mjs';
 import { teamModel, teamModelBytes, validateTeamBundle } from './team-runtime.mjs';
 import { createCompiler } from './compiler.mjs';
-import { checkReceipt } from '../sdk/verification.mjs';
+import { checkReceipt } from '@keir/authoring/verification';
 import { BEFORE_CREATE, digest, json } from './extension-catalog.mjs';
 import { normalizeTeamCases, simulateTeam, TEAM_HARNESS } from './team-simulation.mjs';
 import { normalizeTeamAgreement, qualifyAuthoredTeam, teamAgreementUsers, TEAM_BINDINGS, TEAM_QUALIFICATION } from './team-qualification.mjs';

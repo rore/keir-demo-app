@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { ENVIRONMENT, prepareProgram } from '@keir/runtime-node';
-import { admissionModel as admit, digest, json } from '../sdk/identity.mjs';
+import { admissionModel as admit, digest, json } from '@keir/authoring/identity';
 
 export { digest, json };
 // Cache registered execution definitions, not individual authored revisions.
@@ -48,9 +48,9 @@ export const combinedSourceUpdate = definitionId => createdSourceUpdate(definiti
 
 // Persisted definitions retain the original runtime identity.
 const packageIntegrity = 'sha512-tntrT/85XmNV0wmTyW0qG+4BREvsKaBGQt+CF16KssvhhD1sa9TM5I2dzm3TZjJXQ01sdYiPZgnHKFWt4PQ/hA==';
-const installedArchive = 'keir-runtime-node-0.5.1.tgz';
-const installedIntegrity = 'sha512-Q9uf2vD7DmbjIRLIau8ngE8pyLXAm3EJO0Ilmapsv02tWnqI3VuSqwTxBcRC+Sqdur+ghnMumO5QAsaR5ee68w==';
-const installedFilesDigest = 'sha256:b5077d7a34a7c68d6366b078d5a185f756b15c7ba92885c916c56b39bc724cbd';
+const installedArchive = 'keir-runtime-node-0.5.2.tgz';
+const installedIntegrity = 'sha512-Ig5+0yVDFq+/OucQI348wD6+7iyjdiuKrkaDSC07wgXRBP9uc+NpIuvhkWXvmRouiFpqV2HxT4Yl5n1ri/Ti+A==';
+const installedFilesDigest = 'sha256:73b5e4b0c998a6086ebfdee307abf4179e54bedf5f9a78b32118415f2aa6f6a2';
 const core040Integrity = 'sha512-BmA7SC7gIYHFmqVlDPcG4Cv51OYRsGRNAImh3AraBZQ2BVhE7YpKIQbkTTSz/wTiZDpIrl1EV9aYxdZ2anDmTw==';
 const core031Integrity = 'sha512-LZZjmNa3zeKE+BDqOzFPPXlQcIzeN/Ah8wohvaRjIc1rGh46hPFriL4E4z8sVNvHlYaAlVMd2yffjLR2qTs90g==';
 const previousIntegrity = 'sha512-9MJu5RronOfAW78xZ/uj7Y28/1ZkKEz8pNUgqn7O+AsqL/Z3q9tGfbF00q8OUEiD78Ot/HiMhPPhpVuRtAR84w==';
@@ -251,11 +251,11 @@ export function definitionFormats(pins) {
 }
 
 function verifyRuntimePackage() {
-  const runtime = JSON.parse(load('vendor/keir-0.5.1-provenance.json'));
+  const runtime = JSON.parse(load('vendor/keir-0.5.2-provenance.json'));
   const installedRoot = new URL('../', import.meta.resolve('@keir/runtime-node'));
   const installed = JSON.parse(readFileSync(new URL('package.json', installedRoot)));
   if (runtime.archive !== installedArchive || runtime.integrity !== installedIntegrity
-      || installed.name !== '@keir/runtime-node' || installed.version !== '0.5.1'
+      || installed.name !== '@keir/runtime-node' || installed.version !== '0.5.2'
       || 'sha512-' + createHash('sha512').update(load('vendor/' + installedArchive)).digest('base64') !== installedIntegrity
       || digest(json(runtime.files ?? null)) !== installedFilesDigest
       || json(environment) !== json(runtime.environment) || json(environment) !== json(ENVIRONMENT)) throw new Error('Invalid runtime package');

@@ -9,7 +9,7 @@ import { checkSharedCompletion } from './shared-completion.mjs';
 import { BUNDLE_MANIFEST, COMPOSED_MANIFEST, isTaskBundle, bundleDescriptionOptions, bundleHooks, presentHooks, primaryHook, cachedBundleProof, cachedTaskBundle, checkTaskBundle, compileTaskBundle } from './shared-task-bundle.mjs';
 import { checkMiniApp, miniAppEligible, miniAppReportMatches, preparedPersonalPins, readPersonalMiniApp, validatePersonalMiniAppPlan } from './mini-app-native-check.mjs';
 import { PREPARED_MINI_APP, PreparationError } from './mini-app-preparation.mjs';
-import { checkReceipt } from '../sdk/verification.mjs';
+import { checkReceipt } from '@keir/authoring/verification';
 import { daymarkSemantics, requireCompatibleSemantics, semanticsStatus } from './host-semantics.mjs';
 
 const conflict = () => { throw new AppError(409, 'This extension changed. Review the current version before trying again.'); };

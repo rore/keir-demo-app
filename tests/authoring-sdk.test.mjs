@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { createAuthoring, sqliteStore } from '../sdk/index.mjs';
+import { createAuthoring, sqliteStore } from '@keir/authoring';
 
 const host = {
   id: 'sample',

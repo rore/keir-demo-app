@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import Ajv from 'ajv';
 import { compareMiniApp } from '@keir/runtime-node/mini-app';
-import { observeHost, validInvocations } from '../sdk/verification.mjs';
+import { observeHost, validInvocations } from '@keir/authoring/verification';
 import { AppError, normalizeCreate, openData, prepareSequenceTaskCreate, taskService, transaction } from './data.mjs';
 import { BEFORE_COMPLETE, BEFORE_CREATE, TASK_CREATED, TASK_HOOK, digest, json } from './extension-catalog.mjs';
 import { daymarkPublishedDefinition } from './feasibility-catalog.mjs';

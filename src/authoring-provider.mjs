@@ -1,1 +1,1 @@
-export * from '../sdk/authoring-provider.mjs';
+export * from '@keir/authoring/authoring-provider';

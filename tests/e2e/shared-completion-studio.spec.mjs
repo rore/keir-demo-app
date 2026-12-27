@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { backup } from 'node:sqlite';
 import { start } from '../../src/server.mjs';
+import { readPackagedPreparationPacket } from '../../src/preparation-packet.mjs';
 import { createCompiler } from '../../src/compiler.mjs';
 import { readAuthoringConfig } from '../../src/authoring-config.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
@@ -57,20 +58,15 @@ async function send(page, text) {
 }
 
 
-function studioPreparationPacket() {
-  const { KEIR_PREPARATION_PACKET: directory, KEIR_PREPARATION_MANIFEST_DIGEST: manifestDigest } = process.env;
-  test.skip(!directory && !manifestDigest, 'Stage the reviewed Core preparation packet.');
-  assert.ok(directory && manifestDigest);
-  const read = path => readFileSync(join(directory, path));
-  return { manifestDigest, manifestBytes: read('docs/agents/keir-authoring-skill-v3.json'),
-    skillBytes: read('docs/agents/keir-authoring-skill-v3.md'), referenceBytes: read('docs/specs/language.md'),
-    toolBytes: read('authoring/prepare-candidate-v3.mjs'), semanticsBytes: read('authoring/host-semantics.mjs'),
-    reviewBytes: read('authoring/review.mjs') };
+async function studioPreparationPacket() {
+  const packet = await readPackagedPreparationPacket();
+  assert.ok(packet, 'The installed authoring SDK must supply the preparation packet.');
+  return packet;
 }
 
 test('Personal Studio checks and replaces a native task save rule from the pinned Core packet', async ({ page }) => {
   test.setTimeout(120_000);
-  const preparation = studioPreparationPacket();
+  const preparation = await studioPreparationPacket();
   const requests = [], candidates = [], receipts = [];
   const message = 'Add intake notes before saving.';
   const entrypoint = 'TaskBeforeCreate';
@@ -123,7 +119,7 @@ test('Personal Studio checks and replaces a native task save rule from the pinne
   const open = preparationDirectory => start({ directory, port, preparationDirectory, authoring });
   let host;
   try {
-    host = await open(process.env.KEIR_PREPARATION_PACKET);
+    host = await open();
     await enter(page, host, 'PERSONAL');
     const projectId = taskService(host.db).listProjects('maya').find(project => project.mode === 'PERSONAL').id;
     const selected = () => host.db.prepare("SELECT revision_id,generation,binding_pins FROM extension_selections WHERE owner_id='maya' AND hook_id=?").get(entrypoint);
@@ -214,7 +210,7 @@ test('Personal Studio checks and replaces a native task save rule from the pinne
     expect(host.db.prepare('SELECT count(*) AS n FROM team_revisions').get().n).toBe(0);
     expect(unrelated()).toEqual(otherSlots);
     await host.close();
-    host = await open(null);
+    host = await open(join(directory, 'missing-packet'));
     ({ 'x-session-context': contextToken } = await signIn(page.request, host, 'maya'));
     expect(selected()).toEqual(active);
     await nativeSave('normal', '', 422);
@@ -249,7 +245,7 @@ test('Personal Studio checks and replaces a native task save rule from the pinne
 
 test('Studio prepares, checks, and replaces a Team mini-app from the pinned Core packet', async ({ page, browser }) => {
   test.setTimeout(120_000);
-  const preparation = studioPreparationPacket();
+  const preparation = await studioPreparationPacket();
   const instructions = `${preparation.skillBytes.toString('utf8')}\n\n${preparation.referenceBytes.toString('utf8')}`;
   const first = 'In this Team project, require notes when someone adds a high-priority task. If the notes are blank, don’t save the task and show “Add handoff notes before saving.” Leave other priorities alone.';
   const second = 'Require those handoff notes for normal-priority tasks too. Keep the same message and leave low-priority tasks alone.';
@@ -326,7 +322,7 @@ test('Studio prepares, checks, and replaces a Team mini-app from the pinned Core
   const directory = mkdtempSync(join(process.env.TEMP ?? '.', 'keir-studio-cutover-'));
   let host;
   try {
-    host = await start({ directory, port, preparationDirectory: process.env.KEIR_PREPARATION_PACKET, authoring: {
+    host = await start({ directory, port, authoring: {
       config: readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
         KEIR_AI_MAX_USD: '5', OPENAI_API_KEY: 'offline-fixture' }),
       fetchImpl,
@@ -432,7 +428,7 @@ test('Studio prepares, checks, and replaces a Team mini-app from the pinned Core
 test('ordinary Team Studio checks and replaces an event workflow from the pinned Core packet', async ({ page }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 390, height: 844 });
-  const preparation = studioPreparationPacket();
+  const preparation = await studioPreparationPacket();
   const hooks = ['TaskCreated', 'TaskCompleted'], authored = [], receipts = [];
   let historical, dispatches = 0;
   const texts = ['Tag intake tasks after save and completion.', 'Use the revised tags for new intake tasks.'];
@@ -486,7 +482,7 @@ test('ordinary Team Studio checks and replaces an event workflow from the pinned
       },
     };
     const boot = (data, preparationDirectory) => start({ directory: data, port, preparationDirectory, authoring });
-    host = await boot(directory, process.env.KEIR_PREPARATION_PACKET);
+    host = await boot(directory);
     host.team = taskService(host.db).createProject('maya', { name: 'Fulfillment Team', mode: 'TEAM' });
     await enter(page, host, 'TEAM');
     const projectId = host.team.id, proposal = page.getByRole('region', { name: 'Current proposal' });
@@ -637,7 +633,7 @@ test('ordinary Team Studio checks and replaces an event workflow from the pinned
     await native(oldTask, hooks[1], original);
     expect(host.db.prepare('SELECT count(*) AS n FROM shared_completion_events WHERE receipt IS NOT NULL').get().n).toBe(3);
     await host.close();
-    host = await boot(copy, process.env.KEIR_PREPARATION_PACKET);
+    host = await boot(copy);
     headers = await signIn(page.request, host, 'maya');
     const reopened = await page.request.get(`${studio}?discussion=new`, { headers });
     expect((await reopened.json()).availability.available).toBe(true);
@@ -655,7 +651,7 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
   const { KEIR_JVM_LOT_FIXTURE: directory, KEIR_JVM_RUNTIME_JAR: runtimeJar } = process.env;
   test.skip(!directory && !runtimeJar, 'Stage the Core JVM lot fixture and runtime JAR.');
   assert.ok(directory && runtimeJar);
-  const preparation = studioPreparationPacket();
+  const preparation = await studioPreparationPacket();
   const adapter = jvmLotHost({ directory, runtimeJar });
   const discover = adapter.discover;
   const isolation = adapter.isolation;
@@ -922,7 +918,7 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
 test('edition-3 Studio receives the real JVM catalog without a preparation lifecycle', async ({ page }) => {
   const fixture = process.env.KEIR_JVM_FIXTURE;
   test.skip(!fixture, 'Set KEIR_JVM_FIXTURE to the JVM fixture source root.');
-  const preparation = studioPreparationPacket();
+  const preparation = await studioPreparationPacket();
   const entries = ['conformance/keir-3/dcm-inventory.json', 'examples/node-host/pre-operation/dcm.json'].map(path => {
     const bytes = readFileSync(join(fixture, path));
     const { format, domain, types, entrypoints, capabilities } = JSON.parse(bytes);

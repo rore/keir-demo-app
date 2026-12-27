@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { readAuthoringConfig } from '../src/authoring-config.mjs';
 import { openData, taskService } from '../src/data.mjs';
 import { daymarkFeasibilityCatalog } from '../src/feasibility-catalog.mjs';
@@ -10,7 +8,7 @@ import { daymarkSemantics, requireCompatibleSemantics, semanticsStatus } from '.
 import { createCompiler } from '../src/compiler.mjs';
 import { readTeamMiniApp } from '../src/mini-app-native-check.mjs';
 import { PREPARED_MINI_APP, preparePublishedMiniApp } from '../src/mini-app-preparation.mjs';
-import { loadPreparationPacket } from '../src/preparation-packet.mjs';
+import { loadPreparationPacket, readPackagedPreparationPacket } from '../src/preparation-packet.mjs';
 import { candidateArgs, requestTool } from './fixtures/candidate-wire.mjs';
 import { jvmLotHost } from './fixtures/jvm-lot-host.mjs';
 import { openStudio, preparingPacket, settled, studioInput, studioPath, until } from './fixtures/scoped-studio.mjs';
@@ -88,10 +86,8 @@ async function daymark(t, mode) {
   return { db, app, call, post, check, turnOn, rows, save, complete, change: next => { current = next; } };
 }
 
-test('Daymark describes everything it offers in both scopes', async t => {
-  const packet = process.env.KEIR_PREPARATION_PACKET;
-  if (!packet) return t.skip('Stage the Core preparation packet.');
-  const { readHostSemantics } = await import(`data:text/javascript;base64,${readFileSync(join(packet, 'authoring/host-semantics.mjs')).toString('base64')}`);
+test('Daymark describes everything it offers in both scopes', async () => {
+  const { readHostSemantics } = await loadPreparationPacket(await readPackagedPreparationPacket());
   for (const target of ['TEAM:x', 'PERSONAL:x']) {
     const { entries } = daymarkFeasibilityCatalog({ target }), described = readHostSemantics(daymarkSemantics({ target }), entries);
     assert.equal(described.problem, undefined, JSON.stringify(described.problem));
@@ -100,10 +96,8 @@ test('Daymark describes everything it offers in both scopes', async t => {
   }
 });
 
-test('Daymark shows a later effect only for a later event and the same task title and project', async t => {
-  const input = process.env.KEIR_PREPARATION_PACKET;
-  if (!input) return t.skip('Stage the Core preparation packet.');
-  const { reviewPrograms } = await import(`data:text/javascript;base64,${readFileSync(join(input, 'authoring/review.mjs')).toString('base64')}`);
+test('Daymark shows a later effect only for a later event and the same task title and project', async () => {
+  const { reviewPrograms } = await loadPreparationPacket(await readPackagedPreparationPacket());
   const project = value => ({ literal: value, type: 'ProjectId' }), status = { status: quote('NO_OP') };
   for (const target of ['TEAM:x', 'PERSONAL:x']) {
     const { entries } = daymarkFeasibilityCatalog({ target }), semantics = daymarkSemantics({ target });
@@ -309,11 +303,7 @@ for (const mode of ['TEAM', 'PERSONAL']) test(`${mode}: a changed guarantee is r
 });
 
 test('an operation Daymark has not described is not offered to the assistant and cannot be used', async t => {
-  const { KEIR_PREPARATION_PACKET: directory, KEIR_PREPARATION_MANIFEST_DIGEST: manifestDigest } = process.env;
-  if (!directory) return t.skip('Stage the Core preparation packet.');
-  const bytes = path => readFileSync(join(directory, path));
-  const packet = { manifestDigest, manifestBytes: bytes('docs/agents/keir-authoring-skill-v3.json'), skillBytes: bytes('docs/agents/keir-authoring-skill-v3.md'),
-    referenceBytes: bytes('docs/specs/language.md'), toolBytes: bytes('authoring/prepare-candidate-v3.mjs'), semanticsBytes: bytes('authoring/host-semantics.mjs'), reviewBytes: bytes('authoring/review.mjs') };
+  const packet = await readPackagedPreparationPacket();
   assert.ok(await loadPreparationPacket(packet));
   const db = openData(':memory:'), requests = [], projectId = taskService(db).createProject('maya', { name: 'Partial', mode: 'TEAM' }).id;
   const uses = [['TaskCreated', [source, { id: 'open', call: 'tasks.openMatch', args: { projectId: cel('task.projectId'), title: quote('Shared') } }],

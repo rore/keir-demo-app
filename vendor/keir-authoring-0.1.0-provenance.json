@@ -1,0 +1,223 @@
+{
+  "repository": "https://github.com/rore/keir-core",
+  "revision": "d95df86e894f87e793bf5b92a2091d37353be5e2",
+  "status": "verified-candidate",
+  "release": null,
+  "plannedRelease": "v0.5.2",
+  "qualification": "locally staged Core release assets checked against SHA256SUMS",
+  "package": "@keir/authoring",
+  "version": "0.1.0",
+  "archive": "keir-authoring-0.1.0.tgz",
+  "sha256": "sha256:c0550f81fee8474db5955e1e10db9961e3d2c4593b30354c3649dcf63e6d0d5b",
+  "integrity": "sha512-EPj0lY4rSFdVrOpoli4vLTDb9vRdOb3674uS0h/tmIDYUXQwny6347txGAEmxhj53xwi6SSY2yN5jMVSO2mKdg==",
+  "files": [
+    {
+      "path": "LICENSE",
+      "sha256": "sha256:1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6"
+    },
+    {
+      "path": "README.md",
+      "sha256": "sha256:3daa4dd7e02af1a368591072f545bff3c3abe57906532241ab4b708f7e85afd5"
+    },
+    {
+      "path": "authoring-config.mjs",
+      "sha256": "sha256:e92cb61c7bec8385ffb9fc3f5c672688ff7c1c5ee428c111e6906c9cc69746f5"
+    },
+    {
+      "path": "authoring-provider.mjs",
+      "sha256": "sha256:bc359c35f261b66771be6b249271b332e66983109573b449553699ffc57cac49"
+    },
+    {
+      "path": "authoring-transcript.mjs",
+      "sha256": "sha256:8e05f444be6675a880104eb12afc28608d6991b10841be4953792c19d1bf59cd"
+    },
+    {
+      "path": "compiler.mjs",
+      "sha256": "sha256:cf7941db919f3da1d2c45f4d3f2dc64f1eabd18e660369c5cda59540823455b3"
+    },
+    {
+      "path": "dist/compiler-batch-provenance.json",
+      "sha256": "sha256:48fd652aa8b524e2531122b820ef2554f6b0146c24035e02d793c2d8a0607dcd"
+    },
+    {
+      "path": "dist/compiler-notices/LICENSE",
+      "sha256": "sha256:1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6"
+    },
+    {
+      "path": "dist/compiler-notices/THIRD-PARTY.txt",
+      "sha256": "sha256:d3c9d8d036696fbbf6f1214ca87a65344e9880fc33b96395b16c50d10587fcb3"
+    },
+    {
+      "path": "dist/compiler-notices/third-party/antlr4-runtime-4.13.2-LICENSE",
+      "sha256": "sha256:3db1fb3ee79a4b4f9918fc4d0f6133bf18a3cf787f126cd22f8aa9b862281c0c"
+    },
+    {
+      "path": "dist/compiler-notices/third-party/com.fasterxml.jackson.core/jackson-core/2.19.2/META-INF/FastDoubleParser-LICENSE",
+      "sha256": "sha256:cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "path": "dist/compiler-notices/third-party/com.fasterxml.jackson.core/jackson-core/2.19.2/META-INF/FastDoubleParser-NOTICE",
+      "sha256": "sha256:aa057961a9ac52f1a63a8ae5ae437aa8355a69a0876aa8b5d1ecd6e35944be3c"
+    },
+    {
+      "path": "dist/compiler-notices/third-party/com.fasterxml.jackson.core/jackson-core/2.19.2/META-INF/LICENSE",
+      "sha256": "sha256:cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "path": "dist/compiler-notices/third-party/com.fasterxml.jackson.core/jackson-core/2.19.2/META-INF/NOTICE",
+      "sha256": "sha256:0a0042db627fe915c6a1d9ef74927af5081446063e8888494be6718d692dd2b8"
+    },
+    {
+      "path": "dist/compiler-notices/third-party/com.fasterxml.jackson.core/jackson-core/2.19.2/META-INF/thirdparty-LICENSE",
+      "sha256": "sha256:6e0e5b6e6389568c1669163fdf40cee2143be58960be0a4e2f1428805505170d"
+    },
+    {
+      "path": "dist/compiler-notices/third-party/com.google.guava/failureaccess/1.0.3/META-INF/LICENSE",
+      "sha256": "sha256:cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "path": "dist/compiler-notices/third-party/com.google.guava/guava/33.6.0-jre/META-INF/LICENSE",
+      "sha256": "sha256:cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "path": "dist/compiler-notices/third-party/org.threeten/threeten-extra/1.10.0/META-INF/LICENSE.txt",
+      "sha256": "sha256:decba4464d41e505481403488af67078ce7078eacb164ccf78146c2d12e1206e"
+    },
+    {
+      "path": "dist/compiler-notices/third-party/protobuf-java-4.35.1-LICENSE",
+      "sha256": "sha256:6e5e117324afd944dcf67f36cf329843bc1a92229a8cd9bb573d7a83130fea7d"
+    },
+    {
+      "path": "dist/compiler-notices/third-party/re2j-1.8-LICENSE",
+      "sha256": "sha256:26a6133577cc8e48d7c002ac4d4a554786e7c0e1732e10f2db205e5e494c411b"
+    },
+    {
+      "path": "dist/compiler-pins.mjs",
+      "sha256": "sha256:480356c8d8ed065da34d1607b8c703790876656c05bc075e4f541dd0a8cb4323"
+    },
+    {
+      "path": "dist/compiler-provenance.json",
+      "sha256": "sha256:63bca6b7b901eade69deb0de2c192801b46c563297bbd6c531b7b2044cbfc8ee"
+    },
+    {
+      "path": "dist/keir-compiler-batch-0.1.0.jar",
+      "sha256": "sha256:dc1ce1b7163489c0bcd4a80ae52471069034234ed5ac2a0a13295211719e59b5"
+    },
+    {
+      "path": "dist/keir-compiler-java-0.5.2-cli.jar",
+      "sha256": "sha256:f8a60badba77c0c9975ab6eea543df6b5a4bef1f3141891c1dbbdccc53a1529a"
+    },
+    {
+      "path": "dist/manifestBytes",
+      "sha256": "sha256:31eb1773c3aeda291d7c7fa06eccb13336886fafc8edda3f3425b5c1ed831d7d"
+    },
+    {
+      "path": "dist/referenceBytes",
+      "sha256": "sha256:1e51c6380609efdb745684f84d66e5223f8141f55aed39e13480d59120a86136"
+    },
+    {
+      "path": "dist/reviewBytes",
+      "sha256": "sha256:f8db57541473d0fdfaba36d67ee7555899c7455f62c2901e8b88b92602dc8fb5"
+    },
+    {
+      "path": "dist/semanticsBytes",
+      "sha256": "sha256:aab03c45116b01644c6451953abe88087302b00d2f8e0042aed2e1fd1e836a9c"
+    },
+    {
+      "path": "dist/skillBytes",
+      "sha256": "sha256:d26e52553aefe034758c97d964f7291a233dc3b10fc80d1abce721513603261f"
+    },
+    {
+      "path": "dist/studio/StudioComposer.d.ts",
+      "sha256": "sha256:f5192323bd53ef3fcdd94a03120d95b3c4c5dc08e7ff26956f9875660198cbc5"
+    },
+    {
+      "path": "dist/studio/StudioComposer.js",
+      "sha256": "sha256:22eb785a74eeeae755350311eb0853c3f8e97348cdcba954ff8828366f5390b7"
+    },
+    {
+      "path": "dist/studio/index.d.ts",
+      "sha256": "sha256:e5e743a0c556a1b26f6862cb51aadab1f5536a33e84d5982c751a2314e29014f"
+    },
+    {
+      "path": "dist/studio/index.js",
+      "sha256": "sha256:5357a1fce3c8d7822c5e1e8aecf392aec8c0a8284a0643d4628c6dde109b522c"
+    },
+    {
+      "path": "dist/studio/package.json",
+      "sha256": "sha256:dbf8353f77358bc12169b7bb7301e1978d5b503e002ee927229a8993672818fc"
+    },
+    {
+      "path": "dist/studio/rule-changes.d.ts",
+      "sha256": "sha256:2c9ef882751b8909282efda46d55c3e6ea4f194b955397322188a094b429c793"
+    },
+    {
+      "path": "dist/studio/rule-changes.js",
+      "sha256": "sha256:39e988022c9c23f9240977e0c3a502e227fdec780ab78d9650382142db5ef191"
+    },
+    {
+      "path": "dist/studio/rules.d.ts",
+      "sha256": "sha256:99269096f4b3fa6dec48958c51e06d77aa8abf249390d08d6d7c41d5e7953a56"
+    },
+    {
+      "path": "dist/studio/rules.js",
+      "sha256": "sha256:a8a196e227b012bc6fda68cd9d627723754afbb0ec2eddb6e8959b0225d52c5c"
+    },
+    {
+      "path": "dist/studio/state.d.ts",
+      "sha256": "sha256:3d23502be0a7107e4c811f19518ddaf3ce27823e26241123b60eabfe8ac7ee5f"
+    },
+    {
+      "path": "dist/studio/state.js",
+      "sha256": "sha256:d43aa81f5bc89faa359e0f97c814ba25155591ff078fbb9bfd40f8c7c9683230"
+    },
+    {
+      "path": "dist/toolBytes",
+      "sha256": "sha256:4a624cd34908e696b4bb11b5d71936308f3d77f1351ef1512ad2b12d49073cb6"
+    },
+    {
+      "path": "identity-bytes.mjs",
+      "sha256": "sha256:043ae47ce06af73e0b97f3ab600c4a699196932186bb6331ef6fda60a40bfc21"
+    },
+    {
+      "path": "identity.mjs",
+      "sha256": "sha256:3bfc8decbd33f7d563fcd0733225c4b46a3bc5ba8bf4f30b6bffad57029eb31f"
+    },
+    {
+      "path": "index.d.ts",
+      "sha256": "sha256:8ba5f30d0274ea48ca0dae6c53d119a40acfdd2b675dfbe050922ee79d2d6aee"
+    },
+    {
+      "path": "index.mjs",
+      "sha256": "sha256:4227ae17be0a2dfe6e0d1ddbedf5f6599a6f4b6279eddbc2efbb50f0bc8d9a73"
+    },
+    {
+      "path": "keir-authoring-agent.mjs",
+      "sha256": "sha256:59d77a1d900cae3d7c19c7aee825c36b4de9845d019f4eed61c34501564825aa"
+    },
+    {
+      "path": "mini-app-authoring.mjs",
+      "sha256": "sha256:eeda388bbed6863487db108abfed7b4c8f5d6dd1a15c5dbd2e3bfa329615170d"
+    },
+    {
+      "path": "mini-app-preparation.mjs",
+      "sha256": "sha256:8d40543998197b82ae0c343e873655b0aaa1786c394701690fa8af94380d4c51"
+    },
+    {
+      "path": "package.json",
+      "sha256": "sha256:d641577b40baf49430478d5eb4d6d59493f45d6c7df17cd3a0f910e97a4d9c26"
+    },
+    {
+      "path": "preparation-packet.mjs",
+      "sha256": "sha256:6160eec8951556cf2bf8ac73fa349355ebd5756b2e53fefd622bf4e9127fe8ab"
+    },
+    {
+      "path": "sqlite.mjs",
+      "sha256": "sha256:d4cfb29fb2c0c3ad610a21593ad0cfb50ccde79fe18d7adc6817d756bf98544f"
+    },
+    {
+      "path": "verification.mjs",
+      "sha256": "sha256:248ec49ac57f120ab8de1387b3d58f25e3f9116b7ceefb3d9110788dad80be9a"
+    }
+  ]
+}

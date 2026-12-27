@@ -1,5 +1,5 @@
 import { AppError } from './data.mjs';
-import { canonicalSourceDigest as sourceDigest } from '../sdk/identity.mjs';
+import { canonicalSourceDigest as sourceDigest } from '@keir/authoring/identity';
 import { admitArtifact, BEFORE_CREATE, BEFORE_COMPLETE, TASK_CREATED, TASK_HOOK, digest, json, ownedProjectDefinition, sharedBeforeCompleteDefinition, sharedBeforeCreateDefinition, sharedCompletionDefinition, sharedCreatedDefinition } from './extension-catalog.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
 import { normalizeTaskTags, normalizeWorkflowTitle } from './task-workflow-values.mjs';

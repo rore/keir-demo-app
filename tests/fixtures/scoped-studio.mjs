@@ -5,7 +5,7 @@ import { createApp } from '../../src/app.mjs';
 import { digest } from '../../src/extension-catalog.mjs';
 
 // A synthetic packet with its own pin. It exercises Studio's turn, accounting and access rules
-// without a staged Core packet. Tests of the published packet use KEIR_PREPARATION_PACKET.
+// without the full Core packet. Tests of the published packet use the installed SDK.
 const packet = read => {
   const bytes = {
     skillBytes: Buffer.from('Synthetic authoring instructions.'),

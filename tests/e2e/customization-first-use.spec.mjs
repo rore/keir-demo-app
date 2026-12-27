@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { readDaymarkPreparationPacket } from '../../src/preparation-packet.mjs';
+import { readPackagedPreparationPacket } from '../../src/preparation-packet.mjs';
 import { teamProjectService } from '../../src/team-native.mjs';
 import { openTechnicalDetails, showConversation, showRule } from '../fixtures/studio-review.mjs';
 import { followUpCandidate, followUpRequest, linkedReviewCandidate, sharedStudioHost, tagged } from '../fixtures/shared-studio-host.mjs';
@@ -10,9 +10,8 @@ const either = 'When I complete a task tagged client or due-soon, add a thank-yo
 const linked = 'Add a linked intake check and keep the task open until it is done.', toLeo = 'Assign the intake check to Leo.';
 async function open(page, width) {
   test.setTimeout(120_000);
-  test.skip(!process.env.KEIR_PREPARATION_PACKET, 'Stage the reviewed Core preparation packet.');
   await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
-  const host = await sharedStudioHost({ preparation: await readDaymarkPreparationPacket(process.env.KEIR_PREPARATION_PACKET),
+  const host = await sharedStudioHost({ preparation: await readPackagedPreparationPacket(),
     proposals: { [either]: tagged('||'), [both]: tagged('&&'), [linked]: linkedReviewCandidate, [toLeo]: context => linkedReviewCandidate(context, { assignee: 'leo' }) } });
   await page.goto(host.origin);
   await page.getByRole('button', { name: /Continue as Maya/ }).click();
@@ -49,10 +48,9 @@ async function person(page, name) {
 
 test('Team due-date comparison names the field and the missing prior value in both panes', async ({ page }, info) => {
   test.setTimeout(120_000);
-  test.skip(!process.env.KEIR_PREPARATION_PACKET, 'Stage the reviewed Core preparation packet.');
   const addDue = 'Set the intake check due on February 2, 2027.';
   const dueAt = '2027-02-02T10:00:00.000Z';
-  const host = await sharedStudioHost({ preparation: await readDaymarkPreparationPacket(process.env.KEIR_PREPARATION_PACKET),
+  const host = await sharedStudioHost({ preparation: await readPackagedPreparationPacket(),
     proposals: { [linked]: linkedReviewCandidate, [addDue]: context => {
       const next = linkedReviewCandidate(context);
       const creation = next.programs.find(program => program.entrypoint === 'TaskCreated');

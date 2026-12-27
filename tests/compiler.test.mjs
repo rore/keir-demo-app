@@ -6,7 +6,7 @@ import { access, cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { CompilerError, createCompiler } from '../src/compiler.mjs';
 import { loadHost, authoringDefinition, TASK_HOOK } from '../src/extension-catalog.mjs';
 import { daymarkFeasibilityCatalog, daymarkPublishedDefinition } from '../src/feasibility-catalog.mjs';
@@ -15,8 +15,8 @@ import { compileBatchInTurn, compileInTurn } from '../src/mini-app-preparation.m
 const root = fileURLToPath(new URL('../', import.meta.url));
 const model = readFileSync(join(root, 'extensions/task-effect/current/dcm.json'));
 const vendor = join(root, 'vendor');
-const jarName = 'keir-compiler-java-0.5.0-cli.jar';
-const jarDigest = '1561dd1cce36c2eb3521442dcedbfd3a0ba4f1781b1e052a079ecdab32366c36';
+const dist = fileURLToPath(new URL('./dist/', import.meta.resolve('@keir/authoring/compiler')));
+const jarName = 'keir-compiler-java-0.5.2-cli.jar';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const source = Buffer.from(JSON.stringify({
   language: 'keir/2', domain: { ...JSON.parse(model).domain, fingerprint: 'sha256:' + sha(model) },
@@ -81,21 +81,20 @@ async function cleaned(call) {
 }
 
 test('distribution is the pinned independent compiler and notice metadata resolves', async () => {
-  const info = JSON.parse(await readFile(join(vendor, 'compiler-provenance.json')));
-  assert.equal(sha(await readFile(join(vendor, jarName))), info.artifact.sha256.slice(7));
+  const info = JSON.parse(await readFile(join(dist, 'compiler-provenance.json')));
+  const bytes = await readFile(join(dist, jarName));
+  assert.equal('sha256:' + sha(bytes), info.artifact.sha256);
   assert.equal(info.artifact.file, jarName);
-  assert.equal(info.artifact.sha256, 'sha256:' + jarDigest);
-  assert.equal(info.artifact.bytes, 8_826_669);
+  assert.equal(info.artifact.sha256, 'sha256:f8a60badba77c0c9975ab6eea543df6b5a4bef1f3141891c1dbbdccc53a1529a');
+  assert.equal(info.artifact.bytes, bytes.length);
+  assert.equal(info.artifact.bytes, 8_826_673);
   assert.equal(info.compiler, 'keir-compiler-java/0.5.0');
-  assert.equal(info.status, 'verified-candidate');
-  assert.equal(info.release, null);
-  assert.equal(info.source.revision, 'b9782d1cb7dd7106d44878f7199cbd4774e91510');
-  assert.deepEqual(info.distribution, { file: 'keir-compiler-cli-0.5.0.zip',
-    sha256: 'sha256:ec36271caaa55714257601c2f8bc7aa19f2ced76858f02b15021dacd3a138e76' });
-  const notices = await readFile(join(vendor, info.notices), 'utf8');
+  assert.equal(info.core, '0.5.2');
+  assert.equal(info.revision, 'd95df86e894f87e793bf5b92a2091d37353be5e2');
+  const notices = await readFile(join(dist, 'compiler-notices/THIRD-PARTY.txt'), 'utf8');
   assert.equal((notices.match(/ sha256:[a-f0-9]{64}/g) ?? []).length, 19);
-  assert.match(await readFile(join(vendor, 'compiler-0.5.0-notices/LICENSE'), 'utf8'), /Apache License/);
-  assert.match(await readFile(join(vendor, 'compiler-0.5.0-notices/third-party/protobuf-java-4.35.1-LICENSE'), 'utf8'), /Redistribution/);
+  assert.match(await readFile(join(dist, 'compiler-notices/LICENSE'), 'utf8'), /Apache License/);
+  assert.match(await readFile(join(dist, 'compiler-notices/third-party/protobuf-java-4.35.1-LICENSE'), 'utf8'), /Redistribution/);
 });
 
 test('safe direct argv, immutable byte snapshots and minimal JVM environment', async t => {
@@ -117,7 +116,7 @@ test('safe direct argv, immutable byte snapshots and minimal JVM environment', a
   assert.equal(call.args[0], '-Xmx256m');
   assert.equal(call.args[1], '-XX:-UsePerfData');
   assert.equal(call.args.length, 8);
-  assert.equal(sha(await readFile(call.args[5])), jarDigest);
+  assert.deepEqual(await readFile(call.args[5]), await readFile(join(dist, jarName)));
   assert.deepEqual(await readFile(call.args[6]), Buffer.from('submitted bytes'));
   assert.deepEqual(await readFile(call.args[7]), model);
   assert.deepEqual(Object.keys(call.options.env).filter(key => call.options.env[key] !== undefined && !['PATH', 'SystemRoot', 'WINDIR', 'SystemDrive', 'TEMP', 'TMP'].includes(key)), []);
@@ -316,17 +315,17 @@ test('bad or missing distribution pins never execute and recover after repair', 
   const f = fixture(t);
   const compiler = createCompiler({ modelBytes: model }, { launch: f.launch, distributionDirectory: directory });
   await assert.rejects(compiler.compile(source), unavailable);
-  for (const name of [jarName, 'compiler-provenance.json']) await cp(join(vendor, name), join(directory, name));
+  for (const name of [jarName, 'compiler-provenance.json']) await cp(join(dist, name), join(directory, name));
   const info = JSON.parse(await readFile(join(directory, 'compiler-provenance.json')));
   info.artifact.sha256 = 'sha256:' + '0'.repeat(64);
   await writeFile(join(directory, 'compiler-provenance.json'), JSON.stringify(info));
   await assert.rejects(compiler.compile(source), unavailable);
-  await cp(join(vendor, 'compiler-provenance.json'), join(directory, 'compiler-provenance.json'));
+  await cp(join(dist, 'compiler-provenance.json'), join(directory, 'compiler-provenance.json'));
   const altered = await readFile(join(directory, jarName)); altered[0] ^= 1;
   await writeFile(join(directory, jarName), altered);
   await assert.rejects(compiler.compile(source), unavailable);
   assert.equal(f.calls.length, 0);
-  await cp(join(vendor, jarName), join(directory, jarName));
+  await cp(join(dist, jarName), join(directory, jarName));
   await compiler.compile(source);
   await cleaned(f.calls[0]);
 });
@@ -370,13 +369,10 @@ const java = process.env.KEIR_JAVA_BIN ?? (process.env.JAVA_HOME ? join(process.
 const checked = spawnSync(java, ['-version'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
 const qualifiedJava = checked.status === 0 && /version "(?:2[1-9]|[3-9][0-9])\./.test(checked.stderr ?? '');
 
-test('actual pinned compiler works from a standalone directory and preserves raw/canonical identity distinction', { skip: !qualifiedJava && !process.env.CI }, async t => {
+test('actual installed compiler preserves raw/canonical identity distinction and matches the legacy oracle', { skip: !qualifiedJava && !process.env.CI }, async t => {
   assert.ok(qualifiedJava, 'Qualified Java 21 is required for compiler qualification in CI.');
   const directory = await temporary(t);
-  await cp(join(root, 'sdk/compiler.mjs'), join(directory, 'src/compiler.mjs'));
-  for (const name of [jarName, 'compiler-provenance.json']) await cp(join(vendor, name), join(directory, 'vendor', name));
-  const imported = await import(pathToFileURL(join(directory, 'src/compiler.mjs')));
-  const compiler = imported.createCompiler({ modelBytes: model, javaExecutable: java });
+  const compiler = createCompiler({ modelBytes: model, javaExecutable: java });
   // Keep the original golden oracle on its exact old compiler/model/source. Never relabel its bytes.
   const oldJar = await readFile(join(vendor, 'keir-compiler-java-0.4.0-cli.jar'));
   assert.equal(sha(oldJar), 'd008f1ac152888e504f2753359caa98ba20af55d44d765edba60157858c9b413');
@@ -412,7 +408,7 @@ test('actual pinned compiler works from a standalone directory and preserves raw
   }
   for (const path of ['title', 'workflow']) {
     const oldModel = await readFile(join(root, 'extensions/task-effect', path, 'dcm.json'));
-    const rejectedModel = await imported.createCompiler({ modelBytes: oldModel, javaExecutable: java }).compile(source);
+    const rejectedModel = await createCompiler({ modelBytes: oldModel, javaExecutable: java }).compile(source);
     assert.equal(rejectedModel.artifact, null);
     assert.equal(rejectedModel.diagnostics[0].path, '/dcm/format');
   }
@@ -426,10 +422,11 @@ const frame = (...jobs) => `const int = n => { const b = Buffer.alloc(4); b.writ
 process.stdout.write(Buffer.concat([${jobs.map(([status, text, size = text.length]) => `int(${status}), int(${size}), Buffer.from(${JSON.stringify(text)})`).join(', ')}, int(${jobs.length})]));`;
 const two = () => [{ source, definition: batchDefinition() }, { source: Buffer.from('{'), definition: batchDefinition() }];
 
-test('the batch launcher is pinned to its own bytes and to the unchanged compiler', async () => {
-  const info = JSON.parse(await readFile(join(vendor, 'compiler-batch-provenance.json')));
-  const bytes = await readFile(join(vendor, info.artifact.file));
+test('the packaged batch launcher is pinned to its own bytes and compiler producer', async () => {
+  const info = JSON.parse(await readFile(join(dist, 'compiler-batch-provenance.json')));
+  const bytes = await readFile(join(dist, info.artifact.file));
   assert.equal('sha256:' + sha(bytes), info.artifact.sha256);
+  assert.equal(info.artifact.sha256, 'sha256:dc1ce1b7163489c0bcd4a80ae52471069034234ed5ac2a0a13295211719e59b5');
   assert.equal(bytes.length, info.artifact.bytes);
   assert.equal(info.compiler, 'keir-compiler-java/0.5.0');
 });
@@ -537,14 +534,14 @@ test('a batch that could not be cleaned up gives no result and keeps the slot', 
 
 test('a changed launcher, its pin or an untrusted definition stops the batch but not a single source', async t => {
   const directory = await temporary(t), f = fixture(t), batch = 'keir-compiler-batch-0.1.0.jar', provenance = 'compiler-batch-provenance.json';
-  for (const name of [jarName, 'compiler-provenance.json']) await cp(join(vendor, name), join(directory, name));
+  for (const name of [jarName, 'compiler-provenance.json']) await cp(join(dist, name), join(directory, name));
   const compiler = createCompiler({ modelBytes: model }, { launch: f.launch, distributionDirectory: directory });
   await assert.rejects(compiler.compileBatch(two()), unavailable);
-  await cp(join(vendor, provenance), join(directory, provenance));
+  await cp(join(dist, provenance), join(directory, provenance));
   const altered = await readFile(join(vendor, batch)); altered[0] ^= 1;
   await writeFile(join(directory, batch), altered);
   await assert.rejects(compiler.compileBatch(two()), unavailable);
-  await cp(join(vendor, batch), join(directory, batch));
+  await cp(join(dist, batch), join(directory, batch));
   await assert.rejects(compiler.compileBatch([two()[0], { source, definition: { ...batchDefinition(), dcmBytes: Buffer.from('{}') } }]), unavailable);
   assert.equal(f.calls.length, 0);
   await compiler.compile(source);

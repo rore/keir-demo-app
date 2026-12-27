@@ -1,4 +1,4 @@
-import { verifyProposal } from '../sdk/verification.mjs';
+import { verifyProposal } from '@keir/authoring/verification';
 import { checkMiniApp, readPersonalMiniApp, readTeamMiniApp } from './mini-app-native-check.mjs';
 import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
 

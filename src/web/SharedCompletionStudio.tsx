@@ -1,7 +1,7 @@
 import { differingWords, ruleChanges, type Labelled, type Phrase, type RuleFacts } from "./rule-changes";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import StudioComposer from "./StudioComposer";
-import { RuleChangeList, DecisionButton } from "../../sdk/studio/rules";
+import { RuleChangeList, DecisionButton } from "@keir/authoring/studio/rules";
 import { RuleLines } from "./DaymarkRules";
 export { RuleLines, RuleSummary } from "./DaymarkRules";
 import { MoreRow } from "./MoreRow";
@@ -287,7 +287,7 @@ const comparisonText = (value: string | undefined, field: string | undefined) =>
   field === "due" ? value ?? "No due date" : field === "due date" ? value ?? "Not specified"
     : field === "when it applies" && value ? sentence(value) : value ?? "not set";
 // The part is named only where the same moment has more than one.
-const changeName = ({ part, field }: import("../../sdk/studio/rule-changes").RuleChange, several: boolean) => {
+const changeName = ({ part, field }: import("@keir/authoring/studio/rule-changes").RuleChange, several: boolean) => {
   if (!field) return part;
   const label = field === "due" ? "due date" : field;
   return several ? `${part}: ${label}` : sentence(label);

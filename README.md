@@ -22,30 +22,15 @@ Maya, Leo and Sam are made-up people. Signing in is just picking one, so don't u
 
 ## Turn on the AI assistant
 
-To create customizations you also need three things.
+To create customizations you also need two things. `npm ci` installs the Keir authoring SDK, including the compiler and the assistant's pinned instructions.
 
 **1. Java 21.** The Keir compiler needs it.
 
-**2. The Keir repository, at one fixed version.** It contains the instructions the assistant needs. Get it once, next to the `keir-demo-app` folder:
-
-```sh
-git clone --no-checkout https://github.com/rore/keir-core.git ../keir-core-authoring
-git -C ../keir-core-authoring -c core.autocrlf=false checkout --detach "$(node scripts/authoring-revision.mjs ../keir-core-authoring)"
-```
-
-Then start Daymark with it:
-
-```sh
-KEIR_PREPARATION_PACKET=../keir-core-authoring npm start
-```
-
-In PowerShell, run `$env:KEIR_PREPARATION_PACKET = "../keir-core-authoring"` first, then `npm start`.
-
-The script finds the Core revision matching Daymark's authoring packet. Daymark checks every file before enabling the assistant. If a file differs, tasks and existing customizations still work.
-
-**3. An AI provider key**, from OpenAI or Anthropic. In Daymark, open **Customizations** → **New customization** → **Configure**. The provider may charge you, and you can set a spending limit. [More about AI setup](docs/ai-authoring.md#configure-a-provider)
+**2. An AI provider key**, from OpenAI or Anthropic. In Daymark, open **Customizations** → **New customization** → **Configure**. The provider may charge you, and you can set a spending limit. [More about AI setup](docs/ai-authoring.md#configure-a-provider)
 
 Now [follow the walkthrough](docs/customization-walkthrough.md) in your own copy.
+
+The installed SDK supplies the preparation packet by default. If you set `KEIR_PREPARATION_PACKET` to another folder, Daymark requires the same pinned edition-3 files. An invalid override disables new authoring; tasks and existing customizations remain available.
 
 ## How it works
 
@@ -56,7 +41,7 @@ A business request becomes a Keir extension, using only the capabilities Daymark
 ## More
 
 - [All Daymark documentation](docs/README.md)
-- [Embed the local authoring SDK](sdk/README.md)
+- [Keir release packages](docs/package-provenance.md)
 - [Keir](https://github.com/rore/keir-core): the language, compiler and runtime
 - [Contributing](CONTRIBUTING.md)
 

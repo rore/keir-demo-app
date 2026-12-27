@@ -1,1 +1,1 @@
-export * from '../sdk/authoring-config.mjs';
+export * from '@keir/authoring/authoring-config';
