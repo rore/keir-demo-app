@@ -54,6 +54,14 @@ node src/server.mjs --data-dir .data/team-fixture --port 3179
 Sign in as Maya, open **Shared collection** and add a task. She can't complete it until Leo completes the linked review.
 
 <a id="local-protocol-and-dependency-boundary"></a>
+## Studio
+
+- Studio shows the conversation and the rule side by side. A proposal, the live version and a saved draft are separate views of the rule. Never mix their content or their status.
+- Show what no example tests next to **Confirm and check**.
+- Confirm, approve and turn on are separate decisions, each for an exact version.
+- If the reply to a decision is lost, read the saved state back before you offer the decision again. Reading it back never repeats the decision.
+- Older discussions and proposals are read only.
+
 ## Dependencies
 
 - Node 24.14.1 is the tested version. Its SQLite API is experimental.

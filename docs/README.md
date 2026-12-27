@@ -25,4 +25,4 @@ To learn about Keir itself, read [Inside Keir](https://github.com/rore/keir-core
 
 ## For people working on Daymark
 
-[Contributing](../CONTRIBUTING.md) · [Notes for changing the code](native-task-app-design.md) · [Source map](../src/README.md) · [Tests](../tests/README.md) · [Exact package versions](package-provenance.md) · [Design notes and history](../CONTRIBUTING.md#design-and-history)
+[Contributing](../CONTRIBUTING.md) · [Notes for changing the code](native-task-app-design.md) · [Source map](../src/README.md) · [Tests](../tests/README.md) · [Exact package versions](package-provenance.md)

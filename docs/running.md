@@ -67,19 +67,13 @@ For a separate copy, add `--data-dir`, for example `npm run reset -- --confirm -
 
 <a id="keir-1-cutover"></a>
 <a id="upgrade-an-earlier-database"></a>
-### Upgrade an older database
+### Upgrade
 
-Back up first, keep the matching old app with that backup, and practise on a copy.
+Daymark updates its database when a new version starts for the first time. Back up first, keep the old app with that backup, and practise on a copy.
 
-**From an earlier Keir 2 version:** rules that run after an event stay turned on. The check before saving is added, turned off.
+If the upgrade refuses to start because events are still waiting, use the old app until they finish, then try again. After the upgrade, check in **Customizations** which rules are on.
 
-**From Keir 1:**
-
-1. Use the old app until its waiting work has finished. The upgrade refuses to run while a waiting event hasn't been permanently cancelled.
-2. Upgrade. All rules start turned off, and the old selections can no longer be used.
-3. Create, check, approve and turn on new versions.
-
-Old source, results, events and receipts stay readable. Started or uncertain work can still be looked up. To go back, open the backup with the old app in a separate folder. Anything saved after the backup isn't in it, so review that before replacing a newer database.
+To go back, open the backup with the old app in a separate folder. Anything saved after the backup isn't in it, so review that before you replace a newer database.
 
 ### Upgrade when a rule's meaning changed
 

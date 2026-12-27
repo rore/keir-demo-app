@@ -23,8 +23,4 @@ The full authored-source suite also uses Java 21 and the compiler packaged in th
 
 Daymark is licensed under the [Apache License 2.0](LICENSE). Preserve the bundled third-party licenses and notices under `vendor/` when updating or redistributing dependencies.
 
-## Design and history
-
-Current host internals are described in the [implementation reference](docs/native-task-app-design.md). The [earlier Studio design](docs/extension-studio-design.md) covers the editor that opens customizations saved by earlier versions. The [Studio embedding proposal](docs/historical/studio-embedding.md) came before the [authoring SDK](https://github.com/rore/keir-core/blob/main/authoring-sdk/README.md), which replaced it. The [business-understanding study](docs/studio-business-understanding/concepts.md) and [recommendation](docs/studio-business-understanding/recommendation.md) are scripted design research. The [canvas-era design](docs/historical/extension-studio-canvas-design.md) and [prototype](docs/extension-studio/README.md) preserve earlier work.
-
-The [rejected guided example](https://github.com/rore/keir-demo-app/blob/9eaddae0ed262f06727f440651204e746974979e/docs/studio-guided-example.md) and [superseded on-demand proposal](https://github.com/rore/keir-demo-app/blob/9eaddae0ed262f06727f440651204e746974979e/docs/studio-on-demand-review.md) remain in Git history.
+Before you change the code, read the [notes for changing Daymark](docs/native-task-app-design.md) and [how it uses Keir](docs/read-extension-lifecycle.md).

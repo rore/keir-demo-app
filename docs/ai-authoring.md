@@ -8,7 +8,7 @@ You need [Java 21 and a provider key](../README.md#turn-on-the-ai-assistant). Ta
 
 1. In **Customizations**, choose **New customization**.
 2. Describe what you want and choose **Send**. The assistant can answer, ask a question or make a proposal. A proposal with several rules can take a minute or more. While you wait, Studio shows the current step and the time so far. You can **Stop this request**, or leave the page and come back.
-3. Read the proposal. **What it does** is written by Daymark from the rules themselves, so rely on that. The assistant's summary can be wrong. **What changes** describes both versions in today’s words. For example, changing only a follow-up title leaves the tag condition out of the comparison. The saved version keeps its original wording. If you see **Comparison unavailable**, read both versions before confirming. **The examples don’t test this** lists parts that no example tests. To change anything, send another message.
+3. Read the proposal, next to the conversation. If a rule is already on, **Proposal** and **Live (version 2)** switch between the new rule and the one in use. **What it does** is written by Daymark from the rules themselves, so rely on that. The assistant's summary can be wrong. **What changes** describes both versions in today’s words. For example, changing only a follow-up title leaves the tag condition out of the comparison. The saved version keeps its original wording. If you see **Comparison unavailable**, read both versions before confirming. **The examples don’t test this** lists parts that no example tests. To change anything, send another message.
 4. Choose **Confirm and check**. This saves the proposal and tries it on made-up tasks. It doesn't contact the AI provider or change your tasks.
 5. If the examples match, choose **Approve this draft**.
 6. Choose **Turn on** when you want the rule to run.
@@ -21,7 +21,7 @@ If Studio doesn't offer that check, for example because a different rule is on n
 
 A Personal rule works in all your Personal projects. You can have one on for each moment: before a task is saved, after it's saved, and after it's completed. To use a different rule for the same moment, change the one that's on, or turn it off first.
 
-In a Team project, every discussion works on the project's latest saved version. That includes an old discussion you resume from **History**, even if it was about a different rule. The one exception is a **New discussion** when a rule was turned off and nothing is on. It starts without any earlier rule until it saves a draft of its own.
+In a Team project, every discussion works on the project's latest saved version. **History** opens an older discussion as read only, and its proposals can't be confirmed. If you choose **Resume this discussion**, your next request also starts from the latest saved version, even if that discussion was about a different rule. The one exception is a **New discussion** when a rule was turned off and nothing is on. It starts without any earlier rule until it saves a draft of its own.
 
 <a id="team-projects"></a>
 ### In a Team project
@@ -70,11 +70,9 @@ Check that the examples show each condition making a difference by itself. For a
 
 Checking a version runs its saved examples on made-up tasks. Apart from that and sending a new request, these only read what was saved. They don't send your message or run the rule again, and they don't confirm what the provider charged.
 
-## Work from earlier versions
+## Older saved work
 
-Rules, discussions and results from earlier Daymark versions stay readable. Rules that are on keep running with their original version. You can still review, approve, turn on or turn off an eligible draft.
-
-You can't send messages, save new source or confirm an old proposal in the earlier editors. Start a new customization instead. Some earlier Personal rules read another project. They keep working, but new rules can't do that.
+Older rules and discussions stay readable, and rules that are on keep running. If Studio doesn't let you continue one, start a new customization.
 
 ## Configure a provider
 

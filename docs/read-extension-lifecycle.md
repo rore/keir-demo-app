@@ -247,7 +247,7 @@ If the result is unknown, a task may exist. Don't complete the original task aga
 - A browser request names the exact revision and selection it saw. It can't supply the owner, the compiled rule or a passing result. Daymark checks everything again on the server.
 - Every new revision needs its own check, approval and activation.
 - Daymark compiles only against models it holds itself. It doesn't guess the format or fall back to another compiler.
-- Older rules and receipts keep their original versions. They aren't recompiled. [Package versions](package-provenance.md) lists what each one uses.
+- Older rules and receipts keep their original versions. They aren't recompiled.
 - Editing starts from the saved draft. The rule in use doesn't change until its replacement is turned on.
 - If rules can't run at the moment, no rule can be turned on. Discussing, checking and approving still work.
 - Older advice conversations, scripted examples and their approvals can be read but not continued.
