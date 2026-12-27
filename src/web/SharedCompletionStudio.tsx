@@ -82,9 +82,10 @@ type ConfirmResult = { status: string; draftVersion: number | null; passed: bool
 type ConfirmInput = { runId: string; expectedVersion: number; offerDigest: string };
 type PendingConfirm = ConfirmInput & { target: string; rejected?: true };
 type Message = { sequence: number; id: string; role: string; text: string; offer?: Behavior | null;
+  offerDigest?: string;
   orderedExamples?: OrderedExample[]; orderedExamplesOmitted?: boolean;
   offerCheck?: { status: "CHECKED" | "CHECK_FAILED" | "CHECK_INCONCLUSIVE" | "SAVED_UNCHECKED" | "UNSAVED" | "UNKNOWN"; eligible: boolean };
-  receipt?: ConfirmResult & { offerDigest?: string } };
+  receipt?: ConfirmResult & { offerDigest?: string; offerMessageId?: string } };
 type Page = { messages: Message[]; before: number | null };
 type OrderedExample = { name: string; actions: {
   effect?: { kind: "none" } | { kind: "create"; title: string; linked: boolean; assigneeId: string | null; priority: string; notes: string; tags: string[]; dueAt: string | null }
@@ -96,18 +97,20 @@ type OrderedExample = { name: string; actions: {
 type Conversation = Page & { id: string; version: number; runId: string; status: string; code?: string | null;
   progress?: { step: "WRITING" | "CHECKING" | "FIXING" | "RECHECKING"; elapsedMs: number };
   blockedBy?: string; notPrepared?: { reason: string; next: string };
-  offer: (Behavior & { digest: string; orderedExamples?: OrderedExample[] }) | null;
+  offer: (Behavior & { digest: string; messageId?: string; orderedExamples?: OrderedExample[] }) | null;
+  unsavedHistoryOffer?: { id: string; behavior: Behavior; orderedExamples?: OrderedExample[] };
   canConfirm: boolean; offerStale?: boolean; confirmation: ConfirmResult | null; baseDraftVersion?: number | null };
 type Check = { known: boolean; task: TaskResult | Decision | null };
+type LiveVersion = { behavior: Behavior; version: number | null; orderedExamples?: OrderedExample[] };
 export type ActiveTeam = { status: "off"; generation: number; neutral?: boolean } | { status: "unavailable"; generation: number | null } | {
-  status: "on"; behavior: Behavior | null; label: string | null; generation: number; version: number | null;
-};
+   status: "on"; label: string | null; generation: number;
+ } & Omit<LiveVersion, "behavior"> & { behavior: Behavior | null };
 type Review = { scope: "PERSONAL" | "TEAM"; name: string; unnamed?: boolean; draftVersion: number; behavior: Behavior | null; checked: Check[] | Check[][] | null;
   orderedExamples?: OrderedExample[];
   eligible: boolean; approved: boolean; on: boolean; occupied: boolean; occupants: string[]; token: string | null; inUse: string | null; disableToken: string | null;
   replacesActive?: boolean; turnedOff?: boolean; revoked?: boolean; recheckToken?: string; unchecked?: boolean; selectionChanged?: boolean; semanticsChanged?: boolean;
   neutral?: boolean;
-  legacyDraft: boolean; activeTeam: ActiveTeam | null; earlierPersonal?: { behavior: Behavior; version: number | null } };
+   legacyDraft: boolean; activeTeam: ActiveTeam | null; earlierPersonal?: LiveVersion };
 type Snapshot = { availability: { available: boolean; code?: string | null; tasks?: boolean }; conversation: Conversation | null; review: Review; savedControls?: boolean; canContinue?: boolean;
   recoveredConfirm?: { runId: string; expectedVersion: number; receipt: (ConfirmResult & { offerDigest: string }) | null } };
 type Request = <T>(path: string, method?: string, body?: object, signal?: AbortSignal) => Promise<T>;
@@ -1028,23 +1031,35 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const confirmationNeedsAttention = confirmationPending || confirmation?.status === "UNSAVED";
   const failedTeamOffer = review?.scope === "TEAM" && review.behavior && !uncertain &&
     conversation?.status === "BLOCKED" && conversation.code === "SHARED_OFFER_INVALID" && !conversation.confirmation;
-  const earlierRule = review?.scope === "TEAM" && review.behavior && !review.on && !conversation?.offer &&
+  const pendingOffer = conversation?.offer, historyOffer = conversation?.unsavedHistoryOffer;
+  const presentedOffer = pendingOffer ?? historyOffer?.behavior;
+  const proposalExamples = pendingOffer?.orderedExamples ?? historyOffer?.orderedExamples;
+  const offered = pendingOffer?.messageId ?? pendingOffer?.digest ?? historyOffer?.id;
+  const earlierRule = review?.scope === "TEAM" && review.behavior && !review.on && !pendingOffer &&
     (conversation && !review.unchecked || discussionId === "new") && confirmation?.draftVersion !== review.draftVersion
     ? `${conversation?.runId ?? "new"}:${review.draftVersion}` : null;
   const earlierRuleClosed = !!earlierRule && openedEarlierRule !== earlierRule;
   // Earlier Team work and its emergency stop live here too, so they stay in reach when nothing newer is saved.
-  const hasRule = !!conversation?.offer || !archived && !!(review?.behavior || review?.earlierPersonal || teamControls && (snapshot?.canContinue || snapshot?.savedControls));
-  const [view, setView] = useState(returned?.view ?? "talk"), [current, setCurrent] = useState(false);
-  const [seenOffer, setSeenOffer] = useState<string | null>(null), offered = conversation?.offer?.digest;
+  const hasRule = !!presentedOffer || !archived && !!(review?.behavior || review?.earlierPersonal || teamControls && (snapshot?.canContinue || snapshot?.savedControls));
+  const [view, setView] = useState(returned?.view ?? "talk");
+  const [selection, setSelection] = useState<{ offer?: string; pane: "proposal" | "live" | "draft" }>();
+  const pane = offered && selection?.offer === offered ? selection.pane : "proposal";
+  const [seenOffer, setSeenOffer] = useState<string | null>(null);
   useEffect(() => { if (offered && view === "rule") setSeenOffer(offered); }, [offered, view]);
   const rulePane = useRef<HTMLDivElement>(null);
-  useEffect(() => { setCurrent(false); }, [conversation?.offer?.digest]);
-  useEffect(() => { if (rulePane.current) rulePane.current.scrollTop = 0; }, [conversation?.offer?.digest, current, review?.draftVersion]);
+  useEffect(() => { if (rulePane.current) rulePane.current.scrollTop = 0; }, [offered, pane, review?.draftVersion]);
   const baseDraftVersion = conversation?.baseDraftVersion;
-  const currentDecision = conversation?.offer?.digest ?? (review?.behavior ? review.draftVersion : null);
+  const currentDecision = offered ?? (review?.behavior ? review.draftVersion : null);
   const lastDecision = useRef<typeof currentDecision>(null);
   const messages = [...(history?.messages ?? []), ...(conversation?.messages ?? [])];
-  const unique = [...new Map(messages.map(message => [message.sequence, message])).values()].sort((a, b) => a.sequence - b.sequence);
+  const offerReceipts = new Map(messages.filter(message => message.role === "host" && message.receipt?.offerMessageId)
+    .map(message => [message.receipt!.offerMessageId, message.receipt!]));
+  const unique = [...new Map(messages.map(message => [message.sequence, message])).values()].sort((a, b) => a.sequence - b.sequence).map(message => {
+    const receipt = offerReceipts.get(message.id);
+    if (!receipt || !message.offerDigest || receipt.offerDigest !== message.offerDigest
+        || !Object.hasOwn(historyCheckLabel, receipt.status)) return message;
+    return { ...message, offerCheck: { status: receipt.status as keyof typeof historyCheckLabel, eligible: receipt.eligible === true } };
+  });
   const before = history ? history.before : conversation?.before;
   const latestMessage = conversation?.messages.at(-1)?.sequence;
   const lastMessage = useRef<typeof latestMessage>(undefined);
@@ -1386,12 +1401,19 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
       if (!signal?.aborted) setError("Daymark could not tell whether the request stopped. Check saved work.");
     } finally { setStopPending(false); }
   };
-  const showVersion = (saved: boolean) => {
-    setCurrent(saved);
+  const showVersion = (pane: "proposal" | "live" | "draft", focus = true) => {
+    setSelection({ offer: offered, pane });
+    if (pane === "live" && teamControls) setShowControls(true);
+    if (!focus) return;
     requestAnimationFrame(() => { if (rulePane.current) { rulePane.current.scrollTop = 0; rulePane.current.focus({ preventScroll: true }); } });
   };
   const turnOffButton = useRef<HTMLButtonElement>(null);
   const activeTeam = review?.activeTeam;
+  const earlierLive = review?.scope === "TEAM"
+    ? activeTeam?.status === "on" && activeTeam.behavior ? { ...activeTeam, behavior: activeTeam.behavior } : null
+    : review?.earlierPersonal;
+  const liveVersion: LiveVersion | null | undefined = decisionUnverified ? null : review?.on && review.behavior
+    ? { behavior: review.behavior, version: review.draftVersion } : earlierLive;
   const earlierTeamStop = !review?.on && activeTeam?.status === "on"
     ? { name: activeTeam.label ?? (activeTeam.behavior ? behaviorLabel(activeTeam.behavior) : "Team customization"),
       version: activeTeam.version, generation: activeTeam.generation } : undefined;
@@ -1400,14 +1422,18 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const savedMiniApp = review?.behavior && "miniApp" in review.behavior ? review.behavior.miniApp : null;
   const neutral = review?.neutral || !!savedMiniApp;
   const savedStatus = review && (decisionUnverified ? "Saved status unverified" : review.on ? "In use now" : review.revoked ? "Permanently stopped" : review.turnedOff ? "Turned off" : review.approved ? "Approved · Off" : review.eligible ? "Checked draft · Off" : "Draft · Off");
-  const showSavedDraft = !archived && (!conversation?.offer || current);
+  const switchVersions = !!presentedOffer && !!liveVersion;
+  const showLive = switchVersions && pane === "live";
+  const showEarlierLive = showLive && !review?.on;
+  const showSavedDraft = (!archived && (!presentedOffer || pane === "draft")) || showLive && !!review?.on;
+  const showProposal = !!presentedOffer && !showLive && !showSavedDraft;
   const showsTeamOff = review?.scope === "TEAM" && review.behavior && showSavedDraft && savedStatus === "Turned off" && activeTeam?.status === "off";
-  const liveOffer = conversation?.offer;
-  const revising = !!liveOffer && ("miniApp" in liveOffer ? liveOffer.miniApp.comparison !== undefined : !!review?.behavior);
+  const revising = !!presentedOffer && ("miniApp" in presentedOffer ? presentedOffer.miniApp.comparison !== undefined : !!review?.behavior);
    const comparedWith = !decisionUnverified && revising && savedMiniApp && review ? { version: review.draftVersion, behavior: savedMiniApp, inUse: review.on } : null;
   const latest = unique.at(-1);
-  const liveMessage = liveOffer && latest?.offer ? latest : undefined;
-  const liveCard = liveOffer && <ProposalCard offer={liveOffer} earlier={comparedWith} open={() => { setView("rule"); showVersion(false); }} />;
+  const proposalMessage = presentedOffer && latest?.offer
+    && (latest.id === offered || !!pendingOffer && !pendingOffer.messageId) ? latest : undefined;
+  const liveCard = presentedOffer && <ProposalCard offer={presentedOffer} earlier={comparedWith} open={() => { setView("rule"); showVersion("proposal"); }} />;
   const personalStop = review?.disableToken && <div>
     {stopToken === review.disableToken ? <>
       <p>New work won’t use this rule. Changes it already made stay. Anything it has not finished will not run.</p>
@@ -1452,7 +1478,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
     <div className={`studio-panes${hasRule ? "" : " alone"}`} data-view={view} inert={!!discussionList}>
     {hasRule && <div className="studio-switch" role="group" aria-label="Show">
       <button type="button" aria-pressed={view === "talk"} onClick={() => setView("talk")}>Conversation</button>
-      <button type="button" aria-pressed={view === "rule"} onClick={() => setView("rule")}>Rule{conversation?.offer && <span className="studio-new"> · {seenOffer === offered ? "Proposed" : "Proposal ready"}</span>}</button>
+       <button type="button" aria-pressed={view === "rule"} onClick={() => setView("rule")}>Rule{presentedOffer && <span className="studio-new"> · {seenOffer === offered || !pendingOffer ? "Proposed" : "Proposal ready"}</span>}</button>
     </div>}
     <div className="studio-talk">
     <div ref={list} className="rs-messages" aria-label="Studio conversation" tabIndex={0} onScroll={measure}>
@@ -1468,9 +1494,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
           {message.receipt?.status === "UNSAVED" && confirmationNeedsAttention && confirmation?.status === "UNSAVED" ? null
            : message.receipt?.status === "CHECKED" ? <p>{message.receipt.eligible
            ? "The draft was saved and its examples matched." : "The examples passed, but the draft did not qualify for approval."}</p>
-            : message === liveMessage ? null : message.role === "assistant" ? replyText(message.text) : <p>{message.text}</p>}
-          {message === liveMessage && liveCard}
-          {message.offer && message !== liveMessage &&
+             : message === proposalMessage ? null : message.role === "assistant" ? replyText(message.text) : <p>{message.text}</p>}
+           {message === proposalMessage && liveCard}
+           {message.offer && message !== proposalMessage &&
            <details><summary>View original proposal</summary>
              <Proposal value={message.offer} exampleLabel={message.offerCheck && historyCheckLabel[message.offerCheck.status]}
                personal={review?.scope === "PERSONAL"} />
@@ -1482,7 +1508,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
              <OrderedExamples examples={message.orderedExamples} />
            </details>}
        </article>)}
-       {liveCard && !liveMessage && <article className="rs-message rs-assistant">{liveCard}</article>}
+        {liveCard && !proposalMessage && <article className="rs-message rs-assistant">
+          <p>Daymark: the proposal below is not saved or checked.</p>{liveCard}
+        </article>}
       {step && <PendingReply {...step} paused={unreachable} />}
       {conversation?.offerStale && <section className="shared-next-step" role="status" aria-label="Why this proposal cannot be confirmed">
         <p>This proposal can no longer be confirmed. You may have signed in again, Daymark may have restarted, or something it relied on may have changed.</p>
@@ -1542,26 +1570,48 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
            expectedDraftVersion: review.draftVersion, text }, undefined, fresh ? operationId : undefined);
        }} />}
     </div>
-    {hasRule && <section className="studio-rule" aria-label="Rule">
-      <div ref={rulePane} className="studio-rule-body" tabIndex={0} aria-label="Rule details">
-      {conversation?.offer && !current && <section ref={proposalCard} className="shared-proposal" aria-label="Current proposal">
+     {hasRule && <section className="studio-rule" aria-label="Rule">
+       {switchVersions && <div className="studio-version-switch" role="group" aria-label="Rule version">
+         <button type="button" aria-pressed={pane === "proposal"} onClick={() => showVersion("proposal", false)}>Proposal</button>
+         <button type="button" aria-pressed={showLive} onClick={() => showVersion("live", false)}>
+           Live{liveVersion.version !== null ? ` (version ${liveVersion.version})` : ""}
+         </button>
+         {!archived && review?.behavior && !review.on && <button type="button" aria-pressed={pane === "draft"}
+           onClick={() => showVersion("draft", false)}>Draft (version {review.draftVersion})</button>}
+       </div>}
+       <div ref={rulePane} className="studio-rule-body" tabIndex={0} aria-label="Rule details">
+       {showProposal && <section ref={proposalCard} className="shared-proposal" aria-label="Current proposal">
         <div className="shared-decision">
             <h3>{archived ? "Proposed in this discussion" : revising ? "Proposed change" : "Proposed rule"}</h3>
            <p className="state-badge">Not saved</p>
-             {!uncertain && !archived && !legacyMatches && <DecisionButton disabled={!conversation.canConfirm || !!busy || !!decisionUnverified} onClick={() => confirmOffer({
-             runId: conversation.runId, expectedVersion: conversation.version, offerDigest: conversation.offer!.digest,
-            })}>Confirm and check</DecisionButton>}
-           {!archived && <p className="shared-action-note">Saves this draft and checks the examples.{review?.behavior && <>{" "}
-             <button type="button" className="studio-link" onClick={() => showVersion(true)}>View saved version {review.draftVersion}</button> · {savedStatus}</>}</p>}
-        </div>
-        {review?.scope === "TEAM" && !("miniApp" in conversation.offer) && <p>{teamScope}</p>}
-        {review?.legacyDraft && <p>Confirm saves this as the current draft. The earlier Team revision stays in saved history. Any active rule stays on.</p>}
-         <Proposal value={conversation.offer} personal={review?.scope === "PERSONAL"} heading={behaviorLabel(conversation.offer)} earlier={comparedWith} />
-         {review?.scope === "TEAM" && <TeamExampleCoverage behavior={conversation.offer} ordered={!!conversation.offer.orderedExamples?.length} />}
-         <OrderedExamples examples={conversation.offer.orderedExamples} />
-      </section>}
-       {showSavedDraft && review?.behavior && <section ref={savedCard} className="shared-proposal" aria-label="Saved draft">
-          {conversation?.offer && <button type="button" className="studio-link" onClick={() => showVersion(false)}>← Back to proposal</button>}
+              {pendingOffer && !uncertain && !archived && !legacyMatches && <DecisionButton disabled={!conversation.canConfirm || !!busy || !!decisionUnverified} onClick={() => confirmOffer({
+              runId: conversation.runId, expectedVersion: conversation.version, offerDigest: pendingOffer.digest,
+             })}>Confirm and check</DecisionButton>}
+            <p className="shared-action-note">{archived || !pendingOffer
+              ? live && !archived ? "Wait for the current request to finish before confirming." : "This proposal is here for reference and cannot be confirmed."
+              : "Saves this draft and checks the examples."}{!archived && review?.behavior && <>{" "}
+              {switchVersions ? `Saved version ${review.draftVersion}: ` : <><button type="button" className="studio-link" onClick={() => showVersion("draft")}>View saved version {review.draftVersion}</button> · </>}
+              {savedStatus}</>}</p>
+         </div>
+         {review?.scope === "TEAM" && !("miniApp" in presentedOffer) && <p>{teamScope}</p>}
+         {pendingOffer && !archived && review?.legacyDraft && <p>Confirm saves this as the current draft. The earlier Team revision stays in saved history. Any active rule stays on.</p>}
+          <Proposal value={presentedOffer} personal={review?.scope === "PERSONAL"} heading={behaviorLabel(presentedOffer)} earlier={comparedWith} />
+          {review?.scope === "TEAM" && <TeamExampleCoverage behavior={presentedOffer} ordered={!!proposalExamples?.length} />}
+          <OrderedExamples examples={proposalExamples} />
+       </section>}
+       {showEarlierLive && review && <section className="shared-proposal" aria-label="Earlier version in use">
+         <div className={`shared-decision${teamStopPending ? " shared-replacement-decision" : ""}`}>
+           <h3>{review.scope === "PERSONAL" ? personalLabel(review, liveVersion.behavior) : teamControls?.project.name ?? behaviorLabel(liveVersion.behavior)}</h3>
+           <p className="shared-decision-state">{liveVersion.version !== null && <>Version {liveVersion.version} · </>}
+             <span className="state-badge in-use" role="status">In use now</span></p>
+           {!archived && (teamControls ? <div ref={setTeamStopSlot} /> : personalStop)}
+         </div>
+         <Proposal value={liveVersion.behavior} personal={review.scope === "PERSONAL"}
+           exampleLabel={"miniApp" in liveVersion.behavior ? miniAppCheckLabel(liveVersion.behavior.miniApp) : "Saved examples"} />
+         <OrderedExamples examples={liveVersion.orderedExamples} />
+       </section>}
+        {showSavedDraft && review?.behavior && <section ref={savedCard} className="shared-proposal" aria-label="Saved draft">
+           {presentedOffer && !switchVersions && <button type="button" className="studio-link" onClick={() => showVersion("proposal")}>← Back to proposal</button>}
           <div className={`shared-decision${visibleTeamStop || teamStopPending ? " shared-replacement-decision" : ""}`}>
             {failedTeamOffer && <p>This request created no draft.{review.draftVersion === baseDraftVersion && " The earlier saved rule is unchanged."}</p>}
            <h3 ref={savedHeading} tabIndex={-1}>{review.scope === "PERSONAL" ? personalLabel(review, review.behavior) : teamControls ? teamControls.project.name : paneTitle(behaviorLabel(review.behavior))}</h3>
@@ -1574,9 +1624,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
                 {!archived && !earlierRuleClosed && review.token && !uncertain && !confirmationPending && !teamStopPending && <DecisionButton disabled={!!busy || live || !!conversation?.offer || !!decisionUnverified} onClick={() => void send(
              review.approved ? "activate" : "approve", { token: review.token },
             )}>{review.approved ? review.turnedOff ? "Turn on again" : "Turn on" : "Approve this draft"}</DecisionButton>}
-              {!earlierRuleClosed && review.recheckToken && !uncertain && !confirmationPending && !teamStopPending && <button type="button" className="rs-primary"
+               {!archived && !earlierRuleClosed && review.recheckToken && !uncertain && !confirmationPending && !teamStopPending && <button type="button" className="rs-primary"
                  disabled={!!busy || live || !!conversation?.offer || !!decisionUnverified} onClick={() => void send("recheck", { token: review.recheckToken })}>{review.unchecked ? "Check this version" : "Check this version again"}</button>}
-            {!decisionUnverified && (teamControls ? <div ref={setTeamStopSlot} /> : review.on && personalStop)}
+             {!decisionUnverified && !archived && (teamControls ? <div ref={setTeamStopSlot} /> : review.on && personalStop)}
          </div>
          {!earlierRuleClosed && <>
             {review.scope === "TEAM" && !savedMiniApp && <p>{teamScope}</p>}
@@ -1605,13 +1655,13 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
            <OrderedExamples examples={review.orderedExamples} />
          </>}
       </section>}
-          {!decisionUnverified && review && !review.on && !visibleTeamStop && !showsTeamOff && (review.scope === "TEAM" || review.behavior || review.inUse)
+           {!showEarlierLive && !decisionUnverified && review && !review.on && !visibleTeamStop && !showsTeamOff && (review.scope === "TEAM" || review.behavior || review.inUse)
            && !conversation?.blockedBy && <p className="shared-current-use">{review.scope === "TEAM"
          ? review.activeTeam?.status === "on" ? neutral ? "Another rule is in use." : "Another rule is on for new tasks."
           : review.activeTeam?.status === "off" ? neutral ? "No rule is in use." : "No rule is on for new tasks."
           : "The current Team rule could not be verified."
          : review.inUse ? `In use now: ${review.inUse}` : "No rule is in use here."}</p>}
-         {!decisionUnverified && review?.earlierPersonal && <section className="shared-proposal" aria-label="Earlier version in use">
+          {!switchVersions && !archived && !decisionUnverified && review?.earlierPersonal && <section className="shared-proposal" aria-label="Earlier version in use">
           <h3>{personalLabel(review, review.earlierPersonal.behavior)}</h3>
           <p className="shared-decision-state">{review.earlierPersonal.version !== null && <>Version {review.earlierPersonal.version} · </>}In use now</p>
           {personalStop}
@@ -1620,20 +1670,20 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
             <Proposal value={review.earlierPersonal.behavior} personal summary={!("miniApp" in review.earlierPersonal.behavior)} />
           </details>
         </section>}
-         {!decisionUnverified && !archived && !review?.on && activeTeam?.status === "on" && activeTeam.behavior &&
+          {!switchVersions && !decisionUnverified && !archived && !review?.on && activeTeam?.status === "on" && activeTeam.behavior &&
           <details className="more-row">
             <summary><strong>Read the Team rule in use</strong>{activeTeam.version !== null && <span>Version {activeTeam.version}</span>}</summary>
             <Proposal value={activeTeam.behavior} summary={!("miniApp" in activeTeam.behavior)} />
           </details>}
-         {teamControls && !decisionUnverified && !archived && (snapshot?.canContinue || snapshot?.savedControls) && <details className="shared-studio-tools more-row version-tools" hidden={!!conversation?.offer && !current && !!review} onToggle={event => {
+          {teamControls && !decisionUnverified && !archived && (snapshot?.canContinue || snapshot?.savedControls) && <details className="shared-studio-tools more-row version-tools" hidden={showProposal} onToggle={event => {
          if (event.currentTarget.open) setShowControls(true);
        }}>
          <summary><strong>Manage versions</strong><span>For project admins: earlier work, and permanently stopping a version in an emergency</span></summary>
          {snapshot?.canContinue && <button type="button" className="quiet-button" onClick={teamControls.openEarlier}>Open earlier Team work</button>}
-            {(showControls || teamRuleOn || replacement) && snapshot?.savedControls && <TeamCapability project={teamControls.project} request={request} scopeControl={null}
+             {(showControls || teamRuleOn || replacement) && snapshot?.savedControls && <TeamCapability project={teamControls.project} request={request} scopeControl={null}
                back={back} backToTasks={back} openShared={back} operationScope={teamControls.operationScope} controlsOnly neutral={neutral} tasks={!!snapshot?.availability.tasks} onStopPending={setTeamStopPending}
-              stopIn={teamStopSlot && review ? { element: teamStopSlot, version: review.draftVersion, replacement,
-                generation: (review.on || visibleTeamStop) && activeTeam?.status === "on" ? activeTeam.generation : undefined } : undefined}
+               stopIn={teamStopSlot && review ? { element: teamStopSlot, version: review.draftVersion, replacement: replacement || showEarlierLive, liveView: showEarlierLive,
+                 generation: (review.on || visibleTeamStop || showEarlierLive) && activeTeam?.status === "on" ? activeTeam.generation : undefined } : undefined}
              earlierStop={earlierTeamStop}
             onControl={() => {
               void refresh().then(() => requestAnimationFrame(() => {

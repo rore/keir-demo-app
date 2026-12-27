@@ -2528,6 +2528,153 @@ test('a refused read while a draft is being saved still warns against confirming
   } finally { lose.resolve(); await page.close(); await host.app.close(); host.db.close(); }
 });
 
+for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: switch between the live rule and a pending proposal after text replies`, async ({ page }) => {
+  test.setTimeout(90_000);
+  const falseSave = 'I saved and checked the renamed rule.';
+  const host = await sharedStudioHost({ replies: { ok: falseSave } });
+  try {
+    await enter(page, host, scope);
+    const proposal = page.getByRole('region', { name: 'Current proposal' });
+    const saved = page.getByRole('region', { name: 'Saved draft' });
+    const switcher = page.getByRole('group', { name: 'Rule version' });
+    const pick = name => switcher.getByRole('button', { name, exact: true });
+    const confirm = proposal.getByRole('button', { name: 'Confirm and check' });
+    const button = name => saved.getByRole('button', { name, exact: true });
+    await send(page, followUpRequest);
+    await showRule(page);
+    await expect(confirm).toBeEnabled(proposed);
+    await confirm.click();
+    await button('Approve this draft').click();
+    await button('Turn on').click();
+    await expect(button('Turn off')).toBeEnabled();
+
+    const { contextToken } = await (await page.request.get(host.origin + '/api/session')).json();
+    const headers = { 'x-session-context': contextToken, origin: host.origin };
+    const row = () => host.db.prepare('SELECT id, state, view FROM authoring_conversations ORDER BY rowid DESC LIMIT 1').get();
+    const path = `${host.origin}/api/shared-studio/${encodeURIComponent(JSON.parse(row().state).targetKey)}`;
+    const query = scope === 'TEAM' ? `?discussion=${row().id}` : '';
+    const snapshot = async () => (await page.request.get(path + query, { headers })).json();
+    const nativeState = () => ({
+      selections: host.db.prepare(`SELECT * FROM ${scope === 'TEAM' ? 'team' : 'extension'}_selections ORDER BY rowid`).all(),
+      ...host.db.prepare(`SELECT (SELECT count(*) FROM ${scope === 'TEAM' ? 'team' : 'extension'}_revisions) AS drafts,
+        (SELECT count(*) FROM ${scope === 'TEAM' ? 'team' : 'extension'}_evidence) AS checks`).get(),
+    });
+
+    await send(page, editRequest);
+    await showRule(page);
+    await expect(confirm).toBeEnabled(proposed);
+    const original = (await snapshot()).conversation, nativeV1 = nativeState();
+    const exactOffer = JSON.parse(row().view).proposal;
+    const expectOffer = async title => {
+      await expect(proposal.getByText('Not saved', { exact: true })).toBeVisible();
+      await expect(proposal.getByText(`Create “${title}” after a ready task is completed.`, { exact: true })).toBeVisible();
+      await openExactExamples(proposal);
+      await expect(proposal.getByRole('region', { name: 'Ready' })).toContainText(title);
+    };
+    for (const [text, reply] of [['ok', falseSave], [scopeQuestion, 'Which tasks should this cover?']]) {
+      const release = host.holdReply();
+      try {
+        await send(page, text);
+        await showRule(page);
+        await expect(proposal.getByText('Wait for the current request to finish before confirming.')).toBeVisible();
+        await expect(confirm).toHaveCount(0);
+      } finally { release(); }
+      await showConversation(page);
+      await expect(page.getByText(reply, { exact: true })).toBeVisible();
+      await expect(page.getByText('Daymark: the proposal below is not saved or checked.')).toBeVisible();
+      await showRule(page);
+      await expect(confirm).toBeEnabled();
+      expect(JSON.parse(row().view).proposal).toEqual(exactOffer);
+    }
+    let afterText = (await snapshot()).conversation;
+    expect(afterText).toMatchObject({ version: original.version + 2,
+      offer: { digest: original.offer.digest, messageId: original.offer.messageId }, canConfirm: true });
+    expect(afterText.runId).not.toBe(original.runId);
+    const rejected = await page.request.post(`${path}/confirm${query}`, { headers, data: {
+      runId: original.runId, expectedVersion: original.version, offerDigest: original.offer.digest,
+    } });
+    expect(rejected.status()).toBe(409);
+
+    const calls = host.requests.length, compilations = host.compilations();
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.reload();
+      await showRule(page);
+      await expect(pick('Proposal')).toHaveAttribute('aria-pressed', 'true');
+      await expectOffer('Queue check');
+      await pick('Live (version 1)').click();
+      await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+      await expect(button('Turn off')).toBeEnabled();
+      await expect(confirm).toHaveCount(0);
+      await openExactExamples(saved);
+      await expect(saved.getByRole('region', { name: 'Ready' })).toContainText('Initial check');
+      await expect(saved).not.toContainText('Queue check');
+      await pick('Proposal').click();
+      await expect(confirm).toBeEnabled();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2)).toBe(true);
+    }
+    expect(nativeState()).toEqual(nativeV1);
+    expect(host.requests).toHaveLength(calls);
+    expect(host.compilations()).toBe(compilations);
+
+    if (scope === 'TEAM') {
+      // Keep this visit open while the original offer ages out of the latest page.
+      const author = row().id;
+      const sequence = host.db.prepare('SELECT max(sequence) AS n FROM authoring_messages WHERE conversation_id=?').get(author).n;
+      const insert = host.db.prepare('INSERT INTO authoring_messages VALUES (?,?,?,?,?)');
+      for (let i = 1; i <= 22; i++) {
+        const id = `paged-text-${i}`, role = i % 2 ? 'user' : 'assistant';
+        insert.run(author, 'maya', sequence + i, id, JSON.stringify({ id, role, kind: 'text', text: 'More discussion' }));
+      }
+      await send(page, 'One final question.');
+      await expect(page.getByText('Reply to One final question.', { exact: true })).toBeVisible();
+      afterText = (await snapshot()).conversation;
+      expect(afterText.messages.some(message => message.id === original.offer.messageId)).toBe(false);
+      await showRule(page);
+      await expect(confirm).toBeEnabled();
+    }
+    await confirm.click();
+    await expect(button('Approve this draft')).toBeEnabled();
+    const checked = (await snapshot()).conversation;
+    if (scope === 'TEAM') {
+      await showConversation(page);
+      const originalMessage = page.locator(`[data-sequence="${original.messages.at(-1).sequence}"]`);
+      await originalMessage.getByText('View original proposal', { exact: true }).click();
+      await expect(originalMessage.getByRole('region', { name: 'Examples in short' })).toContainText('Checked examples');
+    } else {
+      expect(checked.messages.find(message => message.id === original.offer.messageId)?.offerCheck?.status).toBe('CHECKED');
+    }
+    expect(checked.messages.find(message => message.id === `${afterText.runId}-confirm`)?.receipt?.status).toBe('CHECKED');
+    const recover = ({ runId, version, offer }) => page.request.get(`${path}/discussions/confirmation?${new URLSearchParams({
+      runId, expectedVersion: String(version), offerDigest: offer.digest,
+    })}`, { headers });
+    expect((await recover(original)).status()).toBe(404);
+    const receipt = await recover(afterText);
+    expect(receipt.ok()).toBe(true);
+    expect((await receipt.json()).recoveredConfirm).toMatchObject({ runId: afterText.runId,
+      expectedVersion: afterText.version, receipt: { status: 'CHECKED', draftVersion: 2 } });
+    expect(nativeState().selections).toEqual(nativeV1.selections);
+
+    await send(page, otherRequest);
+    await showRule(page);
+    await expect(confirm).toBeEnabled(proposed);
+    await pick('Draft (version 2)').click();
+    await expect(saved).toContainText('Queue check');
+    await expect(button('Approve this draft')).toBeDisabled();
+    await pick('Live (version 1)').click();
+    const earlier = page.getByRole('region', { name: 'Earlier version in use' });
+    await expect(earlier.getByText('In use now', { exact: true }).first()).toBeVisible();
+    await openExactExamples(earlier);
+    await expect(earlier.getByRole('region', { name: 'Ready' })).toContainText('Initial check');
+    await expect(earlier.getByRole('region', { name: 'Ready' })).toContainText('Observed');
+    await expect(earlier).not.toContainText('Queue check');
+    await expect(earlier.getByRole('button', { name: 'Turn off', exact: true })).toBeEnabled();
+    await pick('Proposal').click();
+    await expectOffer('Count remaining stock');
+    expect(nativeState().selections).toEqual(nativeV1.selections);
+  } finally { await host.app.close(); host.db.close(); }
+});
+
 test('older messages keep their anchor and typed offer facts support a scoped edit', async ({ page }) => {
   const host = await sharedStudioHost();
   try {
@@ -2542,10 +2689,14 @@ test('older messages keep their anchor and typed offer facts support a scoped ed
     const first = (await (await page.request.get(path, { headers })).json()).conversation;
     expect(first.offer.digest).toMatch(/^sha256:/);
     expect(old.source.programs[0].source).toContain('Initial check');
-    for (let i = 1; i <= 11; i++) {
-      await send(page, `Discussion ${i}`);
-      await expect(page.getByText(`Reply to Discussion ${i}`, { exact: true })).toBeAttached();
+    // Simulate a discussion saved by the previous build: the original offer is
+    // outside the latest page and the authoritative view no longer holds it.
+    const message = host.db.prepare('INSERT INTO authoring_messages VALUES (?,?,?,?,?)');
+    for (let i = 0; i < 22; i++) {
+      const id = `earlier-turn-${i}`, role = i % 2 ? 'assistant' : 'user';
+      message.run(first.id, 'maya', 3 + i, id, JSON.stringify({ id, role, kind: 'text', text: `Earlier discussion message ${i}` }));
     }
+    host.db.prepare("UPDATE authoring_conversations SET status='IDLE',view='{}' WHERE id=?").run(first.id);
     await page.getByRole('button', { name: 'Back to Customizations', exact: true }).click();
     await page.getByRole('button', { name: /^(Open Studio|New customization)$/ }).click();
     const view = page.getByLabel('Studio conversation');
@@ -2560,7 +2711,10 @@ test('older messages keep their anchor and typed offer facts support a scoped ed
     expect(Math.abs((await offset()) - earlier)).toBeLessThan(4);
     await expect(view.getByText('View original proposal')).toBeAttached();
     await showRule(page);
-    await expect(view.getByRole('button', { name: 'Confirm and check' })).toHaveCount(0);
+    const historical = page.getByRole('region', { name: 'Current proposal' });
+    await expect(historical.getByText('This proposal is here for reference and cannot be confirmed.')).toBeVisible();
+    await expect(historical.getByText('Create “Initial check” after a ready task is completed.', { exact: true })).toBeVisible();
+    await expect(historical.getByRole('button', { name: 'Confirm and check' })).toHaveCount(0);
     expect((await page.request.post(path + '/confirm', { headers, data: {
       runId: first.runId, expectedVersion: first.version, offerDigest: first.offer.digest,
     } })).status()).toBe(409);
@@ -2667,7 +2821,8 @@ test('a stale Confirm is a known rejection; a failed check cannot be approved', 
     expect(stale.conversation).toMatchObject({ offer: null, canConfirm: false, offerStale: true });
     await card.getByRole('button', { name: 'Confirm and check' }).click();
     await expect(page.getByRole('alert')).toHaveText('This offer has changed. Nothing was saved by this confirmation.');
-    await expect(card).toHaveCount(0);
+    await expect(card.getByText('This proposal is here for reference and cannot be confirmed.')).toBeVisible();
+    await expect(card.getByRole('button', { name: 'Confirm and check' })).toHaveCount(0);
     expect(host.compilations()).toBe(1);
     await send(page, followUpRequest);
     await showRule(page);

@@ -314,7 +314,9 @@ for (const width of [1440, 390]) {
       await expect(difference.locator('strong')).toHaveText(['or', 'and']);
       const gap = proposal.getByRole('region', { name: 'Not tested by the examples' });
       const confirm = button(proposal, 'Confirm and check');
-      const openBase = button(proposal, 'View saved version 1');
+      const switcher = page.getByRole('group', { name: 'Rule version' });
+      const openBase = width === 390 ? button(proposal, 'View saved version 1') : button(switcher, 'Live (version 1)');
+      const backToProposal = width === 390 ? button(saved, '← Back to proposal') : button(switcher, 'Proposal');
       await expect(gap).toHaveText('The examples don’t test this:this task is tagged “client”');
       // What the examples leave open is on screen together with the button that accepts them.
       await expect(confirm).toBeInViewport({ ratio: 1 });
@@ -339,13 +341,13 @@ for (const width of [1440, 390]) {
       await button(liveCard, 'Review').press('Enter');
       await expect(page.getByLabel('Rule details')).toBeFocused();
       await openBase.press('Enter');
-      await expect(page.getByLabel('Rule details')).toBeFocused();
+      await expect(width === 390 ? page.getByLabel('Rule details') : openBase).toBeFocused();
       await expect(saved.getByRole('region', { name: 'What it does' })).toBeVisible();
       await expect(saved).toContainText('this task is tagged “client” or this task is tagged “due-soon”');
       if (width === 390) await expect(button(saved, 'Turn on again')).toBeDisabled();
       else await expect(button(saved, 'Turn off')).toBeEnabled();
-      await button(saved, '← Back to proposal').press('Enter');
-      await expect(page.getByLabel('Rule details')).toBeFocused();
+      await backToProposal.press('Enter');
+      await expect(width === 390 ? page.getByLabel('Rule details') : backToProposal).toBeFocused();
       await expect(confirm).toBeEnabled();
       await showConversation(page);
       await expect(box(page)).toHaveValue('Unsent question about the new rule.');
@@ -372,7 +374,7 @@ for (const width of [1440, 390]) {
       await showRule(page);
       await openBase.press('Enter');
       await expect(saved.getByText('Version 1', { exact: true })).toBeVisible();
-      await button(saved, '← Back to proposal').press('Enter');
+      await backToProposal.press('Enter');
       // A fresh request has no comparison property, even if there is saved work to read.
       await page.route(snapshotUrl, async route => {
         const response = await route.fetch(), json = await response.json();
@@ -393,11 +395,11 @@ for (const width of [1440, 390]) {
         await expect(confirm).toBeEnabled({ timeout: 45_000 });
         await expect(proposal).toContainText('Checked draft · Off');
         await expect(proposal.getByRole('region', { name: 'What changes' })).toContainText('Saved');
+        await button(switcher, 'Live (version 1)').press('Enter');
         const inUse = page.getByRole('region', { name: 'Earlier version in use' });
         await expect(inUse).toContainText('Version 1 · In use now');
-        await inUse.locator('summary').filter({ hasText: 'Read the version in use' }).press('Enter');
         await expect(inUse.getByRole('region', { name: 'What it does' })).toContainText('this task is tagged “client” or this task is tagged “due-soon”');
-        await button(proposal, 'View saved version 2').press('Enter');
+        await button(switcher, 'Draft (version 2)').press('Enter');
         await expect(saved.getByText('Version 2', { exact: true })).toBeVisible();
         await expect(saved.getByRole('region', { name: 'What it does' })).toContainText('this task is tagged “client” and this task is tagged “due-soon”');
       }
@@ -491,10 +493,13 @@ for (const width of [1440, 390]) {
       await destination(page, 'Customizations'); await scope.selectOption(host.team.id);
       await button(page, 'Open Studio').click();
       await showRule(page);
+      await expect(proposal.getByText('This proposal is here for reference and cannot be confirmed.')).toBeVisible();
+      await button(page.getByRole('group', { name: 'Rule version' }), 'Live (version 1)').click();
       await button(saved, 'Turn off').click();
       await expect(page.getByText('New tasks won’t use this rule. Tasks already started keep it and will still follow it.', { exact: true })).toBeVisible();
       await shot('6-stop');
       await button(saved, 'Confirm turn off').click();
+      await button(proposal, 'View saved version 1').click();
       await button(saved, /^View version \d+$/).click();
       await expect(button(saved, 'Turn on again')).toBeEnabled();
       await shot('7-team-off');

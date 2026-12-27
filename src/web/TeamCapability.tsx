@@ -60,7 +60,7 @@ export default function TeamCapability({ project, request, scopeControl, back, b
   stopIn, earlierStop }: {
   project: { id: string; name: string }; request: Request; scopeControl: ReactNode;
   back: () => void; backToTasks: () => void; openShared: () => void; operationScope: string | null;
-  controlsOnly?: boolean; neutral?: boolean; tasks?: boolean; onControl?: () => void; stopIn?: { element: HTMLElement; version: number; generation?: number; replacement?: boolean };
+   controlsOnly?: boolean; neutral?: boolean; tasks?: boolean; onControl?: () => void; stopIn?: { element: HTMLElement; version: number; generation?: number; replacement?: boolean; liveView?: boolean };
   onStopPending?: (pending: boolean) => void;
   earlierStop?: { name: string; version: number | null; generation: number };
 }) {
@@ -461,7 +461,7 @@ export default function TeamCapability({ project, request, scopeControl, back, b
     && (stopIn.replacement || (pendingChoice.body as ControlInput).targetRevisionId === matchingDraft) ? stopIn.element : null;
   const stopAvailable = state?.selection.available && selectedAvailable;
   const stopControl = stopAvailable && <section className="team-control" aria-label="Stop current use">
-    {!(earlierInline && stopConfirmation) && <>
+    {!(earlierInline && (stopConfirmation || stopIn?.liveView && stopTarget)) && <>
       <h3>{earlier?.name ?? "Current customization"}</h3>
       {earlier ? <p className="shared-decision-state">{earlier.version !== null && <>Version {earlier.version} · </>}
          {stopReadback ? "Stop unconfirmed" : neutral ? "In use now" : "On for new tasks"}</p>

@@ -33,11 +33,11 @@ const labels = {
   CHECK_INCONCLUSIVE: 'The draft was saved, but some example outcomes could not be verified.',
   UNKNOWN: 'Daymark could not verify whether a draft was saved. Read saved state; do not repeat this confirmation.',
 };
-function appendOutcome(append, row, offerDigest, result) {
+function appendOutcome(append, row, { confirmationDigest, offerMessageId }, result) {
   const text = labels[result.status] ?? (result.eligible
     ? 'The draft was saved and checked. It is not approved or turned on.'
     : 'The examples passed, but the draft is not eligible for approval.');
-  append(row, `${row.run_id}-confirm`, 'host', text, { offerDigest, ...result });
+  append(row, `${row.run_id}-confirm`, 'host', text, { offerDigest: confirmationDigest, ...result, ...(offerMessageId && { offerMessageId }) });
 }
 
 // What a person can act on. Compiler codes and source positions stay in the private saved state.
@@ -391,7 +391,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const scopedAccess = () => { access(actor, targetKey, lease); return actor; };
     const { id, scope } = target(targetKey), controller = new AbortController();
     const active = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
-    const savedView = confirmation => ({ confirmation, confirmationDigest: offerDigest });
+    const savedView = confirmation => ({ confirmation, confirmationDigest: offerDigest, offerMessageId: view.offerMessageId });
     const update = (status, next, cancel = 0) => {
       if (db.prepare(`UPDATE authoring_conversations SET status=?,view=?,updated_at=?,cancel_requested=?
         WHERE id=? AND owner_id=? AND run_id=? AND version=?`).run(status, JSON.stringify(savedView(next)), Date.now(), cancel,
@@ -432,7 +432,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
           const ledger = JSON.parse(now.view);
           if (ledger.confirmationDigest !== offerDigest) throw conflict();
           const result = ledger.confirmation ? settled(ledger.confirmation) : empty('UNKNOWN');
-          appendOutcome(append, row, offerDigest, result);
+          appendOutcome(append, row, ledger, result);
           update(['CHECKED', 'CHECK_FAILED', 'CHECK_INCONCLUSIVE'].includes(result.status) ? 'REVIEW_AVAILABLE'
             : result.status === 'SAVED_UNCHECKED' ? 'IDLE' : 'BLOCKED', result, now.cancel_requested);
         });
@@ -522,13 +522,21 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const recheckToken = recheck ? hash({ actor, key, session: lease.sessionId, recheck }) : null;
     const picked = team && state.selected?.revisionId === selected ? state.selected : null;
     const selectedRule = picked?.manifest?.format && (on ? saved : revision(actor, key, { draft: picked }, authorize));
+    let selectedReport;
+    if (!on && picked?.manifest?.format === PREPARED_MINI_APP && state.selection.activation?.evidenceId) {
+      try {
+        const evidence = teamCapability.evidence(actor, id, state.selection.activation.evidenceId, authorize);
+        if (evidence.revisionId === selected) selectedReport = evidence.report;
+      } catch { /* Live examples remain readable when their pinned check is unavailable. */ }
+    }
     const selectedBehavior = picked?.manifest?.format === PREPARED_MINI_APP
-      ? on ? behavior : miniAppPresentation(actor, key, teamCapability.source(actor, id, selected, authorize).sourceBundle)
+      ? on ? behavior : miniAppPresentation(actor, key, teamCapability.source(actor, id, selected, authorize).sourceBundle, selectedReport)
       : selectedRule && (on ? behavior : savedPresentation(actor, key, selectedRule));
     const activeTeam = !team ? null : !state.selection.available || selected && !selectedBehavior && (!picked || picked.manifest?.format)
        ? { status: 'unavailable', generation: state.selection.generation }
        : !selected ? { status: 'off', generation: state.selection.generation, ...(preparationAdapter && { neutral: true }) }
-        : { status: 'on', behavior: selectedBehavior || null, generation: state.selection.generation,
+         : { status: 'on', behavior: selectedBehavior || null, generation: state.selection.generation,
+           ...(!on && selectedRule?.bundle?.sequence && { orderedExamples: orderedExamples(actor, key, selectedRule.bundle.sequence) }),
           version: on ? state.draftVersion : state.selection.activation
             ? db.prepare("SELECT json_extract(input,'$.expectedDraftVersion') AS version FROM team_activations WHERE project_id=? AND id=?")
               .get(id, state.selection.activation.id)?.version ?? null : null,
@@ -539,7 +547,12 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const disableToken = disable ? hash({ actor, key, session: lease.sessionId, disable }) : null;
     const priorPrepared = disable && !on && preparedSource(selected, state.selection.revision?.pins);
     const earlierPersonal = disable && !on && !priorPrepared && revision(actor, key, { draft: state.selection.revision }, authorize);
-    const earlierPersonalBehavior = priorPrepared ? miniAppPresentation(actor, key, priorPrepared)
+    let priorPersonalReport;
+    if (priorPrepared && state.selection.approvedEvidenceId) {
+      try { priorPersonalReport = lifecycle.evidence(actor, state.selection.approvedEvidenceId, id); }
+      catch { /* Never substitute the latest draft's check. */ }
+    }
+    const earlierPersonalBehavior = priorPrepared ? miniAppPresentation(actor, key, priorPrepared, priorPersonalReport)
       : earlierPersonal && savedPresentation(actor, key, earlierPersonal);
     // Draft numbers come from the confirmation receipt, never from revision order.
     const earlierPersonalVersion = earlierPersonalBehavior && db.prepare(`SELECT json_extract(m.payload,'$.receipt.draftVersion') AS version
@@ -556,7 +569,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
          ...(prepared && !on && !exactSelection && !stopped && { selectionChanged: true }),
          ...(semanticsChanged && !on && { semanticsChanged }),
         ...(prepared && exactSelection && !on && selected && { replacesActive: true }),
-        ...(earlierPersonalBehavior && { earlierPersonal: { behavior: earlierPersonalBehavior,
+         ...(earlierPersonalBehavior && { earlierPersonal: { behavior: earlierPersonalBehavior,
+           ...(earlierPersonal?.bundle?.sequence && { orderedExamples: orderedExamples(actor, key, earlierPersonal.bundle.sequence) }),
           version: Number.isSafeInteger(earlierPersonalVersion) && earlierPersonalVersion > 0 ? earlierPersonalVersion : null } }),
        legacyDraft: team && !!state.draft && !state.draft.manifest.format,
        inUse: !selected ? null : on ? 'This draft' : team ? 'A saved Team rule'
@@ -595,16 +609,18 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     interrupted(view, row, append) {
       if (!view.confirmationDigest) return { code: 'RUN_INTERRUPTED' };
       const result = view.confirmation ? settled(view.confirmation) : empty('UNKNOWN');
-      appendOutcome(append, row, view.confirmationDigest, result);
+      appendOutcome(append, row, view, result);
       return { ...view, confirmation: result, code: 'RUN_INTERRUPTED' };
     },
     message(actor, key, { id, role, text, offer, receipt }, confirmation) {
       const plan = orderedTeamCheck(offer?.qualification) && orderedOfferPlan(key, offer);
        const behavior = offer?.kind === PREPARED_MINI_APP ? miniAppPresentation(actor, key, offer.source)
          : offer && offerPresentation(actor, key, offer, plan);
-      const matched = behavior && confirmation?.offerDigest === hash(offer)
+       const offerDigest = behavior && hash(offer);
+       const matched = offerDigest && confirmation?.offerDigest === offerDigest
         && ['CHECKED', 'CHECK_FAILED', 'CHECK_INCONCLUSIVE', 'SAVED_UNCHECKED', 'UNSAVED', 'UNKNOWN'].includes(confirmation.status);
-      return { id, role, text, ...(offer && { offer: behavior || null }),
+       return { id, role, text, ...(offer && { offer: behavior || null }),
+         ...(offerDigest && { offerDigest }),
         ...(behavior && plan && { orderedExamples: orderedExamples(actor, key, plan) }),
         ...(matched && { offerCheck: { status: confirmation.status, eligible: confirmation.eligible === true } }),
         ...(receipt && { receipt }) };
@@ -627,7 +643,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       }
       const notPrepared = row.status === 'BLOCKED' && view.code === 'SHARED_OFFER_INVALID' && !blockedBy
         ? offerProblem(diagnostic?.code, !!state.base?.selectionRevisionId) : undefined;
-      return { offer: behavior ? { ...behavior, target: key, digest: hash(proposal),
+      return { offer: behavior ? { ...behavior, target: key, digest: hash(proposal), messageId: view.offerMessageId ?? `${row.run_id}-assistant`,
         } : null, confirmation,
          baseDraftVersion: state.baseDraft?.draftVersion ?? null, ...(blockedBy && { blockedBy }), ...(notPrepared && { notPrepared }),
          canConfirm: !!behavior,

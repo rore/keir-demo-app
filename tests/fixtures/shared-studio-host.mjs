@@ -83,7 +83,7 @@ export function twoEventCandidate(context) {
 }
 
 // The app, compiler, checks and database are real. Only the assistant's replies are scripted.
-export async function sharedStudioHost({ lost = false, loseWrite = false, providerOff = false, wrongExpectation = false, preparation = preparingPacket, proposals = {} } = {}) {
+export async function sharedStudioHost({ lost = false, loseWrite = false, providerOff = false, wrongExpectation = false, preparation = preparingPacket, proposals = {}, replies = {} } = {}) {
   const db = openData(':memory:'), team = taskService(db).createProject('maya', { name: 'Fulfillment Team', mode: 'TEAM' });
   teamProjectService(db).addMember('maya', team.id, { userId: 'leo' });
   const socket = createServer();
@@ -118,7 +118,7 @@ export async function sharedStudioHost({ lost = false, loseWrite = false, provid
             : candidateArgs(proposals[text](user.currentContext), requestTool(JSON.parse(body))))
           : Object.hasOwn(titles, text) ? call('prepare_candidate', { candidate: JSON.stringify(followUpCandidate(user.currentContext, titles[text],
             { declared: text !== invalidRequest, ...(wrongExpectation && { expectedTitle: 'A different title' }) })) })
-          : { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: `Reply to ${text}` }] };
+           : { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: replies[text] ?? `Reply to ${text}` }] };
         return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [output] });
       } } });
   await app.listen({ host: '127.0.0.1', port });

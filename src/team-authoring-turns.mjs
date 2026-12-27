@@ -63,23 +63,39 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     db.prepare('INSERT INTO authoring_messages VALUES (?,?,?,?,?)')
       .run(row.id, row.owner_id, sequence, id, JSON.stringify({ id, role, kind: 'text', text, ...(receipt && { receipt }), ...(offer && { offer }) }));
   }
+  function offerReceipt(row, message) {
+    if (!message.offer || message.role !== 'assistant' || !message.id.endsWith('-assistant')) return;
+    const originalConfirm = message.id.slice(0, -'-assistant'.length) + '-confirm';
+    const saved = db.prepare(`SELECT payload FROM authoring_messages WHERE conversation_id=? AND owner_id=?
+      AND json_extract(payload,'$.role')='host'
+      AND (json_extract(payload,'$.receipt.offerMessageId')=? OR
+        (message_id=? AND json_extract(payload,'$.receipt.offerMessageId') IS NULL))
+      AND json_extract(payload,'$.receipt.offerDigest')=? ORDER BY sequence DESC LIMIT 1`)
+      .get(row.id, row.owner_id, message.id, originalConfirm, digest(json(message.offer)));
+    return saved && JSON.parse(saved.payload).receipt;
+  }
+  function unsavedHistoryOffer(row, actor, key) {
+    const saved = db.prepare(`SELECT payload FROM authoring_messages WHERE conversation_id=? AND owner_id=?
+      AND json_extract(payload,'$.role')='assistant' AND json_type(payload,'$.offer')='object'
+      ORDER BY sequence DESC LIMIT 1`).get(row.id, actor);
+    const message = saved && JSON.parse(saved.payload);
+    if (!message) return null;
+    const receipt = offerReceipt(row, message);
+    if (receipt && receipt.status !== 'UNSAVED') return null;
+    const { id, offer, orderedExamples } = shared.message(actor, key, message);
+    return offer ? { id, behavior: offer, orderedExamples } : null;
+  }
   function page(row, actor, key, before) {
     if (before !== undefined && (!version(before) || before === 0 || !db.prepare(
       'SELECT 1 FROM authoring_messages WHERE conversation_id=? AND owner_id=? AND sequence=?').get(row.id, actor, before))) throw conflict();
     const rows = db.prepare(`SELECT sequence,payload FROM authoring_messages WHERE conversation_id=? AND owner_id=? AND sequence<?
       ORDER BY sequence DESC LIMIT 21`).all(row.id, actor, before ?? Number.MAX_SAFE_INTEGER);
-    const confirmMessage = db.prepare('SELECT payload FROM authoring_messages WHERE conversation_id=? AND owner_id=? AND message_id=?');
     const messages = [];
     // Leave space for the cursor, wrapper, and separators in the encoded page.
     let size = 64;
     for (const { sequence, payload } of rows.slice(0, 20)) {
       const message = JSON.parse(payload);
-      const confirmId = message.offer && message.role === 'assistant' && message.id.endsWith('-assistant')
-        ? message.id.slice(0, -'-assistant'.length) + '-confirm' : null;
-      const confirmation = confirmId && confirmMessage.get(row.id, actor, confirmId);
-      const saved = confirmation ? JSON.parse(confirmation.payload) : null;
-      const receipt = saved?.id === confirmId && saved.role === 'host' ? saved.receipt : undefined;
-      const item = { sequence, ...shared.message(actor, key, message, receipt) };
+      const item = { sequence, ...shared.message(actor, key, message, offerReceipt(row, message)) };
       const bytes = Buffer.byteLength(JSON.stringify(item)) + 1;
       if (size + bytes > 65536) {
         if (messages.length) break;
@@ -102,11 +118,14 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     const compatibility = shared ? {} : savedWork(actor, projectId, lease, row);
     if (!row) return { availability: availability(), conversation: null, ...compatibility };
     const { proposal, ...view } = JSON.parse(row.view), step = row.status === 'RUNNING' && live.get(row.run_id)?.step;
+    const projected = shared?.readView(actor, projectId, lease, proposal, view, row);
     return { availability: availability(), ...compatibility, conversation: {
       id: row.id, version: row.version, status: row.status, runId: row.run_id,
       ...(shared ? { code: view.code, ...page(row, actor, projectId),
         ...(step && { progress: { step, elapsedMs: Math.max(0, Date.now() - row.updated_at) } }),
-        ...shared.readView(actor, projectId, lease, proposal, view, row) }
+         ...projected, ...(!projected.offer && (!view.confirmationDigest || projected.confirmation?.status === 'UNSAVED')
+           && (view.offerMessageId || !['RUNNING', 'CANCELLING'].includes(row.status))
+           && { unsavedHistoryOffer: unsavedHistoryOffer(row, actor, projectId) }) }
         : { ...view, messages: messagesFor(row), agreement: proposal?.agreement ?? null }),
     } };
   }
@@ -138,6 +157,8 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     if (live.size >= 2 || [...live.values()].some(job => job.owner === actor || job.projectId === projectId))
       throw new AppError(429, safeMessage('AI_BUSY'));
     if (input.expectedVersion !== (prior?.version ?? 0) || ['RUNNING', 'CANCELLING'].includes(prior?.status)) throw conflict();
+    const pending = prior && shared.offerReady(actor, projectId, lease, prior) ? JSON.parse(prior.view) : null;
+    const pendingMessageId = pending ? pending.offerMessageId ?? `${prior.run_id}-assistant` : undefined;
     const id = prior?.id ?? randomUUID(), runId = randomUUID(), controller = new AbortController();
     const authorize = () => { access(actor, projectId, lease); return actor; };
     const hostScope = { actor, target: projectId, authorize };
@@ -228,8 +249,8 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     const baseRef = packet && digest(json({ id, runId, base, actor, projectId, sessionId: lease.sessionId }));
     // Keep the latest HTTP or transport failure in private state without a schema change.
     const previousFailure = prior ? JSON.parse(prior.state).providerFailure : undefined;
-    const encoded = ({ offerDiagnostic, providerFailure = previousFailure } = {}) => JSON.stringify({
-      definitionId, targetKey: projectId, base, ...(freshStart && { freshStart }),
+     const encoded = ({ offerDiagnostic, carriedBase, providerFailure = previousFailure } = {}) => JSON.stringify({
+       definitionId, targetKey: projectId, base: carriedBase ?? base, ...(freshStart && { freshStart }),
       sessionId: lease.sessionId, baseDraft: start, handles: state.handles, offerDiagnostic, providerFailure });
     const row = { id, owner_id: actor };
     const transcriptRows = () => prior ? db.prepare(`SELECT payload FROM authoring_messages
@@ -287,8 +308,9 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
           const cp = value.checkpoint;
           if (cp.phase === 'ADMIT') {
             const now = Date.now();
-            if (prior) db.prepare(`UPDATE authoring_conversations SET version=?,run_id=?,status='RUNNING',cancel_requested=0,
-              updated_at=?,state=?,view='{}' WHERE id=? AND owner_id=?`).run(value.version, runId, now, encoded(), id, actor);
+             if (prior) db.prepare(`UPDATE authoring_conversations SET version=?,run_id=?,status='RUNNING',cancel_requested=0,
+               updated_at=?,state=?,view=? WHERE id=? AND owner_id=?`)
+               .run(value.version, runId, now, encoded(), JSON.stringify({ offerMessageId: pendingMessageId }), id, actor);
             else db.prepare(`INSERT INTO authoring_conversations
               (id,owner_id,creation_operation_id,version,run_id,status,cancel_requested,updated_at,state,operations,view,created_at)
               VALUES (?,?,?,?,?,'RUNNING',0,?,?,'[]','{}',?)`).run(id, actor, input.operationId, value.version, runId, now, encoded(), now);
@@ -342,9 +364,13 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
           const cancelled = saved.cancel_requested === 1 || controller.signal.aborted;
           const accepted = !cancelled && current() && catalogCurrent() && draftMatches(state.handles, scoped.readDraft())
             && json(base) === json(scoped.base());
-          const status = cancelled ? 'CANCELLED' : accepted ? result.status : 'BLOCKED';
-          const code = cancelled ? 'CANCELLED' : !accepted ? 'STALE_CONTEXT' : result.code ? codeFor(result.code) : null;
-           const proposal = accepted && packet ? result.proposal : undefined;
+           const code = cancelled ? 'CANCELLED' : !accepted ? 'STALE_CONTEXT' : result.code ? codeFor(result.code) : null;
+           const newProposal = accepted && packet ? result.proposal : undefined;
+           const carried = pending && packet && !code && !newProposal && result.message
+             && ['IDLE', 'AWAITING_USER'].includes(result.status) && shared.offerReady(actor, projectId, lease, prior);
+           const proposal = newProposal || (carried ? pending.proposal : undefined);
+           const offerMessageId = carried ? pendingMessageId : undefined;
+           const status = cancelled ? 'CANCELLED' : carried ? 'AWAITING_USER' : accepted ? result.status : 'BLOCKED';
             const diagnostic = result.diagnostics?.[0];
              let offerDiagnostic;
              if (packet && projectId.startsWith('PERSONAL:') && diagnostic?.code === 'SELECTION_OCCUPIED') {
@@ -356,11 +382,12 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
                }
              } else if (['SHARED_OFFER_INVALID', 'PROVIDER_REPLY_BODY_INTERRUPTED'].includes(code)) offerDiagnostic = diagnostic;
            const text = code ? safeMessage(code) : accepted ? result.message?.slice(0, 8192) : null;
-          append(row, `${runId}-assistant`, 'assistant', text, undefined, proposal);
+           append(row, `${runId}-assistant`, 'assistant', text, undefined, newProposal);
           db.prepare(`UPDATE authoring_dispatches SET outcome='UNKNOWN' WHERE conversation_id=? AND owner_id=? AND run_id=? AND outcome IS NULL`).run(id, actor, runId);
           db.prepare('UPDATE authoring_conversations SET status=?,updated_at=?,state=?,view=? WHERE id=? AND run_id=?')
-            .run(status, Date.now(), encoded({ offerDiagnostic, providerFailure: JSON.parse(saved.state).providerFailure }),
-              JSON.stringify({ code, proposal }), id, runId);
+             .run(status, Date.now(), encoded({ offerDiagnostic, carriedBase: carried ? proposal.base : undefined,
+               providerFailure: JSON.parse(saved.state).providerFailure }),
+               JSON.stringify({ code, proposal, offerMessageId }), id, runId);
         });
       } finally { live.delete(runId); }
     })();

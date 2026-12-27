@@ -73,7 +73,9 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: a restart during Confi
     const studio = await openStudio(copy, { authoring: offline }), reader = await studio.login('maya');
     try {
       const { conversation, review } = (await reader(path)).json(), before = saved(copy, team);
-      assert.equal(conversation.confirmation.status, want.status, state);
+       assert.equal(conversation.confirmation.status, want.status, state);
+       assert.equal(conversation.unsavedHistoryOffer?.id ?? null, state === 'PREPARING' ? `${input.runId}-assistant` : null);
+       assert.equal(conversation.canConfirm, false);
       assert.match(conversation.messages.at(-1).text, want.text);
       assert.deepEqual({ ...before }, { revisions: want.revisions, checks: want.checks });
       assert.equal(review.eligible, want.eligible);
@@ -169,7 +171,8 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: a later message carrie
     return settled(call, path, status);
   };
   await turn('Propose First title', 'AWAITING_USER');
-  await turn('Why only ready tasks?', 'IDLE');
+  const pending = await turn('Why only ready tasks?', 'AWAITING_USER');
+  assert.equal(pending.canConfirm, true);
   const { runId, offer } = await turn('Propose Second title', 'AWAITING_USER');
   assert.equal(Object.hasOwn(requests[0], 'unsavedProposal'), false);
   for (const later of requests.slice(1)) {
@@ -212,7 +215,7 @@ test('a proposal too large to repeat never blocks a later message', async t => {
   await call(path + '/confirm', { runId, expectedVersion: version, offerDigest: offer.digest });
   draft = 1;
   await turn('Propose again', 'AWAITING_USER');
-  for (let index = 0; index < 6; index++) await turn(`${index} ${'More detail. '.repeat(600)}`, 'IDLE');
+  for (let index = 0; index < 6; index++) await turn(`${index} ${'More detail. '.repeat(600)}`, 'AWAITING_USER');
   const later = requests.slice(2);
   assert.equal(later.length, 6);
   assert.ok(later.every(request => request.prior.cases.length === 16), 'The saved draft is always sent.');
