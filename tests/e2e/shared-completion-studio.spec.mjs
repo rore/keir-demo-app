@@ -1609,8 +1609,17 @@ for (const width of [1440, 390]) test(`Team keeps exact drafts and restores unas
     await resume('Discussion B');
     await expect(box).toHaveValue(bDraft);
     await expect(restore).toHaveCount(0);
-    expect(posts).toHaveLength(2);
-    expect(posts.every(url => new URL(url).pathname.endsWith('/turn'))).toBe(true);
+    const recorded = posts.map(url => {
+      const { pathname, searchParams } = new URL(url);
+      return [pathname.split('/').at(-1), searchParams.get('discussion')];
+    });
+    expect(recorded).toEqual([
+      ['turn', 'new'],
+      ['current-discussion', 'new'],
+      ['turn', 'new'],
+      ['current-discussion', aKey.slice(base.length + 1)],
+      ['current-discussion', bKey.slice(base.length + 1)],
+    ]);
     expect(host.requests).toHaveLength(2);
     expect(host.writes()).toBe(0);
   } finally { await page.close(); await host.app.close(); host.db.close(); }
