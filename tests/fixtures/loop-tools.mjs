@@ -68,5 +68,5 @@ const hostTools = {
 };
 
 export function runAuthoringTurn(options) {
-  return runKeirTurn({ instructions: 'Use only the supplied test tools.', ...options, tools: AUTHORING_TOOLS, hostTools });
+  return runKeirTurn({ instructions: 'Use only the supplied test tools.', tools: AUTHORING_TOOLS, hostTools, ...options });
 }

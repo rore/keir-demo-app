@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { readAuthoringConfig, readSetupConfig, LEGACY_OPENAI_RESERVE_MICROS, REPRICED_OPENAI_RESERVE_MICROS } from '../src/authoring-config.mjs';
 import { createAuthoringSettings } from '../src/authoring-settings.mjs';
+import { createAuthoringProvider } from '../src/authoring-provider.mjs';
 import { openData, resetData, taskService } from '../src/data.mjs';
 import { teamProjectService } from '../src/team-native.mjs';
 import { openStudio, settled, studioInput, studioPath, textReply, until } from './fixtures/scoped-studio.mjs';
@@ -97,6 +98,42 @@ test('an older OpenAI hold keeps its surcharge, stays unmodified and still count
   if (response.statusCode === 200) assert.equal((await settled(call, studioPath(`TEAM:${team}`), 'BLOCKED')).code, 'SPEND_LIMIT');
   assert.equal(sent, 0, 'The raw old hold plus a new one fits; the corrected old hold does not.');
   assert.deepEqual(db.prepare('SELECT * FROM authoring_dispatches').all(), receipt);
+});
+
+test('only a proven local busy rejection releases a hold, never one replayed by fetch', async t => {
+  const db = openData(':memory:'), target = `TEAM:${createTeam(db, 'Busy provider')}`;
+  const configWithCap = config('0.5'), { status, provider, model, apiKey } = configWithCap;
+  let fetched = 0, replayed;
+  const studio = await openStudio(db, { authoring: { config: configWithCap, async fetchImpl() { fetched++; throw replayed; } } });
+  t.after(async () => { await studio.app.close(); db.close(); });
+  const call = await studio.login('maya');
+  const blocked = Promise.withResolvers();
+  const native = createAuthoringProvider({ status, provider, model, apiKey }, { fetchImpl: () => blocked.promise });
+  const request = { input: 'Temporary slot holder', instructions: 'fixture', tools: [] };
+  const slots = [native.complete(request), native.complete(request)];
+  try {
+    await assert.rejects(native.complete(request), error => {
+      replayed = error;
+      return error.code === 'AI_BUSY';
+    });
+    const fields = { operationId: randomUUID() };
+    const turn = await send(call, target, fields);
+    assert.equal((await settled(call, studioPath(target), 'BLOCKED')).code, 'AI_BUSY');
+    assert.equal(fetched, 0);
+    assert.deepEqual(await allowance(call), { estimatedMicros: 0, heldMicros: 0 });
+    const dispatch = db.prepare('SELECT outcome,reserved_micros FROM authoring_dispatches WHERE run_id=?').get(turn.runId);
+    assert.deepEqual({ ...dispatch }, { outcome: 'REJECTED', reserved_micros: configWithCap.reserveMicros });
+    assert.equal((await send(call, target, fields)).runId, turn.runId);
+    assert.equal(fetched, 0);
+  } finally {
+    blocked.resolve(textReply());
+    await Promise.allSettled(slots);
+  }
+  const turn = await send(call, target, { expectedVersion: 1 });
+  assert.equal((await settled(call, studioPath(target), 'BLOCKED')).code, 'PROVIDER_UNAVAILABLE');
+  assert.equal(fetched, 1, 'The same cap admitted a real dispatch.');
+  assert.deepEqual(await allowance(call), { estimatedMicros: 0, heldMicros: configWithCap.reserveMicros });
+  assert.equal(db.prepare('SELECT outcome FROM authoring_dispatches WHERE run_id=?').get(turn.runId).outcome, 'UNKNOWN');
 });
 
 test('provider failures stay private and belong to the exact failed request', async t => {

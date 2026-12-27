@@ -17,7 +17,7 @@ const unavailableDiscussion = () => Object.assign(new AppError(404, 'That Team d
 // The first Team discussions stay readable. They can't start or confirm new work.
 export function createTeamAuthoringTurns(options) { return createScopedAuthoringTurns(options); }
 
-export function createScopedAuthoringTurns({ db, capability, access, live, availability, provider, budget, reserve,
+export function createScopedAuthoringTurns({ db, capability, access, live, availability, provider, reserve,
   recordDispatchResult, safeMessage, codeFor, shared, authoring }) {
   const definitionId = shared?.definitionId ?? teamDefinition, targetField = shared ? '$.targetKey' : '$.projectId';
   const scope = `owner_id=? AND json_extract(state,'$.definitionId')=? AND json_extract(state,'${targetField}')=?`;
@@ -280,11 +280,10 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
         adapter.validatePlan({ ...hostScope, programs, cases, base });
       },
     });
-    const context = { ownerId: actor, sessionId: lease.sessionId, conversationId: id, runId, current,
-      budget: { remainingMicros: budget() },
-      checkpoint(value) {
-        transaction(db, () => {
-          if (!current()) throw new AuthoringError('STALE_CONTEXT');
+     const context = { ownerId: actor, sessionId: lease.sessionId, conversationId: id, runId, current: () => current() && catalogCurrent(),
+       checkpoint(value) {
+         const allowed = transaction(db, () => {
+           if (!current()) throw new AuthoringError('STALE_CONTEXT');
           const cp = value.checkpoint;
           if (cp.phase === 'ADMIT') {
             const now = Date.now();
@@ -296,24 +295,24 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
             db.prepare('INSERT INTO authoring_operations VALUES (?,?,?,?,?,?)').run(id, actor, input.operationId, hash, runId, value.version);
             append(row, input.operationId, 'user', input.text);
           } else if (cp.phase === 'DISPATCH') {
-           const micros = cp.kind === 'provider' ? native.reserveMicros : 0;
-           if (micros && !catalogCurrent()) throw new AuthoringError('STALE_CONTEXT');
-            if (micros) reserve(micros);
+             if (cp.kind === 'provider' && !catalogCurrent()) throw new AuthoringError('STALE_CONTEXT');
+             const micros = cp.kind === 'provider' ? reserve() : 0;
+             if (micros === false) return false;
             db.prepare('INSERT INTO authoring_dispatches VALUES (?,?,?,?,?,?,?,NULL,NULL)')
               .run(id, actor, runId, cp.ordinal, cp.kind, cp.callId ?? null, micros);
           } else if (cp.phase === 'RESULT') {
-            recordDispatchResult(id, actor, runId, cp);
+             recordDispatchResult(id, actor, runId, cp, cp.kind === 'provider' && native.takeEstimate());
             const providerFailure = cp.providerFailure && { runId, ordinal: cp.ordinal, ...cp.providerFailure };
             db.prepare('UPDATE authoring_conversations SET state=? WHERE id=? AND run_id=?')
               .run(encoded({ providerFailure }), id, runId);
           }
-        });
+         });
+         if (allowed === false) return false;
         const { phase, kind } = value.checkpoint;
         if (phase === 'ADMIT') ctx.admitted = true;
         // What the person sees while waiting. Only the running process knows it, so it is not saved.
         // A second request to the assistant is always the one correction.
         if (phase === 'DISPATCH') ctx.step = kind === 'provider' ? ctx.step ? 'FIXING' : 'WRITING' : ctx.step === 'FIXING' ? 'RECHECKING' : 'CHECKING';
-        context.budget.remainingMicros = budget();
       },
     };
     const track = async work => {

@@ -1,6 +1,6 @@
 import { AppError, transaction } from './data.mjs';
 import { TASK_DEFINITION, digest, json } from './extension-catalog.mjs';
-import { readAuthoringConfig, LEGACY_OPENAI_RESERVE_MICROS, REPRICED_OPENAI_RESERVE_MICROS } from './authoring-config.mjs';
+import { estimateAuthoringMicros, readAuthoringConfig, LEGACY_OPENAI_RESERVE_MICROS, REPRICED_OPENAI_RESERVE_MICROS } from './authoring-config.mjs';
 import { AuthoringError, createAuthoringProvider, PROVIDER_REPLY_CODES } from './authoring-provider.mjs';
 import { createScopedAuthoringTurns, createTeamAuthoringTurns } from './team-authoring-turns.mjs';
 import { sharedCompletionAuthoring } from './shared-completion-authoring.mjs';
@@ -12,7 +12,7 @@ export const AUTHORING_CODES = Object.freeze(['AI_NOT_CONFIGURED', 'AI_CONFIG_IN
   'RUN_INTERRUPTED', 'CANCELLED', 'STALE_CONTEXT', 'STALE_DRAFT', 'STALE_CONVERSATION', 'AI_BUSY', 'PROVIDER_TIMEOUT',
   'PROVIDER_UNAVAILABLE', 'CREDENTIALS_INVALID', 'PROVIDER_RATE_LIMIT', 'PROVIDER_REDIRECT', ...PROVIDER_REPLY_CODES,
   'HOST_RESULT_INVALID', 'INVALID_TOOL_ARGUMENTS', 'TEAM_OFFER_INVALID', 'PERSONAL_OFFER_INVALID', 'SHARED_OFFER_INVALID', 'REVIEW_NOT_READY', 'CHECKPOINT_UNCERTAIN', 'TOOL_FAILED', 'AI_CONFIG_SAVE_FAILED']);
-const codeFor = value => AUTHORING_CODES.includes(value) ? value : 'TOOL_FAILED';
+const codeFor = value => value === 'DISPATCH_DENIED' ? 'SPEND_LIMIT' : AUTHORING_CODES.includes(value) ? value : 'TOOL_FAILED';
 const safeMessage = code => code === 'PROVIDER_REPLY_BODY_INTERRUPTED'
   ? 'Daymark couldn’t read the assistant’s full reply. Your saved work is still here. Check it before sending another message.'
   : PROVIDER_REPLY_CODES.includes(code)
@@ -69,7 +69,7 @@ export function createAuthoringService({ db, lifecycle, teamCapability, config =
     const { tracked, legacy, estimated } = db.prepare(`SELECT COALESCE(SUM(coalesce(estimated_micros,reserved_micros)),0) AS tracked,
       COALESCE(SUM(estimated_micros),0) AS estimated,
       COALESCE(SUM(CASE WHEN estimated_micros IS NULL AND reserved_micros=? THEN 1 ELSE 0 END),0) AS legacy
-      FROM authoring_dispatches WHERE kind='provider'`).get(LEGACY_OPENAI_RESERVE_MICROS);
+      FROM authoring_dispatches WHERE kind='provider' AND outcome IS NOT 'REJECTED'`).get(LEGACY_OPENAI_RESERVE_MICROS);
     if (!integer(tracked) || !integer(cleared) || tracked > raw - cleared || !integer(legacy)) stop('CHECKPOINT_UNCERTAIN');
     const old = BigInt(LEGACY_OPENAI_RESERVE_MICROS), delta = BigInt(REPRICED_OPENAI_RESERVE_MICROS - LEGACY_OPENAI_RESERVE_MICROS);
     // Reset keeps spend and holds but removes dispatch history. Treat unaccounted holds as
@@ -80,19 +80,21 @@ export function createAuthoringService({ db, lifecycle, teamCapability, config =
     return { estimatedMicros: estimated + cleared, heldMicros: Number(total) - estimated - cleared };
   };
   const effectiveHeld = () => { const { estimatedMicros, heldMicros } = allowance(); return estimatedMicros + heldMicros; };
-  // Called inside the live checkpoint transaction. The original hold and
-  // identity remain immutable; only the first definitive result can settle.
-  function recordDispatchResult(id, owner, run, cp) {
+  // Called inside the live checkpoint transaction. Only the first definitive result can settle.
+  function recordDispatchResult(id, owner, run, cp, estimatedMicros) {
     const item = db.prepare('SELECT kind,reserved_micros,outcome FROM authoring_dispatches WHERE conversation_id=? AND owner_id=? AND run_id=? AND ordinal=?')
       .get(id, owner, run, cp.ordinal);
     if (!item || item.outcome !== null || item.kind !== cp.kind || !['SUCCESS', 'REJECTED', 'UNKNOWN'].includes(cp.outcome)) stop('HOST_RESULT_INVALID');
-    const estimate = cp.kind === 'provider' && cp.outcome === 'SUCCESS' && integer(cp.estimatedMicros) && cp.estimatedMicros <= item.reserved_micros
-      ? cp.estimatedMicros : null;
-    if (estimate !== null) {
-      const next = held() - (item.reserved_micros - estimate);
+    const busy = cp.kind === 'provider' && cp.outcome === 'REJECTED' && cp.providerFailure?.kind === 'LOCAL_BUSY';
+    if (cp.kind === 'provider' && cp.outcome === 'REJECTED' && !busy) stop('HOST_RESULT_INVALID');
+    const estimate = cp.kind === 'provider' && cp.outcome === 'SUCCESS' && integer(estimatedMicros) && estimatedMicros <= item.reserved_micros
+      ? estimatedMicros : null;
+    if (busy || estimate !== null) {
+      const next = held() - (item.reserved_micros - (estimate ?? 0));
       if (!integer(next)) stop('CHECKPOINT_UNCERTAIN');
       db.prepare('UPDATE authoring_budget SET reserved_micros=? WHERE id=1').run(next);
     }
+    // A provider REJECTED row proves there was no request. Keep the original reservation in the receipt.
     if (db.prepare(`UPDATE authoring_dispatches SET outcome=?,estimated_micros=?
       WHERE conversation_id=? AND owner_id=? AND run_id=? AND ordinal=? AND outcome IS NULL`)
       .run(cp.outcome, estimate, id, owner, run, cp.ordinal).changes !== 1) stop('CHECKPOINT_UNCERTAIN');
@@ -310,11 +312,20 @@ export function createAuthoringService({ db, lifecycle, teamCapability, config =
   const scopedTurns = {
     db, live, safeMessage, codeFor,
     availability,
-    provider: () => createAuthoringProvider(config, { fetchImpl }),
-    budget: () => Math.max(0, config.maxMicros - effectiveHeld()), recordDispatchResult,
-    reserve(micros) {
-      if (!integer(micros) || micros !== config.reserveMicros || effectiveHeld() + micros > config.maxMicros) stop('SPEND_LIMIT');
+    provider() {
+      const { status, provider, model, apiKey } = config;
+      let estimate;
+      const native = createAuthoringProvider({ status, provider, model, apiKey }, { fetchImpl,
+        onUsage: usage => { estimate = estimateAuthoringMicros(provider, usage); },
+      });
+      return { ...native, takeEstimate() { const value = estimate; estimate = undefined; return value; } };
+    },
+    recordDispatchResult,
+    reserve() {
+      const micros = config.reserveMicros;
+      if (!integer(micros) || !micros || effectiveHeld() + micros > config.maxMicros) return false;
       db.prepare('UPDATE authoring_budget SET reserved_micros=? WHERE id=1').run(held() + micros);
+      return micros;
     },
   };
   const team = teamCapability && createTeamAuthoringTurns({

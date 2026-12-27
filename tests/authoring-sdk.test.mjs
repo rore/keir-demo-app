@@ -29,7 +29,7 @@ test('only a durable explicit disable permits the native path without a selectio
   await assert.rejects(app.selected(), /Missing authoring checkpoint/);
 });
 
-for (const mode of ['success', 'reservation failure', 'lost access', 'cancel', 'stale']) {
+for (const mode of ['success', 'veto', 'checkpoint failure', 'lost access', 'cancel', 'stale']) {
   test(`SDK SQLite: ${mode} at the provider boundary`, async t => {
     const db = new DatabaseSync(':memory:');
     t.after(() => db.close());
@@ -37,21 +37,21 @@ for (const mode of ['success', 'reservation failure', 'lost access', 'cancel', '
     let calls = 0, allowed = true;
     const store = { ...saved, async append(next, verify) {
       await new Promise(setImmediate);
-      if (mode === 'reservation failure' && next.phase.phase === 'DISPATCH') throw new Error('Write failed');
+       if (mode === 'checkpoint failure' && next.phase.phase === 'DISPATCH') throw new Error('Write failed');
       return saved.append(next, verify);
     } };
-    const provider = { maxMicros: 5, reserveMicros: 5, async complete() {
+     const provider = { async complete() {
       calls++;
       const state = saved.read();
       assert.equal(state.phase.phase, 'DISPATCH');
-      assert.equal(state.reservedMicros, 5);
+       assert.equal(Object.hasOwn(state, 'reservedMicros'), false);
       if (mode === 'lost access') allowed = false;
       if (mode === 'cancel') stop.abort();
       if (mode === 'stale') await createAuthoring({ host, store, provider }).command(session,
         { version: state.version, operationId: 'new', action: 'disable' });
       return reply;
     } };
-    const app = () => createAuthoring({ host, store, packet, provider });
+     const app = () => createAuthoring({ host, store, packet, provider, beforeDispatch: () => mode !== 'veto' && calls === 0 });
     const send = app().command({ ...session, signal: stop.signal, authorize() { assert.ok(allowed); } }, input);
     if (mode === 'success') assert.equal((await send).messages.at(-1).text, reply.text);
     else await assert.rejects(send);
@@ -60,7 +60,7 @@ for (const mode of ['success', 'reservation failure', 'lost access', 'cancel', '
     assert.deepEqual(await app().command(session, input), state);
     await assert.rejects(app().command({ ...session, sessionId: 'other' }, input), /STALE_CONTEXT/);
     if (mode === 'success') await assert.rejects(app().command(session,
-      { ...input, version: state.version, operationId: 'next' }), /SPEND_LIMIT/);
-    assert.equal(calls, mode === 'reservation failure' ? 0 : 1);
+       { ...input, version: state.version, operationId: 'next' }), /DISPATCH_DENIED/);
+     assert.equal(calls, ['veto', 'checkpoint failure'].includes(mode) ? 0 : 1);
   });
 }

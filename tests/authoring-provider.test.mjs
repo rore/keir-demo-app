@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
-import { readAuthoringConfig } from '../src/authoring-config.mjs';
+import { readAuthoringConfig } from '@keir/authoring/authoring-config';
 import { AuthoringError, createAuthoringProvider } from '../src/authoring-provider.mjs';
 
 const secret = 'provider-test-secret';
 const config = provider => readAuthoringConfig({ KEIR_AI_PROVIDER: provider,
   KEIR_AI_MODEL: provider === 'openai' ? 'gpt-5.6-terra' : 'claude-haiku-5-5',
-  KEIR_AI_MAX_USD: '1', OPENAI_API_KEY: secret, ANTHROPIC_API_KEY: secret });
+   OPENAI_API_KEY: secret, ANTHROPIC_API_KEY: secret });
 const tools = [{ name: 'lookup', description: 'Look up a record',
   parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false } }];
 const request = { input: 'Find a record', instructions: 'Use the tools', tools };
@@ -35,8 +35,7 @@ test('OpenAI uses native strict tools and preserves reasoning, call IDs and tool
       { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Found' }] }
     ]));
   } });
-  assert.equal(provider.reserveMicros, config('openai').reserveMicros);
-  assert.equal(provider.maxMicros, 1_000_000);
+  assert.equal(Object.hasOwn(provider, 'reserveMicros') || Object.hasOwn(provider, 'maxMicros'), false);
   const first = await provider.complete(request);
   assert.deepEqual(first.calls, [{ id: 'call-exact', name: 'lookup', arguments: { id: 'a' } }]);
   assert.deepEqual(first.usage, { inputTokens: 20, outputTokens: 10 });
@@ -367,6 +366,7 @@ for (const name of ['openai', 'anthropic']) test(`${name} preflight checks the e
 
 test('rejects invalid setup and upward limit overrides', () => {
   assert.throws(() => createAuthoringProvider(readAuthoringConfig({})), errorCode('CONFIG_INVALID'));
+  assert.throws(() => createAuthoringProvider({ ...config('openai'), apiKey: secret, maxMicros: 1000 }), errorCode('CONFIG_INVALID'));
   assert.doesNotThrow(() => createAuthoringProvider(config('openai'), { timeoutMs: 180_000 }));
   for (const options of [{ timeoutMs: 180_001 }, { maxBytes: 131073 }, { maxOutputTokens: 12289 },
     { timeoutMs: 0 }, { maxBytes: -1 }, { maxOutputTokens: 1.5 }]) {

@@ -1,13 +1,14 @@
 # Package provenance
 
-Daymark installs the runtime and authoring SDK from [Keir Core 0.5.2](https://github.com/rore/keir-core/releases/tag/v0.5.2), source revision `d95df86e894f87e793bf5b92a2091d37353be5e2`. Both published archives match the staged `SHA256SUMS` and the vendored files used by `npm ci`. The JSON records retain their original qualification status. [Daymark CI](https://github.com/rore/keir-demo-app/actions/runs/52095486678) passed with these exact bytes.
+Daymark installs [Authoring SDK 0.1.1](https://github.com/rore/keir-core/releases/tag/authoring-sdk-v0.1.1) with the [Core 0.5.2 runtime](https://github.com/rore/keir-core/releases/tag/v0.5.2). The SDK carries the same compiler, batch launcher and edition-3 preparation packet as the previous SDK. Its compiler producer remains `keir-compiler-java/0.5.0`.
 
 | Archive | Checked provenance |
 | --- | --- |
 | `keir-runtime-node-0.5.2.tgz` | [Runtime SHA-256 and installed file hashes](../vendor/keir-0.5.2-provenance.json) |
-| `keir-authoring-0.1.0.tgz` | [SDK SHA-256 and installed file hashes](../vendor/keir-authoring-0.1.0-provenance.json) |
+| `keir-authoring-0.1.1.tgz` | [SDK release SHA-256 and installed file hashes](../vendor/keir-authoring-0.1.1-provenance.json) |
+| `keir-authoring-0.1.0.tgz` | [Retained published SDK provenance](../vendor/keir-authoring-0.1.0-provenance.json) |
 
-The SDK contains the edition-3 preparation packet, compiler and batch launcher, with compiler provenance and notices under `dist/`. The compiler archive version is 0.5.2 and its producer remains `keir-compiler-java/0.5.0`.
+The original runtime and SDK archives match their published checksums. [Daymark CI](https://github.com/rore/keir-demo-app/actions/runs/52095486678) passed with those exact bytes.
 
 ## Retained Core 0.5.1 runtime
 

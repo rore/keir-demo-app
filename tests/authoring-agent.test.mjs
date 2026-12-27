@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { AUTHORING_TOOLS, createAuthoringState, discoverHandler, discoverTool, runAuthoringTurn, tool } from './fixtures/loop-tools.mjs';
 import { clarificationTool, runAuthoringTurn as runKeirTurn } from '../src/keir-authoring-agent.mjs';
 import { AuthoringError, createAuthoringProvider } from '../src/authoring-provider.mjs';
-import { readAuthoringConfig } from '../src/authoring-config.mjs';
+import { readAuthoringConfig } from '@keir/authoring/authoring-config';
 
 const suite = 'sha256:' + '1'.repeat(64);
 const call = (name, args = {}, id) => ({ name, arguments: { ...(name === 'compile_draft' && { hookId: 'TaskCompleted' }), ...args }, ...(id && { id }) });
@@ -118,7 +118,7 @@ test('authoring loads exact final candidate guide 9 with its matching archive, m
 
 function fixture(steps = [], initial = {}) {
   const context = { ownerId: 'owner', sessionId: 'session', conversationId: 'conversation', runId: 'run',
-    budget: { remainingMicros: 1000 }, current: () => true, checkpoint: () => {} };
+     current: () => true, checkpoint: () => {} };
   const state = createAuthoringState(context);
   let draft = { revisionId: null, draftVersion: 0, suiteDigest: null, ...initial };
   let next = 0;
@@ -145,7 +145,7 @@ function fixture(steps = [], initial = {}) {
     },
     readEvidence: () => { events.push('readEvidence'); return { ...draft, evidenceId: 'evidence', eligible: true, summary: { statuses: ['PASS'] } }; },
   };
-  const provider = { reserveMicros: 10, maxMicros: 1000, complete: async request => {
+   const provider = { complete: async request => {
     requests.push(request);
     const item = steps.shift();
     const calls = item ? [{ id: 'call' + requests.length, ...item }] : [];
@@ -222,7 +222,7 @@ test('read tools reject extra authority and navigation never trusts a provider U
 for (const provider of ['openai', 'anthropic']) test(`${provider} repeated bounded reads renew a valid native chain without losing read facts or reservations`, async () => {
   const f = fixture();
   const config = readAuthoringConfig({ KEIR_AI_PROVIDER: provider, KEIR_AI_MODEL: provider === 'openai' ? 'gpt-5.6-terra' : 'claude-haiku-5-5',
-    KEIR_AI_MAX_USD: '20', OPENAI_API_KEY: 'synthetic-test-key', ANTHROPIC_API_KEY: 'synthetic-test-key' });
+     OPENAI_API_KEY: 'synthetic-test-key', ANTHROPIC_API_KEY: 'synthetic-test-key' });
   let fetches = 0, renewed = 0;
   const native = createAuthoringProvider(config, { fetchImpl: async (_url, init) => {
     assert.ok(Buffer.byteLength(init.body) <= 131072);
@@ -256,13 +256,11 @@ for (const provider of ['openai', 'anthropic']) test(`${provider} repeated bound
     return new Response(JSON.stringify(output), { headers: { 'content-type': 'application/json' } });
   } });
   f.host.customizations = () => ({ items: [{ name: '語'.repeat(5000) }], next: null });
-  f.context.budget.remainingMicros = config.maxMicros;
   const result = await f.run({ provider: native, input: { id: 'bounded-pages', text: 'Inspect my work.', expectedVersion: 0, intent: 'discuss' } });
   assert.equal(result.status, 'IDLE');
   assert.equal(fetches, 13); assert.ok(renewed > 0);
   assert.equal(f.state.counts.calls, fetches);
-  assert.equal(f.state.usage.reservedMicros, fetches * native.reserveMicros);
-  assert.equal(f.context.budget.remainingMicros, config.maxMicros - f.state.usage.reservedMicros);
+   assert.deepEqual(f.state.usage, { inputTokens: fetches, outputTokens: fetches });
   assert.ok(f.events.every(event => event === 'discover'), 'Renewal reads fresh metadata, never writes.');
 });
 
@@ -276,10 +274,10 @@ test('clarification pauses until real user input, retaining counters but not the
   assert.equal(f.requests[1].toolResult, undefined);
   assert.equal(f.requests[1].continuation, undefined);
   assert.equal(f.state.counts.calls, 2);
-  const spent = f.context.budget.remainingMicros;
+   const usage = { ...f.state.usage };
   assert.equal((await f.run({ input: { id: 'answer', text: 'Replay.', expectedVersion: 2 } })).code, 'DUPLICATE_INPUT');
   assert.equal((await f.run({ input: { id: 'other', text: 'Old tab.', expectedVersion: 0 } })).code, 'STALE_CONVERSATION');
-  assert.equal(f.context.budget.remainingMicros, spent);
+   assert.deepEqual(f.state.usage, usage);
 });
 
 test('forbidden tools, extra authority and fake evidence arguments never reach host mutations', async () => {
@@ -310,7 +308,7 @@ for (const [name, invalid] of [
   assert.deepEqual(f.requests[1].tools.map(tool => tool.name), ['offer_proposal']);
   assert.equal(JSON.parse(f.requests[1].toolResult.output).remainingAttempts, 1);
   assert.equal(f.state.handles.draftVersion, 0);
-  assert.equal(f.state.usage.reservedMicros, 20);
+   assert.equal(f.state.usage.inputTokens, 20);
 });
 
 test('old source ID after suite replacement is rejected; absent suite cannot simulate', async () => {
@@ -323,7 +321,7 @@ test('old source ID after suite replacement is rejected; absent suite cannot sim
   assert.equal((await absent.run()).status, 'IDLE'); assert.deepEqual(absent.events, []);
 });
 
-test('owner/run fence after provider await prevents a late mutation and retains spend', async () => {
+test('owner/run fence after provider await prevents a late mutation and leaves the dispatch unresolved', async () => {
   const f = fixture(); let release;
   f.provider.complete = request => { f.requests.push(request); return new Promise(resolve => { release = resolve; }); };
   const running = f.run(); await new Promise(resolve => setImmediate(resolve));
@@ -331,7 +329,7 @@ test('owner/run fence after provider await prevents a late mutation and retains 
   release({ calls: [{ id: 'late', ...call('compile_draft', { sourceJson: '{}', expectedDraftVersion: 0 }) }], text: '',
     continuation: {}, usage: { inputTokens: 1, outputTokens: 1 } });
   assert.deepEqual(await running, { status: 'BLOCKED', code: 'STALE_CONTEXT' });
-  assert.deepEqual(f.events, []); assert.equal(f.context.budget.remainingMicros, 990);
+   assert.deepEqual(f.events, []); assert.equal(f.state.inFlight.kind, 'provider');
 });
 
 test('external draft change during provider generation is not silently adopted', async () => {
@@ -368,7 +366,7 @@ test('a capped Send stops before preflight, reservation or dispatch of a third p
   assert.equal(preflights, 2);
   assert.equal(f.requests.length, 2);
   assert.deepEqual(dispatches, [1, 3]);
-  assert.equal(f.context.budget.remainingMicros, 980);
+   assert.equal(f.state.usage.inputTokens, 20);
   assert.equal((await f.run({ maxProviderCalls: 2 })).status, 'IDLE');
   assert.equal(f.requests.length, 3);
 });
@@ -379,8 +377,7 @@ test('productive reads continue beyond eight calls and tools', async () => {
   assert.deepEqual(f.state.counts, { calls: 28, tools: 27, compiles: 0, simulations: 0, clarifications: 0, inputs: 1 });
   assert.deepEqual(f.state.handles, { revisionId: null, draftVersion: 0, suiteDigest: null });
   assert.equal(f.events.length, 27);
-  assert.equal(f.context.budget.remainingMicros, 720);
-  assert.equal(f.state.usage.reservedMicros, 280);
+   assert.equal(f.state.usage.inputTokens, 280);
 });
 
 test('more than eight user inputs and clarifications remain usable after the old 24-hour age', async () => {
@@ -392,22 +389,56 @@ test('more than eight user inputs and clarifications remain usable after the old
   assert.equal(f.state.counts.clarifications, 12);
   assert.equal(f.state.counts.calls, 13);
   assert.equal(f.state.inputIds.length, 13);
-  assert.equal(f.context.budget.remainingMicros, 870);
+   assert.equal(f.state.usage.inputTokens, 130);
   assert.equal(f.requests[12].input, 'Create a read-only rule.');
   assert.equal(f.requests[12].toolResult, undefined);
 });
 
-test('configured spending still stops before a paid request', async () => {
-  const f = fixture(); f.context.budget.remainingMicros = 9;
-  assert.equal((await f.run()).code, 'SPEND_LIMIT'); assert.equal(f.requests.length, 0);
-  assert.equal(f.context.budget.remainingMicros, 9);
-  assert.equal(f.state.usage.reservedMicros, 0);
+test('a host can veto dispatch by declining the checkpoint', async () => {
+   const f = fixture();
+   f.context.checkpoint = ({ checkpoint }) => checkpoint.phase !== 'DISPATCH';
+   assert.equal((await f.run()).code, 'DISPATCH_DENIED'); assert.equal(f.requests.length, 0);
+   assert.equal(f.state.inFlight, null);
+   assert.deepEqual(f.state.usage, { inputTokens: 0, outputTokens: 0 });
+});
+
+test('only a current, still-valid offer survives an unavailable optional correction', async () => {
+  const fallback = { status: 'AWAITING_USER', message: 'Review this offer', proposal: { source: 'checked' } };
+  for (const mode of ['denied', 'provider', 'cancel', 'stale', 'write', 'invalidated']) {
+    const offer = call('offer_proposal', { hookId: 'TaskCompleted', sourceJson: '{}', cases: ['{}'], expectedDraftVersion: 0, summary: 'Check the offer.' });
+    const f = fixture([offer, offer]);
+    const controller = new AbortController(), complete = f.provider.complete, results = [];
+    let attempts = 0;
+    f.provider.complete = request => {
+      if (!request.toolResult || mode === 'invalidated') return complete(request);
+      if (mode === 'cancel') controller.abort();
+      if (mode === 'stale') f.setDraft({ revisionId: 'changed', draftVersion: 1, suiteDigest: null });
+      throw new AuthoringError('PROVIDER_UNAVAILABLE');
+    };
+    f.context.checkpoint = ({ checkpoint }) => {
+      if (checkpoint.phase === 'RESULT') results.push(checkpoint);
+      if (checkpoint.phase === 'DISPATCH' && checkpoint.ordinal === 3 && mode === 'denied') return false;
+      if (checkpoint.phase === 'RESULT' && checkpoint.ordinal === 3 && mode === 'write') throw new Error('Write failed');
+    };
+    const result = await f.run({ signal: controller.signal, hostTools: { offer_proposal: {
+      invalidOfferCode: 'OFFER_INVALID',
+      run() {
+        throw Object.assign(new AuthoringError('INVALID_TOOL_ARGUMENTS'), ++attempts === 1
+          ? { fallback, repairHint: 'Add a missing example.' } : { fallback: false, stopRepair: true });
+      },
+    } } });
+    if (['denied', 'provider'].includes(mode)) assert.deepEqual(result, fallback, mode);
+    else assert.equal(result.code, { cancel: 'CANCELLED', stale: 'STALE_DRAFT', write: 'PROVIDER_UNAVAILABLE', invalidated: 'OFFER_INVALID' }[mode]);
+    if (mode === 'provider') assert.equal(results.at(-1).outcome, 'UNKNOWN');
+    if (mode === 'denied') assert.equal(f.requests.length, 1);
+    if (mode === 'invalidated') assert.equal(attempts, 2);
+  }
 });
 
 for (const provider of ['openai', 'anthropic']) test(`${provider} native preflight rejects oversized context before calls, holds or dispatch`, async () => {
   const f = fixture(), checkpoints = [];
   const config = readAuthoringConfig({ KEIR_AI_PROVIDER: provider,
-    KEIR_AI_MODEL: provider === 'openai' ? 'gpt-5.6-terra' : 'claude-haiku-5-5', KEIR_AI_MAX_USD: '1',
+     KEIR_AI_MODEL: provider === 'openai' ? 'gpt-5.6-terra' : 'claude-haiku-5-5',
     OPENAI_API_KEY: 'synthetic-test-key', ANTHROPIC_API_KEY: 'synthetic-test-key' });
   let fetches = 0;
   f.provider = createAuthoringProvider(config, { fetchImpl: async () => { fetches++; assert.fail('preflight must prevent fetching'); } });
@@ -423,8 +454,7 @@ for (const provider of ['openai', 'anthropic']) test(`${provider} native preflig
   assert.equal(f.state.counts.tools, 0);
   assert.equal(f.state.dispatchOrdinal, 0);
   assert.equal(f.state.inFlight, null);
-  assert.equal(f.context.budget.remainingMicros, 1000);
-  assert.equal(f.state.usage.reservedMicros, 0);
+   assert.equal(f.state.usage.inputTokens, 0);
   assert.equal(f.state.continuation, undefined);
   assert.deepEqual(checkpoints.map(record => record.phase), ['ADMIT', 'TERMINAL']);
   assert.deepEqual(f.events, []);
@@ -446,8 +476,7 @@ test('preflight after a successful tool renews from settled facts and reserves t
   assert.equal(f.requests.length, 2);
   assert.equal(f.state.counts.calls, 2);
   assert.equal(f.state.counts.tools, 1);
-  assert.equal(f.state.usage.reservedMicros, 20);
-  assert.equal(f.context.budget.remainingMicros, 980);
+   assert.equal(f.state.usage.inputTokens, 20);
   assert.equal(f.state.dispatchOrdinal, 3);
   assert.equal(f.state.inFlight, null);
   assert.deepEqual(f.events, ['discover', 'discover']);
@@ -466,7 +495,7 @@ test('renewal retains safe diagnostics without replaying a rejected offer or exp
   assert.equal(packed.lastTool.outcome, 'REJECTED');
   assert.equal(packed.lastTool.result.remainingAttempts, 1);
   assert.doesNotMatch(JSON.stringify(packed), /private-example/);
-  assert.equal(f.requests.length, 2); assert.equal(f.state.usage.reservedMicros, 20);
+   assert.equal(f.requests.length, 2); assert.equal(f.state.usage.inputTokens, 20);
   assert.ok(f.events.every(event => event === 'discover'));
 });
 
@@ -524,12 +553,12 @@ test(`renewal stops safely for ${mode} without another provider request or host 
   f.context.checkpoint = state => {
     checkpoints.push({ ...state.checkpoint });
     if (mode === 'checkpoint' && state.checkpoint.phase === 'RESULT' && state.checkpoint.kind === 'tool') throw Error('Lost result checkpoint');
-    if (mode === 'budget' && state.checkpoint.phase === 'RESULT' && state.checkpoint.kind === 'tool') f.context.budget.remainingMicros = 0;
+     if (mode === 'budget' && state.checkpoint.phase === 'DISPATCH' && state.checkpoint.ordinal === 3) return false;
   };
   const expected = { unknown: 'TOOL_FAILED', checkpoint: 'TOOL_FAILED', cancel: 'CANCELLED', owner: 'STALE_CONTEXT', draft: 'STALE_DRAFT',
-    irreducible: 'CONTEXT_LIMIT', budget: 'SPEND_LIMIT' }[mode];
+     irreducible: 'CONTEXT_LIMIT', budget: 'DISPATCH_DENIED' }[mode];
   assert.equal((await f.run({ signal: controller.signal })).code, expected);
-  assert.equal(f.requests.length, 1); assert.equal(f.state.usage.reservedMicros, 10);
+   assert.equal(f.requests.length, 1); assert.equal(f.state.usage.inputTokens, 10);
   assert.ok(f.events.every(event => event === 'discover'));
   if (mode === 'unknown') assert.equal(checkpoints.filter(cp => cp.phase === 'RESULT').at(-1).outcome, 'UNKNOWN');
   if (['unknown', 'checkpoint'].includes(mode)) assert.equal(discoveries, 1, 'No refresh through an unsettled outcome.');
@@ -542,7 +571,7 @@ for (const progressing of [false, true]) test(`renewal has a finite ${progressin
   f.provider.preflight = request => { if (request.toolResult) throw new AuthoringError('CONTEXT_LIMIT'); };
   assert.deepEqual(await f.run(), { status: 'BLOCKED', code: 'CONTEXT_LIMIT' });
   assert.equal(f.requests.length, progressing ? 5 : 2);
-  assert.equal(f.state.usage.reservedMicros, f.requests.length * 10);
+   assert.equal(f.state.usage.inputTokens, f.requests.length * 10);
   assert.equal(f.state.inFlight, null);
 });
 
@@ -556,16 +585,21 @@ test('renewal preserves unavailable saved context explicitly instead of inventin
   assert.equal(f.state.handles.revisionId, 'saved');
 });
 
-test('concurrent runs share atomic budget and same conversation has no overlapping request', async () => {
+test('a host can admit one of concurrent runs and the same conversation cannot overlap', async () => {
   const first = fixture(); const second = fixture(); second.context.conversationId = second.state.conversationId = 'different';
-  const budget = { remainingMicros: 10 }; first.context.budget = second.context.budget = budget;
+   let available = true;
+   first.context.checkpoint = second.context.checkpoint = ({ checkpoint }) => {
+     if (checkpoint.phase !== 'DISPATCH') return;
+     if (!available) return false;
+     available = false;
+   };
   let release;
   first.provider.complete = () => new Promise(resolve => { release = resolve; });
   const running = first.run(); await new Promise(resolve => setImmediate(resolve));
   assert.equal((await first.run()).code, 'AI_BUSY');
-  assert.equal((await second.run()).code, 'SPEND_LIMIT'); assert.equal(second.requests.length, 0);
+   assert.equal((await second.run()).code, 'DISPATCH_DENIED'); assert.equal(second.requests.length, 0);
   release({ calls: [], text: 'Stopped.', continuation: { provider: 'fake', items: [] }, usage: { inputTokens: 1, outputTokens: 1 } });
-  assert.equal((await running).status, 'IDLE'); assert.equal(budget.remainingMicros, 0);
+   assert.equal((await running).status, 'IDLE');
 });
 
 test('cancel stops late provider results; interrupted persisted run never replays', async () => {
@@ -574,7 +608,7 @@ test('cancel stops late provider results; interrupted persisted run never replay
   const running = f.run({ signal: controller.signal }); await new Promise(resolve => setImmediate(resolve));
   controller.abort(); assert.deepEqual(await running, { status: 'CANCELLED', code: 'CANCELLED' });
   release({ calls: [call('compile_draft')], text: '', continuation: {}, usage: { inputTokens: 1, outputTokens: 1 } });
-  await new Promise(resolve => setImmediate(resolve)); assert.deepEqual(f.events, []); assert.equal(f.context.budget.remainingMicros, 990);
+   await new Promise(resolve => setImmediate(resolve)); assert.deepEqual(f.events, []); assert.equal(f.state.usage.inputTokens, 0);
   const restarted = fixture(); restarted.state.status = 'RUNNING';
   assert.equal((await restarted.run()).code, 'RUN_INTERRUPTED'); assert.equal(restarted.requests.length, 0);
 });
@@ -608,7 +642,7 @@ test('productive aggregate work beyond 120 seconds completes with monotonic life
   assert.ok(snapshots.every((value, index) => !index || value >= snapshots[index - 1]));
   assert.equal((await f.run()).status, 'IDLE');
   assert.equal(f.state.activeMs, 244000);
-  assert.equal(f.context.budget.remainingMicros, 960);
+   assert.equal(f.state.usage.inputTokens, 40);
 });
 
 test('external cancellation stops a pending host operation without subsequent paid work', async () => {
@@ -623,7 +657,7 @@ test('external cancellation stops a pending host operation without subsequent pa
   release({ catalog: [] });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.requests.length, 1);
-  assert.equal(f.context.budget.remainingMicros, 990);
+   assert.equal(f.state.usage.inputTokens, 10);
   assert.equal(f.state.pending, undefined);
 });
 
@@ -654,7 +688,7 @@ test('offer schema is closed and preserves exact case text for native admission 
   assert.deepEqual(f.events, []);
 });
 
-test('offer processing enforces the draft fence and consumes the existing budget', async () => {
+test('offer processing enforces the draft fence and rechecks dispatch admission', async () => {
   const ready = { revisionId: 'compiled', draftVersion: 1, suiteDigest: null };
   for (const stale of [false, true]) {
     const f = fixture([call('offer_proposal', { hookId: 'TaskCompleted', sourceJson: '{}', cases: ['{}'],
@@ -664,11 +698,11 @@ test('offer processing enforces the draft fence and consumes the existing budget
       else throw new AuthoringError('INVALID_TOOL_ARGUMENTS');
       return { modelDigest: suite };
     };
-    f.context.budget.remainingMicros = 10;
+     f.context.checkpoint = ({ checkpoint }) => checkpoint.phase !== 'DISPATCH' || checkpoint.ordinal !== 3;
     const result = await f.run();
-    assert.equal(result.code, stale ? 'STALE_DRAFT' : 'SPEND_LIMIT');
+     assert.equal(result.code, stale ? 'STALE_DRAFT' : 'DISPATCH_DENIED');
     assert.deepEqual(f.state.handles, ready); assert.equal(f.state.counts.tools, 1); assert.equal(f.state.counts.calls, stale ? 1 : 2);
-    assert.equal(f.context.budget.remainingMicros, 0); assert.equal(f.requests.length, 1); assert.deepEqual(f.events, []);
+     assert.equal(f.state.usage.inputTokens, 10); assert.equal(f.requests.length, 1); assert.deepEqual(f.events, []);
     assert.equal(f.state.pending, undefined);
   }
 });
@@ -702,7 +736,8 @@ test('synchronous admission precedes the first await and each dispatch/result pr
     ['RESULT', 'tool', 2, 'SUCCESS'], ['DISPATCH', 'provider', 3, undefined], 'HTTP',
     ['RESULT', 'provider', 3, 'SUCCESS'], ['TERMINAL', undefined, undefined, undefined],
   ]);
-  assert.equal(snapshots[1].counts.calls, 1); assert.equal(snapshots[1].usage.reservedMicros, 10);
+   assert.equal(snapshots[1].counts.calls, 1); assert.deepEqual(snapshots[1].usage, { inputTokens: 0, outputTokens: 0 });
+   assert.deepEqual(snapshots[2].checkpoint.usage, { inputTokens: 10, outputTokens: 10 });
   assert.equal(snapshots[2].continuation.provider, 'fake');
   assert.equal(JSON.parse(snapshots[4].pending.output).ok, true);
   assert.deepEqual(snapshots.at(-1).lastResult, result); assert.equal(snapshots.at(-1).status, result.status);
@@ -741,7 +776,7 @@ test('async dispatch checkpoint failure never reaches the provider', async () =>
   reject(new Error('private async write failure'));
   assert.deepEqual(await running, { status: 'BLOCKED', code: 'TOOL_FAILED' });
   assert.equal(f.requests.length, 0);
-  assert.equal(f.context.budget.remainingMicros, 990);
+   assert.equal(f.state.inFlight.kind, 'provider');
 });
 
 test('checkpoint is mandatory and a thenable admission never dispatches or leaks rejection', async () => {
@@ -754,7 +789,7 @@ test('checkpoint is mandatory and a thenable admission never dispatches or leaks
     f.context.checkpoint = state => state.checkpoint.phase === 'ADMIT' ? thenable() : undefined;
     assert.deepEqual(await f.run(), { status: 'BLOCKED', code: 'TOOL_FAILED' });
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(f.requests.length, 0); assert.equal(f.context.budget.remainingMicros, 1000);
+     assert.equal(f.requests.length, 0); assert.equal(f.state.inFlight, null);
   }
 });
 
@@ -764,28 +799,6 @@ test('rejected admission preserves its blocker without attempting a terminal che
   assert.deepEqual(await f.run(), { status: 'BLOCKED', code: 'CONVERSATION_LIMIT' });
   assert.deepEqual(phases, ['ADMIT']); assert.equal(f.requests.length, 0);
   assert.equal((await fixture().run()).status, 'IDLE', 'admission refusal releases the in-process scope');
-});
-
-test('pre-HTTP checkpoint failure retains unknown holds and refunds only verified rollback', async () => {
-  for (const rolledBack of [false, true]) {
-    const f = fixture();
-    f.context.checkpoint = state => {
-      if (state.checkpoint.phase !== 'DISPATCH') return;
-      const error = new AuthoringError('SPEND_LIMIT');
-      if (rolledBack) error.checkpointRolledBack = true;
-      throw error;
-    };
-    assert.deepEqual(await f.run(), { status: 'BLOCKED', code: 'SPEND_LIMIT' });
-    assert.equal(f.requests.length, 0); assert.equal(f.state.counts.calls, 1);
-    assert.equal(f.context.budget.remainingMicros, rolledBack ? 1000 : 990);
-    assert.equal(f.state.usage.reservedMicros, rolledBack ? 0 : 10);
-  }
-  const asynchronous = fixture();
-  asynchronous.context.checkpoint = state => state.checkpoint.phase === 'DISPATCH'
-    ? Promise.reject(new Error('private commit outcome')) : undefined;
-  assert.deepEqual(await asynchronous.run(), { status: 'BLOCKED', code: 'TOOL_FAILED' });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(asynchronous.requests.length, 0); assert.equal(asynchronous.context.budget.remainingMicros, 990);
 });
 
 test('result checkpoint failure prevents tool dispatch and subsequent provider work', async () => {
@@ -839,7 +852,7 @@ test('tool argument rejection is checkpointed before another provider and dispat
     assert.deepEqual(await f.run(), { status: 'BLOCKED', code: 'TOOL_FAILED' });
     assert.deepEqual(records.find(record => record.outcome === 'UNKNOWN'),
       { phase: 'RESULT', kind, ordinal: kind === 'provider' ? 1 : 2, ...(kind === 'tool' && { callId: 'call1' }), outcome: 'UNKNOWN' });
-    assert.equal(f.state.inFlight, null); assert.equal(f.context.budget.remainingMicros, 990);
+     assert.equal(f.state.inFlight, null);
   }
 });
 
