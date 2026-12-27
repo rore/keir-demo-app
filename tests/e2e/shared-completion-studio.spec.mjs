@@ -2849,11 +2849,14 @@ test('ordinary HTTP completion with the provider off keeps legacy pins and reade
   } finally { await host.app.close(); host.db.close(); }
 });
 
-test('Studio opens the exact checked review preview and returns to the same decision and unsent message', async ({ page }, info) => {
+test('Studio opens the exact checked review preview and returns to the same decision and unsent message', async ({ browser }, info) => {
   const host = await sharedStudioHost();
+  const context = await browser.newContext({ hasTouch: true, viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
   try {
     await enter(page, host, 'PERSONAL');
     await send(page, followUpRequest);
+    await showRule(page);
     await page.getByRole('button', { name: 'Confirm and check', exact: true }).click();
     const saved = page.getByRole('region', { name: 'Saved draft' });
     await expect(saved.getByRole('button', { name: 'Approve this draft', exact: true })).toBeEnabled();
@@ -2863,7 +2866,6 @@ test('Studio opens the exact checked review preview and returns to the same deci
       await route.fulfill({ response, json: { ...json, review: { ...json.review, personalReviewRevisionId: 'checked-draft' } } });
     });
     await page.reload();
-    await page.setViewportSize({ width: 390, height: 844 });
     const composer = page.getByRole('textbox', { name: 'Message to Daymark assistant' });
     await showConversation(page);
     const unsent = 'Keep this question while reading the checked preview.';
@@ -2875,15 +2877,22 @@ test('Studio opens the exact checked review preview and returns to the same deci
     page.on('request', request => {
       if (request.method() !== 'GET' && new URL(request.url()).pathname.startsWith('/api/')) writes.push(request.url());
     });
-    await page.route('**/api/personal-review', route => route.fulfill({ json: { extensionId: 'review',
-      versions: [{ id: 'active-version', kind: 'live', version: 1 }, { id: 'checked-draft', kind: 'draft', version: 2, approved: false }],
+    let draftAvailable = true;
+    await page.route('**/api/personal-review', route => route.fulfill({ json: { extensionId: 'review', versions: [
+      { id: 'active-version', kind: 'live', version: 1 },
+      ...(draftAvailable ? [{ id: 'checked-draft', kind: 'draft', version: 2, approved: false }] : []),
+    ],
     } }));
     await page.route('**/api/personal-review/revisions/*', route => {
       browserReads.push(new URL(route.request().url()).pathname.split('/').at(-1));
       return route.fulfill({ json: { scanned: 0, shown: 0, hidden: 0, failed: 0, truncated: false, sections: [] } });
     });
 
-    await preview.press('Enter');
+    const studio = page.locator('.studio-main');
+    const readingPosition = () => studio.evaluate(main => [main, main.querySelector('.studio-rule-body')].map(element => element.scrollTop));
+    await preview.scrollIntoViewIfNeeded();
+    const before = await readingPosition();
+    await preview.tap();
     const review = page.getByRole('main', { name: 'Weekly review' });
     await expect(review.getByLabel('Review version')).toHaveValue('checked-draft');
     await expect(review).toContainText('No tasks in your Personal projects yet.');
@@ -2891,12 +2900,19 @@ test('Studio opens the exact checked review preview and returns to the same deci
     await page.screenshot({ path: info.outputPath('checked-review-preview.png') });
     await review.getByRole('button', { name: 'Back to Studio' }).press('Enter');
     await expect(preview).toBeFocused();
+    expect(await readingPosition()).toEqual(before);
     await expect(saved.getByRole('button', { name: 'Approve this draft', exact: true })).toBeEnabled();
+    draftAvailable = false;
+    await preview.tap();
+    await expect(review.getByText('The requested review version is unavailable.')).toBeVisible();
+    await expect(review.getByLabel('Review version')).toHaveValue('');
+    await review.getByRole('button', { name: 'Back to Studio' }).tap();
+    await expect(preview).toBeFocused();
     await showConversation(page);
     await expect(composer).toHaveValue(unsent);
     expect(browserReads).toEqual(['checked-draft']);
     expect(writes).toEqual([]);
-  } finally { await page.close(); await host.app.close(); host.db.close(); }
+  } finally { await context.close(); await host.app.close(); host.db.close(); }
 });
 
 test('a proposal whose examples give another result is never offered', async ({ page }) => {

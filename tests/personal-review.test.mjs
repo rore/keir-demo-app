@@ -2,14 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import model from '../extensions/personal-review/dcm.json' with { type: 'json' };
 import { evaluatePersonalReview } from '../src/personal-review.mjs';
+import { personalReviewIsolation, validatePersonalMiniAppPlan } from '../src/mini-app-native-check.mjs';
+import { createApp } from '../src/app.mjs';
+import { openData } from '../src/data.mjs';
 
 const sections = [{ id: 'tags', label: 'Missing tags' }, { id: 'due', label: 'Missing due date' }];
 const task = (id, title, fields = {}) => ({
   id, title, projectName: 'Work', projectId: 'work', tags: [], status: 'open', priority: 'normal', hasDueDate: false, ...fields,
 });
 const snapshot = { truncated: false, tasks: [
-  task('b', 'Send proposal'), task('a', 'Send proposal'), task('due', 'Review proposals', { tags: ['work'] }),
-  task('hidden', 'Done', { status: 'completed' }), task('failed', 'Invalid result'), task('expired', 'Could not finish'),
+  task('b', 'Send proposal', { notes: 'Not passed to the evaluator' }), task('a', 'Send proposal'), task('due', 'Review proposals', { tags: ['work'] }),
+  task('hidden', 'Done', { status: 'completed' }), task('failed', 'Invalid result'),
+  task('malformedHidden', 'Hidden with placement'), task('expired', 'Could not finish'),
   task('unscanned', 'Not yet reached'),
 ] };
 
@@ -21,14 +25,15 @@ test('the read-only host groups once in reviewed order and never counts failure 
     calls.push(id);
     assert.equal(bound, deadline);
     assert.deepEqual(Object.keys(facts).sort(), Object.keys(model.types.TaskReviewInput.fields).sort());
-    if (facts.status === 'COMPLETED') return { visible: false };
+    if (facts.status === 'COMPLETED') return { visible: false, sectionId: '', reason: '' };
     if (id === 'failed') return { visible: true, sectionId: 'not-reviewed', reason: 'No tags' };
+    if (id === 'malformedHidden') return { visible: false, sectionId: 'tags', reason: '' };
     if (id === 'expired') time = deadline.expiresAtMs;
     return facts.tags.length ? { visible: true, sectionId: 'due', reason: 'No due date' }
       : { visible: true, sectionId: 'tags', reason: 'No tags' };
   } });
-  assert.deepEqual(calls, ['b', 'a', 'due', 'hidden', 'failed', 'expired']);
-  assert.deepEqual(result, { scanned: 6, shown: 3, hidden: 1, failed: 2, truncated: true, sections: [
+  assert.deepEqual(calls, ['b', 'a', 'due', 'hidden', 'failed', 'malformedHidden', 'expired']);
+  assert.deepEqual(result, { scanned: 7, shown: 3, hidden: 1, failed: 3, truncated: true, sections: [
     { ...sections[0], tasks: ['a', 'b'].map(id => ({ id, title: 'Send proposal', projectName: 'Work', reason: 'No tags' })) },
     { ...sections[1], tasks: [{ id: 'due', title: 'Review proposals', projectName: 'Work', reason: 'No due date' }] },
   ] });
@@ -49,4 +54,71 @@ test('an expired authorization or cancelled request cannot disclose even a parti
       },
     }), noLongerAllowed);
   }
+});
+
+test('unavailable reviewed sections fail before any item evaluation', async () => {
+  for (const unavailable of [[], Array(17).fill(sections[0]), [sections[0], sections[0]], [{ id: 'tags', label: ' ' }]]) {
+    await assert.rejects(evaluatePersonalReview({ snapshot, sections: unavailable,
+      evaluate: () => assert.fail('an unavailable section list cannot admit a read'),
+    }), /Review sections are unavailable/);
+  }
+});
+
+test('a Personal review example requires the projected input and all three expected output fields', () => {
+  const operation = personalReviewIsolation.operations[0];
+  const programs = operation.entrypoints.map(entrypoint => ({ entrypoint }));
+  const view = { entrypoint: 'PersonalReview', sectionField: 'sectionId', sections };
+  const args = { projectId: 'work', status: 'OPEN', tags: ['work'], hasDueDate: false, priority: 'normal' };
+  const facts = { visible: true, sectionId: 'due', reason: 'No due date' };
+  const scenario = (input, output) => ({
+    initial: {}, actions: [{ id: 'example', operation: operation.id, args: input }],
+    expected: [{ step: 'example', facts: output }],
+  });
+  assert.doesNotThrow(() => validatePersonalMiniAppPlan(programs, [scenario(args, facts)], view));
+  assert.throws(() => validatePersonalMiniAppPlan(programs, [scenario({ ...args, title: 'Private label' }, facts)], view),
+    { code: 'OPERATION_ARGUMENTS_INVALID' });
+  assert.throws(() => validatePersonalMiniAppPlan(programs, [scenario(args, { visible: true, sectionId: 'due' })], view),
+    { code: 'TYPE_MISMATCH' });
+  assert.throws(() => validatePersonalMiniAppPlan(programs, [scenario(args, { ...facts, visible: false })], view),
+    { code: 'TYPE_MISMATCH' });
+  assert.throws(() => validatePersonalMiniAppPlan(programs, [scenario(args, { ...facts, sectionId: 'unknown' })], view),
+    { code: 'TYPE_MISMATCH' });
+  assert.throws(() => validatePersonalMiniAppPlan(programs, [scenario(args, facts)], { ...view, sectionField: 'reason' }),
+    { code: 'TYPE_MISMATCH' });
+  assert.throws(() => validatePersonalMiniAppPlan([...programs, { entrypoint: 'TaskCreated' }], [scenario(args, facts)], view),
+    { code: 'CASE_COVERAGE_UNAVAILABLE' });
+});
+
+test('review routes only admit the signed-in person’s own review and never create a selection by reading', async t => {
+  const origin = 'http://127.0.0.1:32123', db = openData(':memory:');
+  const app = await createApp({ db, origin, compiler: null });
+  t.after(async () => { await app.close(); db.close(); });
+  const call = (url, session = {}, payload) => app.inject({ url, method: payload ? 'POST' : 'GET',
+    headers: { host: new URL(origin).host, origin, 'content-type': 'application/json', ...session }, ...(payload && { payload }) });
+  const signIn = async userId => {
+    const { contextToken } = (await call('/api/session')).json();
+    const response = await call('/api/session', { 'x-session-context': contextToken }, { userId });
+    assert.equal(response.statusCode, 200);
+    return { cookie: response.headers['set-cookie'].split(';')[0], 'x-session-context': response.json().contextToken };
+  };
+  const list = '/api/personal-review';
+  const own = await signIn('maya'), other = await signIn('leo');
+  const existing = () => db.prepare('SELECT * FROM extension_selections ORDER BY rowid').all();
+  const selections = existing();
+  assert.equal((await call(list)).statusCode, 401);
+  assert.equal((await call(`${list}/revisions/absent`)).statusCode, 401);
+  assert.equal((await call(list + '?owner=maya', other)).statusCode, 400);
+  assert.deepEqual((await call(list, own)).json(), { extensionId: null, versions: [] });
+  const creation = await call('/api/shared-studio/new-personal', own, { operationId: 'maya-review', kind: 'personal-review' });
+  assert.equal(creation.statusCode, 200);
+  const { extensionId } = creation.json();
+  const repeated = await call('/api/shared-studio/new-personal', own, { operationId: 'another-review', kind: 'personal-review' });
+  assert.deepEqual(repeated.json(), { extensionId });
+  const listed = await call(list, own);
+  assert.equal(listed.headers['cache-control'], 'no-store');
+  assert.deepEqual(listed.json(), { extensionId, versions: [] });
+  assert.deepEqual((await call(list, other)).json(), { extensionId: null, versions: [] });
+  assert.equal((await call(`${list}/revisions/${extensionId}`, other)).statusCode, 404);
+  assert.equal((await call(`${list}/revisions/${extensionId}`, own)).statusCode, 404);
+  assert.deepEqual(existing(), selections);
 });

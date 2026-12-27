@@ -16,7 +16,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const model = readFileSync(join(root, 'extensions/task-effect/current/dcm.json'));
 const vendor = join(root, 'vendor');
 const dist = fileURLToPath(new URL('./dist/', import.meta.resolve('@keir/authoring/compiler')));
-const jarName = 'keir-compiler-java-0.5.2-cli.jar';
+const jarName = 'keir-compiler-java-0.6.0-cli.jar';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const source = Buffer.from(JSON.stringify({
   language: 'keir/2', domain: { ...JSON.parse(model).domain, fingerprint: 'sha256:' + sha(model) },
@@ -85,12 +85,12 @@ test('distribution is the pinned independent compiler and notice metadata resolv
   const bytes = await readFile(join(dist, jarName));
   assert.equal('sha256:' + sha(bytes), info.artifact.sha256);
   assert.equal(info.artifact.file, jarName);
-  assert.equal(info.artifact.sha256, 'sha256:f8a60badba77c0c9975ab6eea543df6b5a4bef1f3141891c1dbbdccc53a1529a');
+  assert.equal(info.artifact.sha256, 'sha256:4a39c12ab20140e7ba40a7b15c0154a796337bd284f4890ace7be72d5eeac422');
   assert.equal(info.artifact.bytes, bytes.length);
-  assert.equal(info.artifact.bytes, 8_826_673);
+  assert.equal(info.artifact.bytes, 8_826_978);
   assert.equal(info.compiler, 'keir-compiler-java/0.5.0');
-  assert.equal(info.core, '0.5.2');
-  assert.equal(info.revision, 'd95df86e894f87e793bf5b92a2091d37353be5e2');
+  assert.equal(info.core, '0.6.0');
+  assert.equal(info.revision, '41472f5554b4f9de43dba1e45c9d722b56f7c087');
   const notices = await readFile(join(dist, 'compiler-notices/THIRD-PARTY.txt'), 'utf8');
   assert.equal((notices.match(/ sha256:[a-f0-9]{64}/g) ?? []).length, 19);
   assert.match(await readFile(join(dist, 'compiler-notices/LICENSE'), 'utf8'), /Apache License/);

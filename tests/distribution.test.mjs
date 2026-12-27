@@ -25,11 +25,11 @@ function checkPackageArchive(name, version, provenance) {
 }
 
 test('runtime archive, lock integrity and installed bytes match staged provenance', () => {
-  const provenance = JSON.parse(readFileSync('vendor/keir-0.5.2-provenance.json'));
-  assert.equal(provenance.revision, 'd95df86e894f87e793bf5b92a2091d37353be5e2');
-  assert.equal(provenance.archive, 'keir-runtime-node-0.5.2.tgz');
-  assert.equal(provenance.sha256, 'sha256:aaa98369930f3a5b29318890bf18d389e1d32d06c97627998536e735b6843e13');
-  checkPackageArchive('@keir/runtime-node', '0.5.2', provenance);
+  const provenance = JSON.parse(readFileSync('vendor/keir-0.6.0-provenance.json'));
+  assert.equal(provenance.revision, '41472f5554b4f9de43dba1e45c9d722b56f7c087');
+  assert.equal(provenance.archive, 'keir-runtime-node-0.6.0.tgz');
+  assert.equal(provenance.sha256, 'sha256:ee519725c5ffda9cd65c197e128c95aa796223e0e92859553e584b2e801f7805');
+  checkPackageArchive('@keir/runtime-node', '0.6.0', provenance);
   assert.deepEqual(provenance.files.map(file => file.path).sort(),
     ['LICENSE', 'README.md', 'package.json', 'src/canonical.js', 'src/cel.js', 'src/index.js', 'src/mini-app.js', 'src/model.js', 'src/numeric.js', 'src/validation.js']);
 });
@@ -48,7 +48,13 @@ test('authoring SDK archive, lock integrity and installed bytes match release pr
   assert.equal(current.release, 'authoring-sdk-v0.1.2');
   assert.equal(current.revision, 'b5941c256c653d54fe6a4448bbad257f8dbfe86c');
   assert.equal(current.compilerAndRuntimeBase, 'v0.5.2');
-  checkPackageArchive('@keir/authoring', '0.1.2', current);
+  assert.equal('sha256:' + hash('sha256', readFileSync('vendor/' + current.archive), 'hex'), current.sha256);
+  const candidate = JSON.parse(readFileSync('vendor/keir-authoring-0.1.3-provenance.json'));
+  assert.equal(candidate.status, 'verified-candidate');
+  assert.equal(candidate.release, null);
+  assert.equal(candidate.revision, '7b85fed9a66f197381f425106c45f2e21818de6b');
+  assert.equal(candidate.sha256, 'sha256:0f5ea2026042c4b1b1be30a9c150c67250b7a841f6210dedf9a7402d3a39f67c');
+  checkPackageArchive('@keir/authoring', '0.1.3', candidate);
 });
 
 test('the retained 0.5.1 runtime archive still matches its original release provenance', () => {

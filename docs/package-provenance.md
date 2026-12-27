@@ -1,14 +1,14 @@
 # Package versions
 
-Daymark installs two released Keir packages:
+Daymark’s Personal review candidate installs these independently packaged Keir builds:
 
-| Package | Release | Checksum and file hashes |
+| Package | Source revision | Checksums and file hashes |
 | --- | --- | --- |
-| `keir-runtime-node-0.5.2.tgz` | [Core 0.5.2](https://github.com/rore/keir-core/releases/tag/v0.5.2) | [keir-0.5.2-provenance.json](../vendor/keir-0.5.2-provenance.json) |
-| `keir-authoring-0.1.1.tgz` | [Authoring SDK 0.1.1](https://github.com/rore/keir-core/releases/tag/authoring-sdk-v0.1.1) | [keir-authoring-0.1.1-provenance.json](../vendor/keir-authoring-0.1.1-provenance.json) |
+| `keir-runtime-node-0.6.0.tgz` | [Core `41472f5`](https://github.com/rore/keir-core/commit/41472f5554b4f9de43dba1e45c9d722b56f7c087) | [Runtime provenance](../vendor/keir-0.6.0-provenance.json) |
+| `keir-authoring-0.1.3.tgz` | [Authoring SDK `7b85fed`](https://github.com/rore/keir-core/commit/7b85fed9a66f197381f425106c45f2e21818de6b) | [SDK provenance](../vendor/keir-authoring-0.1.3-provenance.json) |
 
-The SDK includes the compiler, `keir-compiler-java/0.5.0`, and the instructions for the assistant.
+The SDK includes the compiler and instructions for the assistant. Personal reviews use producer `keir-compiler-java/0.6.0` and preparation edition 4. Existing task rules keep producer `keir-compiler-java/0.5.0` and edition 3.
 
-Both files are the released ones, unchanged. The [tests](../tests/README.md) check their hashes, then use them to compile, simulate and run rules.
+The [tests](../tests/README.md) check archive and installed-file hashes, then use the packages to compile, check and run rules.
 
 `vendor/` also holds older packages. A saved rule keeps running with the version it was approved on, and tests check that. Don't change or remove those files, their notices or their `*-provenance.json` records.

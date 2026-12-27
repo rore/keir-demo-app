@@ -178,9 +178,9 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
         if (candidate.base !== baseRef || candidate.snapshot !== snapshot) throw new AuthoringError('STALE_CONTEXT');
       },
       resolveDefinition: (model, entrypoint) => resolvePublishedDefinition(adapter, hostScope, entries, model, entrypoint),
-      validatePlan(programs, cases) {
+      validatePlan(programs, cases, view) {
         validateScopedOperations(cases, isolation, entries);
-        adapter.validatePlan({ ...hostScope, programs, cases, base });
+        adapter.validatePlan({ ...hostScope, programs, cases, view, base });
       },
     });
   }
@@ -236,7 +236,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     if (!input || Object.keys(input).length !== 5 || !token(input.discussionId) || !token(input.messageId)
         || !version(input.expectedVersion) || !digestToken(input.offerDigest) || !token(input.token))
       throw new AppError(400, 'Use the exact saved proposal and current discussion.');
-    const { preparationPacket: packet, adapter } = authoring;
+    const { adapter } = authoring;
     const authorize = () => {
       access(actor, key, lease);
       const current = currentDiscussions.get(lease.sessionId);
@@ -270,6 +270,8 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     const { row, base, offer } = entry, runId = randomUUID();
     if (!version(row.version + 1) || preparingAgain.has(actor)) throw conflict();
     const hostScope = { actor, target: key, authorize };
+    const packet = authoring.preparationFor?.(hostScope) ?? (authoring.preparationFor ? null : authoring.preparationPacket);
+    if (!packet || offer.source.preparation && offer.source.preparation !== packet.manifestDigest) throw unusableSource();
     const environment = () => {
       const catalog = readAuthoringCatalog(adapter, hostScope), { entries, snapshot } = JSON.parse(catalog);
       const isolation = adapter.isolation(hostScope), described = packet.readHostSemantics(adapter.semantics?.(hostScope) ?? null, entries);
@@ -285,12 +287,13 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
         if (!isDeepStrictEqual(start, environment())) throw conflict();
       };
       const baseRef = digest(json({ id: row.id, runId, base, actor, key, sessionId: lease.sessionId }));
-      const { agreement, programs, cases } = offer.source;
-      const args = candidateArgs({ snapshot, base: baseRef, agreement, programs, cases }, packet.prepareCandidateTool(isolation, described.entries));
+      const { agreement, programs, cases, view } = offer.source;
+      const args = candidateArgs({ snapshot, base: baseRef, agreement, programs, cases, ...(view && { view }) }, packet.prepareCandidateTool(isolation, described.entries));
       const decoded = packet.readCandidate(args, isolation).candidate;
       // Conversion may change JSON formatting, but cannot silently drop source or expected facts.
       const comparable = list => list.map(program => ({ ...program, source: JSON.parse(program.source) }));
-      if (!decoded || !isDeepStrictEqual([agreement, comparable(programs), cases], [decoded.agreement, comparable(decoded.programs), decoded.cases]))
+      if (!decoded || !isDeepStrictEqual([agreement, comparable(programs), cases, view],
+        [decoded.agreement, comparable(decoded.programs), decoded.cases, decoded.view]))
         throw unusableSource();
       const prepare = preparationHandler({ packet, adapter, hostScope, catalog, described, isolation, base, baseRef, check,
         checkExample() {
@@ -345,7 +348,11 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
       return read(actor, projectId, lease, fresh ? original.id : discussionId);
     }
     if (!shared) throw new AppError(409, 'Start a new customization in Shared Studio.');
-    const { instructions, preparationPacket, adapter } = authoring;
+    const { adapter } = authoring;
+    const authorize = () => { access(actor, projectId, lease); return actor; };
+    const hostScope = { actor, target: projectId, authorize };
+    const preparationPacket = authoring.preparationFor?.(hostScope) ?? (authoring.preparationFor ? null : authoring.preparationPacket);
+    const instructions = preparationPacket?.instructions;
     const available = availability(Boolean(instructions));
     if (!available.available) throw new AppError(503, safeMessage(available.code));
     if (live.size >= 2 || [...live.values()].some(job => job.owner === actor || job.projectId === projectId))
@@ -356,8 +363,6 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     const pending = prior && !previousWithdrawal && shared.offerReady(actor, projectId, lease, prior) ? JSON.parse(prior.view) : null;
     const pendingMessageId = pending ? pending.offerMessageId ?? `${prior.run_id}-assistant` : undefined;
     const id = prior?.id ?? randomUUID(), runId = randomUUID(), controller = new AbortController();
-    const authorize = () => { access(actor, projectId, lease); return actor; };
-    const hostScope = { actor, target: projectId, authorize };
     const readIsolation = () => { authorize(); return json(adapter.isolation?.(hostScope) ?? null); };
     const isolation = readIsolation(), isolationDeclarations = JSON.parse(isolation);
     const packet = authoring.compiler && canPrepareWith(adapter) && isolation !== 'null'
@@ -392,8 +397,8 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
         if (!offer) continue;
         if (id === previousWithdrawal || offer.kind !== PREPARED_MINI_APP || offer.hostId !== adapter.id || saved.has(digest(json(offer)))
             || !canExport(offer.source, entries)) return null;
-        const { agreement, programs, cases } = offer.source;
-        return { agreement, programs, cases };
+         const { agreement, programs, cases, view } = offer.source;
+         return { agreement, programs, cases, ...(view && { view }) };
       }
       return null;
     };

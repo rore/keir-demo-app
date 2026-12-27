@@ -23,8 +23,8 @@
       "kind": "record",
       "fields": {
         "visible": "Boolean",
-        "sectionId": { "type": "String", "optional": true },
-        "reason": { "type": "String", "optional": true }
+        "sectionId": "String",
+        "reason": "String"
       }
     }
   },

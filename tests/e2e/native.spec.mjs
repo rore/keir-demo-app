@@ -56,7 +56,7 @@ for (const [width, height] of [[390, 844], [683, 384], [1440, 900]]) {
     await search(page, 'Gather');
     await expect(searchHeading(page)).toBeVisible();
     const launcher = taskButton(page, 'Personal review');
-    const read = Promise.withResolvers(), release = Promise.withResolvers();
+    const read = Promise.withResolvers(), release = Promise.withResolvers(), refresh = Promise.withResolvers();
     const calls = [], writes = [];
     page.on('request', request => {
       const url = new URL(request.url());
@@ -78,6 +78,7 @@ for (const [width, height] of [[390, 844], [683, 384], [1440, 900]]) {
         draftFailed = true;
         return route.fulfill({ status: 503, json: { message: 'Fixture could not read the snapshot.' } });
       }
+      if (id === 'draft' && calls.filter(call => call === 'draft').length === 3) await refresh.promise;
       await route.fulfill({ json: {
         scanned: 3, shown: 1, hidden: 1, failed: 1, truncated: true,
         sections: [{ id: 'due', label: id === 'draft' ? 'Missing due date' : 'Live section', tasks: [
@@ -105,6 +106,9 @@ for (const [width, height] of [[390, 844], [683, 384], [1440, 900]]) {
       await expect(review.getByText('Live section')).toHaveCount(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.screenshot({ path: info.outputPath('personal-review-incomplete.png') });
+      await retry.press('Enter');
+      await expect(review.getByRole('status')).toHaveText('Refreshing this review…');
+      await expect(review.getByRole('heading', { name: 'Missing due date (1)', exact: true })).toBeVisible();
       await versions.selectOption('proposal');
       await expect(review.getByRole('region', { name: 'Proposed review' })).toContainText('One expected result');
       await expect(review.getByRole('heading', { name: 'Missing due date (1)', exact: true })).toHaveCount(0);
@@ -112,9 +116,9 @@ for (const [width, height] of [[390, 844], [683, 384], [1440, 900]]) {
       await expect(launcher).toBeFocused();
       await expect(page.getByLabel('Search tasks', { exact: true })).toHaveValue('Gather');
       await expect(searchHeading(page)).toBeVisible();
-      expect(calls).toEqual(['live', 'draft', 'draft']);
+      expect(calls).toEqual(['live', 'draft', 'draft', 'draft']);
       expect(writes).toEqual([]);
-    } finally { release.resolve(); }
+    } finally { release.resolve(); refresh.resolve(); }
   });
 }
 

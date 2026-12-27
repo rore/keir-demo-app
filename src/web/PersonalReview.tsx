@@ -47,7 +47,7 @@ function ReviewResults({ id, load }: { id: string; load: ReviewPageProps["loadRe
   const incomplete = result && (result.truncated || result.failed > 0);
   return <>
     <p role="status">
-      {pending ? "Checking your Personal tasks…" : unavailable ? "Review unavailable."
+      {pending ? result ? "Refreshing this review…" : "Checking your Personal tasks…" : unavailable ? "Review unavailable."
         : result && <>{incomplete && "Review incomplete. "}
           {result.shown} shown · {result.hidden} hidden · {result.failed} failed · {result.scanned} scanned.
           {result.truncated && " The remaining tasks were not checked."}
@@ -55,7 +55,7 @@ function ReviewResults({ id, load }: { id: string; load: ReviewPageProps["loadRe
     </p>
     {(unavailable || incomplete || attempt > 0) && <button type="button" className="quiet-button" aria-disabled={pending} onClick={() => {
       if (pending) return;
-      setRead({ pending: true });
+      setRead({ result, pending: true });
       setAttempt(value => value + 1);
     }}>{unavailable || incomplete || pending ? "Retry review" : "Refresh review"}</button>}
     {result && !incomplete && (result.scanned === 0 ? <p>No tasks in your Personal projects yet.</p>
@@ -86,7 +86,7 @@ export default function PersonalReview({ initialId, loadVersions, loadResult, ba
   }, [attempt, loadVersions]);
   const versions = listing?.versions ?? [];
   const live = versions.find(item => item.kind === "live");
-  const chosen = selected ?? initialId ?? live?.id ?? versions[0]?.id;
+  const chosen = selected ?? initialId ?? live?.id;
   const version = versions.find(item => item.id === chosen);
   return <main className="task-main personal-review" aria-labelledby="personal-review-heading">
     <div className="personal-review-content">
@@ -104,7 +104,7 @@ export default function PersonalReview({ initialId, loadVersions, loadResult, ba
       {listing && !live && <p>{versions.length ? "Nothing is live yet." : "You don’t have a Personal review yet."}</p>}
       {versions.length > 0 && <label className="personal-review-version">Review version
         <select value={version?.id ?? ""} onChange={event => select(event.target.value)}>
-          {!version && <option value="" disabled>Version unavailable</option>}
+          {!version && <option value="" disabled>{chosen ? "Version unavailable" : "Choose a version"}</option>}
           {versions.map(item => <option key={item.id} value={item.id}>{versionLabel(item)}</option>)}
         </select>
       </label>}

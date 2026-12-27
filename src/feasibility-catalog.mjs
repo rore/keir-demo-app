@@ -1,4 +1,4 @@
-import { digest, json, sharedBeforeCompleteDefinition, sharedBeforeCreateDefinition,
+import { digest, json, personalReviewDefinition, sharedBeforeCompleteDefinition, sharedBeforeCreateDefinition,
   sharedCompletionDefinition, sharedCreatedDefinition } from './extension-catalog.mjs';
 
 function definitionsFor(target, legacyPrepared) {
@@ -17,8 +17,9 @@ function definitionsFor(target, legacyPrepared) {
 
 // Publish a bounded subset of the native definitions. The scoped turn authorizes
 // the target before every read; the catalog contains declarations, not task data.
-export function daymarkFeasibilityCatalog({ target, legacyPrepared }) {
-  const entries = definitionsFor(target, legacyPrepared).map(({ dcmBytes, pins }) => {
+export function daymarkFeasibilityCatalog({ target, legacyPrepared, personalReview }) {
+  const definitions = personalReview ? [personalReviewDefinition()] : definitionsFor(target, legacyPrepared);
+  const entries = definitions.map(({ dcmBytes, pins }) => {
     const { format, domain, types, entrypoints, capabilities } = JSON.parse(dcmBytes);
     return { model: pins.modelRef, format, domain, types, entrypoints, capabilities };
   });
@@ -26,6 +27,10 @@ export function daymarkFeasibilityCatalog({ target, legacyPrepared }) {
 }
 
 export function daymarkPublishedDefinition(target, model, entrypoint) {
+  if (target.startsWith('PERSONAL:')) {
+    const review = personalReviewDefinition();
+    if (review.pins.hook === entrypoint && review.pins.modelRef.digest === model) return review;
+  }
   return definitionsFor(target).find(({ pins }) => pins.modelRef.digest === model && pins.hook === entrypoint);
 }
 
@@ -46,6 +51,13 @@ export function daymarkNames(db, { actor, target }) {
 
 // Readable names for what the examples show. They only change how a page reads: the examples, their check and the assistant keep the exact names.
 export function daymarkExampleWords(db, scope) {
+  if (scope.personalReview) return {
+    operations: { 'tasks.review': 'Review a sample task' },
+    fields: { projectId: 'project', status: 'status', tags: 'tags', hasDueDate: 'has a due date', priority: 'priority',
+      visible: 'shown', sectionId: 'section', reason: 'reason' },
+    values: { projectId: daymarkNames(db, scope).ProjectId },
+    outcome: { visible: { true: 'shown', false: 'hidden' }, sectionId: true, reason: true },
+  };
   const people = daymarkNames(db, scope).UserId, priority = { low: 'low', normal: 'normal', high: 'high' };
   const status = { OPEN: 'open', COMPLETED: 'completed', NOT_SAVED: 'not saved' };
   return {
@@ -67,7 +79,12 @@ export function daymarkExampleWords(db, scope) {
 }
 
 // How the isolated examples run. These facts describe the check, not the application.
-export function daymarkCaseFacts({ target }) {
+export function daymarkCaseFacts({ target, personalReview }) {
+  if (personalReview) return {
+    operations: 'tasks.review evaluates one independently supplied sample task per action. It does not read or change saved tasks.',
+    facts: 'Expect the exact visible, sectionId and reason. Hidden tasks return false and two empty strings. Visible tasks return a reviewed section ID and a reason.',
+    start: 'Use an empty initial state. Use the exact authorized project ID when a rule names a Personal project.',
+  };
   const team = target.startsWith('TEAM:');
   return {
     operations: 'tasks.add works only when TaskBeforeCreate is the only program; it can also put an earlier task in place. With any other programs, only tasks.save and tasks.complete work.',

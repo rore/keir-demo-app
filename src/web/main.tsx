@@ -468,7 +468,7 @@ function Workspace({
   const studioEntrySerial = useRef(0);
   const currentStudioEntry = useRef<string | null>(studioTarget.entryId);
   const currentStudioHash = useRef(location.hash);
-  const startingShared = useRef<{ operationId: string; running: boolean } | null>(null);
+  const startingShared = useRef<{ operationId: string; running: boolean; personalReview: boolean } | null>(null);
   const personalReturn = useRef<(StudioTarget & { entryId: string }) | null>(null);
   const projectsRef = useRef(projects); projectsRef.current = projects;
   const scope = useRef("PERSONAL");
@@ -728,7 +728,7 @@ function Workspace({
   const hasPendingCreation = (entryId: string | undefined) => !!entryId && pendingRequests(session.user.id)
     .some(item => item.entryId === entryId && item.turn.target.kind === "create");
   const openingNewStudio = !studioTarget.extensionId && !studioTarget.conversationId && !hasPendingCreation(studioTarget.entryId);
-  async function openStudio(origin: "detail" | "overview", target: StudioTarget = { extensionId: null }) {
+  async function openStudio(origin: "detail" | "overview", target: StudioTarget = { extensionId: null }, personalReview = false) {
     if (scope.current !== "PERSONAL") { setDestination("customizations"); return; }
     if (startingShared.current?.running) return;
     const entry = ++studioEntrySerial.current;
@@ -740,10 +740,13 @@ function Workspace({
       } catch (failure) { handleError(failure); return; }
     }
     if (!target.extensionId && !target.conversationId && !hasPendingCreation(target.recoveryId)) {
-      const attempt = startingShared.current ??= { operationId: crypto.randomUUID(), running: false };
+      const attempt = startingShared.current?.personalReview === personalReview ? startingShared.current
+        : (startingShared.current = { operationId: crypto.randomUUID(), running: false, personalReview });
       attempt.running = true;
       try {
-        const result = await studioRequest<{ extensionId: string }>("shared-studio/new-personal", "POST", { operationId: attempt.operationId });
+        const result = await studioRequest<{ extensionId: string }>("shared-studio/new-personal", "POST", {
+          operationId: attempt.operationId, ...(personalReview && { kind: "personal-review" }),
+        });
         startingShared.current = null;
         if (studioEntrySerial.current !== entry || (origin === "detail" && !detailVisible.current)) return;
         target = { extensionId: result.extensionId };
@@ -1618,10 +1621,10 @@ function Workspace({
             edit={destination === "tasks" ? extensionId => {
               const personal = projects.find(item => item.mode !== "TEAM");
               if (!personal) return;
-              reviewReturn.current = null;
-              setReviewPage(null);
-              if (scope.current !== "PERSONAL") selectProject(personal.id);
-              void openStudio("overview", { extensionId });
+               if (scope.current !== "PERSONAL") selectProject(personal.id);
+               void openStudio("overview", { extensionId }, true);
+               reviewReturn.current = null;
+               setReviewPage(null);
             } : undefined} />}
        </div>
       <dialog

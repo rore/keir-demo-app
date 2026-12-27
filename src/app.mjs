@@ -17,11 +17,12 @@ import { authoringChoices } from './authoring-config.mjs';
 import { assertAuthoringSettingsLocation, createAuthoringSettings } from './authoring-settings.mjs';
 import { createSharedCompletion } from './shared-completion.mjs';
 import { BUNDLE_MANIFEST, COMPOSED_MANIFEST } from './shared-task-bundle.mjs';
-import { loadPreparationPacket } from './preparation-packet.mjs';
+import { loadPersonalReviewPacket, loadPreparationPacket } from './preparation-packet.mjs';
 import { daymarkCaseFacts, daymarkFeasibilityCatalog, daymarkExampleWords, daymarkNames, daymarkPublishedDefinition, daymarkTeamMembers } from './feasibility-catalog.mjs';
-import { personalGuardIsolation, personalMiniAppIsolation, teamEventIsolation, teamMiniAppIsolation, validateTeamMiniAppSize } from './mini-app-native-check.mjs';
+import { personalGuardIsolation, personalMiniAppIsolation, personalReviewIsolation, teamEventIsolation, teamMiniAppIsolation, validateTeamMiniAppSize } from './mini-app-native-check.mjs';
 import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
 import { daymarkSemantics, semanticsInUse } from './host-semantics.mjs';
+import { PERSONAL_REVIEW, evaluatePersonalReview, preparePersonalReview } from './personal-review.mjs';
 
 const nonce = () => randomBytes(32).toString('hex');
 const COOKIE = 'keir_demo_session';
@@ -39,7 +40,14 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     try { const { createCompiler } = await import('./compiler.mjs'); compiler = createCompiler({ javaExecutable: process.env.KEIR_JAVA_BIN }); }
     catch { /* Missing compiler assets never prevent native or stored advice startup. */ }
   }
-  const lifecycle = createLifecycle(db, { compiler, semantics });
+  function reviewScope(scope) {
+    const id = scope.target.startsWith('PERSONAL:') && scope.target.slice('PERSONAL:'.length);
+    const personalReview = !!id && !!db.prepare(`SELECT 1 FROM extensions WHERE id=? AND hook_id=? AND deleted_at IS NULL
+      AND (? IS NULL OR owner_id=?)`).get(id, PERSONAL_REVIEW, scope.actor ?? null, scope.actor ?? null);
+    return personalReview ? { ...scope, personalReview } : scope;
+  }
+  const scopedSemantics = scope => semantics(reviewScope(scope));
+  const lifecycle = createLifecycle(db, { compiler, semantics: scopedSemantics });
   const alternate = authoring.preparationAdapter;
   const miniAppHost = typeof alternate?.id === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(alternate.id)
     && typeof alternate.observeCase === 'function' ? alternate : undefined;
@@ -51,9 +59,11 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
   const service = taskService(db, { guard, team, sharedCompletion: shared });
   const teamProjects = teamProjectService(db);
   const effects = createTaskDispatcher({ db, lifecycle, guard });
-  app.decorate('semanticsInUse', () => semanticsInUse(db, semantics, miniAppHost));
+  app.decorate('semanticsInUse', () => semanticsInUse(db, scopedSemantics, miniAppHost));
   const settings = createAuthoringSettings({ file: authoringSettingsFile, config: authoring.config });
   const preparationPacket = await loadPreparationPacket(authoring.preparation ?? {});
+  const reviewPacket = await loadPersonalReviewPacket();
+  const preparationFor = scope => reviewScope(scope).personalReview ? reviewPacket : preparationPacket;
   const confirmMiniApp = ({ actor, target, proposal, authorize, controls }) => target.startsWith('TEAM:')
     ? capability.confirmPreparedMiniApp(actor, target.slice('TEAM:'.length), proposal, authorize, controls)
     : lifecycle.confirmPreparedMiniApp(actor, target.slice('PERSONAL:'.length), proposal, authorize, controls);
@@ -62,25 +72,29 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
       const id = target.slice('PERSONAL:'.length), state = lifecycle.state(actor, id);
       if (!state.draft) return null;
       if (state.draft.pins.format !== PREPARED_MINI_APP) return { unavailable: true };
-      const { agreement, programs, cases } = lifecycle.source(actor, state.draft.id, id).sourceBundle;
-      return { draftVersion: state.draftVersion, agreement, programs, cases };
+      const { agreement, programs, cases, view } = lifecycle.source(actor, state.draft.id, id).sourceBundle;
+      return { draftVersion: state.draftVersion, agreement, programs, cases, ...(view && { view }) };
     }
     return capability.preparedPrior(actor, target.slice('TEAM:'.length), authorize);
   };
   const preparationAdapter = alternate === undefined ? {
     tasks: true, // This app's own tasks, so pages may suggest task rules and describe tasks.
-    discover: daymarkFeasibilityCatalog,
-    semantics,
-    caseFacts: daymarkCaseFacts,
+    discover: scope => daymarkFeasibilityCatalog(reviewScope(scope)),
+    semantics: scopedSemantics,
+    caseFacts: scope => daymarkCaseFacts(reviewScope(scope)),
     names: scope => daymarkNames(db, scope),
-    exampleWords: scope => daymarkExampleWords(db, scope),
-    isolation: ({ target, legacyPrepared }) => target.startsWith('TEAM:') ? legacyPrepared ? teamMiniAppIsolation
-      : { ...teamEventIsolation, members: daymarkTeamMembers(db, target.slice('TEAM:'.length)) }
-      : legacyPrepared ? personalGuardIsolation : personalMiniAppIsolation,
-    resolveDefinition: ({ target, model, entrypoint }) => daymarkPublishedDefinition(target, model, entrypoint),
-    validatePlan: ({ actor, target, programs, cases, base }) => target.startsWith('TEAM:')
+    exampleWords: scope => daymarkExampleWords(db, reviewScope(scope)),
+    isolation: scope => reviewScope(scope).personalReview ? personalReviewIsolation
+      : scope.target.startsWith('TEAM:') ? scope.legacyPrepared ? teamMiniAppIsolation
+      : { ...teamEventIsolation, members: daymarkTeamMembers(db, scope.target.slice('TEAM:'.length)) }
+      : scope.legacyPrepared ? personalGuardIsolation : personalMiniAppIsolation,
+    resolveDefinition: scope => {
+      if ((scope.entrypoint === PERSONAL_REVIEW) !== !!reviewScope(scope).personalReview) return undefined;
+      return daymarkPublishedDefinition(scope.target, scope.model, scope.entrypoint);
+    },
+    validatePlan: ({ actor, target, programs, cases, base, view }) => target.startsWith('TEAM:')
        ? capability.validatePreparedPlan(actor, target.slice('TEAM:'.length), programs, cases, base)
-      : lifecycle.validatePreparedPlan(actor, target.slice('PERSONAL:'.length), programs, cases),
+       : lifecycle.validatePreparedPlan(actor, target.slice('PERSONAL:'.length), programs, cases, view),
     readPrior,
     confirm: confirmMiniApp,
   } : alternate && {
@@ -96,7 +110,7 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     } }),
   };
   const ai = createAuthoringService({ db, lifecycle, ...authoring, config: settings.config, teamCapability: capability,
-    sharedCompletionCompiler: compiler ?? null, preparationPacket, preparationAdapter });
+    sharedCompletionCompiler: compiler ?? null, preparationPacket, preparationFor, preparationAdapter });
   const closedLegacyIssuance = () => { throw new AppError(409, 'Start or revise a customization in Shared Studio. Earlier work is still available to read.'); };
   let sharedDrain, sharedAfter = 0, createdAfter = 0, sharedRequested = false, closing = false;
   function wakeShared() {
@@ -296,6 +310,41 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     try { return await action(abort.signal); }
     finally { request.raw.removeListener('aborted', disconnected); reply.raw.removeListener('close', disconnected); }
   }
+  app.get('/api/personal-review', request => {
+    noQuery(request);
+    const owner = authorize(request).userId;
+    const result = lifecycle.reviewVersions(owner);
+    if (result.extensionId && ai.sharedCompletion) {
+      const conversation = ai.sharedCompletion.read(owner, `PERSONAL:${result.extensionId}`, authoringLease(request)).conversation;
+      const offer = conversation?.offer, proposal = offer?.miniApp;
+      if (proposal?.view) {
+        const labels = new Map(proposal.view.sections.map(({ id, label }) => [id, label]));
+        result.versions.push({ kind: 'proposal', id: offer.digest,
+          summary: proposal.agreement.outcomes.join(' '), examples: proposal.cases.map(({ expected }) =>
+            expected.map(({ facts }) => facts.visible ? `${labels.get(facts.sectionId)}: ${facts.reason}` : 'Hidden').join(' · ')) });
+      }
+    }
+    return result;
+  });
+  app.get('/api/personal-review/revisions/:revisionId', async (request, reply) => {
+    noQuery(request);
+    const owner = authorize(request).userId, { revisionId } = request.params;
+    const { artifactBytes, sections } = lifecycle.personalReviewRevision(owner, revisionId);
+    let evaluate;
+    try { evaluate = preparePersonalReview(artifactBytes); }
+    catch { throw new AppError(503, 'The exact review is unavailable.'); }
+    const clock = { nowMs: () => Math.floor(performance.now()) };
+    return withSignal(request, reply, async signal => {
+      const snapshot = service.personalReviewSnapshot(owner);
+      const result = await evaluatePersonalReview({ snapshot, sections, evaluate,
+        authorize: () => authorize(request), signal, deadline: { clock, expiresAtMs: clock.nowMs() + 1000 } });
+      lifecycle.personalReviewRevision(owner, revisionId);
+      const authorized = db.prepare("SELECT 1 FROM projects WHERE id=? AND owner_id=? AND mode='PERSONAL' AND deleted_at IS NULL");
+      if ([...new Set(snapshot.tasks.map(task => task.projectId))].some(id => !authorized.get(id, owner)))
+        throw new AppError(409, 'Your Personal projects changed. Retry the review.');
+      return result;
+    });
+  });
   for (const [operation, fields] of Object.entries(operations)) app.post(`/api/extensions/:extensionId/${operation}`, async (request, reply) => {
     const session = authorize(request), input = request.body;
     noQuery(request);
@@ -391,12 +440,15 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     };
     app.post('/api/shared-studio/new-personal', request => {
       noQuery(request);
-      const { operationId } = request.body ?? {};
-      if (typeof operationId !== 'string' || !/^[a-zA-Z0-9-]{1,128}$/.test(operationId) || Object.keys(request.body).length !== 1)
+      const { operationId, kind } = request.body ?? {};
+      const personalReview = kind === 'personal-review';
+      if (typeof operationId !== 'string' || !/^[a-zA-Z0-9-]{1,128}$/.test(operationId)
+          || kind !== undefined && !personalReview || Object.keys(request.body).length !== (personalReview ? 2 : 1))
         throw new AppError(400, 'Use an exact creation operation.');
       const actor = authorize(request).userId;
-      const state = transaction(db, () => lifecycle.admit(actor, { extensionId: randomUUID(), operationId,
-        hash: sharedStudioCreationHash(operationId), name: UNNAMED }, () => authorize(request)));
+      const state = transaction(db, () => lifecycle.admit(actor, { extensionId: randomUUID(), operationId, personalReview,
+        hash: sharedStudioCreationHash(personalReview ? `review:${operationId}` : operationId),
+        name: personalReview ? 'Weekly review' : UNNAMED }, () => authorize(request)));
       return { extensionId: state.extension.id };
     });
     app.get('/api/shared-studio/:target', request => {

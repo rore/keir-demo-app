@@ -8,6 +8,9 @@ import { daymarkPublishedDefinition } from './feasibility-catalog.mjs';
 import { admitPublishedMiniApp, PREPARED_MINI_APP, PreparationError } from './mini-app-preparation.mjs';
 import { createTaskCreateGuard } from './task-create-guard.mjs';
 import { CHECK_ADDED_AT, CHECK_COMPLETED_AT, createSharedCompletion, observeNativeTeamMiniApp } from './shared-completion.mjs';
+import { PERSONAL_REVIEW, preparePersonalReview, validPersonalReviewResult, validPersonalReviewView } from './personal-review.mjs';
+import { normalizeTaskTags } from './task-workflow-values.mjs';
+import { personalReviewPreparationMatches } from './preparation-packet.mjs';
 
 const record = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
 const taskCreate = {
@@ -45,6 +48,18 @@ const taskComplete = { id: 'tasks.complete', entrypoints: [TASK_HOOK], input: re
   observation: personalEventFacts, description: 'Complete the task saved by the earlier action named by savedStep, then settle its native completion event. Facts describe the completed source and any confirmed effect. Use empty dueAt or createdTitle when absent, and an empty createdDetails object if no task was created.' };
 export const personalMiniAppIsolation = Object.freeze({ initial: personalGuardIsolation.initial,
   operations: [...personalGuardIsolation.operations, taskSave, taskComplete] });
+const reviewTask = {
+  id: 'tasks.review', entrypoints: [PERSONAL_REVIEW],
+  description: 'Evaluate one synthetic Personal task. For a hidden task, expect false with empty sectionId and reason. For a visible task, expect the exact section and reason.',
+  input: record({
+    projectId: { type: 'string', minLength: 1, maxLength: 128 },
+    status: { enum: ['OPEN', 'COMPLETED'] }, tags: taskCreate.input.properties.tags,
+    hasDueDate: { type: 'boolean' }, priority: taskCreate.input.properties.priority,
+  }),
+  observation: record({ visible: { type: 'boolean' },
+    sectionId: { type: 'string', maxLength: 256 }, reason: { type: 'string', maxLength: 256 } }),
+};
+export const personalReviewIsolation = Object.freeze({ initial: personalGuardIsolation.initial, operations: [reviewTask] });
 const teamEventFacts = record({ ...eventFacts.properties,
   status: { enum: ['OPEN', 'COMPLETED', 'NOT_SAVED'] }, statusCode: { enum: [200, 201, 403, 422] },
   message: taskCreate.observation.properties.message, linked: { type: 'boolean' },
@@ -87,14 +102,44 @@ const validArgs = ajv.compile(taskCreate.input);
 const validFacts = ajv.compile(taskCreate.observation);
 const validEventFacts = ajv.compile({ ...readable(personalEventFacts), required: eventFacts.required });
 const validTeamEventFacts = ajv.compile(readable(teamEventFacts));
+const validReviewInput = ajv.compile(reviewTask.input);
+const validReviewObservation = ajv.compile(reviewTask.observation);
 
 const hasEventHooks = programs => programs.some(({ entrypoint }) => entrypoint !== BEFORE_CREATE);
-export function validatePersonalMiniAppPlan(programs, cases) {
+export function validatePersonalMiniAppPlan(programs, cases, view) {
+  if (programs.some(({ entrypoint }) => entrypoint === PERSONAL_REVIEW)) {
+    if (programs.length !== 1) throw new PreparationError('CASE_COVERAGE_UNAVAILABLE', '/programs');
+    if (!validPersonalReviewView(view)) throw new PreparationError('TYPE_MISMATCH', '/view');
+    const sectionIds = new Set(view.sections.map(({ id }) => id));
+    for (const [index, scenario] of cases.entries()) validatePersonalReviewCase(scenario, index, sectionIds);
+    return;
+  }
+  if (view != null) throw new PreparationError('TYPE_MISMATCH', '/view');
   if (!hasEventHooks(programs)) {
     for (const [index, scenario] of cases.entries()) validateTeamMiniAppCase(scenario, programs, index);
     return;
   }
   validateEventPlan(programs, cases, false);
+}
+
+function validReviewArgs(args) {
+  if (!validReviewInput(args) || !args.projectId.isWellFormed()) return false;
+  try { return json(normalizeTaskTags(args.tags)) === json(args.tags); }
+  catch { return false; }
+}
+
+function validatePersonalReviewCase({ initial, actions, expected }, index, sectionIds) {
+  const path = `/cases/${index}`;
+  if (!validInitial(initial)) throw new PreparationError('INITIAL_STATE_UNSUPPORTED', `${path}/initial`);
+  if (!actions.length || actions.length !== expected.length) throw new PreparationError('CASE_COVERAGE_UNAVAILABLE', `${path}/actions`);
+  for (const [step, { id, operation, args }] of actions.entries()) {
+    if (operation !== reviewTask.id) throw new PreparationError('OPERATION_NOT_AVAILABLE', `${path}/actions/${step}/operation`);
+    if (!validReviewArgs(args)) throw new PreparationError('OPERATION_ARGUMENTS_INVALID', `${path}/actions/${step}/args`);
+    const row = expected[step];
+    if (row?.step !== id || Object.keys(row).length !== 2 || !validPersonalReviewResult(row.facts)
+        || row.facts.visible && !sectionIds.has(row.facts.sectionId))
+      throw new PreparationError('TYPE_MISMATCH', `${path}/expected/${step}/facts`);
+  }
 }
 function validateEventPlan(programs, cases, team, members) {
   if (team && members?.length > 32) throw new PreparationError('CASE_COVERAGE_UNAVAILABLE', '/cases');
@@ -164,16 +209,17 @@ export function preparedPersonalPins(miniApp, hook, approvedEvidenceId) {
 }
 
 function readMiniApp(scope, subject, source, artifacts, savedManifest, adapter) {
-  const { programs, cases } = source;
+  const { programs, cases, view } = source;
   const hostId = source.parameters?.hostId;
   if (hostId !== undefined && hostId !== adapter?.id) throw new PreparationError('HOST_UNAVAILABLE', '/programs');
   if (source.parameters?.kind !== PREPARED_MINI_APP || !Array.isArray(programs) || !programs.length
       || !Array.isArray(cases) || cases.length < 1 || cases.length > 16)
     throw new PreparationError('CASE_COVERAGE_UNAVAILABLE', '/cases');
   const target = `${scope}:${subject}`;
-  if (scope === 'PERSONAL') validatePersonalMiniAppPlan(programs, cases);
+  if (scope === 'PERSONAL') validatePersonalMiniAppPlan(programs, cases, view);
   else if (!hostId && hasEventHooks(programs)) validateEventPlan(programs, cases, true);
   else if (!hostId) for (const [index, scenario] of cases.entries()) validateTeamMiniAppCase(scenario, programs, index);
+  if (view && !personalReviewPreparationMatches(source)) throw new PreparationError('ARTIFACT_MISMATCH', '/preparation');
   const bytes = Object.fromEntries(Object.entries(artifacts).map(([hook, artifact]) => [hook, Buffer.from(artifact, 'utf8')]));
   const resolveDefinition = hostId ? (model, entrypoint) => adapter.resolveDefinition({ target, model, entrypoint })
     : (model, hook) => daymarkPublishedDefinition(target, model, hook);
@@ -188,7 +234,7 @@ function readMiniApp(scope, subject, source, artifacts, savedManifest, adapter) 
   for (const binding of Object.values(miniApp.bindings)) binding.manifest = manifest;
   const versionedProof = Object.hasOwn(source, 'proofVersion');
   if (versionedProof && source.proofVersion !== 2) throw new PreparationError('ARTIFACT_MISMATCH', '/programs');
-  return { ...miniApp, manifest, executableIdentity: digest(json(manifest)), cases,
+  return { ...miniApp, manifest, executableIdentity: digest(json(manifest)), cases, ...(view && { view }),
     // Preserve both the scalar-base correction marker and already-saved per-hook proofs.
     requiresInvocations: versionedProof || scope === 'PERSONAL' && !!source.selectionBase
       && !Object.hasOwn(source.selectionBase, 'generation') };
@@ -205,7 +251,8 @@ function verdicts(bundle, observations) {
 
 const invocationDigest = (bundle, { caseDigest, invocations }) =>
   digest(json({ executableIdentity: bundle.executableIdentity, caseDigest, invocations }));
-const usesPersonalEvents = bundle => bundle.manifest.scope === 'PERSONAL' && !bundle.bindings[BEFORE_CREATE];
+const usesPersonalReview = bundle => bundle.manifest.scope === 'PERSONAL' && !!bundle.bindings[PERSONAL_REVIEW];
+const usesPersonalEvents = bundle => bundle.manifest.scope === 'PERSONAL' && !bundle.bindings[BEFORE_CREATE] && !usesPersonalReview(bundle);
 const usesTeamEvents = bundle => bundle.manifest.scope === 'TEAM' && !bundle.manifest.hostId
   && Object.keys(bundle.bindings).some(hook => hook !== BEFORE_CREATE);
 const nativeEvidenceDigest = (bundle, { caseDigest, nativeEvents }) =>
@@ -231,18 +278,19 @@ function validNativeEvents(bundle, item) {
 }
 
 export function miniAppReportMatches(bundle, report) {
-  const personal = usesPersonalEvents(bundle), team = usesTeamEvents(bundle);
-  const validObservation = personal ? validEventFacts : team ? validTeamEventFacts : validFacts;
-  const isolation = bundle.manifest.scope === 'PERSONAL' ? personalMiniAppIsolation
+  const personal = usesPersonalEvents(bundle), team = usesTeamEvents(bundle), review = usesPersonalReview(bundle);
+  const validObservation = review ? validReviewObservation : personal ? validEventFacts : team ? validTeamEventFacts : validFacts;
+  const isolation = review ? personalReviewIsolation : bundle.manifest.scope === 'PERSONAL' ? personalMiniAppIsolation
     : bundle.manifest.hostId ? undefined : team ? teamEventIsolation : teamMiniAppIsolation;
   if (report?.executableIdentity !== bundle.executableIdentity
       || !Array.isArray(report.cases) || report.cases.length !== bundle.cases.length
        || report.cases.some(item => !Array.isArray(item?.rows)
          || !bundle.manifest.hostId && item.rows.some(row => row?.state === 'KNOWN' && !validObservation(row.facts)))) return false;
   if (report.cases.some((item, index) =>
-    (personal || team || bundle.requiresInvocations || item.invocations !== undefined || item.invocationDigest !== undefined)
-    && (!validInvocations(bundle, bundle.cases[index].actions, item.invocations, isolation)
-      || item.invocationDigest !== invocationDigest(bundle, item)
+     (personal || team || review || bundle.requiresInvocations || item.invocations !== undefined || item.invocationDigest !== undefined)
+     && (!validInvocations(bundle, bundle.cases[index].actions, item.invocations, isolation)
+       || item.invocationDigest !== invocationDigest(bundle, item)
+       || review && item.invocations.length !== bundle.cases[index].actions.length
       || (personal || team) && !validNativeEvents(bundle, item)))) return false;
   const outcomes = verdicts(bundle, report.cases);
   return outcomes.every(result => result.status !== 'REJECT') && json(outcomes) === json(report.outcomes)
@@ -251,7 +299,7 @@ export function miniAppReportMatches(bundle, report) {
 
 export function miniAppEligible(bundle, report) {
   return report?.passed === true && miniAppReportMatches(bundle, report)
-    && (usesPersonalEvents(bundle) || usesTeamEvents(bundle) || bundle.requiresInvocations || bundle.manifest.hostId
+    && (usesPersonalEvents(bundle) || usesTeamEvents(bundle) || usesPersonalReview(bundle) || bundle.requiresInvocations || bundle.manifest.hostId
       || report.cases.some(item => item.invocations !== undefined)
       ? Object.keys(bundle.bindings).every(hook => report.cases.some(item =>
         item.invocations?.some(({ entrypoint }) => entrypoint === hook)))
@@ -279,12 +327,33 @@ export async function observePreparedCase(bundle, { actor, initial, actions, cas
       initial, actions, caseDigest, check, signal, isolation });
   }
   if (usesTeamEvents(bundle)) return observeTeamEventCase(bundle, { actor, actions, caseDigest, check, signal, members: isolation?.members });
+  if (usesPersonalReview(bundle)) return observePersonalReviewCase(bundle, { actions, caseDigest, check, signal });
   if (usesPersonalEvents(bundle)) return observePersonalEventCase(bundle, { actor, actions, caseDigest, check, signal });
   const invocations = bundle.manifest.scope === 'PERSONAL' || bundle.requiresInvocations ? [] : undefined;
   const rows = await observeTaskCreateCase({ binding: bundle.bindings[BEFORE_CREATE], actor, invocations,
     scope: bundle.manifest.scope, projectId: bundle.manifest.scope === 'TEAM' ? bundle.manifest.subject : 'example-personal-project',
     actions, check, signal });
   return { bundleDigest: bundle.bundleDigest, caseDigest, rows, ...(invocations && { invocations }) };
+}
+
+async function observePersonalReviewCase(bundle, { actions, caseDigest, check, signal }) {
+  const evaluate = preparePersonalReview(bundle.bindings[PERSONAL_REVIEW].artifact);
+  const clock = { nowMs: () => Math.floor(performance.now()) };
+  const deadline = { clock, expiresAtMs: clock.nowMs() + 1000 };
+  const rows = [], invocations = [];
+  for (const { id: step, operation, args } of actions) {
+    signal?.throwIfAborted();
+    check();
+    if (operation !== reviewTask.id || !validReviewArgs(args)) throw new PreparationError('OPERATION_ARGUMENTS_INVALID', '/cases');
+    invocations.push({ step, entrypoint: PERSONAL_REVIEW });
+    let facts;
+    try { facts = await evaluate(randomUUID(), args, deadline, signal); }
+    catch { /* A failed or unavailable invocation cannot supply observations. */ }
+    signal?.throwIfAborted();
+    check();
+    rows.push(facts ? { step, state: 'KNOWN', facts } : { step, state: 'UNKNOWN' });
+  }
+  return { bundleDigest: bundle.bundleDigest, caseDigest, rows, invocations };
 }
 
 // This adapter accepts only a verified pinned binding. It never installs a

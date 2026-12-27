@@ -17,6 +17,7 @@ import { TEAM_CORE_BUSINESS_CHECK, teamBusinessCheck } from './team-business-pro
 import { projectAccess, teamCreateSelection, teamProjectService } from './team-native.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
 import { PREPARED_MINI_APP, validateScopedOperations } from './mini-app-preparation.mjs';
+import { PERSONAL_REVIEW } from './personal-review.mjs';
 import { authorizedSelectionHook, canPrepareWith, readAuthoringCatalog, resolvePublishedDefinition } from './mini-app-authoring.mjs';
 
 import { savedReceipt } from '@keir/authoring/verification';
@@ -54,7 +55,7 @@ function offerProblem(code, inUse) {
   }
 }
 
-export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live, assertLease, fault, preparationAdapter, preparationPacket }) {
+export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live, assertLease, fault, preparationAdapter, preparationPacket, preparationFor = () => preparationPacket }) {
   const target = key => {
     const parts = typeof key === 'string' && /^(PERSONAL|TEAM):([A-Za-z0-9_-]{1,128})$/.exec(key);
     if (!parts) throw new AppError(400, 'Open an exact customization target.');
@@ -265,7 +266,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     try {
       const prior = preparationAdapter.readPrior(scope);
       if (!prior?.programs || prior.draftVersion !== proposal.base.draftVersion) return null;
-      const { entries, semantics, problem } = preparationPacket.readHostSemantics(preparationAdapter.semantics(scope), catalog);
+       const preparationPacket = preparationFor(scope);
+       const { entries, semantics, problem } = preparationPacket.readHostSemantics(preparationAdapter.semantics(scope), catalog);
       if (problem || !semantics) return null;
       const names = preparationAdapter.names?.(scope);
       const describe = programs => preparationPacket.reviewPrograms(programs, entries, semantics, names).rules;
@@ -301,6 +303,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const scope = { actor, target: key, authorize, legacyPrepared };
     let comparisonRules;
     try {
+       const preparationPacket = preparationFor(scope);
+       if (!preparationPacket || (lifecycle.reviewExtension(actor) === target(key).id && proposal.source.preparation !== preparationPacket.manifestDigest)) return null;
        let catalog = readAuthoringCatalog(preparationAdapter, scope);
        let isolation = preparationAdapter.isolation(scope);
        if (!proposal.hostId && target(key).scope === 'TEAM' && proposal.isolationDigest !== digest(json(isolation))) {
@@ -318,7 +322,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       if (!proposal.source.programs.every(({ model, entrypoint }) =>
         resolvePublishedDefinition(preparationAdapter, scope, entries, model, entrypoint))) return null;
       validateScopedOperations(proposal.source.cases, isolation, entries);
-      preparationAdapter.validatePlan({ ...scope, programs: proposal.source.programs, cases: proposal.source.cases, base });
+       preparationAdapter.validatePlan({ ...scope, programs: proposal.source.programs, cases: proposal.source.cases, view: proposal.source.view, base });
       if (compare && base.revisionId && !base.fresh) comparisonRules = comparison(scope, proposal, entries);
     } catch { return null; }
     const behavior = miniAppPresentation(actor, key, proposal.source);
@@ -360,6 +364,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const known = words && source.cases.every(({ actions }) => actions.every(({ operation }) => Object.hasOwn(words.operations, operation)));
     const name = ruleName(source.review?.rules);
     return { miniApp: { ...(known && { words }), ...(name && { name }), agreement: source.agreement, programs: source.programs, cases: source.cases,
+       ...(source.view && { view: source.view }),
       ...(source.review && { review: source.review }),
       ...(report && { observations: report.cases.map(({ rows }) => rows), outcomes: report.outcomes }) } };
   }
@@ -373,12 +378,12 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     authorize();
     const { scope, id } = target(key), team = scope === 'TEAM';
     const state = team ? teamCapability.state(actor, id, authorize) : lifecycle.state(actor, id);
-    const personalSelection = prepared && !team && lifecycle.preparedSelection(actor);
+     const personalSelection = prepared && !team && lifecycle.preparedSelection(actor, state.extension.hookId === PERSONAL_REVIEW ? PERSONAL_REVIEW : undefined);
     return { revisionId: state.draft?.[team ? 'revisionId' : 'id'] ?? null, draftVersion: state.draftVersion,
        suiteDigest: (team ? state.draft?.manifest.caseDigest : state.suiteDigest) ?? null,
        generation: personalSelection ? personalSelection.generation : state.selection.generation,
        ...(prepared && { selectionRevisionId: personalSelection ? personalSelection.revisionId : state.selection.revisionId }),
-       ...(personalSelection && { selectionPinsDigest: personalSelection.pinsDigest, hookSelections: lifecycle.preparedSelections(actor) }) };
+       ...(personalSelection && { selectionPinsDigest: personalSelection.pinsDigest, hookSelections: lifecycle.preparedSelections(actor, id) }) };
   }
   async function confirm({ actor, targetKey, input, lease, signal, row, current, read, append }) {
     if (!input || Object.keys(input).length !== 3 || !row) throw conflict();
@@ -454,6 +459,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     authorize();
     const { id, scope } = target(key), team = scope === 'TEAM';
     const state = team ? teamCapability.state(actor, id, authorize) : lifecycle.state(actor, id);
+    const personalReview = !team && state.extension.hookId === PERSONAL_REVIEW;
      const saved = revision(actor, key, state, authorize), rev = team ? state.draft?.revisionId : state.draft?.id;
      const selected = team ? state.selection.revisionId : state.selection.revision?.id;
      let teamSelectionBlocked = team && (!state.selection.available || !!selected && (!state.selected || state.selected.revoked));
@@ -503,7 +509,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
      const selections = allSelections && Object.fromEntries(presentHooks(saved.bundle.manifest).map(hook => [hook, allSelections[hook]]));
     const selectionBase = prepared && prepared.selectionBase;
     const preparedHooks = selectionBase && !team && !Object.hasOwn(selectionBase, 'generation') ? Object.keys(selectionBase) : null;
-     const on = !!rev && !teamSelectionBlocked && (preparedHooks ? preparedHooks.every(hook => lifecycle.preparedSelection(actor, hook).revisionId === rev)
+     const on = !!rev && !teamSelectionBlocked && (!personalReview || state.selection.eligible)
+       && (preparedHooks ? preparedHooks.every(hook => lifecycle.preparedSelection(actor, hook).revisionId === rev)
       : selections ? Object.values(selections).every(s => s.revisionId === rev) : selected === rev);
     const exactSelection = selectionBase && (team
       ? selectionBase.revisionId === selected && selectionBase.generation === state.selection.generation
@@ -531,7 +538,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
      const recheck = prepared && !action && !on && selected !== rev && !revoked && !semanticsChanged && !occupied
       && (!state.evidence || state.evidence.passed && !(team ? teamCapability : lifecycle).examplesFallShort(actor, id, rev))
       ? { revisionId: rev, draftVersion: state.draftVersion, generation: state.selection.generation, ...(team && { selectionRevisionId: selected }),
-        ...(!team && { selections: lifecycle.preparedSelections(actor) }) } : null;
+         ...(!team && { selections: lifecycle.preparedSelections(actor, id) }) } : null;
     const recheckToken = recheck ? hash({ actor, key, session: lease.sessionId, recheck }) : null;
     const picked = team && state.selected?.revisionId === selected ? state.selected : null;
     const selectedRule = picked?.manifest?.format && (on ? saved : revision(actor, key, { draft: picked }, authorize));
@@ -559,7 +566,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
           : picked.agreement?.summary || (picked.parameters?.title ? `Linked review: ${picked.parameters.title}` : 'Saved Team customization') };
     const disable = !team && selected && state.selection.revision?.extensionId === id
       ? { revisionId: selected, generation: state.selection.generation } : null;
-    const disableToken = disable ? hash({ actor, key, session: lease.sessionId, disable }) : null;
+     const disableToken = disable && !personalReview ? hash({ actor, key, session: lease.sessionId, disable }) : null;
     const priorPrepared = disable && !on && preparedSource(selected, state.selection.revision?.pins);
     const earlierPersonal = disable && !on && !priorPrepared && revision(actor, key, { draft: state.selection.revision }, authorize);
     let priorPersonalReport;
@@ -581,6 +588,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
        view: { scope, name: team ? state.project.name : lifecycle.displayName(actor, id, state.extension.name), ...(!team && state.extension.name === UNNAMED && { unnamed: true }), draftVersion: state.draftVersion,
          ...(saved?.bundle?.sequence && { orderedExamples: orderedExamples(actor, key, saved.bundle.sequence) }),
          behavior, checked, eligible, approved, on, occupied, occupants, token, disableToken, activeTeam,
+         ...(personalReview && eligible && !on && { personalReviewRevisionId: rev }),
          ...(recheckToken && { recheckToken }), ...(recheck && !state.evidence && { unchecked: true }),
          ...(turnedOff && { turnedOff }), ...(revoked && { revoked }),
          ...(preparationAdapter && { neutral: true }),
@@ -622,8 +630,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     review(actor, key, lease) { return lifecycleView(actor, key, lease).view; },
     async decide(actor, key, lease, command, token, signal) {
       const { action, disable, recheck, view, authorize, team, id } = lifecycleView(actor, key, lease);
-      if (command === 'disable') {
-        if (!disable || token !== view.disableToken || signal?.aborted) throw conflict();
+     if (command === 'disable') {
+         if (!disable || !view.disableToken || token !== view.disableToken || signal?.aborted) throw conflict();
          lifecycle.disable(actor, { extensionId: id, generation: disable.generation }, authorize);
         return lifecycleView(actor, key, lease).view;
       }

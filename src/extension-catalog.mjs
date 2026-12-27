@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { ENVIRONMENT, prepareProgram } from '@keir/runtime-node';
 import { admissionModel as admit, digest, json } from '@keir/authoring/identity';
+import { PERSONAL_REVIEW } from './personal-review.mjs';
 
 export { digest, json };
 // Cache registered execution definitions, not individual authored revisions.
@@ -48,9 +49,9 @@ export const combinedSourceUpdate = definitionId => createdSourceUpdate(definiti
 
 // Persisted definitions retain the original runtime identity.
 const packageIntegrity = 'sha512-tntrT/85XmNV0wmTyW0qG+4BREvsKaBGQt+CF16KssvhhD1sa9TM5I2dzm3TZjJXQ01sdYiPZgnHKFWt4PQ/hA==';
-const installedArchive = 'keir-runtime-node-0.5.2.tgz';
-const installedIntegrity = 'sha512-Ig5+0yVDFq+/OucQI348wD6+7iyjdiuKrkaDSC07wgXRBP9uc+NpIuvhkWXvmRouiFpqV2HxT4Yl5n1ri/Ti+A==';
-const installedFilesDigest = 'sha256:73b5e4b0c998a6086ebfdee307abf4179e54bedf5f9a78b32118415f2aa6f6a2';
+const installedArchive = 'keir-runtime-node-0.6.0.tgz';
+const installedIntegrity = 'sha512-m1S/wrcyvceS7vINTIXp+Dpo7yVIr08Dx9WBy7/i42EvkxvDJSApvO1oNbQMRhDD5sWgNfZbKCNl/eVnFZgVsw==';
+const installedFilesDigest = 'sha256:e1bf8e43f2cf318cadfbac1a616ab8c723309271890d80202f84d82bdfa6355f';
 const core040Integrity = 'sha512-BmA7SC7gIYHFmqVlDPcG4Cv51OYRsGRNAImh3AraBZQ2BVhE7YpKIQbkTTSz/wTiZDpIrl1EV9aYxdZ2anDmTw==';
 const core031Integrity = 'sha512-LZZjmNa3zeKE+BDqOzFPPXlQcIzeN/Ah8wohvaRjIc1rGh46hPFriL4E4z8sVNvHlYaAlVMd2yffjLR2qTs90g==';
 const previousIntegrity = 'sha512-9MJu5RronOfAW78xZ/uj7Y28/1ZkKEz8pNUgqn7O+AsqL/Z3q9tGfbF00q8OUEiD78Ot/HiMhPPhpVuRtAR84w==';
@@ -58,6 +59,17 @@ const compiler = 'keir-compiler-java/0.5.0';
 const earlierIntegrity = 'sha512-4Rxkk3sbguL7B8e438xEAZiQhmIYul2wvn3ZAAPaKtZsm/6Bpom9UhQGW9IA/zu4VHrtMaX5fM/kWNNeKx6nJg==';
 const environment = Object.freeze({ celJava: '0.14.0', celNode: '0.6.1', protobufJava: '4.35.1', protobufNode: '2.6.2' });
 const load = path => readFileSync(new URL('../' + path, import.meta.url));
+const reviewDefinitionId = 'daymark.personal-review/1';
+export function personalReviewDefinition() {
+  const model = JSON.parse(load('extensions/personal-review/dcm.json'));
+  const dcmBytes = Buffer.from(json(model)), modelDigest = digest(dcmBytes);
+  const modelRef = { domainId: model.domain.id, domainVersion: model.domain.version, format: model.format,
+    digest: modelDigest, descriptorRecipe: 'keir-record-descriptors/3' };
+  return { definitionId: reviewDefinitionId, dcmBytes,
+    pins: { modelDigest, modelRef, definitionId: reviewDefinitionId, compiler: 'keir-compiler-java/0.6.0', environment,
+      packageIntegrity: installedIntegrity,
+      hook: PERSONAL_REVIEW, consumer: model.entrypoints[PERSONAL_REVIEW].consumer, adapter: 'native-personal-review/1' } };
+}
 const sharedDigests = { 1: {
   PERSONAL: 'sha256:90ae369e3a21d64faeade0399eaae0821f054995116b10623f0dac2757f5d0f1',
   TEAM: 'sha256:35408cadd8df110ad64a5684c400d23eaf70fb6b4ee540a7428c5e855b1f6805',
@@ -251,11 +263,11 @@ export function definitionFormats(pins) {
 }
 
 function verifyRuntimePackage() {
-  const runtime = JSON.parse(load('vendor/keir-0.5.2-provenance.json'));
+  const runtime = JSON.parse(load('vendor/keir-0.6.0-provenance.json'));
   const installedRoot = new URL('../', import.meta.resolve('@keir/runtime-node'));
   const installed = JSON.parse(readFileSync(new URL('package.json', installedRoot)));
   if (runtime.archive !== installedArchive || runtime.integrity !== installedIntegrity
-      || installed.name !== '@keir/runtime-node' || installed.version !== '0.5.2'
+      || installed.name !== '@keir/runtime-node' || installed.version !== '0.6.0'
       || 'sha512-' + createHash('sha512').update(load('vendor/' + installedArchive)).digest('base64') !== installedIntegrity
       || digest(json(runtime.files ?? null)) !== installedFilesDigest
       || json(environment) !== json(runtime.environment) || json(environment) !== json(ENVIRONMENT)) throw new Error('Invalid runtime package');
@@ -266,6 +278,11 @@ function verifyRuntimePackage() {
 }
 
 export function readDefinitionForPins(pins) {
+  if (pins?.definitionId === reviewDefinitionId) {
+    const trusted = personalReviewDefinition();
+    if (definitionKey(trusted.pins) !== definitionKey(pins) || Object.hasOwn(pins, 'profile')) throw new Error('Host definition mismatch');
+    return trusted;
+  }
   if (exactOwnedCreate(pins?.definitionId) || exactSourceUpdate(pins?.definitionId) || ownedSourceUpdate(pins?.definitionId)
       || TASK_EVENT_HOOKS.some(hook => pins?.definitionId === ownedProjectDefinitionId(hook))) {
     const trusted = ownedProjectDefinition(pins.hook, exactLookupUpdate(pins.definitionId) ? '5' : exactOwnedCreate(pins.definitionId) ? '4'

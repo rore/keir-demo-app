@@ -1,6 +1,7 @@
 import { AppError } from './data.mjs';
 import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
 import { daymarkFeasibilityCatalog } from './feasibility-catalog.mjs';
+import { PERSONAL_REVIEW } from './personal-review.mjs';
 
 // What Daymark's events and operations mean, resolved for one scope. Format: Core docs/specs/host-semantics.md.
 // State what is true, never what to propose. Raise the version when a guarantee changes, not for wording,
@@ -49,7 +50,27 @@ function domainsFor(target) {
   return publishedDomains.get(scope);
 }
 
-export function daymarkSemantics({ target }) {
+export function daymarkSemantics({ target, personalReview }) {
+  if (personalReview) return {
+    format: 'keir-host-semantics/1', version: VERSION, compatibleWith: [], incompatibleWith: [],
+    domains: daymarkFeasibilityCatalog({ target, personalReview }).entries.map(({ domain }) => domain),
+    events: { [PERSONAL_REVIEW]: {
+      label: 'Show tasks in Weekly review', when: 'Evaluates each available Personal task when the person opens the review.',
+      startedBy: 'A person reading their Personal review.', failure: 'The task is counted as failed.',
+      input: 'Only the task’s project ID, status, tags, due-date presence and priority, across authorized Personal projects.',
+      result: 'Visible tasks have an exact section ID and a reason. Hidden tasks have empty strings for both.',
+    } },
+    operations: {}, relationships: [],
+    fields: {
+      'PersonalReview.projectId': { label: 'the task’s project' },
+      'PersonalReview.status': { label: 'the task’s status', values: { OPEN: 'open', COMPLETED: 'completed' } },
+      'PersonalReview.tags': tags, 'PersonalReview.hasDueDate': presence.hasDueDate,
+      'PersonalReview.priority': { label: 'the task’s priority', ...priorities },
+      'PersonalReview.visible': { label: 'shown', values: { true: 'shown', false: 'hidden' } },
+      'PersonalReview.sectionId': { label: 'section' }, 'PersonalReview.reason': { label: 'reason' },
+    },
+    limits: ['The review makes no changes to tasks. Sections are fixed by the saved review, in the order shown.'],
+  };
   const team = target.startsWith('TEAM:'), domains = domainsFor(target);
   const report = 'The result is only a report and cannot undo the action. CREATED means tasks.create ran, UPDATED means tasks.update ran, and NO_OP means neither ran.';
   const unedited = 'Until a person or a rule changes it.', unchanged = 'The task still has the values from before the change.';

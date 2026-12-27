@@ -196,7 +196,7 @@ export default function Customizations({ request, changed, beforeSelectionChange
             {item.requestExcerpt && /^Untitled/.test(name) && <p className="muted">Started with: “{item.requestExcerpt}”</p>}
           </div>
           <div className="customization-actions"><button id={`edit-${item.extension!.id}`} className="secondary" disabled={deleting} onClick={() => open({ extensionId: item.extension!.id })}>{item.retired ? "Open history" : item.waiting === "proposal" ? "Review proposal" : item.waiting === "expired" ? "Open and ask again" : changes && !item.turnedOff ? "Continue changes" : "Open"}<span aria-hidden="true"> →</span></button>
-            <button id={`delete-${item.extension!.id}`} className="quiet-button" disabled={deleting || !!loadingMore} onClick={() => void confirmDeletion(item.extension!.id)}>Delete<span className="sr-only"> {name}</span></button></div>
+             {item.extension!.hookId !== "PersonalReview" && <button id={`delete-${item.extension!.id}`} className="quiet-button" disabled={deleting || !!loadingMore} onClick={() => void confirmDeletion(item.extension!.id)}>Delete<span className="sr-only"> {name}</span></button>}</div>
           {deletion?.id === item.extension!.id && <section className="customization-delete" aria-labelledby="customization-delete-title" onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); cancelDeletion(); } }}>
             <h3 id="customization-delete-title">Delete “{deletion.shown}”?</h3>
             <p>This removes the customization from your saved work. You cannot undo this here. Your tasks stay unchanged.</p>
