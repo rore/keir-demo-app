@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { AppError, notFound, transaction, revokeTaskAdmissions } from './data.mjs';
 import { loadHost, readCurrentDefinition, readDefinitionForPins, definitionForPins, authoringDefinition, admitArtifact, digest, json, definitionKey, BEFORE_CREATE, TASK_CREATED, TASK_HOOK, TASK_HOOKS, TASK_DEFINITION } from './extension-catalog.mjs';
-import { runTaskEffectSimulation, taskEffectProofMatches, preflightTaskEffectScenarios, taskEffectExpected, taskEffectVersions } from './task-effect-simulation.mjs';
+import { runTaskEffectSimulation, taskEffectProofMatches, preflightTaskEffectScenarios, taskEffectExpected, taskEffectVersions, noncanonicalTagScenarios } from './task-effect-simulation.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
 import { evidenceSummary } from './authoring-example.mjs';
 import { SHARED_MANIFEST, completionOffer, completionProofMatches, completionReportMatches, readCompletionManifest, scopedCompletionManifest, sharedHook, sharedHost } from './shared-completion-contract.mjs';
@@ -301,6 +301,11 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     }
     catch { return false; }
   }
+  function outdatedTagExamples(row) {
+    const item = stored(row);
+    return item && !item.binding && !item.legacy && item.pins.hook === BEFORE_CREATE
+      ? noncanonicalTagScenarios(item.suite, definition(row)) : [];
+  }
   function eligible(row) {
     if (!row) return false;
     if (!db.prepare('SELECT 1 FROM extensions e JOIN extension_revision_links l ON l.extension_id=e.id AND l.owner_id=e.owner_id WHERE l.owner_id=? AND l.revision_id=? AND e.deleted_at IS NULL').get(row.owner_id, row.id)) return false;
@@ -309,10 +314,13 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     const approval = db.prepare('SELECT * FROM extension_approvals WHERE owner_id=? AND revision_id=?').get(row.owner_id, row.id);
     return !!approval && passing(row, evidence(row.owner_id, approval.evidence_id));
   }
-  function approved(row) {
+  function approved(row, proof) {
     if (!row) return false;
-    const approval = db.prepare('SELECT evidence_id FROM extension_approvals WHERE owner_id=? AND revision_id=?').get(row.owner_id, row.id);
-    return !!approval && passing(row, evidence(row.owner_id, approval.evidence_id));
+    if (proof === undefined) {
+      const approval = db.prepare('SELECT evidence_id FROM extension_approvals WHERE owner_id=? AND revision_id=?').get(row.owner_id, row.id);
+      proof = approval && evidence(row.owner_id, approval.evidence_id);
+    }
+    return !!proof && passing(row, proof) && !outdatedTagExamples(row).length;
   }
   function currentDraft(owner, input) {
     requireTask(owner, input.extensionId);
@@ -331,7 +339,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         || row && isTaskBundle(JSON.parse(row.identity).format)) conflict();
     if (selected.generation !== generation || selected.generation === Number.MAX_SAFE_INTEGER) conflict();
     const item = row && stored(row);
-    if (row && (!eligible(row) || !(item.miniApp ? item.miniApp.bindings[hookId] : item.pins.hook === hookId))) conflict();
+    if (row && (!eligible(row) || outdatedTagExamples(row).length || !(item.miniApp ? item.miniApp.bindings[hookId] : item.pins.hook === hookId))) conflict();
     let pins = null;
     if (row) {
       const approved = db.prepare('SELECT evidence_id FROM extension_approvals WHERE owner_id=? AND revision_id=?').get(owner, row.id);
@@ -477,7 +485,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     if (anchor && !db.prepare(`SELECT 1 ${linked}${history} AND r.rowid=? AND r.id=?`).get(owner, extensionId, anchor.at, anchor.id)) invalidCursor();
     const rows = [], statement = db.prepare(`SELECT r.*,r.rowid AS at ${linked}${history} AND r.rowid<? ORDER BY r.rowid DESC`);
     for (const row of statement.iterate(owner, extensionId, anchor?.at ?? Number.MAX_SAFE_INTEGER)) {
-      if (!restore || eligible(row)) rows.push(row);
+      if (!restore || eligible(row) && !outdatedTagExamples(row).length) rows.push(row);
       if (rows.length > pageRows) break;
     }
     return boundedPage(rows, view, row => cursor(kind, owner, extensionId, row));
@@ -524,8 +532,10 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     try { preflightTaskEffectScenarios(artifact, host, rawCases); }
     catch (cause) {
       const duplicate = cause?.code === 'DUPLICATE_SCENARIO_ID';
-      const error = new AppError(400, duplicate ? 'Scenario IDs must be unique.' : 'A scenario is invalid for the task workflow contract.');
-      error.diagnostics = [{ code: duplicate ? cause.code : 'INVALID_SCENARIO',
+      const noncanonical = cause?.code === 'NONCANONICAL_SCENARIO_TAGS';
+      const error = new AppError(400, duplicate ? 'Scenario IDs must be unique.' : noncanonical
+        ? 'Use distinct tags as Daymark saves them: lowercase, with no surrounding spaces.' : 'A scenario is invalid for the task workflow contract.');
+      error.diagnostics = [{ code: duplicate || noncanonical ? cause.code : 'INVALID_SCENARIO',
         path: Number.isInteger(cause?.caseIndex) ? `/cases/${cause.caseIndex}` : '/cases' }];
       throw error;
     }
@@ -603,6 +613,8 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       const latest = candidate && latestEvidence(candidate);
       const approval = candidate?.provenance === 'customer' && db.prepare('SELECT evidence_id FROM extension_approvals WHERE owner_id=? AND revision_id=?').get(owner, candidate.id);
       const approvedProof = approval && evidence(owner, approval.evidence_id, extensionId);
+      const outdatedTags = !!(latest && outdatedTagExamples(candidate).length);
+      const hasApproval = !!approvedProof && approved(candidate, approvedProof);
       const targets = api.restorePage(owner, extensionId), proofs = api.evidencePage(owner, extensionId), history = api.history(owner, undefined, extensionId);
       const first = state.creation_operation_id && db.prepare('SELECT revision_id FROM extension_revision_links WHERE owner_id=? AND extension_id=? ORDER BY rowid LIMIT 1').get(owner, extensionId);
       const legacy = db.prepare(`SELECT s.revision_id,s.generation FROM legacy_extension_selections s
@@ -616,8 +628,9 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         catalog: choices(), hostCatalog: host?.catalog ?? { hooks: [] }, draftVersion: state.draft_version,
         revisionId: candidate?.id ?? null, suiteDigest: candidate?.template_id === 'authored' ? stored(candidate)?.pins.suiteDigest ?? null : null,
         draft: view(candidate), evidence: latest ? { id: latest.id, revisionId: candidate.id,
-          ...(sharedEvidenceStatus(candidate, latest) ?? { passed: passing(candidate, latest) }) } : null,
-        approved: approved(candidate), approvedEvidenceId: approvedProof && passing(candidate, approvedProof) ? approvedProof.id : null,
+           ...(sharedEvidenceStatus(candidate, latest) ?? { passed: !outdatedTags && passing(candidate, latest),
+             ...(outdatedTags && { outdatedTags: true }) }) } : null,
+         approved: hasApproval, approvedEvidenceId: hasApproval ? approvedProof.id : null,
         selection: selectionView(owner, state.hook_id ?? TASK_HOOK), restoreTargets: targets.rows, restoreTargetsNext: targets.next,
         history: history.rows, historyNext: history.next, evidenceHistory: proofs.rows, evidenceHistoryNext: proofs.next };
     },
@@ -961,7 +974,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
           requireCompatibleSemantics(item.sourceBundle, semantics({ target: `PERSONAL:${input.extensionId}` }));
           exactPreparedSelection(owner, input.extensionId, item.sourceBundle.selectionBase);
         }
-        if (!passing(row, proof) || item.binding && latestEvidence(row)?.id !== proof.id) conflict();
+        if (!passing(row, proof) || outdatedTagExamples(row).length || item.binding && latestEvidence(row)?.id !== proof.id) conflict();
         db.prepare('INSERT INTO extension_approvals VALUES (?,?,?) ON CONFLICT(owner_id,revision_id) DO UPDATE SET evidence_id=excluded.evidence_id').run(owner, row.id, proof.id);
       }); return api.state(owner, input.extensionId);
     },
@@ -1020,12 +1033,12 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       if (sharedStudioItem({}, row))
         return { id, revisionId: row.id, ...payload, ...sharedEvidenceStatus(row, proof) };
       if (!Array.isArray(payload?.reports)) throw new AppError(503, 'The exact saved example results are unavailable.');
-      let originals = [], associated = false;
+      let originals = [], affectedCases = [], associated = false;
       try {
         const item = stored(row);
         if (item && !item.legacy && proof.identity === row.identity && proof.suite_identity === suiteIdentity(row)
             && json(payload.identity) === json({ dependencies: item.pins, ...taskEffectVersions(definition(row)), suiteDigest: proof.suite_identity })) {
-          originals = cases(row); associated = true;
+          originals = cases(row); affectedCases = outdatedTagExamples(row); associated = true;
         }
       }
       catch { /* Historical proof remains readable without borrowing current scenario metadata. */ }
@@ -1043,8 +1056,10 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       });
       const historical = stored(row)?.legacy === true;
       return { id: proof.id, revisionId: proof.revision_id, kind: row.template_id === 'authored' ? 'authored' : 'prepared',
-        ...payload, reports, summary: associated ? evidenceSummary({ reports }, originals.map(item => item.bytes.toString('utf8'))) : null,
-        passed: historical ? proof.passed === 1 : passing(row, proof), ...(historical ? { historical: true } : {}) };
+        ...payload, reports, summary: associated && !affectedCases.length ? evidenceSummary({ reports }, originals.map(item => item.bytes.toString('utf8'))) : null,
+        passed: !affectedCases.length && (historical ? proof.passed === 1 : passing(row, proof)),
+        ...(affectedCases.length && { outdatedTags: { cases: affectedCases, recordedPassed: proof.passed === 1 } }),
+        ...(historical ? { historical: true } : {}) };
     },
     history(owner, before, extensionId) {
       ownerView(owner);

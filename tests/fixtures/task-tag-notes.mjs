@@ -1,4 +1,5 @@
-import { loadHost, definitionFormats } from '../../src/extension-catalog.mjs';
+import { loadHost, definitionFormats, digest, json } from '../../src/extension-catalog.mjs';
+import { taskEffectVersions } from '../../src/task-effect-simulation.mjs';
 
 // Test-authored choices and independent expectations, never a production evaluator/template.
 export function taskTagNotesFixture({ projectId = 'project1', otherProjectId = 'project2' } = {}) {
@@ -35,4 +36,23 @@ export function taskTagNotesFixture({ projectId = 'project1', otherProjectId = '
       consumption: decision ? { status: decision === 'ALLOW' ? 'ALLOWED' : 'DENIED', result } : { status: 'BLOCKED' } } });
   });
   return { host, source, cases, metadata: { tagNotes: true, hookId: 'TaskBeforeCreate', projectId, otherProjectId, threshold, message, source, cases } };
+}
+
+// The retired checker counted every raw entry. Keep its exact report, source, and active pins.
+export function seedHistoricalTagVariants(db, host, saved, evidenceId, original, changed) {
+  const suite = saved.cases.map(text => text === original ? changed : text);
+  const suiteBytes = json(suite), pins = { ...saved.pins, suiteDigest: digest(suiteBytes) }, identity = json(pins);
+  const versions = taskEffectVersions(host);
+  const suiteIdentity = digest(json({ ...versions, simulator: identity,
+    cases: suite.map(text => ({ id: JSON.parse(text).id, digest: digest(text) })) }));
+  const old = db.prepare('SELECT * FROM extension_evidence WHERE id=?').get(evidenceId);
+  const payload = JSON.parse(old.payload), scenario = JSON.parse(changed);
+  payload.identity = { dependencies: pins, ...versions, suiteDigest: suiteIdentity };
+  payload.reports.find(item => item.id === scenario.id).report.scenario.proposal.tags = scenario.given.input.tags;
+  db.prepare('UPDATE extension_revisions SET identity=? WHERE id=?').run(identity, saved.revisionId);
+  db.prepare('UPDATE extension_authored SET suite=? WHERE revision_id=?').run(suiteBytes, saved.revisionId);
+  db.prepare('UPDATE extension_evidence SET identity=?,suite_identity=?,payload=? WHERE id=?')
+    .run(identity, suiteIdentity, json(payload), evidenceId);
+  db.prepare('UPDATE extension_selections SET binding_pins=? WHERE revision_id=? AND owner_id=? AND hook_id=?')
+    .run(json({ ...pins, approvedEvidenceId: evidenceId }), saved.revisionId, old.owner_id, host.pins.hook);
 }

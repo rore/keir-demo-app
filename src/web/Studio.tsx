@@ -18,7 +18,7 @@ export type State = {
   catalog: { id: string; label: string; openCode: string }[];
   draftVersion: number;
   draft: Revision | null;
-  evidence: { id: string; revisionId: string; passed: boolean } | null;
+  evidence: { id: string; revisionId: string; passed: boolean; outdatedTags?: boolean } | null;
   approved: boolean;
   approvedEvidenceId: string | null;
   selection: { generation: number; revision: (Revision & { extensionId: string; extensionName: string }) | null; eligible: boolean; approvedEvidenceId: string | null };
@@ -70,7 +70,8 @@ type CaseSummary = { id?: string; verification: "matched" | "mismatched" | "unch
   outcome: "changed" | "unchanged" | "handled-problem" | "uncertain" | "unchecked" | "mismatch" };
 type SimulationSummary = { cases: CaseSummary[]; totalCases: number; returnedCases: number; truncated: boolean;
   counts: { verification: Record<CaseSummary["verification"], number>; outcome: Record<CaseSummary["outcome"], number> } };
-type Evidence = { id: string; revisionId: string; kind?: "authored" | "prepared"; identity: object; passed: boolean; summary?: SimulationSummary | null; reports: {
+type Evidence = { id: string; revisionId: string; kind?: "authored" | "prepared"; identity: object; passed: boolean; summary?: SimulationSummary | null;
+  outdatedTags?: { cases: string[]; recordedPassed: boolean }; reports: {
   id: string; label: string; expected: { createdTasks?: TaskPreview[] | null; updatedTasks?: TaskUpdate[] | null; [key: string]: unknown }; taskStatus?: "OPEN" | "COMPLETED" | null; readFailure?: "TASK_NOT_FOUND" | "ACCESS_DENIED" | "TRANSIENT_FAILURE" | null;
   report: { status: string; scenario?: { task?: TaskPreview; proposal?: CreateProposal; occurredAt?: string; hookId?: string; openMatches?: { projectId: string; title: string; matches: boolean }[] }; observed?: EffectObservation; native?: Outcome; calls?: { step?: string; capability: string; args?: { projectId?: string; title?: string; taskId?: string } }[]; consumption?: { status: string; code?: string; result?: { decision: string; message: string } }; mismatches: { stage?: string; code?: string }[] };
 }[] };
@@ -728,7 +729,8 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
   const inspectionKey = inspectionRevision ? `${state!.owner.id}/${state!.extension!.id}/${inspectionRevision.id}/${inspectionRevision.suiteDigest ?? ""}` : "";
   const currentRevisionEvidence = !retired && !!state?.draft && evidence?.revisionId === state.draft.id;
   const latestCurrentEvidenceId = !retired && state?.draft && state.evidence?.revisionId === state.draft.id ? state.evidence.id : null;
-  const currentEvidence = currentRevisionEvidence && (evidence?.id === latestCurrentEvidenceId || eligibleOffer && evidence?.id === offer?.evidenceId);
+  const currentEvidence = currentRevisionEvidence && !evidence?.outdatedTags
+    && (evidence?.id === latestCurrentEvidenceId || eligibleOffer && evidence?.id === offer?.evidenceId);
   const decisionObservationsKnown = !!reviewEvidence?.reports.length && reviewEvidence.reports.every(item => item.report.status === "PASS" && checkedObservation(item));
   const viewedEvidenceEligible = !!savedReview && !!state && (savedProofEligible(state, savedReview.evidenceId)
     || eligibleOffer && offer?.evidenceId === savedReview.evidenceId);
@@ -1038,6 +1040,8 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
       {summary.truncated && ` This summary is limited; ${summary.totalCases} examples were recorded. Inspect the full results for the rest.`}</p>;
   }
   function checkedExample(item: Evidence["reports"][number], index: number, compact = false, proof: Evidence | null = evidence) {
+    if (proof?.outdatedTags?.cases.includes(item.id))
+      return <p>This example used tags that Daymark would combine or change when saving a task. See Details for the original result.</p>;
     const facts = proof?.reports.includes(item) ? proof.summary?.cases.find(row => row.id === item.id) : undefined;
     if (guardCase(item)) return checkedGuardExample(item, index, compact, facts);
     if (workflowCase(item)) return checkedWorkflowExample(item, index, compact, facts);
@@ -1201,6 +1205,10 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
       if (latest.owner.id !== snapshot.ownerId || latest.extension?.id !== snapshot.extensionId || latest.selection.revision?.id !== snapshot.revision.id
         || latest.selection.generation !== snapshot.generation || latest.selection.approvedEvidenceId !== snapshot.evidenceId) {
         setActiveSummaryError("The version in use changed. Reopen what’s in use to check it again.");
+        return;
+      }
+      if (proof.id === snapshot.evidenceId && proof.revisionId === snapshot.revision.id && proof.outdatedTags) {
+        if (readingRevision.current === reading) setActiveProof(proof);
         return;
       }
       if (!latest.selection.eligible || proof.id !== snapshot.evidenceId || proof.revisionId !== snapshot.revision.id || !proof.passed || !proof.reports.length
@@ -2316,6 +2324,7 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
             {displayedRule && !displayedRule.complete && <p className="muted">The full behavior could not be described. Check the examples and exact rule before deciding.</p>}
             {summaryPending ? <p className="muted" role="status">Reading the saved rule…</p> : !fullWorkflowSummary && <p className="muted">A full summary of this rule is unavailable.</p>}
             <div className="rs-summary-controls">
+            {state.evidence?.outdatedTags && <p role="status">The saved examples used tags that Daymark would save differently. Check new examples before approving this version.</p>}
             {!state.evidence && !decisionEvidenceId && <p>This rule has no checked examples yet.</p>}
             {inlineAvailable && !(decisionEvidenceId || failedEvidenceId) && (
               state.draft.suiteDigest || state.draft.kind === "prepared"
@@ -2327,7 +2336,7 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
           </article>}
           {!showOffer && showSavedBehavior && savedReview && state && <article id="studio-review" hidden={!inlineOpen} className="rs-sheet rs-review rs-inline-review" aria-label="Examples">
              <h4 id="studio-review-heading" className="rs-examples-title" tabIndex={-1}>Examples <span className="state-badge">{reviewLoading ? "Checking saved results…" : earlierReview ? "Earlier examples · read-only" : reviewError ? "Could not be confirmed"
-              : viewingCurrentFailure ? "Needs a correction" : allMatched ? "All matched" : "Results saved"}</span></h4>
+               : reviewEvidence?.outdatedTags ? "Historical run · needs a new check" : viewingCurrentFailure ? "Needs a correction" : allMatched ? "All matched" : "Results saved"}</span></h4>
             {reviewError && <div role="alert"><p>{reviewError}</p>{(viewedCurrent || viewingCurrentFailure) && <button disabled={disabled} onClick={() => void openReview(savedReview.evidenceId)}>Check saved results again</button>}</div>}
              {earlierReview && !reviewLoading && <p>Saved work or its use changed. These examples are read-only.{" "}
                {canOpenReview(decisionEvidenceId ?? failedEvidenceId) && <button className="rs-link" onClick={() => void openReview()}>Review latest saved examples</button>}</p>}
@@ -2335,8 +2344,8 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
             {reviewEvidence && <>
               {(!allMatched || reviewEvidence.summary?.truncated) && exampleOverview(reviewEvidence)}
               <p className="muted">What happened when Daymark ran the rule on example tasks. Your tasks are unchanged.</p>
-              <section className="rs-inline-cases example-stories" aria-label="Checked proposed behavior" key={reviewEvidence.id}>
-                {reviewEvidence.reports.map((item, index) => exampleStory(item, index, reviewEvidence))}
+               <section className="rs-inline-cases example-stories" aria-label="Checked proposed behavior" key={reviewEvidence.id}>
+                 {reviewEvidence.reports.map((item, index) => exampleStory(item, index, reviewEvidence))}
               </section>
                {simulationLimits(reviewEvidence, reviewTiming, reviewGaps)}
               {viewingCurrentFailure && <div className="rs-decision-actions"><p>Discuss the correction, then check the examples again.</p><button className="rs-primary" disabled={sendDisabled || !authoring?.availability.available}
@@ -2404,24 +2413,28 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
         {state && <>
           {activeView && canvasView === "active" && activeSnapshot && <article className="rs-sheet" aria-label="Version in use">
             <h3>{activeSelectionMatches ? "Version currently in use" : "Previously viewed version"}</h3><p>{state.draft && state.draft.id !== activeSnapshot.revision.id && <>Your saved changes are separate. </>}This view is read-only.</p>
-            {activeProof && activeSelectionMatches && state.selection.eligible ? <><p aria-label="Checked behavior in use">Checked examples in use: {activeProof.reports.length}. {summarizeExamples(activeProof)}.</p><p>These were example tasks; your real tasks have not changed. Other situations remain untested.</p>
-              {simulationLimits(activeProof, describeRule(activeSnapshot.revision.ruleDescription, projectName)?.timing)}</>
+             {activeProof && activeSelectionMatches && state.selection.eligible ? activeProof.outdatedTags
+               ? <p role="status">This rule is still in use. Its earlier examples used tags that Daymark would save differently.{" "}
+                 <button className="rs-link" disabled={!!busy} onClick={() => void showEvidence(activeProof.id)}>View original sample results</button></p>
+               : <><p aria-label="Checked behavior in use">Checked examples in use: {activeProof.reports.length}. {summarizeExamples(activeProof)}.</p><p>These were example tasks; your real tasks have not changed. Other situations remain untested.</p>
+                 {simulationLimits(activeProof, describeRule(activeSnapshot.revision.ruleDescription, projectName)?.timing)}</>
               : <p role="status">{activeSummaryError || "Checking the saved examples for this version…"}</p>}
             <button onClick={() => { setActiveView(false); closeReview(); }}>Return to proposal</button>
             <button className="rs-link" disabled={disabled} onClick={() => void inspectSource(activeSelectionMatches ? undefined : activeSnapshot.revision.id)}>Inspect this version’s source</button>
             <details><summary>Saved version details</summary><p>Label: {activeSnapshot.revision.label}</p><p>Revision: {activeSnapshot.revision.id}</p><p>Saved draft version: {state.draftVersion}</p></details>
           </article>}
-          {evidence && <article hidden={canvasView !== "results"} className="rs-sheet rs-results" aria-label="Sample results">
-            <h3 id="studio-results-heading" tabIndex={-1}>{!currentEvidence ? "Earlier examples" : exampleId ? exampleTitle(evidence.reports.find(item => item.id === exampleId)!, evidence.reports.findIndex(item => item.id === exampleId)) : "Saved checked examples"}</h3>
+           {evidence && <article hidden={canvasView !== "results"} className="rs-sheet rs-results" aria-label="Sample results">
+             <h3 id="studio-results-heading" tabIndex={-1}>{!currentEvidence ? "Earlier examples" : exampleId ? exampleTitle(evidence.reports.find(item => item.id === exampleId)!, evidence.reports.findIndex(item => item.id === exampleId)) : "Saved checked examples"}</h3>
+             {evidence.outdatedTags && <p role="status">This earlier run used tags that Daymark would save differently. Its original results are kept in Details. Check new examples before approving or turning on this version.</p>}
             <section aria-label="Expected and actual sample results">{evidence.reports.filter(item => !exampleId || item.id === exampleId).map((item, index) => <div className="rs-proof-comparison" key={item.id}>{currentProofExample(item)}<section aria-label="Saved proposed example"><h4>{currentEvidence ? "Saved example being inspected" : exampleTitle(item, index)}</h4>{checkedExample(item, index)}</section></div>)}</section>
-            <p>{currentEvidence ? "Saved example for the current changes." : currentRevisionEvidence ? "Earlier saved check for these changes." : "Earlier example · this does not approve your current changes."} These were example tasks; your real tasks have not changed.</p>
+             <p>{evidence.outdatedTags ? "Historical result only." : currentEvidence ? "Saved example for the current changes." : currentRevisionEvidence ? "Earlier saved check for these changes." : "Earlier example · this does not approve your current changes."} These were example tasks; your real tasks have not changed.</p>
             {evidence.reports.length > 1 && <details><summary>Other checked examples</summary>{evidence.reports.filter(item => item.id !== exampleId).map((item, index) => <p key={item.id}><button className="rs-link" onClick={() => {
               readingRevision.current++; setExampleId(item.id); canvasScroll.current = 0; if (canvas.current) canvas.current.scrollTop = 0;
               document.getElementById("studio-results-heading")?.focus({ preventScroll: true });
             }}>{exampleTitle(item, index)}</button></p>)}</details>}
             <details className="rs-example-details"><summary>Details</summary>
             <h4>Technical run details</h4>{evidence.reports.filter(item => !exampleId || item.id === exampleId).map(item => <pre key={item.id}>{JSON.stringify({ id: item.id, expected: item.expected, actual: item.report }, null, 2)}</pre>)}
-            <h4>About these examples</h4><span>Saved sample run · {currentEvidence ? "Current proposal" : currentRevisionEvidence ? "Earlier run for current proposal" : "Earlier proposal"}</span>
+             <h4>About these examples</h4><span>Saved sample run · {evidence.outdatedTags ? "Historical result" : currentEvidence ? "Current proposal" : currentRevisionEvidence ? "Earlier run for current proposal" : "Earlier proposal"}</span>
               {currentRevisionEvidence && state.approved && evidence.id === state.approvedEvidenceId && <p>Approved run</p>}{currentRevisionEvidence && evidence.id === state.evidence?.id && <p>Latest run</p>}
               <p>These are made-up example tasks. Your tasks were not changed. Expected results were defined independently of this run. Only the listed cases are exercised; other inputs and situations remain untested.</p>
             <h4>Saved run identity</h4><p>Evidence: {evidence.id}</p><p>Revision: {evidence.revisionId}</p><pre>{JSON.stringify(evidence.identity, null, 2)}</pre>

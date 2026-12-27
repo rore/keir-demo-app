@@ -216,7 +216,8 @@ export function createAuthoringService({ db, lifecycle, teamCapability, config =
     const retired = state.definitionId !== TASK_DEFINITION || current.retired;
     let review = view.review ?? null;
     if (review) review = { revisionId: review.revisionId, draftVersion: review.draftVersion, suiteDigest: review.suiteDigest,
-      evidenceId: review.evidenceId, eligible: !retired && review.eligible === true && same(review, draftHandles(current)) };
+      evidenceId: review.evidenceId, eligible: !retired && !current.evidence?.outdatedTags
+        && review.eligible === true && same(review, draftHandles(current)) };
     const result = { id: row.id, version: row.version, status: row.status, runId: row.run_id,
       operation: operation(operations.at(-1).id, operations.at(-1).runId, operations.at(-1).version), messages: [], messagesBefore: null,
       extensionId: link.extension_id, purpose: link.purpose, retired,

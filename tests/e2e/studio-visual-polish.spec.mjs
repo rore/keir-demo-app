@@ -4,7 +4,7 @@ import { openWorkspaceTool } from '../fixtures/workspace-ui.mjs';
 import { writeFileSync } from 'node:fs';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
 import { admitTaskDraft } from '../fixtures/task-authoring.mjs';
-import { taskTagNotesFixture } from '../fixtures/task-tag-notes.mjs';
+import { seedHistoricalTagVariants, taskTagNotesFixture } from '../fixtures/task-tag-notes.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { createCompiler } from '../../src/compiler.mjs';
 
@@ -29,7 +29,7 @@ const log = page => ui(page).getByRole('log', { name: 'Studio conversation', exa
 const domain = db => Object.fromEntries(['tasks', 'extension_revisions', 'extension_authored', 'extension_evidence', 'extension_approvals', 'extension_selections']
   .map(table => [table, db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()]));
 
-async function prepare(page, { proof = true, paged = false, fullGuardSuite = false } = {}) {
+async function prepare(page, { proof = true, paged = false, fullGuardSuite = false, outdatedTags = false } = {}) {
   const fixture = await startAuthoringFixture({ unconfigured: true });
   const lifecycle = createLifecycle(fixture.db, { compiler: createCompiler({ javaExecutable: process.env.KEIR_JAVA_BIN }) });
   const rule = taskTagNotesFixture({ projectId: fixture.metadata.projectId, otherProjectId: fixture.metadata.otherProjectId });
@@ -41,6 +41,16 @@ async function prepare(page, { proof = true, paged = false, fullGuardSuite = fal
   let state = await lifecycle.compile('maya', { extensionId, hookId: 'TaskBeforeCreate', source: rule.source, draftVersion: 0 }, () => {});
   state = await lifecycle.proposeScenarios('maya', { extensionId, revisionId: state.draft.id, draftVersion: state.draftVersion, cases }, () => {});
   if (proof) state = await lifecycle.simulate('maya', { extensionId, revisionId: state.draft.id, draftVersion: state.draftVersion }, () => {});
+  if (outdatedTags) {
+    const choice = { extensionId, revisionId: state.draft.id, draftVersion: state.draftVersion, evidenceId: state.evidence.id, generation: state.selection.generation };
+    lifecycle.approve('maya', choice, () => {});
+    lifecycle.activate('maya', choice, () => {});
+    const saved = lifecycle.source('maya', choice.revisionId, extensionId);
+    const changed = JSON.parse(rule.cases[2]);
+    changed.given.input.tags = [' Client ', 'client', 'REVIEW', ' review '];
+    seedHistoricalTagVariants(fixture.db, rule.host, saved, choice.evidenceId, rule.cases[2], JSON.stringify(changed));
+    state = lifecycle.state('maya', extensionId);
+  }
   const current = { id: 'visual-conversation', extensionId, purpose: 'REVISE', version: 1, runId: 'visual-run',
     operation: { id: 'visual-operation', version: 1, runId: 'visual-run' }, status: 'AWAITING_USER', code: null,
     draft: { revisionId: state.draft.id, draftVersion: state.draftVersion, suiteDigest: state.draft.suiteDigest },
@@ -284,6 +294,32 @@ test('the examples say when a summary covers only some of the recorded set', asy
     await expect(simulation(page)).not.toContainText('confirmed by you');
     expect(domain(fixture.db)).toEqual(before);
     expect(fixture.posted).toEqual([]); expect(fixture.requests).toEqual([]);
+  } finally { await page.close(); await fixture.close(); }
+});
+
+test('historical tags are flagged while the same Personal rule stays in use', async ({ page }) => {
+  const fixture = await prepare(page, { outdatedTags: true });
+  try {
+    const before = domain(fixture.db);
+    await openSummary(page);
+    await expect(summary(page).getByText('In use now', { exact: true })).toBeVisible();
+    await expect(summary(page).getByText(/saved examples used tags that Daymark would save differently/)).toBeVisible();
+    await summary(page).getByRole('button', { name: 'View what’s in use' }).click();
+    const live = page.getByRole('article', { name: 'Version in use' });
+    await expect(live.getByText(/This rule is still in use/)).toBeVisible();
+    await live.getByRole('button', { name: 'View original sample results' }).click();
+    const results = page.getByRole('article', { name: 'Sample results' });
+    await expect(results.getByText(/Historical result only/)).toBeVisible();
+    await expect(results.getByRole('heading', { name: 'Earlier examples' })).toBeVisible();
+    await results.getByText('Details', { exact: true }).click();
+    await expect(results.getByText('Saved sample run · Historical result', { exact: true })).toBeVisible();
+    await expect(results.getByText('Saved sample run · Current proposal', { exact: true })).toHaveCount(0);
+    await expect(results.getByLabel('Saved synthetic simulation report')).toContainText('"recordedPassed": true');
+    await expect(results.getByLabel('Saved synthetic simulation report')).toContainText('"status": "PASS"');
+    await expect(ui(page).getByRole('button', { name: 'Approve this draft' })).toHaveCount(0);
+    expect(domain(fixture.db)).toEqual(before);
+    expect(fixture.posted).toEqual([]);
+    expect(fixture.requests).toEqual([]);
   } finally { await page.close(); await fixture.close(); }
 });
 

@@ -243,6 +243,15 @@ function validateCall(call, dcm, input, stub = false) {
 function scenarioError(caseIndex, code, cause) {
   return Object.assign(new Error('Invalid task effect scenario', { cause }), { caseIndex, code });
 }
+function nativeScenarioTags(row) {
+  const tags = row.given.input.tags;
+  try { return same(tags, normalizeTaskTags(tags)); }
+  catch { return false; }
+}
+export function noncanonicalTagScenarios(suite, host) {
+  if (host.pins.hook !== 'TaskBeforeCreate' || !suite) return [];
+  return decodeTaskEffectScenarios(JSON.parse(suite)).filter(row => !nativeScenarioTags(row)).map(row => row.id);
+}
 export function decodeTaskEffectScenarios(scenarios) {
   array(scenarios, 16); requireThat(scenarios.length > 0);
   const ids = new Set();
@@ -283,6 +292,10 @@ function preflight(artifactBytes, host, scenarios) {
   const rows = decodeTaskEffectScenarios(scenarios);
   requireThat(artifactBytes instanceof Uint8Array && artifactBytes.byteLength <= 1_048_576);
   const trusted = checkedHost(host);
+  if (trusted.pins.hook === 'TaskBeforeCreate') {
+    const index = rows.findIndex(row => !nativeScenarioTags(row));
+    if (index !== -1) throw scenarioError(index, 'NONCANONICAL_SCENARIO_TAGS');
+  }
   validateRows(rows, admitArtifact(artifactBytes, trusted), trusted);
   return { rows, trusted };
 }

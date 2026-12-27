@@ -9,7 +9,8 @@ import { createLifecycle } from '../src/extension-lifecycle.mjs';
 import { createTaskCreateGuard } from '../src/task-create-guard.mjs';
 import { taskRuleDescription } from '../src/task-rule-description.mjs';
 import { authoringDefinition } from '../src/extension-catalog.mjs';
-import { taskTagNotesFixture } from './fixtures/task-tag-notes.mjs';
+import { preflightTaskEffectScenarios, runTaskEffectSimulation } from '../src/task-effect-simulation.mjs';
+import { seedHistoricalTagVariants, taskTagNotesFixture } from './fixtures/task-tag-notes.mjs';
 import { taskCreateGuardFixture } from './fixtures/task-create-guard.mjs';
 import { admitTaskDraft } from './fixtures/task-authoring.mjs';
 import { seedTaskEffectBinding, invocationFor } from './fixtures/task-effect-schema.mjs';
@@ -90,6 +91,49 @@ test('actual numeric guard enforces normalized tag/notes boundaries and native r
   assert.equal(f.tasks.editTask(owner, first.id, { tags: eight, notes: '', title: first.title }).tags.length, 8);
   f.db.prepare('UPDATE extension_evidence SET passed=0 WHERE id=?').run(f.proof.id);
   await assert.rejects(() => f.create({ tags: four, notes: 'Would otherwise pass' }), { code: 'CHECK_UNAVAILABLE', state: 'NOT_CREATED' });
+});
+
+test('historical tag variants cannot certify a new choice, and the selected rule still sees native tags', async t => {
+  const f = await setup(t);
+  const { db, lifecycle, fixture, state, saved, proof } = f;
+  const artifactBytes = Buffer.from(saved.artifact), host = fixture.host;
+  const distinct = fixture.cases.find(text => JSON.parse(text).id === 'four-without-notes');
+  const two = JSON.parse(fixture.cases.find(text => JSON.parse(text).id === 'normalized-duplicates'));
+  two.given.input.tags = ['client', 'review'];
+  const raw = [' Client ', 'client', 'REVIEW', ' review '];
+  const impossible = JSON.parse(distinct);
+  impossible.given.input.tags = raw;
+  const rawCase = JSON.stringify(impossible);
+  const controls = await runTaskEffectSimulation({ artifactBytes, host, scenarios: [JSON.stringify(two), distinct] });
+  assert.equal(controls.status, 'PASS');
+  assert.deepEqual(controls.reports.map(item => item.report.consumption.status), ['ALLOWED', 'DENIED']);
+  assert.throws(() => preflightTaskEffectScenarios(artifactBytes, host, [rawCase]), { code: 'NONCANONICAL_SCENARIO_TAGS', caseIndex: 0 });
+  const before = db.prepare('SELECT count(*) AS n FROM extension_revisions').get().n;
+  await assert.rejects(() => lifecycle.proposeScenarios(owner, { ...input(state), cases: [rawCase] }, () => {}), { status: 400 });
+  assert.equal(db.prepare('SELECT count(*) AS n FROM extension_revisions').get().n, before);
+
+  seedHistoricalTagVariants(db, host, saved, proof.id, distinct, rawCase);
+  const rows = () => ['extension_selections', 'extension_approvals', 'extension_evidence'].map(table => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+  const historical = rows();
+  const flagged = lifecycle.evidence(owner, proof.id, saved.extensionId);
+  assert.deepEqual(flagged.outdatedTags, { cases: [impossible.id], recordedPassed: true });
+  assert.equal(flagged.passed, false);
+  assert.equal(flagged.summary, null);
+  assert.equal(flagged.reports.find(item => item.id === impossible.id).report.status, 'PASS');
+  assert.equal(lifecycle.source(owner, saved.revisionId, saved.extensionId).cases.find(text => text === rawCase), rawCase);
+  const current = lifecycle.state(owner, saved.extensionId);
+  assert.equal(current.evidence.passed, false);
+  assert.equal(current.evidence.outdatedTags, true);
+  assert.equal(current.approved, false);
+  assert.equal(current.selection.eligible, true);
+  assert.equal(current.selection.revision.id, saved.revisionId);
+  assert.equal(current.restoreTargets.some(item => item.id === saved.revisionId), false);
+  const choice = { ...input(current), evidenceId: proof.id, generation: current.selection.generation };
+  for (const action of ['approve', 'activate', 'rollback']) assert.throws(() => lifecycle[action](owner, choice, () => {}), { status: 409 });
+  await assert.rejects(() => lifecycle.simulate(owner, input(current), () => {}), { status: 400 });
+  assert.deepEqual((await f.create({ tags: raw })).tags, ['client', 'review']);
+  await assert.rejects(() => f.create({ tags: four }), { code: 'RULE_DENIED' });
+  assert.deepEqual(rows(), historical);
 });
 
 test('automation uses the actual selected numeric guard and keeps original-key NONE receipts', { timeout: 60_000 }, async t => {
