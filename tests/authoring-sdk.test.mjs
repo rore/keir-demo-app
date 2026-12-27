@@ -57,7 +57,9 @@ for (const mode of ['success', 'veto', 'checkpoint failure', 'lost access', 'can
     else await assert.rejects(send);
     const state = await app().read(session);
     assert.equal(state.messages.length, mode === 'success' ? 2 : 1);
-    assert.deepEqual(await app().command(session, input), state);
+    assert.deepEqual(await app().command(session, input), {
+      ...state, replay: { status: mode === 'success' ? 'COMPLETE' : 'INTERRUPTED' },
+    });
     await assert.rejects(app().command({ ...session, sessionId: 'other' }, input), /STALE_CONTEXT/);
     if (mode === 'success') await assert.rejects(app().command(session,
        { ...input, version: state.version, operationId: 'next' }), /DISPATCH_DENIED/);
