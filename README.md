@@ -34,12 +34,12 @@ Now [follow the walkthrough](docs/customization-walkthrough.md) in your own copy
 
 A business request becomes a Keir extension, using only the capabilities Daymark exposes. The assistant clarifies the request and writes the extension. Keir's compiler checks it. You review the examples, approve that exact version and separately turn it on. Daymark then runs the compiled extension when its trigger occurs, with no further AI request.
 
-**Daymark** owns the data, permissions, services, saved checks and activation. **Keir** supplies the language, compiler and runtime, and the SDK that Daymark builds its assistant with. The assistant can't approve or activate its own proposal.
+**Daymark** owns the data, permissions, services, saved checks and activation. **Keir** supplies the language, compiler and runtime. The assistant can't approve or activate its own proposal. Daymark builds the assistant with Keir's [authoring SDK](https://github.com/rore/keir-core/blob/main/authoring-sdk/README.md).
 
 ## More
 
+- [Team walkthrough](docs/team-walkthrough.md): several rules that work together
 - [All Daymark documentation](docs/README.md)
-- [Keir release packages](docs/package-provenance.md)
 - [Keir](https://github.com/rore/keir-core): the language, compiler and runtime
 - [Contributing](CONTRIBUTING.md)
 
