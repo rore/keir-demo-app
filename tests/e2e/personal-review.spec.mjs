@@ -17,7 +17,9 @@ const requests = {
   priority: 'Show all open tasks including Someday. Put high priority first, then Other open.',
   invented: 'Exclude the Missing workshop project. Group by missing tags, then missing due date, then Ready.',
   labels: 'Keep how tasks are placed. Swap the display labels of the Missing tags and Missing due date sections.',
+  order: 'so me what i need to do next in order of priority + date to complete',
 };
+const orderingLimit = 'I can group tasks by priority, but this view can’t sort tasks by due date yet. Would you like a view grouped by priority instead?';
 const section = (id, label) => ({ id, label });
 const tags = section('tags', 'Missing tags'), due = section('due', 'Missing due date'), ready = section('ready', 'Ready');
 const high = section('high', 'High priority'), other = section('other', 'Other open');
@@ -98,6 +100,17 @@ test('two people author distinct Personal reviews, preview exact drafts and turn
     async fetchImpl(_, { body }) {
       const request = JSON.parse(body);
       providerCalls.push(request);
+      const { currentContext, currentUserMessage } = JSON.parse(request.input.find(item => item.role === 'user').content);
+      if (currentUserMessage === requests.order) {
+        const { sections, ordering } = currentContext.isolation.facts;
+        assert.match(sections, /Never ask the person for section IDs/);
+        assert.match(ordering, /its deadline is its due date, not its completion date/);
+        assert.match(ordering, /within each section Daymark sorts tasks by title/);
+        assert.match(ordering, /Grouping by priority or by whether a date is set is not the requested sort/);
+        assert.match(ordering, /Ask before offering a different view/);
+        return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
+          output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: orderingLimit }] }] });
+      }
       const candidate = makeCandidate(request);
       return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
         output: [{ type: 'function_call', name: 'prepare_candidate', call_id: randomUUID(),
@@ -212,6 +225,12 @@ test('two people author distinct Personal reviews, preview exact drafts and turn
     await expect(maya.getByText('The proposal names a Personal project Daymark couldn’t verify.')).toBeVisible();
     await expect(button(maya, 'Confirm and check')).toHaveCount(0);
     assert.equal(revisions.get().count, beforeRejected, 'An invented project ID cannot save a revision');
+    await showConversation(maya);
+    await maya.getByRole('textbox', { name: 'Message to Daymark assistant' }).fill(requests.order);
+    await button(maya, 'Send').click();
+    await expect(maya.getByText(orderingLimit, { exact: true })).toBeVisible();
+    assert.ok(!(await (await readApi(maya)).json()).versions.some(version => version.kind === 'proposal'));
+    assert.equal(revisions.get().count, beforeRejected, 'An unsupported sort cannot save a substitute');
     await send(maya, requests.tags);
     const original = await preview(maya, '4 shown · 2 hidden · 0 failed · 6 scanned.', 'Missing tags (2)', 'maya-checked-draft.png');
     await activate(maya, 'maya', original);
