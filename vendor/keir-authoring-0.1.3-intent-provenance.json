@@ -1,15 +1,15 @@
 {
   "repository": "https://github.com/rore/keir-core",
-  "revision": "fa385e18356e7663ccf119f12823252157febe87",
+  "revision": "0b0011a38e2dd5e4bda336340ef7afbf6c645d84",
   "status": "local-candidate",
   "release": null,
   "package": "@keir/authoring",
   "version": "0.1.3",
   "compilerAndRuntimeBase": "41472f5554b4f9de43dba1e45c9d722b56f7c087",
-  "evaluationPacket": "sha256:bb55c6c3b1a51f0963c994f452532338c5d6f066b85cc82054906179f39751ef",
+  "evaluationPacket": "sha256:b8385b0288a8847c16ffd2c65222c510b0f650d76d20377ce273f57526723290",
   "archive": "keir-authoring-0.1.3-intent.tgz",
-  "sha256": "sha256:d8fdaecffa9cdf6887d3a65d8b15070064b0064040295b9fcd33e4c767bb68fa",
-  "integrity": "sha512-eSYrsQlIUWDlIqqy6didihsZlsW3qwAnEozQGtsrZW0KANZCYVM+BQrdo+aIypLdjzYrsXEKvchVNZ7q25dEzg==",
+  "sha256": "sha256:93816fe63293a347cc63f8ce7539d5cba79f1798169f7317f62b359e080a9648",
+  "integrity": "sha512-kJZe+th7+SNastyQSAx2G22Wah0gLftK/CNdxXU6TDmx4nCoUExuWnYAi19N71EILAt86zoP/Yr6KAri5eWJ3Q==",
   "files": [
     {
       "path": "LICENSE",
@@ -117,11 +117,11 @@
     },
     {
       "path": "dist/currentEvaluationManifest",
-      "sha256": "sha256:bb55c6c3b1a51f0963c994f452532338c5d6f066b85cc82054906179f39751ef"
+      "sha256": "sha256:b8385b0288a8847c16ffd2c65222c510b0f650d76d20377ce273f57526723290"
     },
     {
       "path": "dist/currentEvaluationReview",
-      "sha256": "sha256:7ceceb4ad403f80f98ac1b56ae198a88f4d67c3f27a048547bbaa9f20332b858"
+      "sha256": "sha256:0ef16a5216f4dfa865cbca2a239393e5be197f6952583ae59c58215ea9687e57"
     },
     {
       "path": "dist/evaluationInstructions",
@@ -249,7 +249,7 @@
     },
     {
       "path": "preparation-packet.mjs",
-      "sha256": "sha256:506a44bcabd10afa39b78a9331d4f938093a891a0b11120af4867589ebd60aaf"
+      "sha256": "sha256:ad14015ff0a78259f61e2e81798a6b64e64683134ef72cc92ea9557fa4019623"
     },
     {
       "path": "sqlite.mjs",
