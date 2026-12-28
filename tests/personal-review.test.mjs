@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import model from '../extensions/personal-review/dcm.json' with { type: 'json' };
-import { evaluatePersonalReview, personalReviewReader, unavailableReviewProject } from '../src/personal-review.mjs';
+import { evaluatePersonalReview, evaluatePersonalReviewPair, personalReviewReader, unavailableReviewProject } from '../src/personal-review.mjs';
 import { personalReviewIsolation, validatePersonalMiniAppPlan } from '../src/mini-app-native-check.mjs';
 import { createApp } from '../src/app.mjs';
 import { openData, taskService } from '../src/data.mjs';
@@ -73,6 +73,28 @@ test('each comparison side uses its own outcome and an ordering key independent 
   const notReached = personalReviewReader(sections, () => { invoked = true; });
   assert.deepEqual(await notReached(item, deadline), { state: 'UNPROCESSED' });
   assert.equal(invoked, false);
+});
+
+test('a paired read uses one snapshot and marks each side it could not evaluate', async () => {
+  let time = 1;
+  const calls = [];
+  const deadline = { clock: { nowMs: () => time }, expiresAtMs: 10 };
+  const evaluate = side => async (id, input) => {
+    calls.push({ side, id, input });
+    if (side === 'draft') time = 10;
+    return { visible: true, sectionId: 'tags', reason: 'No tags' };
+  };
+  const result = await evaluatePersonalReviewPair({
+    snapshot: { tasks: [task('first', 'First'), task('second', 'Second')], truncated: false },
+    live: { sections, evaluate: evaluate('live') }, draft: { sections, evaluate: evaluate('draft') },
+    authorize() {}, deadline,
+  });
+  assert.deepEqual(calls.map(({ side, id }) => [side, id]), [['live', 'first'], ['draft', 'first']]);
+  assert.deepEqual(calls[0].input, calls[1].input);
+  assert.deepEqual(result, { truncated: true, pairs: [
+    { id: 'first', live: { state: 'SHOWN', sectionId: 'tags', reason: 'No tags', sortKey: ['First', 'first'] }, draft: { state: 'FAILED' } },
+    { id: 'second', live: { state: 'UNPROCESSED' }, draft: { state: 'UNPROCESSED' } },
+  ] });
 });
 
 test('unavailable reviewed sections fail before any item evaluation', async () => {

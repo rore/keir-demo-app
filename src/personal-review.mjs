@@ -135,6 +135,26 @@ export function personalReviewReader(sections, evaluate) {
   };
 }
 
+// Traverse each task once and give both versions the same overall deadline.
+export async function evaluatePersonalReviewPair({ snapshot, live, draft, authorize, deadline, signal }) {
+  const readLive = personalReviewReader(live.sections, live.evaluate);
+  const readDraft = personalReviewReader(draft.sections, draft.evaluate);
+  const pairs = [];
+  for (const [index, task] of snapshot.tasks.entries()) {
+    if (index % 16 === 0) await nextTurn();
+    signal?.throwIfAborted();
+    authorize();
+    const liveSide = await readLive(task, deadline, signal);
+    authorize();
+    const draftSide = await readDraft(task, deadline, signal);
+    pairs.push({ id: task.id, live: liveSide, draft: draftSide });
+  }
+  signal?.throwIfAborted();
+  authorize();
+  const incomplete = pairs.some(({ live, draft }) => live.state === 'UNPROCESSED' || draft.state === 'UNPROCESSED');
+  return { pairs, truncated: snapshot.truncated || incomplete };
+}
+
 export async function evaluatePersonalReview({ snapshot, sections, evaluate, authorize, deadline, signal }) {
   const read = personalReviewReader(sections, evaluate);
   const byId = new Map(sections.map(({ id, label }) => [id, { id, label, tasks: [] }]));
