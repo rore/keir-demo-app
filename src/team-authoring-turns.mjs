@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { AppError, transaction } from './data.mjs';
 import { BEFORE_CREATE, digest, json } from './extension-catalog.mjs';
 import { AuthoringError } from './authoring-provider.mjs';
-import { clarificationTool, createAuthoringState, offerContext, retainsOffer, runAuthoringTurn } from './keir-authoring-agent.mjs';
+import { clarificationTool, createAuthoringState, describedCatalog, offerContext, retainsOffer, runAuthoringTurn } from './keir-authoring-agent.mjs';
 import { authoringTranscript } from './authoring-transcript.mjs';
 import { examineExamples } from './mini-app-examples.mjs';
 import { authorizedSelectionHook, candidateArgs, canPrepareWith, miniAppAuthoringHandler, readAuthoringCatalog, resolvePublishedDefinition } from './mini-app-authoring.mjs';
@@ -418,10 +418,10 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
         const catalog = readCatalog();
         if (catalogAtDiscovery !== undefined && catalogAtDiscovery !== catalog) throw new AuthoringError('STALE_CONTEXT');
         catalogAtDiscovery = catalog;
-         const declarations = JSON.parse(catalog), described = preparationPacket && describe(declarations.entries), caseFacts = adapter.caseFacts?.(hostScope, input.text);
+          const declarations = JSON.parse(catalog), described = preparationPacket && describe(declarations.entries), caseFacts = adapter.caseFacts?.(hostScope, input.text);
+         const projectReferences = adapter.projectReferences?.(hostScope, input.text);
         if (describedAtDiscovery && meaningOf(describedAtDiscovery) !== meaningOf(described)) throw new AuthoringError('STALE_CONTEXT');
         describedAtDiscovery = described || undefined;
-        const incomplete = described && (described.undescribed.events.length > 0 || described.undescribed.operations.length > 0);
         const saved = packet && !base.fresh && adapter.readPrior?.(hostScope);
         // The examples of an older draft can lack facts that are observed now. Its rules are still the base to revise.
         const prior = !saved || saved.unavailable === true ? null : [saved, { ...saved, cases: [], casesUnavailable: true }]
@@ -436,8 +436,8 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
            // Only the human-facing review substitutes teammate display names.
             liveRules = packet.reviewPrograms(liveSource.programs, described.entries, described.semantics, undefined, liveSource.view).rules;
          }
-        const facts = { ...declarations,
-          ...(described && { entries: described.entries, semantics: described.semantics, ...(incomplete && { status: 'PARTIAL' }) }),
+         const facts = { ...(described ? describedCatalog(declarations, described) : declarations),
+           ...(projectReferences && { projectReferences }),
           ...(isolationDeclarations && { isolation: { ...isolationDeclarations, ...(caseFacts && { facts: caseFacts }) } }),
            ...(packet ? { base: baseRef, prior, selection: status.selection, draft: status.draft, ...(priorUnavailable && { priorUnavailable }),
              ...(status.liveDiffers && !liveRules && { liveRulesOmitted: true }) }

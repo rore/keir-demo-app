@@ -557,7 +557,7 @@ function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" 
       {described && value.miniApp.comparison !== undefined && <RuleChanges value={value.miniApp} earlier={earlier} />}
        {described ? <MiniAppRules review={review} title={heading} bare={summary} changed={!summary && !!compare(value.miniApp, earlier)} view={view} />
           : view ? <><p>The current rule description is unavailable.</p><ReviewSections view={view} /></>
-            : <><h4>Agreed behavior</h4>{summaryText}</>}
+             : <><h4>Assistant’s interpretation</h4>{summaryText}</>}
       {described && summary && <ExampleGaps review={review} />}
       {described && summary && <MoreRow title="More about this rule" hint="What happens if something goes wrong, and the assistant’s own summary">
           <RuleLimits rules={review.rules} />

@@ -100,9 +100,7 @@ export function daymarkCaseFacts({ target, personalReview }) {
   if (personalReview) return {
     operations: 'tasks.review evaluates one independently supplied sample task per action. It does not read or change saved tasks.',
     facts: 'Expect the exact visible, sectionId and reason. Hidden tasks return false and two empty strings. Visible tasks return a reviewed section ID and a reason.',
-    start: 'Use an empty initial state. Use the ID from projectReferences.matched when the request names a Personal project, or keep an existing project reference from the saved rule. Ask which project the person means if a required name is missing or ambiguous. If tooMany is true, ask for fewer named projects. Never guess a project ID.',
-    sections: 'You choose short, distinct section IDs for new sections (for example missing-tags). Keep the existing IDs from prior.view for sections that carry over. Use the same IDs in view.sections, program results and expected facts. Never ask the person for section IDs; they only need to describe the labels and order.',
-    ordering: 'For an open task, its deadline is its due date, not its completion date. The rule can check whether a due date is set, not the date itself. You can order sections; within each section Daymark sorts tasks by title. If asked to sort tasks by priority and due date, explain this limit. Grouping by priority or by whether a date is set is not the requested sort. Ask before offering a different view.',
+    start: 'Use an empty initial state.',
     sampleProject: `Use ${PERSONAL_REVIEW_SAMPLE_PROJECT} for an ordinary synthetic task whose project does not matter. Never use that ID as a literal in a program.`,
   };
   const team = target.startsWith('TEAM:');

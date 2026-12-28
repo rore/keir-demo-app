@@ -69,7 +69,11 @@ export function daymarkSemantics({ target, personalReview }) {
       'PersonalReview.visible': { label: 'shown', values: { true: 'shown', false: 'hidden' } },
       'PersonalReview.sectionId': { label: 'section' }, 'PersonalReview.reason': { label: 'reason' },
     },
-    limits: ['The review makes no changes to tasks. Sections are fixed by the saved review, in the order shown.'],
+    limits: [
+      'The view never changes tasks. The saved view defines section labels and order. Tasks within each section are always sorted by title.',
+      'An open task’s deadline is its due date. The view can tell whether a due date is set, but cannot see the date itself or sort by priority or due date within a section.',
+      'For named projects, projectReferences contains only authorized matches to the current request. Ambiguous names have no resolved ID; tooMany means the request exceeded the named-project lookup limit.',
+    ],
   };
   const team = target.startsWith('TEAM:'), domains = domainsFor(target);
   const report = 'The result is only a report and cannot undo the action. CREATED means tasks.create ran, UPDATED means tasks.update ran, and NO_OP means neither ran.';

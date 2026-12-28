@@ -28,22 +28,22 @@ const entrypoint = 'PersonalReview';
 
 function makeCandidate(request) {
   const { currentContext, currentUserMessage } = JSON.parse(request.input.find(item => item.role === 'user').content);
-  const { entries, snapshot, base, isolation, prior } = currentContext;
+  const { entries, snapshot, base, isolation, prior, projectReferences } = currentContext;
   assert.deepEqual(isolation.operations.map(op => op.id), ['tasks.review']);
   assert.equal(entries.length, 1);
   assert.equal(entries[0].entrypoints[entrypoint].consumer.kind, 'EVALUATION');
-  assert.match(request.instructions, /edition 4/);
+  assert.match(request.instructions, /evaluation preparation — edition 6/);
+  assert.match(request.instructions, /Choose short names and IDs for new parts/);
+  assert.match(request.instructions, /reuse IDs for parts carried forward/);
   const model = entries[0].model.digest;
   const priority = currentUserMessage === requests.priority, swapped = currentUserMessage === requests.labels;
   const dueFirst = currentUserMessage === requests.due || swapped;
   const invented = currentUserMessage === requests.invented;
   assert.ok(priority || dueFirst || invented || currentUserMessage === requests.tags);
   if (dueFirst) assert.deepEqual(prior.view.sections, [tags, due, ready]);
-  const { matched, ambiguous } = isolation.facts.projectReferences;
-  assert.match(isolation.facts.start, /Never guess a project ID/);
-  assert.match(isolation.facts.sections, /You choose short, distinct section IDs for new sections/);
-  assert.match(isolation.facts.sections, /Keep the existing IDs from prior\.view/);
-  assert.match(isolation.facts.sections, /Never ask the person for section IDs/);
+  const { matched, ambiguous } = projectReferences;
+  assert.equal(isolation.facts.projectReferences, undefined);
+  assert.match(request.instructions, /Resolve existing records through scoped host references/);
   assert.deepEqual(ambiguous, []);
   assert.deepEqual(matched.map(project => project.name), dueFirst || invented ? [] : ['Someday']);
   const someday = invented ? 'invented-personal-project'
@@ -102,12 +102,12 @@ test('two people author distinct Personal reviews, preview exact drafts and turn
       providerCalls.push(request);
       const { currentContext, currentUserMessage } = JSON.parse(request.input.find(item => item.role === 'user').content);
       if (currentUserMessage === requests.order) {
-        const { sections, ordering } = currentContext.isolation.facts;
-        assert.match(sections, /Never ask the person for section IDs/);
-        assert.match(ordering, /its deadline is its due date, not its completion date/);
-        assert.match(ordering, /within each section Daymark sorts tasks by title/);
-        assert.match(ordering, /Grouping by priority or by whether a date is set is not the requested sort/);
-        assert.match(ordering, /Ask before offering a different view/);
+        const limits = currentContext.semantics.limits.join(' ');
+        assert.match(limits, /deadline is its due date/);
+        assert.match(limits, /within each section are always sorted by title/);
+        assert.match(limits, /cannot see the date itself or sort by priority or due date/);
+        assert.match(request.instructions, /Do not silently offer a weaker rule/);
+        assert.equal(currentContext.isolation.facts.ordering, undefined);
         return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
           output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: orderingLimit }] }] });
       }
@@ -260,7 +260,7 @@ test('two people author distinct Personal reviews, preview exact drafts and turn
     for (const [actor, text] of [['maya', requests.tags], ['leo', requests.priority]]) {
       const payload = providerCalls.map(request => JSON.parse(request.input.find(item => item.role === 'user').content))
         .find(input => input.currentUserMessage === text);
-      assert.deepEqual(payload.currentContext.isolation.facts.projectReferences.matched, [{ name: 'Someday', projectId: seeded[actor].someday }]);
+      assert.deepEqual(payload.currentContext.projectReferences.matched, [{ name: 'Someday', projectId: seeded[actor].someday }]);
       const opposite = actor === 'maya' ? 'leo' : 'maya', providerInput = JSON.stringify(payload);
       for (const privateId of [seeded[actor].work, seeded[opposite].someday, seeded[opposite].work, team.id])
         assert.ok(!providerInput.includes(privateId), 'Only the resolved Personal project is sent');

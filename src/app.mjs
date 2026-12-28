@@ -62,7 +62,7 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
   const effects = createTaskDispatcher({ db, lifecycle, guard });
   app.decorate('semanticsInUse', () => semanticsInUse(db, scopedSemantics, miniAppHost));
   const settings = createAuthoringSettings({ file: authoringSettingsFile, config: authoring.config });
-  const preparationPacket = await loadPreparationPacket(authoring.preparation ?? {});
+  const preparationPacket = await loadPreparationPacket(authoring.preparation ?? {}, { current: true });
   const reviewPacket = await loadPersonalReviewPacket();
   const preparationFor = scope => reviewScope(scope).personalReview ? reviewPacket : preparationPacket;
   const confirmMiniApp = ({ actor, target, proposal, authorize, controls }) => target.startsWith('TEAM:')
@@ -82,10 +82,9 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     tasks: true, // This app's own tasks, so pages may suggest task rules and describe tasks.
     discover: scope => daymarkFeasibilityCatalog(reviewScope(scope)),
     semantics: scopedSemantics,
-    caseFacts: (scope, text) => {
-      const scoped = reviewScope(scope), facts = daymarkCaseFacts(scoped);
-      return scoped.personalReview ? { ...facts, projectReferences: mentionedPersonalReviewProjects(db, scope.actor, text) } : facts;
-    },
+    caseFacts: scope => daymarkCaseFacts(reviewScope(scope)),
+    projectReferences: (scope, text) => reviewScope(scope).personalReview
+      ? mentionedPersonalReviewProjects(db, scope.actor, text) : undefined,
     names: scope => daymarkNames(db, scope),
     exampleWords: scope => daymarkExampleWords(db, reviewScope(scope)),
     isolation: scope => reviewScope(scope).personalReview ? personalReviewIsolation

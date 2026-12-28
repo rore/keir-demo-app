@@ -3,11 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import { createApp } from '../../src/app.mjs';
 import { digest } from '../../src/extension-catalog.mjs';
+import { readPackagedPreparationPacket } from '../../src/preparation-packet.mjs';
 
 // A synthetic packet with its own pin. It exercises Studio's turn, accounting and access rules
 // without the full Core packet. Tests of the published packet use the installed SDK.
+const { conversationInstructions } = await readPackagedPreparationPacket();
 const packet = read => {
   const bytes = {
+    conversationInstructions,
     skillBytes: Buffer.from('Synthetic authoring instructions.'),
     referenceBytes: Buffer.from('Synthetic language reference.'),
     toolBytes: Buffer.from(`export const readCandidate = ${read};

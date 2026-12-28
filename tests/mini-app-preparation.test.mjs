@@ -120,13 +120,14 @@ test('Daymark defaults to the installed packet and honors a pinned explicit over
   const skill = join(directory, 'docs/agents/keir-authoring-skill-v3.md');
   for (const [path, bytes] of [
     [skill, installed.skillBytes],
+    [join(directory, 'docs/agents/keir-authoring-conversation-v1.md'), installed.conversationInstructions],
     [join(directory, 'docs/agents/keir-authoring-skill-v3.json'), installed.manifestBytes],
     [join(directory, 'docs/specs/language.md'), installed.referenceBytes],
     [join(directory, 'authoring/prepare-candidate-v3.mjs'), installed.toolBytes],
     [join(directory, 'authoring/host-semantics.mjs'), installed.semanticsBytes],
     [join(directory, 'authoring/review.mjs'), installed.reviewBytes],
   ]) writeFileSync(path, bytes);
-  assert.ok(await loadPreparationPacket(await readDaymarkPreparationPacket(directory)));
+  assert.ok(await loadPreparationPacket(await readDaymarkPreparationPacket(directory), { current: true }));
   writeFileSync(skill, 'corrupt skill');
   assert.equal(await loadPreparationPacket(await readDaymarkPreparationPacket(directory)), null);
   assert.equal(await readDaymarkPreparationPacket(''), null);
