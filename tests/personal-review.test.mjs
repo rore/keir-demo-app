@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import model from '../extensions/personal-review/dcm.json' with { type: 'json' };
-import { evaluatePersonalReview, unavailableReviewProject } from '../src/personal-review.mjs';
+import { evaluatePersonalReview, personalReviewReader, unavailableReviewProject } from '../src/personal-review.mjs';
 import { personalReviewIsolation, validatePersonalMiniAppPlan } from '../src/mini-app-native-check.mjs';
 import { createApp } from '../src/app.mjs';
 import { openData, taskService } from '../src/data.mjs';
@@ -58,6 +58,21 @@ test('an expired authorization or cancelled request cannot disclose even a parti
       },
     }), noLongerAllowed);
   }
+});
+
+test('each comparison side uses its own outcome and an ordering key independent of row position', async () => {
+  let time = 1;
+  const deadline = { clock: { nowMs: () => time }, expiresAtMs: 10 };
+  const item = task('a', 'Send proposal');
+  const shown = { visible: true, sectionId: 'tags', reason: 'No tags' };
+  const live = personalReviewReader(sections, async () => shown);
+  const draft = personalReviewReader(sections, async () => { time = 10; return shown; });
+  assert.deepEqual(await live(item, deadline), { state: 'SHOWN', sectionId: 'tags', reason: 'No tags', sortKey: ['Send proposal', 'a'] });
+  assert.deepEqual(await draft(item, deadline), { state: 'FAILED' });
+  let invoked = false;
+  const notReached = personalReviewReader(sections, () => { invoked = true; });
+  assert.deepEqual(await notReached(item, deadline), { state: 'UNPROCESSED' });
+  assert.equal(invoked, false);
 });
 
 test('unavailable reviewed sections fail before any item evaluation', async () => {

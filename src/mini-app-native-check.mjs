@@ -8,7 +8,7 @@ import { daymarkPublishedDefinition } from './feasibility-catalog.mjs';
 import { admitPublishedMiniApp, PREPARED_MINI_APP, PreparationError } from './mini-app-preparation.mjs';
 import { createTaskCreateGuard } from './task-create-guard.mjs';
 import { CHECK_ADDED_AT, CHECK_COMPLETED_AT, createSharedCompletion, observeNativeTeamMiniApp } from './shared-completion.mjs';
-import { PERSONAL_REVIEW, preparePersonalReview, validPersonalReviewResult, validPersonalReviewView } from './personal-review.mjs';
+import { PERSONAL_REVIEW, preparePersonalReviewInvocation, validPersonalReviewResult, validPersonalReviewView } from './personal-review.mjs';
 import { normalizeTaskTags } from './task-workflow-values.mjs';
 import { personalReviewPreparationMatches } from './preparation-packet.mjs';
 
@@ -337,7 +337,8 @@ export async function observePreparedCase(bundle, { actor, initial, actions, cas
 }
 
 async function observePersonalReviewCase(bundle, { actions, caseDigest, check, signal }) {
-  const evaluate = preparePersonalReview(bundle.bindings[PERSONAL_REVIEW].artifact);
+  const { artifact, host } = bundle.bindings[PERSONAL_REVIEW];
+  const invoke = preparePersonalReviewInvocation(artifact, { model: host.dcmBytes, params: bundle.params });
   const clock = { nowMs: () => Math.floor(performance.now()) };
   const deadline = { clock, expiresAtMs: clock.nowMs() + 1000 };
   const rows = [], invocations = [];
@@ -345,12 +346,14 @@ async function observePersonalReviewCase(bundle, { actions, caseDigest, check, s
     signal?.throwIfAborted();
     check();
     if (operation !== reviewTask.id || !validReviewArgs(args)) throw new PreparationError('OPERATION_ARGUMENTS_INVALID', '/cases');
-    invocations.push({ step, entrypoint: PERSONAL_REVIEW });
-    let facts;
-    try { facts = await evaluate(randomUUID(), args, deadline, signal); }
+    let observed;
+    try { observed = await invoke(randomUUID(), args, deadline, signal); }
     catch { /* A failed or unavailable invocation cannot supply observations. */ }
     signal?.throwIfAborted();
     check();
+    const witness = observed?.configDigest;
+    invocations.push({ step, entrypoint: PERSONAL_REVIEW, ...(witness !== undefined && { configDigest: witness }) });
+    const facts = witness === bundle.configDigest ? observed?.result : undefined;
     rows.push(facts ? { step, state: 'KNOWN', facts } : { step, state: 'UNKNOWN' });
   }
   return { bundleDigest: bundle.bundleDigest, caseDigest, rows, invocations };

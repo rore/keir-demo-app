@@ -88,10 +88,11 @@ export function reviewProjectPresentation(db, owner, { programs, cases }) {
 }
 
 // A stored revision must already have been matched to its proof by the caller.
-export function preparePersonalReview(artifactBytes) {
-  const binding = bindModel(reviewModel, {});
+export function preparePersonalReviewInvocation(artifactBytes, { model = reviewModel, params } = {}) {
+  const binding = bindModel(model, {});
   if (binding.diagnostic || !binding.boundModel) throw new Error('The Personal review model is unavailable.');
-  const program = prepareProgram(artifactBytes, binding.boundModel);
+  const program = params === undefined ? prepareProgram(artifactBytes, binding.boundModel)
+    : prepareProgram(artifactBytes, binding.boundModel, params);
   if (program.diagnostic || !program.prepared) throw new Error('The Personal review revision is unavailable.');
   return async (id, input, deadline, signal) => {
     signal?.throwIfAborted();
@@ -99,15 +100,43 @@ export function preparePersonalReview(artifactBytes) {
       bindings: {}, requestKey: Object.freeze(Object.create(null)), event: { id: randomUUID(), source: id }, deadline,
     });
     signal?.throwIfAborted();
-    if (deadline.clock.nowMs() < deadline.expiresAtMs && outcome.classification === 'COMPLETED'
-        && Array.isArray(outcome.effects) && outcome.effects.length === 0) return outcome.result;
+    const completed = deadline.clock.nowMs() < deadline.expiresAtMs && outcome.classification === 'COMPLETED'
+      && Array.isArray(outcome.effects) && outcome.effects.length === 0;
+    return { result: completed ? outcome.result : undefined, configDigest: outcome.configDigest };
   };
 }
 
-// The caller prepares one checked revision and supplies its exact ordered sections.
-// Only a successfully validated runtime outcome supplies a result here.
-export async function evaluatePersonalReview({ snapshot, sections, evaluate, authorize, deadline, signal }) {
+export function preparePersonalReview(artifactBytes, options) {
+  const invoke = preparePersonalReviewInvocation(artifactBytes, options);
+  return async (id, input, deadline, signal) => {
+    const { result, configDigest } = await invoke(id, input, deadline, signal);
+    return configDigest === options?.configDigest ? result : undefined;
+  };
+}
+
+// Classify a single side against its exact reviewed sections. The caller owns
+// the shared snapshot, authorization and deadline for the read.
+export function personalReviewReader(sections, evaluate) {
   if (!validSections(sections)) throw new Error('Review sections are unavailable.');
+  const sectionIds = new Set(sections.map(({ id }) => id));
+  return async (task, deadline, signal) => {
+    signal?.throwIfAborted();
+    if (deadline.clock.nowMs() >= deadline.expiresAtMs) return { state: 'UNPROCESSED' };
+    const { id, title, projectId, status, tags, hasDueDate, priority } = task;
+    const reviewStatus = status === 'open' ? 'OPEN' : status === 'completed' ? 'COMPLETED' : undefined;
+    let result;
+    try { result = await evaluate(id, { projectId, status: reviewStatus, tags, hasDueDate, priority }, deadline, signal); }
+    catch { /* A runtime failure is not a hidden result. */ }
+    signal?.throwIfAborted();
+    if (deadline.clock.nowMs() >= deadline.expiresAtMs || !validPersonalReviewResult(result)) return { state: 'FAILED' };
+    if (!result.visible) return { state: 'HIDDEN' };
+    const { sectionId, reason } = result;
+    return sectionIds.has(sectionId) ? { state: 'SHOWN', sectionId, reason, sortKey: [title, id] } : { state: 'FAILED' };
+  };
+}
+
+export async function evaluatePersonalReview({ snapshot, sections, evaluate, authorize, deadline, signal }) {
+  const read = personalReviewReader(sections, evaluate);
   const byId = new Map(sections.map(({ id, label }) => [id, { id, label, tasks: [] }]));
   let shown = 0, hidden = 0, failed = 0;
   for (const [index, task] of snapshot.tasks.entries()) {
@@ -116,22 +145,13 @@ export async function evaluatePersonalReview({ snapshot, sections, evaluate, aut
     signal?.throwIfAborted();
     if (deadline.clock.nowMs() >= deadline.expiresAtMs) break;
     authorize();
-    const { id, title, projectName, projectId, status, tags, hasDueDate, priority } = task;
-    let result;
-    try {
-      const reviewStatus = status === 'open' ? 'OPEN' : status === 'completed' ? 'COMPLETED' : undefined;
-      result = await evaluate(id, { projectId, status: reviewStatus, tags, hasDueDate, priority }, deadline, signal);
-    } catch {
-      failed++;
-      continue;
-    }
-    signal?.throwIfAborted();
-    const section = result && byId.get(result.sectionId);
-    if (deadline.clock.nowMs() >= deadline.expiresAtMs || !validPersonalReviewResult(result)) failed++;
-    else if (!result.visible) hidden++;
-    else if (!section) failed++;
+    const result = await read(task, deadline, signal);
+    if (result.state === 'UNPROCESSED') break;
+    if (result.state === 'FAILED') failed++;
+    else if (result.state === 'HIDDEN') hidden++;
     else {
-      section.tasks.push({ id, title, projectName, reason: result.reason });
+      const { id, title, projectName } = task;
+      byId.get(result.sectionId).tasks.push({ id, title, projectName, reason: result.reason });
       shown++;
     }
   }

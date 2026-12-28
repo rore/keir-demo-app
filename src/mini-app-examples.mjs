@@ -8,9 +8,10 @@ export function examineExamples(packet, prepared, altered, { target, actor, adap
   const subject = target.slice(target.indexOf(':') + 1), hostId = adapter?.observeCase && adapter.id, { cases, view } = prepared;
   const parameters = { kind: PREPARED_MINI_APP, ...(hostId && { hostId }) };
   return verifyProposal(packet, prepared, altered, {
-    compiler, resolveDefinition, hostId, check, signal,
-    async run({ programs, artifacts, scenario, altered }) {
-      const source = { parameters, programs, cases, proofVersion: 2, ...(view && { view, preparation: packet.manifestDigest }) };
+    compiler, resolveDefinition, hostId, isolation, check, signal,
+    async run({ programs, artifacts, scenario, altered, params, preparation }) {
+      const source = { parameters, programs, cases, proofVersion: 2,
+        ...(view && { view, preparation: preparation ?? packet.manifestDigest }), ...(params !== undefined && { params }) };
       const bundle = target.startsWith('TEAM:') ? readTeamMiniApp(subject, source, artifacts, undefined, hostId ? adapter : undefined)
         : readPersonalMiniApp(subject, source, artifacts);
       const { cases: [{ rows, invocations }], outcomes: [outcome] } = await checkMiniApp({ ...bundle, cases: [scenario], altered }, actor, check, signal, adapter, isolation);
