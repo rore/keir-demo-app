@@ -100,7 +100,8 @@ export function daymarkCaseFacts({ target, personalReview }) {
   if (personalReview) return {
     operations: 'tasks.review evaluates one independently supplied sample task per action. It does not read or change saved tasks.',
     facts: 'Expect the exact visible, sectionId and reason. Hidden tasks return false and two empty strings. Visible tasks return a reviewed section ID and a reason.',
-    start: 'Use an empty initial state. Use the ID from projectReferences.matched when the request names a Personal project, or keep an existing reference from the saved rule. Ask which project the person means if a required name is missing or ambiguous. If tooMany is true, ask for fewer named projects. Never guess an ID.',
+    start: 'Use an empty initial state. Use the ID from projectReferences.matched when the request names a Personal project, or keep an existing project reference from the saved rule. Ask which project the person means if a required name is missing or ambiguous. If tooMany is true, ask for fewer named projects. Never guess a project ID.',
+    sections: 'You choose short, distinct section IDs for new sections (for example missing-tags). Keep the existing IDs from prior.view for sections that carry over. Use the same IDs in view.sections, program results and expected facts. Never ask the person for section IDs; they only need to describe the labels and order.',
     sampleProject: `Use ${PERSONAL_REVIEW_SAMPLE_PROJECT} for an ordinary synthetic task whose project does not matter. Never use that ID as a literal in a program.`,
   };
   const team = target.startsWith('TEAM:');

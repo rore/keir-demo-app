@@ -38,6 +38,10 @@ function makeCandidate(request) {
   assert.ok(priority || dueFirst || invented || currentUserMessage === requests.tags);
   if (dueFirst) assert.deepEqual(prior.view.sections, [tags, due, ready]);
   const { matched, ambiguous } = isolation.facts.projectReferences;
+  assert.match(isolation.facts.start, /Never guess a project ID/);
+  assert.match(isolation.facts.sections, /You choose short, distinct section IDs for new sections/);
+  assert.match(isolation.facts.sections, /Keep the existing IDs from prior\.view/);
+  assert.match(isolation.facts.sections, /Never ask the person for section IDs/);
   assert.deepEqual(ambiguous, []);
   assert.deepEqual(matched.map(project => project.name), dueFirst || invented ? [] : ['Someday']);
   const someday = invented ? 'invented-personal-project'
