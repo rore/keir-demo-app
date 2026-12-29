@@ -1231,6 +1231,18 @@ test(`${scope} at ${width}: assistant settings reopen after setup and a real spe
     await expect(moreSettings).toBeFocused();
     expect(sent).toHaveLength(0);
 
+    if (width === 390) {
+      await page.setViewportSize({ width: 844, height: 390 });
+      await moreSettings.click();
+      await expect(settings).toBeVisible();
+      expect(await settings.evaluate(button => {
+        const { x, y, width, height } = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      })).toBe(true);
+      await page.keyboard.press('Escape');
+      await page.setViewportSize({ width, height: 844 });
+    }
+
     await send(page, 'First question.');
     await expect.poll(() => !!release).toBe(true);
     await moreSettings.click();

@@ -471,6 +471,7 @@
   .studio-rule-body { padding-inline: 16px; }
   .shared-completion-studio .rs-chat-head { flex-wrap:wrap; padding-block:2px; }
   .shared-completion-studio .rs-chat-head > .shared-studio-back { justify-self:start; text-align:left; }
+  .studio-more-settings > summary { min-height:44px; }
 }
 @media (max-width:600px) {
   .shared-completion-studio .rs-chat-head { display:grid; grid-template-columns:minmax(0, 1fr) auto; gap:0 10px; }
@@ -661,7 +662,7 @@ ol.example-stories > li + li { border-top: 1px solid var(--line) !important; }
 /* On short screens the rule header scrolls with the rule, leaving room for the evidence. */
 @media (max-height: 500px) {
   .studio-rule .shared-decision, .rs-rule-head { position: static; }
-  .shared-completion-studio .rs-chat-head { flex-wrap: nowrap; overflow: hidden; }
+  .shared-completion-studio .rs-chat-head { flex-wrap: nowrap; }
   .shared-completion-studio .rs-chat-head > h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .shared-completion-studio .rs-chat-head > p:not(.shared-personal-scope) { display: none; }
   .read-studio .rs-setup-notice { padding-block: 4px 8px; }
