@@ -1411,11 +1411,10 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const canOpenSettings = !!snapshot && !!review && !canConfigureAssistant(snapshot.availability);
   useLayoutEffect(() => {
     if (setupOpen || !setupFocus) return;
-    // Restore after React attaches the current button, including the first-save replacement.
     if (document.activeElement === document.body || document.activeElement === setupFocus.invoker) {
-      const button = setupInvoker.current;
-       const target = button && !button.disabled && button.getClientRects().length ? button
-         : setupFocus.refreshed ? moreSettings.current ?? heading.current : null;
+      // The More summary is the invoker for configured Studio. Wait for the
+      // first save to replace Configure before choosing its focus target.
+      const target = moreSettings.current ?? (setupFocus.refreshed ? setupInvoker.current ?? heading.current : null);
       target?.focus({ preventScroll: true });
     }
     if (setupFocus.refreshed) setSetupFocus(undefined);
