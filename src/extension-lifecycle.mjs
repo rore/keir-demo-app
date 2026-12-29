@@ -1394,7 +1394,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         if (!passing(row, proof) || outdatedTagExamples(row).length || item.binding && latestEvidence(row)?.id !== proof.id) conflict();
         db.prepare('INSERT INTO extension_approvals VALUES (?,?,?) ON CONFLICT(owner_id,revision_id) DO UPDATE SET evidence_id=excluded.evidence_id').run(owner, row.id, proof.id);
        };
-       if (inTransaction) { authorize(); write(); return; }
+       if (inTransaction === true) { authorize(); write(); return; }
        commit(owner, input.extensionId, authorize, write);
        return api.state(owner, input.extensionId);
     },
@@ -1416,7 +1416,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         }
         change(owner, input.generation, row, 'activate', item.pins.hook, input.evidenceId);
        };
-       if (inTransaction) { authorize(); write(); return; }
+       if (inTransaction === true) { authorize(); write(); return; }
        commit(owner, input.extensionId, authorize, write);
       return api.state(owner, input.extensionId);
     },

@@ -204,6 +204,7 @@ test('real task review separates typed assent, approval and use; native edits an
   await expect(page.getByLabel('Task title', { exact: true })).toHaveValue('Unsaved lifecycle title');
   expect(await nativeRequest(page, 'tasks/' + completed.source.id + '/reaction')).toEqual(completed.status);
   await page.getByRole('button', { name: 'Close task details' }).click();
+  await page.getByRole('dialog', { name: 'Discard your changes?', exact: true }).getByRole('button', { name: 'Discard changes', exact: true }).click();
   await switchPerson(page, 'leo');
   await expect(page.getByRole('button', { name: 'Plan the Saturday session', exact: true })).toBeVisible();
   const other = await completedTask(page, 'Other owner lifecycle source');

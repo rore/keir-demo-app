@@ -524,6 +524,9 @@ for (const [name, viewport, coarse] of [
     await expect(page.locator('#open-customizations')).toHaveCount(0);
     await expect(page.getByLabel('Task title', { exact: true })).toHaveValue('Keep this detail draft');
     await page.keyboard.press('Escape');
+    const discard = page.getByRole('dialog', { name: 'Discard your changes?', exact: true });
+    await expect(discard.getByRole('button', { name: 'Keep editing', exact: true })).toBeFocused();
+    await discard.getByRole('button', { name: 'Discard changes', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Gather material references', exact: true })).toBeFocused();
     await navigate('Customizations');
     await page.locator(`[id="edit-${fixture.state.extension.id}"]`).click();

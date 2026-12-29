@@ -643,6 +643,7 @@ test('completion observations preserve edits and recover from failed or stale de
   await outcome.getByRole('button', { name: 'Check result', exact: true }).click();
   await started;
   await page.getByRole('button', { name: 'Close task details' }).click();
+  await page.getByRole('button', { name: 'Discard changes', exact: true }).click();
   await page.getByRole('button', { name: 'Gather material references', exact: true }).click();
   await page.getByLabel('Task title', { exact: true }).fill('Newer unsaved title');
   await expect(outcome).toHaveCount(0);
@@ -652,6 +653,7 @@ test('completion observations preserve edits and recover from failed or stale de
   await expect(outcome.getByRole('alert')).toHaveCount(0);
   await page.unroute('**/api/tasks/*/reaction');
   await page.getByRole('button', { name: 'Close task details' }).click();
+  await page.getByRole('button', { name: 'Discard changes', exact: true }).click();
   await switchPerson(page, 'leo');
   await expect(page.getByRole('button', { name: 'Plan the Saturday session', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Complete Plan the Saturday session', exact: true }).click();

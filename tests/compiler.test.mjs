@@ -90,7 +90,8 @@ test('distribution is the pinned independent compiler and notice metadata resolv
   assert.equal(info.artifact.bytes, 8_828_271);
   assert.equal(info.compiler, 'keir-compiler-java/0.5.0');
   assert.equal(info.core, '0.6.0');
-  assert.equal(info.revision, '25fbe95d6cb52577dd0fca2c4bb6a02f4d649ccf');
+  const sdk = JSON.parse(await readFile('vendor/keir-authoring-0.1.3-shared-loop-provenance.json'));
+  assert.equal(info.revision, sdk.compilerAndRuntimeRevision);
   const notices = await readFile(join(dist, 'compiler-notices/THIRD-PARTY.txt'), 'utf8');
   assert.equal((notices.match(/ sha256:[a-f0-9]{64}/g) ?? []).length, 19);
   assert.match(await readFile(join(dist, 'compiler-notices/LICENSE'), 'utf8'), /Apache License/);

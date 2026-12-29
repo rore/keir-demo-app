@@ -35,12 +35,20 @@ export function followUpCandidate({ snapshot, base, entries, isolation }, title,
     programs: [{ entrypoint: hook, model: declared ? model.digest : `sha256:${'0'.repeat(64)}`, source: JSON.stringify(source) }], cases };
 }
 // The same follow-up when either tag, or only both tags, are present.
-export const tagged = operator => context => {
+export const tagged = (operator, { complete = false } = {}) => context => {
   const candidate = followUpCandidate(context, 'Send thank-you note'), [program] = candidate.programs, source = JSON.parse(program.source);
   source.steps[1].let = { cel: `"client" in source.tags ${operator} "due-soon" in source.tags` };
   const both = operator === '&&', [ready, other] = candidate.cases;
   const retag = (example, tags) => JSON.parse(JSON.stringify(example).replaceAll(/\["(ready|later)"\]/g, JSON.stringify(tags)));
-  return { ...candidate, programs: [{ ...program, source: JSON.stringify(source) }], cases: [retag(ready, both ? ['client', 'due-soon'] : ['client']), retag(other, both ? ['client'] : ['later'])] };
+  const cases = complete
+    ? [['Ready', ['client'], !both], ['DueSoon', ['due-soon'], !both], ['Both', ['client', 'due-soon'], true], ['Other', ['later'], false]]
+      .map(([id, tags, matches]) => {
+        const example = retag(matches ? ready : other, tags);
+        example.actions[0].args.title = id;
+        return { ...example, id };
+      })
+    : [retag(ready, both ? ['client', 'due-soon'] : ['client']), retag(other, both ? ['client'] : ['later'])];
+  return { ...candidate, programs: [{ ...program, source: JSON.stringify(source) }], cases };
 };
 
 const program = ({ entries }, entrypoint, steps, record) => {
@@ -51,7 +59,7 @@ const program = ({ entries }, entrypoint, steps, record) => {
 const taskArgs = (title, tags) => ({ title, notes: '', priority: 'normal', tags, dueAt: null });
 // A Team rule that adds a linked review and holds the original task until that review is done.
 // With an assignee, its example also adds a second task halfway, as a revision would.
-export function linkedReviewCandidate(context, { title = 'Check intake', assignee } = {}) {
+export function linkedReviewCandidate(context, { title = 'Check intake', assignee, extraTask = Boolean(assignee) } = {}) {
   const { snapshot, base } = context;
   const relationship = context.semantics?.relationships?.findIndex(({ from, to }) =>
     from === 'tasks.create.parentTaskId' && to === 'tasks.linkedTask.status');
@@ -67,10 +75,10 @@ export function linkedReviewCandidate(context, { title = 'Check intake', assigne
     program(context, 'TaskBeforeComplete', [{ id: 'linked', call: 'tasks.linkedTask', args: { parentTaskId: cel('input.taskId'), originEventId: cel('input.creationEventId') } }],
       { decision: cel('linked.status == "COMPLETED" ? "ALLOW" : "DENY"'), message: cel('linked.status == "COMPLETED" ? "" : "Finish the linked review first."') })],
     cases: [{ id: 'Order', initial: {}, actions: [{ id: 'Save', operation: 'tasks.save', args: taskArgs('Intake', []) },
-      { id: 'Blocked', operation: 'tasks.complete', args: { savedStep: 'Save' } }, ...(assignee ? [{ id: 'Another', operation: 'tasks.save', args: taskArgs('Second', []) }] : []), { id: 'Child', operation: 'tasks.complete', args: { savedStep: 'Save.child' } },
+       { id: 'Blocked', operation: 'tasks.complete', args: { savedStep: 'Save' } }, ...(extraTask ? [{ id: 'Another', operation: 'tasks.save', args: taskArgs('Second', []) }] : []), { id: 'Child', operation: 'tasks.complete', args: { savedStep: 'Save.child' } },
       { id: 'Done', operation: 'tasks.complete', args: { savedStep: 'Save' } }],
     expected: [saved('Save'),
-      { step: 'Blocked', facts: { ...quiet, statusCode: 422, message: 'Finish the linked review first.' } }, ...(assignee ? [saved('Another')] : []),
+       { step: 'Blocked', facts: { ...quiet, statusCode: 422, message: 'Finish the linked review first.' } }, ...(extraTask ? [saved('Another')] : []),
       ...['Child', 'Done'].map(step => ({ step, facts: { ...quiet, status: 'COMPLETED', statusCode: 200 } }))] }] };
 }
 // A Personal rule on two task events.
@@ -117,19 +125,20 @@ export async function sharedStudioHost({ lost = false, loseWrite = false, provid
         if (holdReply) { const release = holdReply; holdReply = null; await release; }
         if (text === interruptedRequest) return new Response(new ReadableStream({ pull(controller) { controller.error(new Error('Synthetic interrupted reply')); } }),
           { headers: { 'content-type': 'application/json' } });
-        const call = (name, args) => {
+         const call = (name, args) => {
           if (name === 'prepare_candidate' && requestTool(request)?.parameters.required.includes('change')) {
             const { kind, id } = user.currentContext.editSource;
             args.change = { kind, id, quote: text, change: `Update the described behavior: ${text}`,
               includeProjects: [], excludeProjects: [], changeDefaults: false };
           }
-          return { type: 'function_call', call_id: randomUUID(), name, arguments: JSON.stringify(args) };
-        };
-        const output = text === scopeQuestion ? call('ask_clarification', { question: 'Which tasks should this cover?' })
-          : proposals[text] ? call('prepare_candidate', preparation === preparingPacket ? { candidate: JSON.stringify(proposals[text](user.currentContext)) }
-            : candidateArgs(proposals[text](user.currentContext), requestTool(request)))
-          : Object.hasOwn(titles, text) ? call('prepare_candidate', { candidate: JSON.stringify(followUpCandidate(user.currentContext, titles[text],
-            { declared: text !== invalidRequest, ...(wrongExpectation && { expectedTitle: 'A different title' }) })) })
+           return { type: 'function_call', call_id: randomUUID(), name, arguments: JSON.stringify(args) };
+         };
+         const prepare = candidate => call('prepare_candidate', preparation === preparingPacket
+           ? { candidate: JSON.stringify(candidate) } : candidateArgs(candidate, requestTool(request)));
+         const output = text === scopeQuestion ? call('ask_clarification', { question: 'Which tasks should this cover?' })
+           : proposals[text] ? prepare(proposals[text](user.currentContext))
+           : Object.hasOwn(titles, text) ? prepare(followUpCandidate(user.currentContext, titles[text],
+             { declared: text !== invalidRequest, ...(wrongExpectation && { expectedTitle: 'A different title' }) }))
            : { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: replies[text] ?? `Reply to ${text}` }] };
         return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [output] });
       } } });

@@ -189,9 +189,11 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     if (routePath(request) === '/api/tasks' && error instanceof AppError && error.state === 'NOT_CREATED'
         && ['RULE_DENIED', 'CHECK_UNAVAILABLE', 'STALE_ATTEMPT', 'NATIVE_REJECTED'].includes(error.code))
       return reply.code(status).send({ operationId: error.operationId, state: error.state, code: error.code, message: error.message });
+    const completionHold = routePath(request) === '/api/tasks/:id/complete'
+      && error instanceof AppError && error.code === 'CHECK_UNAVAILABLE';
     reply.code(status).send({ message: status >= 500 && !(error instanceof AppError) ? 'Something could not be saved. Please try again.' : error.message,
-       ...(diagnostics ? { diagnostics } : {}), ...([...AUTHORING_CODES, 'CUSTOMIZATION_DELETED', 'CUSTOMIZATION_BUSY', 'CREATE_PAYLOAD_MISMATCH',
-         'DISCUSSION_UNAVAILABLE'].includes(error.code) ? { code: error.code } : {}) });
+       ...(diagnostics ? { diagnostics } : {}), ...(completionHold || [...AUTHORING_CODES, 'CUSTOMIZATION_DELETED', 'CUSTOMIZATION_BUSY',
+         'CREATE_PAYLOAD_MISMATCH', 'DISCUSSION_UNAVAILABLE', 'STUDIO_VERSION_CHANGED'].includes(error.code) ? { code: error.code } : {}) });
   });
   app.get('/api/session', request => {
     const session = current(request);

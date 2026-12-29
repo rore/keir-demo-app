@@ -118,6 +118,7 @@ test('a held no-binding response cannot replace a reopened task view or unsent e
     await expect(outcome(page)).toHaveCount(0);
     await expect(outcome(page).getByRole('button', { name: /^Open task:/ })).toHaveCount(0);
     await details(page).getByRole('button', { name: 'Close task details', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Discard your changes?', exact: true }).getByRole('button', { name: 'Discard changes', exact: true }).click();
     await page.getByRole('button', { name: task.title, exact: true }).click();
     await expect(details(page).getByLabel('Task title', { exact: true })).toHaveValue(task.title);
     await expect(outcome(page)).toHaveCount(0);

@@ -131,6 +131,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       await expect(page.getByLabel('Task title', { exact: true })).toHaveValue('Keep this unsaved native title');
       await expect(page.getByRole('button', { name: 'Check task advice', exact: true })).toHaveCount(0);
       await page.getByRole('button', { name: 'Close task details', exact: true }).click();
+      await page.getByRole('dialog', { name: 'Discard your changes?', exact: true }).getByRole('button', { name: 'Discard changes', exact: true }).click();
       await page.getByRole('button', { name: 'Complete Gather material references', exact: true }).click();
       const outcome = page.getByRole('region', { name: 'Customization outcome', exact: true });
       await expect(outcome.getByRole('button', { name: `Open task: ${fixture.metadata.title}`, exact: true })).toBeVisible();

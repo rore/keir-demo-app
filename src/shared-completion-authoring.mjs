@@ -929,7 +929,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         AND json_extract(m.payload,'$.receipt.revisionId')=? ORDER BY m.sequence DESC LIMIT 1`)
       .get(actor, definitionId, key, selected)?.version;
      const editVersions = {
-       ...(prepared && !reviewBlocked && !semanticsChanged && { draft: rev }),
+       ...(prepared && !reviewBlocked && !semanticsChanged
+         && !(teamSelectionBlocked && selected === rev) && { draft: rev }),
        ...((team ? picked?.manifest?.format === PREPARED_MINI_APP && activeTeam?.status === 'on' && !!activeTeam.behavior
          : state.selection.revision?.extensionId === id && state.selection.eligible && (on ? !!prepared : !!priorPrepared))
          && { live: selected }),
@@ -958,9 +959,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
   }
     return { definitionId, access, allowsDiscussions, authoringBase, startsFresh, confirm, suggestionPreview, applySuggestion, suggestionReceipt,
       settingsPreview, applySettings, settingsReceipt, useSavedSettings, allowsCombinedDecisions,
-      editVersion(actor, key, lease, edit) {
-        const { view } = lifecycleView(actor, key, lease);
-        if (view.editVersions[edit.kind] !== edit.id) throw conflict();
+       editVersion(actor, key, lease, edit) {
+         const { view } = lifecycleView(actor, key, lease);
+         if (view.editVersions[edit.kind] !== edit.id) throw Object.assign(conflict(), { code: 'STUDIO_VERSION_CHANGED' });
          const scope = { actor, target: key, authorize: () => { access(actor, key, lease); return actor; } };
         if (!view.activeTeam && lifecycle.isReview(actor, target(key).id)) lifecycle.personalReviewRevision(actor, target(key).id, edit.id);
         return preparationAdapter.readPrior(scope, edit.id);

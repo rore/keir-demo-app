@@ -1721,6 +1721,14 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
           setDecisionUnverified((failure as { status?: number })?.status === 409
            ? "Your decision was not saved because saved work changed. Check saved work before deciding again."
            : "Daymark can’t tell whether your decision was saved. Check saved work before deciding again.");
+        } else if (command === "turn" && "shown" in body && (failure as { code?: string })?.code === "STUDIO_VERSION_CHANGED") {
+         awaitingReply.current = false;
+         try {
+           await refresh(signal);
+           if (!signal?.aborted) setError("The version you were viewing changed. Your message was not sent. Review the current version before sending again.");
+         } catch {
+           if (!signal?.aborted) setError("Your message was not sent. Reopen Studio to check the current version.");
+         }
        } else if (!pending) setError("The action could not be verified. Check saved work before continuing.");
     } finally { action.current = false; setBusy(""); }
   }

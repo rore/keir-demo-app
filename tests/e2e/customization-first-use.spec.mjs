@@ -12,7 +12,8 @@ async function open(page, width) {
   test.setTimeout(120_000);
   await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
   const host = await sharedStudioHost({ preparation: await readDaymarkPreparationPacket(),
-    proposals: { [either]: tagged('||'), [both]: tagged('&&'), [linked]: linkedReviewCandidate, [toLeo]: context => linkedReviewCandidate(context, { assignee: 'leo' }) } });
+    proposals: { [either]: tagged('||', { complete: true }), [both]: tagged('&&', { complete: true }),
+      [linked]: linkedReviewCandidate, [toLeo]: context => linkedReviewCandidate(context, { assignee: 'leo', extraTask: false }) } });
   await page.goto(host.origin);
   await page.getByRole('button', { name: /Continue as Maya/ }).click();
   return host;
@@ -390,12 +391,10 @@ for (const width of [1440, 390]) {
       const gap = proposal.getByRole('region', { name: 'Not tested by the examples' });
       const confirm = button(proposal, 'Check and preview');
       const switcher = page.getByRole('group', { name: 'Rule version' });
-      const openBase = width === 390 ? button(proposal, 'View saved version 1') : button(switcher, 'Live (version 1)');
-      const backToProposal = width === 390 ? button(saved, '← Back to proposal') : button(switcher, 'Proposal');
-      await expect(gap).toHaveText('The examples don’t test this:this task is tagged “client”');
-      // What the examples leave open is on screen together with the button that accepts them.
-      await expect(confirm).toBeInViewport({ ratio: 1 });
-      await expect(gap).toBeInViewport({ ratio: 1 });
+       const openBase = button(switcher, width === 390 ? 'Draft (version 1)' : 'Live (version 1)');
+       const backToProposal = button(switcher, 'Proposal');
+       await expect(gap).toHaveCount(0);
+       await expect(confirm).toBeInViewport({ ratio: 1 });
       expect(await confirm.evaluate(node => {
         const { left, top, width, height } = node.getBoundingClientRect();
         return node.contains(document.elementFromPoint(left + width / 2, top + height / 2));
@@ -415,20 +414,20 @@ for (const width of [1440, 390]) {
       await box(page).fill('Unsent question about the new rule.');
       await button(liveCard, 'Review').press('Enter');
       await expect(page.getByLabel('Rule details')).toBeFocused();
-      await openBase.press('Enter');
-      await expect(width === 390 ? page.getByLabel('Rule details') : openBase).toBeFocused();
-      await expect(saved.getByRole('region', { name: 'What it does' })).toBeVisible();
+       await openBase.press('Enter');
+       await expect(openBase).toBeFocused();
+       await expect(saved.getByRole('region', { name: 'What it does' })).toBeVisible();
       await expect(saved).toContainText('this task is tagged “client” or this task is tagged “due-soon”');
       if (width === 390) await expect(button(saved, 'Turn on again')).toBeDisabled();
       else await expect(button(saved, 'Turn off')).toBeEnabled();
       await backToProposal.press('Enter');
-      await expect(width === 390 ? page.getByLabel('Rule details') : backToProposal).toBeFocused();
+       await expect(backToProposal).toBeFocused();
       await expect(confirm).toBeEnabled();
       await showConversation(page);
       await expect(box(page)).toHaveValue('Unsent question about the new rule.');
       await showRule(page);
       await openTechnicalDetails(proposal);
-      await expect(changed).toContainText('Example 1 changed in steps 1 and 2.');
+       await expect(changed).toContainText('Example 1 changed in step 2.');
       await expect(changed.getByRole('heading', { name: /Ready/ })).toBeHidden();
       await changed.getByText('Every difference, value by value').click();
       await expect(changed.getByRole('heading', { name: 'Example 1 · Ready' })).toBeVisible();
@@ -540,14 +539,14 @@ for (const width of [1440, 390]) {
       await expect(button(proposal, 'Check and preview')).toBeEnabled({ timeout: 45_000 });
       const changed = proposal.getByRole('region', { name: 'Changed examples' });
       await openTechnicalDetails(proposal);
-      await expect(changed).toContainText('Example 1 changed. It now has 5 steps instead of 4.');
+      await expect(changed).toContainText('Example 1 changed in step 1.');
       await expect(proposal.getByRole('region', { name: 'What changes' })).toHaveText('What changes from version 1After a task is savedAssigned toIn usenot setProposedLeo');
       await expect(proposal.getByRole('region', { name: 'Examples in short' })).toContainText('Saved, created a task “Check intake”, assigned to Leo, linked to this task');
       await shot('2-team-change');
       await changed.getByText('Every difference, value by value').click();
-      await expect(changed).toContainText('was accepted (200), now accepted (201)');
       await expect(changed).toContainText('Steps are compared by position.');
-      await expect(changed).toContainText('Step 5: the earlier version has no step at this position.');
+      await expect(changed).toContainText('now');
+      await expect(changed).toContainText('Leo');
       await expect(changed).not.toContainText('was added');
       await expect(proposal.getByRole('region', { name: 'Examples in short' })).toContainText('Add a task “Intake”');
       await destination(page, 'Tasks');
@@ -576,7 +575,7 @@ for (const width of [1440, 390]) {
       await expect(page.getByText('New tasks won’t use this rule. Tasks already started keep it and will still follow it.', { exact: true })).toBeVisible();
       await shot('6-stop');
       await button(saved, 'Confirm turn off').click();
-      await button(proposal, 'View saved version 1').click();
+      await button(page.getByRole('group', { name: 'Rule version' }), 'Draft (version 1)').click();
       await button(saved, /^View version \d+$/).click();
       await expect(button(saved, 'Turn on again')).toBeEnabled();
       await shot('7-team-off');

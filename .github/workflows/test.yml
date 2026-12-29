@@ -140,7 +140,13 @@ jobs:
       # This installs OS libraries only on the disposable CI runner.
       - run: npx playwright install-deps chromium
       - run: npm run test:browser:install
-      - run: npm run test:e2e -- --workers=2 --shard=${{ matrix.shard }}/2
+      - name: Run Chromium tests
+        env:
+          FILTER: ${{ matrix.shard == 1 && '--grep' || '--grep-invert' }}
+        shell: bash
+        run: |
+          files='^\s*(?:.*[ /])?(?:shared-completion-studio|customization-layout|personal-review|lifecycle|native)\.spec\.mjs(?:[ :]|$)'
+          npm run test:e2e -- --workers=2 "$FILTER" "$files"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

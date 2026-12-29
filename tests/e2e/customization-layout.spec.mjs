@@ -263,6 +263,7 @@ test('normal navigation preserves native forms and returns to the actual overvie
   await expect(page.getByLabel('Task title', { exact: true })).toHaveValue('Keep native detail title');
   await expect(page.getByLabel('Notes', { exact: true })).toHaveValue('Keep native detail notes');
   await page.keyboard.press('Escape');
+  await page.getByRole('dialog', { name: 'Discard your changes?', exact: true }).getByRole('button', { name: 'Discard changes', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Gather material references', exact: true })).toBeFocused();
 });
 

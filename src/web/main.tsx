@@ -1212,13 +1212,14 @@ function Workspace({
           if (lifetime.current.signal.aborted) throw failure;
           // This endpoint's 422 is the native Team gate's rule denial, not an unavailable check.
           if (failure instanceof ApiError && failure.status === 422) return { hold: failure.message };
-           try {
-             const saved = await request<Task>(`tasks/${task.id}`);
-             if (saved.status === "completed") return { saved };
-           } catch (readFailure) {
-             if (readFailure instanceof ApiError && readFailure.status === 401) throw readFailure;
-           }
-           throw new Error("Daymark didn’t confirm completion. Refresh Tasks to check before trying again.");
+          const saved = await request<Task>(`tasks/${task.id}`).catch(readFailure => {
+            if (readFailure instanceof ApiError && readFailure.status === 401) throw readFailure;
+            return null;
+          });
+          if (saved?.status === "completed") return { saved };
+          if (saved && failure instanceof ApiError && failure.status === 503 && failure.code === "CHECK_UNAVAILABLE")
+            throw failure;
+          throw new Error("Daymark didn’t confirm completion. Refresh Tasks to check before trying again.");
         }
       },
       ({ saved, hold }) => {
