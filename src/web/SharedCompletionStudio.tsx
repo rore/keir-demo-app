@@ -1883,8 +1883,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
         : decisionUnverified ? <div className="rs-error" role="alert">{decisionUnverified}{" "}<button type="button" className="shared-readback" onClick={() => void readSavedState()}>Check saved work</button></div>
        : refusal && !firstTurn ? <p role="alert">{refusal}</p> : error ? <p role="alert">{error}</p> : firstTurn && !busy ?
       <p role="alert">Check the original submission. Checking won’t send it again.</p> : !archived && uncertain && !busy && !confirmationPending &&
-      <p role="alert">{pendingConfirm?.rejected ? "The confirmation was not accepted. Check saved work before continuing."
-        : "The confirmation reply is unavailable. Check saved work; do not confirm again."}</p>}
+       <p role="alert">{pendingConfirm?.rejected ? "The confirmation was not accepted. Check saved work before continuing."
+         : "The confirmation reply is unavailable. Check saved work; do not confirm again."}</p>}
+    {readNotice && <p role="status">{readNotice}</p>}
     {discussionList && <section className="studio-history" aria-label="Discussion history">
       <button type="button" className="studio-link" onClick={() => { setDiscussionList(null); requestAnimationFrame(() => historyButton.current?.focus({ preventScroll: true })); }}>← Back to the current discussion</button>
       <h2 ref={historyHeading} tabIndex={-1}>Discussion history</h2>
@@ -1977,7 +1978,6 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
       </p>}
            {!suggestionOperation && !decisionUnverified && (!!error || slow || !!legacyPending || !!firstTurn || uncertain || unavailable || unreachable || replyFailed || !!confirmationNeedsAttention) && <button type="button" className="shared-readback" aria-describedby={replyRecovery ? "studio-reply-recovery" : undefined}
           disabled={!!firstTurn && !!busy} onClick={() => void readSavedState()}>{firstTurn ? "Check saved result" : "Check saved work"}</button>}
-       {readNotice && <p role="status">{readNotice}</p>}
        {legacyControl}
        {canRestoreText && <button type="button" onClick={restoreUnsentText}>Restore earlier unsent text here</button>}
        {snapshot?.recoveredConfirm?.receipt === null && <p role="status">{sameOfferAfterRejection}</p>}
