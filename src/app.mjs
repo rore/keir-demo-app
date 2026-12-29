@@ -20,7 +20,7 @@ import { BUNDLE_MANIFEST, COMPOSED_MANIFEST } from './shared-task-bundle.mjs';
 import { loadDaymarkPreparationPacket, loadPersonalReviewPacket } from './preparation-packet.mjs';
 import { daymarkCaseFacts, daymarkFeasibilityCatalog, daymarkExampleWords, daymarkNames, daymarkPublishedDefinition, daymarkTeamMembers,
   mentionedPersonalReviewProjects } from './feasibility-catalog.mjs';
-import { personalGuardIsolation, personalMiniAppIsolation, personalReviewIsolation, teamEventIsolation, teamMiniAppIsolation, validateTeamMiniAppSize } from './mini-app-native-check.mjs';
+import { personalGuardIsolation, personalMiniAppIsolation, personalReviewIsolation, teamNestedIsolation, teamMiniAppIsolation, validateTeamMiniAppSize } from './mini-app-native-check.mjs';
 import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
 import { daymarkSemantics, semanticsInUse } from './host-semantics.mjs';
 import { compareReviewRows } from '@keir/authoring/review-comparison';
@@ -93,7 +93,7 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     exampleWords: scope => daymarkExampleWords(db, reviewScope(scope)),
     isolation: scope => reviewScope(scope).personalReview ? personalReviewIsolation
       : scope.target.startsWith('TEAM:') ? scope.legacyPrepared ? teamMiniAppIsolation
-      : { ...teamEventIsolation, members: daymarkTeamMembers(db, scope.target.slice('TEAM:'.length)) }
+      : { ...teamNestedIsolation, members: daymarkTeamMembers(db, scope.target.slice('TEAM:'.length)) }
       : scope.legacyPrepared ? personalGuardIsolation : personalMiniAppIsolation,
     resolveDefinition: scope => {
       if ((scope.entrypoint === PERSONAL_REVIEW) !== !!reviewScope(scope).personalReview) return undefined;

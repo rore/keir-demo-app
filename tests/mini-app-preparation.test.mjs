@@ -180,10 +180,10 @@ test('Personal selection diagnostics use captured and current native catalog key
     lifecycle: {
       ...lifecycle,
       preparedSelections: () => selectable ? { [renamed]: selection } : {},
-      bundleOccupantNames(owner, hooks) {
+      bundleOccupants(owner, hooks) {
         assert.equal(owner, actor);
         reads.push(...hooks);
-        return ['Existing parcel rule'];
+        return [{ id: 'existing-parcel-rule', name: 'Existing parcel rule' }];
       },
     },
     async fetchImpl(_, { body }) {
@@ -207,6 +207,7 @@ test('Personal selection diagnostics use captured and current native catalog key
   const first = await send(0);
   assert.equal(first.status, 'BLOCKED');
   assert.equal(first.blockedBy, 'Existing parcel rule');
+  assert.equal(first.blockedById, 'existing-parcel-rule');
   assert.ok(reads.length && reads.every(hook => hook === renamed));
   const saved = () => db.prepare('SELECT state FROM authoring_conversations WHERE id=?').get(first.id).state;
   assert.deepEqual(JSON.parse(saved()).base.hookSelections, { [renamed]: selection });
@@ -216,6 +217,7 @@ test('Personal selection diagnostics use captured and current native catalog key
 
   published = false;
   assert.equal(studio.read(actor, target, lease).conversation.blockedBy, undefined);
+  assert.equal(studio.read(actor, target, lease).conversation.blockedById, undefined);
   published = true;
   selectable = false;
   assert.equal(studio.read(actor, target, lease).conversation.blockedBy, undefined);

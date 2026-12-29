@@ -5,7 +5,7 @@ The local Daymark Task view and shared Studio candidate installs these independe
 | Installed package | Provenance and checksums |
 | --- | --- |
 | `keir-runtime-node-0.6.0-configured.tgz` | [Runtime](../vendor/keir-0.6.0-configured-provenance.json) |
-| `keir-authoring-0.1.3-shared-loop.tgz` | [Shared authoring SDK, compiler and assistant instructions](../vendor/keir-authoring-0.1.3-shared-loop-provenance.json) |
+| `keir-authoring-0.1.3-nested-proof.tgz` | [Shared authoring SDK, compiler and assistant instructions](../vendor/keir-authoring-0.1.3-nested-proof-provenance.json) |
 
 Daymark loads the verified instructions from the installed SDK. New proposals use the shared edition-9 preparation packet, including for Task views with editable settings, with producer `keir-compiler-java/0.7.0`. Saved revisions retain their original preparation and configuration pins.
 

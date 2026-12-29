@@ -533,6 +533,7 @@ function shortSteps({ actions, expected }: MiniAppBehavior["cases"][number], wor
   const latest = new Map<unknown, MiniAppFacts>(), created = new Map<unknown, { step: number; title: unknown }>();
   return actions.map(({ id, operation, args }, index) => {
     const facts = expected[index].facts, earlier = latest.get(args.savedStep), before = earlier ?? args;
+    const clearsDate = operation === "tasks.saveThenClearDue";
     // The name or message a step ends with belongs to the outcome before it: created a task “Return check”.
     const outcome = Object.entries(words.outcome ?? {}).flatMap(([name, shown]) => {
       const value = name.split(".").reduce<unknown>((from, part) => isRecord(from) ? from[part] : undefined, facts);
@@ -540,7 +541,7 @@ function shortSteps({ actions, expected }: MiniAppBehavior["cases"][number], wor
     })
       .reduce<string[]>((all, text) => text.startsWith("“") && all.length ? [...all.slice(0, -1), `${all.at(-1)} ${text}`] : [...all, text], []);
     const changed = Object.keys(facts).filter(name => Object.hasOwn(before, name) && !sameValue(blank(before[name]) ? null : before[name], blank(facts[name]) ? null : facts[name]))
-      .filter(name => !Object.hasOwn(words.outcome ?? {}, name)).flatMap(name => isRecord(facts[name]) ? Object.entries(facts[name]).filter(([part, value]) => !blank(value) && !(part === "priority" && value === "normal") && !Object.hasOwn(words.outcome ?? {}, `${name}.${part}`)).map(([part, value]) => `its ${fieldName(part, words)}: ${factText(value, part, words)}`)
+      .filter(name => !Object.hasOwn(words.outcome ?? {}, name) && !(clearsDate && name === "dueAt" && blank(facts[name]))).flatMap(name => isRecord(facts[name]) ? Object.entries(facts[name]).filter(([part, value]) => !blank(value) && !(part === "priority" && value === "normal") && !Object.hasOwn(words.outcome ?? {}, `${name}.${part}`)).map(([part, value]) => `its ${fieldName(part, words)}: ${factText(value, part, words)}`)
         : `${fieldName(name, words)} now ${factText(facts[name], name, words)}`);
     // Once checked, later steps build on what was seen here, not on what was expected.
     const seen = observed?.[index];
@@ -567,7 +568,10 @@ function shortSteps({ actions, expected }: MiniAppBehavior["cases"][number], wor
     const others = Object.entries(args).filter(([name, value]) => !["title", "savedStep", "by", "tags"].includes(name) && !blank(value) && !(name === "priority" && value === "normal"))
       .map(([name, value]) => `${fieldName(name, words)} ${factText(value, name, words)}`);
     const says_ = verb && who && task ? [`${who} ${verb} ${task}${blank(args.tags) ? "" : `, tagged ${factText(args.tags, "tags", words)}`}`, ...others].join(", ") : undefined;
-    return { id, says: says_, text: [`${own(words.operations, operation) ?? operation}${task ? ` ${task}` : ""}`, ...entered].join(", "),
+    const text = clearsDate
+      ? [`Add ${task || "a task"}`, ...entered, ...(facts.statusCode === 201 ? ["then remove its due date before the after-save rule runs"] : [])].join(", ")
+      : [`${own(words.operations, operation) ?? operation}${task ? ` ${task}` : ""}`, ...entered].join(", ");
+    return { id, says: says_, text,
       result: outcomeText(stopped ? `${operation === "tasks.complete" ? "stays open" : "not saved"}, and ${own(words.values.by, String(args.by)) ?? "the person"} sees ${factText(facts.message, "message", words)}` : result, observed?.[index], facts, words, !!observed) };
   });
 }
@@ -1054,6 +1058,7 @@ function ScopedDiscussions(props: StudioProps) {
   const [selectionError, setSelectionError] = useState(false);
   const initial = useRef<Snapshot | null>(null);
   const submitted = useRef<string | null>(null);
+  const firstVersion = useRef<{ pane: "live" | "draft"; id: string } | undefined>(undefined);
   const bootstrapRequest = useRef(request); bootstrapRequest.current = request;
   function stopLegacyRead() {
     recovery.current?.abort();
@@ -1134,8 +1139,10 @@ function ScopedDiscussions(props: StudioProps) {
     </>}
     initial={archived ? null : initial.current} place={archived ? undefined : place.current}
     submittedHere={!archived && submitted.current === id}
-    selectDiscussion={(id, snapshot) => {
+    firstVersion={!archived && submitted.current === id ? firstVersion.current : undefined}
+    selectDiscussion={(id, snapshot, version) => {
       submitted.current = snapshot ? id : null;
+      firstVersion.current = version;
       if (snapshot) select(id, snapshot);
       else void selectCurrent(id);
     }} viewDiscussion={(id, from) => {
@@ -1149,8 +1156,10 @@ function ScopedDiscussions(props: StudioProps) {
 type Anchor = { sequence: string; offset: number };
 type Place = { discussion: string; view: string; anchor: Anchor | null };
 function Discussion({ target, request, back, backLabel = "Back to Customizations", drafts, draftScope, teamControls, loadTaskView, taskViewApplied,
-  discussionId, archived, place, initial = null, submittedHere = false, selectDiscussion, viewDiscussion, returnToDiscussion, legacyPending, legacyControl }: StudioProps & {
-  discussionId?: string; archived?: boolean; initial?: Snapshot | null; submittedHere?: boolean; selectDiscussion?: (id: string, snapshot?: Snapshot) => void;
+  discussionId, archived, place, initial = null, submittedHere = false, firstVersion, selectDiscussion, viewDiscussion, returnToDiscussion, legacyPending, legacyControl }: StudioProps & {
+  discussionId?: string; archived?: boolean; initial?: Snapshot | null; submittedHere?: boolean;
+  firstVersion?: { pane: "live" | "draft"; id: string };
+  selectDiscussion?: (id: string, snapshot?: Snapshot, version?: { pane: "live" | "draft"; id: string }) => void;
   place?: Place; viewDiscussion?: (id: string, from: Omit<Place, "discussion">) => void; returnToDiscussion?: () => void;
   legacyPending?: PendingConfirm | null; legacyControl?: React.ReactNode;
 }) {
@@ -1270,7 +1279,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const hasRule = !!presentedOffer || !!recoveredSaved || !archived && !!(review?.behavior || review?.earlierPersonal || teamControls && (snapshot?.canContinue || snapshot?.savedControls));
   const [view, setView] = useState(returned?.view ?? "talk");
   const currentDecision = offered ?? (review?.behavior ? review.draftVersion : null);
-  const [selection, setSelection] = useState<{ decision: typeof currentDecision; pane: RulePane }>();
+  const [selection, setSelection] = useState<{ decision: typeof currentDecision; pane: RulePane } | undefined>(() =>
+    firstVersion && !offered && review?.editVersions?.[firstVersion.pane] === firstVersion.id
+      ? { decision: currentDecision, pane: firstVersion.pane } : undefined);
   const rulePane = useRef<HTMLDivElement>(null);
   const [seenOffer, setSeenOffer] = useState<string | null>(null);
   useEffect(() => { if (offered && view === "rule") setSeenOffer(offered); }, [offered, view]);
@@ -1448,7 +1459,10 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
     if (!id || id === "new" || !selectDiscussion) throw new Error("Missing discussion");
     rememberFirstTurn(null);
     changeText("");
-    selectDiscussion(id, next);
+    const chosen = selection?.decision === currentDecision && (selection?.pane === "live" || selection?.pane === "draft")
+      ? selection.pane : undefined;
+    const versionId = chosen && review?.editVersions?.[chosen];
+    selectDiscussion(id, next, chosen && versionId ? { pane: chosen, id: versionId } : undefined);
   }
   async function readSavedState() {
     if (suggestionOperation) { await readSuggestionDecision(suggestionOperation); return; }
@@ -1825,7 +1839,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
     draft: hasSavedDraft && (!livePane || !review.on) ? `Draft (version ${review.draftVersion})` : undefined,
   };
   const savedTaskView = !!loadTaskView && !pendingOffer && !canPrepareAgain && !archived && (hasSavedDraft || !!livePane);
-  const defaultPane = savedTaskView && livePane && (review?.on || !hasSavedDraft) ? "live"
+  const defaultPane = savedTaskView && livePane && (review?.on || review?.turnedOff || !hasSavedDraft) ? "live"
     : presentedOffer && !savedTaskView ? "proposal" : "draft";
   const pane = selection?.decision === currentDecision && versions[selection.pane] ? selection.pane : defaultPane;
   useEffect(() => { if (rulePane.current) rulePane.current.scrollTop = 0; }, [offered, pane, review?.draftVersion]);

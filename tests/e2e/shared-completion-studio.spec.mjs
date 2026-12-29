@@ -29,6 +29,13 @@ import { candidateArgs, programSource, requestTool } from '../fixtures/candidate
 import { digest, json, sharedCompletionDefinition, sharedCreatedDefinition } from '../../src/extension-catalog.mjs';
 import { sourceUpdateOffer } from '../fixtures/shared-task-bundle.mjs';
 
+function checkInstructions(request, pinned, editing) {
+  assert.ok(request.instructions.startsWith(`${pinned}\n\n`));
+  const guidance = request.instructions.slice(pinned.length);
+  assert.match(guidance, /describe what happens in everyday terms/);
+  assert.equal(guidance.includes('Only for an explicit change to the displayed version'), editing);
+}
+
 async function signIn(request, host, userId) {
   const session = await (await request.get(host.origin + '/api/session')).json();
   const login = await request.post(host.origin + '/api/session', { data: { userId },
@@ -92,8 +99,7 @@ test('Personal Studio checks and replaces a native task save rule from the pinne
       const index = occupied ? 0 : texts.indexOf(currentUserMessage);
       assert.ok(index >= 0);
       const instructions = (await loadDaymarkPreparationPacket(preparation)).instructions;
-      if (index) assert.ok(request.instructions.startsWith(`${instructions}\n\nAnswer questions directly.`));
-      else assert.equal(request.instructions, instructions);
+       checkInstructions(request, instructions, Boolean(index));
       assert.deepEqual(request.tools.map(tool => tool.name), ['ask_clarification', 'prepare_candidate']);
       const { entries, snapshot, base, isolation, prior, editSource } = currentContext;
       assert.equal(isolation.operations[0].id, 'tasks.add');
@@ -285,10 +291,7 @@ test('Studio prepares, checks, and replaces a Team mini-app from the pinned Core
     const revision = envelope.currentUserMessage === second;
     assert.ok(revision || envelope.currentUserMessage === first);
     const { editSource } = envelope.currentContext;
-    if (editSource) {
-      assert.ok(request.instructions.startsWith(`${instructions}\n\n`));
-      assert.match(request.instructions.slice(instructions.length), /explicit change to the displayed version/);
-    } else assert.equal(request.instructions, instructions);
+    checkInstructions(request, instructions, Boolean(editSource));
     const previous = request.input.findLast(item => item.type === 'function_call_output');
     let args;
     if (!previous) {
@@ -480,10 +483,7 @@ test('ordinary Team Studio checks and replaces an event workflow from the pinned
         const request = JSON.parse(body);
         const { currentUserMessage, currentContext } = JSON.parse(request.input.find(item => item.role === 'user').content);
         const { snapshot, base, entries, editSource } = currentContext;
-        if (editSource) {
-          assert.ok(request.instructions.startsWith(`${instructions}\n\n`));
-          assert.match(request.instructions.slice(instructions.length), /explicit change to the displayed version/);
-        } else assert.equal(request.instructions, instructions);
+         checkInstructions(request, instructions, Boolean(editSource));
         assert.deepEqual(request.tools.map(tool => tool.name), ['ask_clarification', 'prepare_candidate']);
         const prior = editSource ?? currentContext.prior;
         const index = texts.indexOf(currentUserMessage), version = index + 1;
@@ -599,7 +599,7 @@ test('ordinary Team Studio checks and replaces an event workflow from the pinned
       await showRule(page);
       await expect(proposal.getByText('Not checked yet', { exact: true })).toBeVisible(proposed);
       await expect(proposal.getByRole('region', { name: 'How the rules work together' }))
-        .toContainText('The rules for this outcome work independently: After a task is saved, After a task is completed.');
+        .toContainText('Each of these rules runs on its own.');
       const confirmation = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/confirm'));
       await clickConfirm(proposal);
       const reply = await confirmation;
@@ -759,10 +759,7 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
       currentUserMessage, transcript } =
       JSON.parse(request.input.find(item => item.role === 'user').content);
     const instructions = (await loadDaymarkPreparationPacket(preparation)).instructions;
-    if (editSource) {
-      assert.ok(request.instructions.startsWith(`${instructions}\n\n`));
-      assert.match(request.instructions.slice(instructions.length), /explicit change to the displayed version/);
-    } else assert.equal(request.instructions, instructions);
+     checkInstructions(request, instructions, Boolean(editSource));
     assert.deepEqual(isolation.operations.map(op => op.id), ['lots.receive', 'lots.release']);
     if (phase === 'withdrawn') {
       assert.equal(prior, null);
@@ -776,7 +773,7 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
       assert.deepEqual(publishedSemantics.relationships, []);
       return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [
         { type: 'message', role: 'assistant', content: [{ type: 'output_text',
-          text: 'The required relationship between the steps was not verified. I can’t prepare this rule.' }] },
+          text: 'I can’t check that the lot’s mark is visible at release. No draft was saved.' }] },
       ] });
     }
     const program = (entrypoint, steps, record) => {
@@ -980,7 +977,7 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     withholdRelationship = true;
     const dispatchesBeforeWithholding = requests.length;
     await send(page, linkedRequest);
-    await expect(page.getByText(/Daymark couldn’t check that one step leads to the next/)).toBeVisible(proposed);
+    await expect(page.getByText('I can’t check that the lot’s mark is visible at release. No draft was saved.', { exact: true })).toBeVisible(proposed);
     await showRule(page);
     await expect(proposal).toHaveCount(0);
     expect(requests).toHaveLength(dispatchesBeforeWithholding + 1);
@@ -1026,8 +1023,13 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     await showRule(page);
     await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
     const changedRequest = 'Use another lot in the example and leave out the missing lot.';
+    const previousRun = (await snapshot()).conversation.runId;
     await send(page, changedRequest);
-    await expect(noDraft).toHaveCount(scopedChanges.length + 2, proposed);
+    await expect.poll(async () => {
+      const { conversation } = await snapshot();
+      return conversation.runId !== previousRun && conversation.status === 'BLOCKED';
+    }, proposed).toBe(true);
+    await expect(noDraft).toHaveCount(scopedChanges.length + 3, proposed);
     await showRule(page);
     await expect(proposal).toHaveCount(0);
     expect(state().selection.revisionId).toBe(checked.draft.revisionId);
@@ -1046,7 +1048,7 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
       'Step 2. What is entered, lot number: was “LotA”, now “LotC”', 'Step 2. Expected result, lot number: was “LotA”, now “LotC”', 'Step 5: this version has no step at this position.']);
     phase = 'missing-hook';
     await send(page, 'Check a sequence that never invokes the release rule.');
-    await expect(noDraft).toHaveCount(scopedChanges.length + 3, proposed);
+    await expect(noDraft).toHaveCount(scopedChanges.length + 4, proposed);
     await expect(noDraft.last()).toContainText('Daymark couldn’t check that one step leads to the next.');
     // Confirm keeps its own check: a draft whose examples never reach a rule cannot be approved.
     const partialSource = { ...savedSource.sourceBundle, cases: sent.cases };
@@ -1110,7 +1112,7 @@ test('edition-3 Studio receives the real JVM catalog without a preparation lifec
       await send(page, `What can ${snapshot} observe?`);
       await expect(page.getByText(`Saw ${snapshot}.`, { exact: true })).toBeVisible();
       const request = requests[index];
-      expect(request.instructions).toBe((await loadDaymarkPreparationPacket(preparation)).instructions);
+       checkInstructions(request, (await loadDaymarkPreparationPacket(preparation)).instructions, false);
       expect(JSON.parse(request.input.at(-1).content).currentContext).toEqual({
         snapshot, status: 'COMPLETE', entries: currentEntries, semantics: describeCatalog(currentEntries), preparation: 'UNAVAILABLE',
       });
@@ -1453,7 +1455,7 @@ for (const width of [1440, 390]) test(`Team unresolved turns keep the earlier ru
     const turnOn = saved.getByRole('button', { name: 'Turn on', exact: true });
     const name = saved.getByRole('heading', { level: 3 }).first();
     const noDraft = saved.getByText('This request created no draft. The earlier saved rule is unchanged.');
-    const rejected = page.getByLabel('Studio conversation').getByText(/No draft was saved\./);
+    const rejected = page.getByLabel('Studio conversation').getByText('No draft was saved by this request.', { exact: false });
     const jump = page.getByRole('button', { name: 'Jump to latest' });
     const plain = 'Should this apply to tasks already in the project?';
     await send(page, plain);
@@ -3043,7 +3045,8 @@ test('a proposal whose examples give another result is never offered', async ({ 
     await enter(page, host, 'PERSONAL');
     await send(page, followUpRequest);
     await showRule(page);
-    await expect(page.getByLabel('Studio conversation').getByText(/The isolated examples .* No draft was saved\./)).toBeVisible(proposed);
+    await expect(page.getByLabel('Studio conversation')
+      .getByText(/Daymark couldn’t finish checking the proposal\. No draft was saved by this request\./)).toBeVisible(proposed);
     await expect(page.getByRole('region', { name: 'Current proposal' })).toHaveCount(0);
     expect(host.db.prepare("SELECT count(*) n FROM extension_revisions WHERE provenance='customer'").get().n).toBe(0);
   } finally { await host.app.close(); host.db.close(); }
@@ -3104,7 +3107,7 @@ test('Task view distinguishes failed changes from an earlier proposal and puts r
     await expect(page.getByText(explanation, { exact: true })).toBeVisible();
     expect(JSON.stringify(host.requests.at(-1))).not.toMatch(/lastPreparationRejection|preparationRejections|failedRequestId/);
     expect(JSON.parse(row().state).lastPreparationRejection).toEqual(failed);
-    await expect(page.getByText('The proposal didn’t pass Daymark’s checks. No draft was saved by this request. Review your request before sending it again.', { exact: true })).toBeVisible();
+    await expect(page.getByText('Daymark couldn’t turn this request into a rule it could check. No draft was saved by this request. Say when the rule should run and what should happen, or give one example.', { exact: true })).toBeVisible();
     const recovery = button(page, 'Review my failed request');
     const composer = page.getByRole('textbox', { name: 'Message to Daymark assistant' });
     await composer.fill('My unsent edit');

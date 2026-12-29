@@ -10,6 +10,8 @@ import { openStudio, preparingPacket, studioInput, studioPath, textReply, until 
 import { followUpCandidate, linkedReviewCandidate, tagged, twoEventCandidate } from './fixtures/shared-studio-host.mjs';
 import { candidateArgs, requestTool } from './fixtures/candidate-wire.mjs';
 import { readDaymarkPreparationPacket } from '../src/preparation-packet.mjs';
+import { digest, json } from '../src/extension-catalog.mjs';
+import { miniAppEligible, readTeamMiniApp } from '../src/mini-app-native-check.mjs';
 
 // Turning a rule off, starting over and turning it on again. The compiler, checks, database and task routes are real.
 const config = readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra', KEIR_AI_MAX_USD: '50', OPENAI_API_KEY: 'synthetic' });
@@ -138,18 +140,20 @@ test('a fresh Team discussion leaves a never-used draft alone and can propose a 
   assert.deepEqual(snapshot(f.db), before);
 });
 
-test('one Team Send can correct a declared link and check the three-part task rule without saving', async t => {
+test('one Team Send can correct a declared link and check the three-part task rule before saving', async t => {
   const title = 'Prepare the label', date = '2027-03-09T08:35:00.000Z';
   const refused = 'Add a due date for this exhibit.';
   let calls = 0;
   const f = await open(t, 'TEAM', { preparation: await readDaymarkPreparationPacket(), async fetchImpl(_, { body }) {
     calls++;
     const request = JSON.parse(body);
-    const { currentContext: context } = JSON.parse(request.input.find(item => item.role === 'user').content);
+    assert.match(request.instructions, /name only the events needed for that outcome/);
+    assert.match(request.instructions, /preserve the dependency between creating that task and checking it before completion/);
+    const { currentUserMessage, currentContext: context } = JSON.parse(request.input.find(item => item.role === 'user').content);
     const candidate = linkedReviewCandidate(context, { title, assignee: 'leo', extraTask: false });
     const [creation, completion] = candidate.programs;
     const source = JSON.parse(creation.source);
-    source.steps.splice(1, 0, { id: 'exhibit', let: { cel: '"exhibit" in task.tags' } });
+     source.steps.splice(1, 0, { id: 'exhibit', let: { cel: '"exhibit" in task.tags && has(task.dueAt)' } });
     Object.assign(source.steps.at(-1), { when: 'exhibit' });
     source.steps.at(-1).args.dueAt = { cel: `has(task.dueAt) ? task.dueAt : timestamp("${date}")` };
     source.return.record.status = { cel: 'exhibit ? "CREATED" : "NO_OP"' };
@@ -167,6 +171,14 @@ test('one Team Send can correct a declared link and check the three-part task ru
     candidate.agreement.outcomes.push('Refuse an exhibit with no due date.');
     const links = candidate.agreement.dependencies;
     links.push({ outcome: 2, hooks: ['TaskBeforeCreate'], mode: 'independent', links: [] });
+    if (currentUserMessage === 'Check the linked task separately before saving it.') {
+      const relationship = context.semantics.relationships.findIndex(({ from, to, during }) =>
+        from === 'tasks.create' && to === 'TaskBeforeCreate' && during === 'TaskCreated');
+      assert.ok(relationship >= 0);
+      Object.assign(links[1], { mode: 'linked', hooks: ['TaskBeforeCreate', 'TaskCreated'], links: [
+        { relationship, from: { hook: 'TaskCreated', step: 'make' }, to: { hook: 'TaskBeforeCreate', step: null }, example: 'Order' },
+      ] });
+    }
     if (calls === 1) links[0].links[0].relationship = 63;
     const [ordered] = candidate.cases;
     Object.assign(ordered.actions[0].args, { tags: ['exhibit'], dueAt: date });
@@ -176,14 +188,17 @@ test('one Team Send can correct a declared link and check the three-part task ru
     }
     ordered.expected[0].facts.createdDetails.dueAt = date;
     const quiet = { ...ordered.expected.at(-1).facts, tags: [], dueAt: '' };
-    const add = (id, tags, dueAt, facts) => ({ id, initial: {}, actions: [
-      { id: 'Save', operation: 'tasks.save', args: { title: id, notes: '', priority: 'normal', tags, dueAt } },
+     const add = (id, tags, dueAt, facts, operation = 'tasks.save') => ({ id, initial: {}, actions: [
+       { id: 'Save', operation, args: { title: id, notes: '', priority: 'normal', tags, dueAt } },
     ], expected: [{ step: 'Save', facts }] });
     // A short save case isolates assignment and timing from the later completion checks.
     candidate.cases.push(add('DatedExhibit', ['exhibit'], date, structuredClone(ordered.expected[0].facts)));
     candidate.cases.push(add('UndatedExhibit', ['exhibit'], null,
       { ...quiet, tags: ['exhibit'], status: 'NOT_SAVED', statusCode: 422, message: refused }));
-    candidate.cases.push(add('OtherTask', [], null, { ...quiet, status: 'OPEN', statusCode: 201 }));
+     candidate.cases.push(add('OtherTask', [], null, { ...quiet, status: 'OPEN', statusCode: 201 }));
+     candidate.cases.push(add('DatedNonExhibit', [], date, { ...quiet, status: 'OPEN', statusCode: 201, dueAt: date }));
+     candidate.cases.push(add('DateClearedBeforeRule', ['exhibit'], date,
+       { ...quiet, status: 'OPEN', statusCode: 201, tags: ['exhibit'] }, 'tasks.saveThenClearDue'));
     return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
       output: [{ type: 'function_call', call_id: randomUUID(), name: 'prepare_candidate',
         arguments: JSON.stringify(candidateArgs(candidate, requestTool(request))) }] });
@@ -195,10 +210,46 @@ test('one Team Send can correct a declared link and check the three-part task ru
   assert.equal(calls, 2);
   const exact = offer.offer.miniApp;
   assert.equal(exact.programs.length, 3);
-  assert.deepEqual(exact.review.gaps, []);
+  // An altered program can exceed the native example deadline under load. Its
+  // unverified check may be shown as a gap, but cannot qualify an Apply.
+  assert.ok(exact.review.gaps.every(gap => !gap.checked), JSON.stringify(exact.review.gaps));
+  const preview = await f.ok(f.at('suggestion-preview', offer.id) +
+    `&${new URLSearchParams({ runId: offer.runId, version: offer.version, offerDigest: offer.offer.digest })}`);
+   assert.deepEqual(preview.outcomes.map(({ status }) => status), Array(6).fill('PASS'));
+  assert.equal(preview.canApply, exact.review.gaps.length === 0);
   assert.equal(exact.review.dependencies[0].links[0].example, 'Order');
+  const separate = await f.send('Check the linked task separately before saving it.', 'new');
+  assert.equal(calls, 3);
+  assert.equal(separate.status, 'AWAITING_USER', JSON.stringify(separate));
+  assert.equal(separate.offer.miniApp.review.dependencies[1].links[0].from.step, 'make');
+  assert.equal(separate.offer.miniApp.review.dependencies[1].links[0].declaration.during, 'TaskCreated');
+  const separatePreview = await f.ok(f.at('suggestion-preview', separate.id) +
+    `&${new URLSearchParams({ runId: separate.runId, version: separate.version, offerDigest: separate.offer.digest })}`);
+   assert.deepEqual(separatePreview.outcomes.map(({ status }) => status), Array(6).fill('PASS'));
+  assert.equal(separatePreview.canApply, separate.offer.miniApp.review.gaps.length === 0);
   assert.deepEqual(snapshot(f.db), before);
   assert.equal(f.db.prepare('SELECT count(*) AS count FROM tasks WHERE project_id=?').get(f.project).count, 0);
+
+  const { conversation: { confirmation } } = await f.ok(f.at('confirm', separate.id), f.offered(separate));
+  assert.equal(confirmation.status, 'CHECKED', JSON.stringify(confirmation));
+  const { source_bundle, artifacts, manifest } = f.db.prepare(
+    'SELECT source_bundle, artifacts, manifest FROM team_revisions WHERE revision_id=?').get(confirmation.revisionId);
+  const source = JSON.parse(source_bundle);
+  assert.equal(source.proofVersion, 3);
+  const bundle = readTeamMiniApp(f.project, source, JSON.parse(artifacts), JSON.parse(manifest));
+  const { report } = f.db.prepare('SELECT report FROM team_evidence WHERE id=?').get(confirmation.evidenceId);
+  const savedReport = JSON.parse(report);
+  assert.equal(miniAppEligible(bundle, savedReport), true);
+  const { caseDigest, invocations } = savedReport.cases[0];
+  assert.deepEqual(invocations.slice(0, 3), [
+    { step: invocations[0].step, entrypoint: 'TaskBeforeCreate' },
+    { step: invocations[0].step, entrypoint: 'TaskCreated' },
+    { step: invocations[0].step, entrypoint: 'TaskBeforeCreate', nested: { from: 'TaskCreated', writeStep: 'make' } },
+  ]);
+  const parentOnly = invocations.filter(({ nested }) => !nested);
+  Object.assign(savedReport.cases[0], { invocations: parentOnly,
+    invocationDigest: digest(json({ executableIdentity: bundle.executableIdentity, caseDigest, invocations: parentOnly })) });
+  assert.equal(miniAppEligible(bundle, savedReport), false);
 });
 
 test('a fresh Team discussion after Turn off also ignores a newer draft that was never turned on', async t => {

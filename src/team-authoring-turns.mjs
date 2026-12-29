@@ -9,7 +9,7 @@ import { examineExamples } from './mini-app-examples.mjs';
 import { authorizedSelectionHook, candidateArgs, canPrepareWith, miniAppAuthoringHandler, readAuthoringCatalog, resolvePublishedDefinition } from './mini-app-authoring.mjs';
 import { PREPARED_MINI_APP, validateScopedOperations } from './mini-app-preparation.mjs';
 import { taskViewDisplaySemantics } from './host-semantics.mjs';
-import { unavailableReviewProject } from './personal-review.mjs';
+import { reviewProjectPresentation, unavailableReviewProject } from './personal-review.mjs';
 
 const teamDefinition = 'daymark.team-authoring/1';
 const token = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
@@ -51,7 +51,7 @@ function shownChange(claim, source, text, references) {
   const reject = () => { throw new AuthoringError('INVALID_TOOL_ARGUMENTS'); };
   if (!claim || Object.keys(claim).length !== 7 || claim.kind !== source.kind || claim.id !== source.id
       || typeof claim.quote !== 'string' || !claim.quote.trim() || !text.includes(claim.quote)
-      || typeof claim.change !== 'string' || !claim.change.trim() || claim.change.trim() === claim.quote.trim()
+      || typeof claim.change !== 'string' || !claim.change.trim()
       || Buffer.byteLength(claim.change) > 1024 || typeof claim.changeDefaults !== 'boolean'
       || !Array.isArray(claim.includeProjects) || !Array.isArray(claim.excludeProjects)) reject();
   const { includeProjects, excludeProjects } = claim;
@@ -589,7 +589,11 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
           .find(item => canExport(item, declarations.entries)) ?? null, priorUnavailable = !!saved && !prior;
           savedExamples = editSource?.kind === 'proposal' ? [] : editSource?.cases ?? prior?.cases ?? [];
           const status = packet ? shared.authoringContext(actor, projectId, lease, base) : {};
-          const { taskView } = status;
+           const { taskView } = status;
+           const excluded = taskView && editSource?.params?.excludedProjects;
+           const editSettings = excluded && reviewProjectPresentation(db, actor, {
+             programs: [], cases: [], params: editSource.params,
+           }).labels;
           const providerCatalog = taskView ? { ...described, semantics: taskViewDisplaySemantics(described.semantics) } : described;
           let liveRules;
          const liveSource = status.liveSource;
@@ -600,7 +604,9 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
              liveRules = packet.reviewPrograms(liveSource.programs, described.entries, providerCatalog.semantics, undefined, liveSource.view).rules;
           }
           const facts = { ...(providerCatalog ? describedCatalog(declarations, providerCatalog) : declarations),
-            ...(taskView && { taskView }),
+             ...(taskView && { taskView: { ...taskView, ...(editSettings && {
+               editing: { kind: editSource.kind, excludedProjects: excluded.map(id => editSettings[id]) },
+             }) } }),
            ...(projectReferences && { projectReferences }),
           ...(isolationDeclarations && { isolation: { ...isolationDeclarations, ...(caseFacts && { facts: caseFacts }) } }),
            ...(packet ? { base: baseRef, ...(editSource ? { editSource } : { prior }), selection: status.selection, draft: status.draft, ...(priorUnavailable && { priorUnavailable }),
@@ -670,7 +676,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
       }
       catch { return false; }
     };
-     let handler, checkedProposal, frozenChange;
+     let handler, checkedProposal, frozenChange, linkedTaskSaveUnverified;
     const prepareTool = packet && {
       invalidOfferCode: 'SHARED_OFFER_INVALID', retainOfferDiagnostic: true,
        async run(host, args, controls) {
@@ -702,7 +708,24 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
            },
            checkExample() { if (!current()) throw new AuthoringError('STALE_CONTEXT'); },
          });
-          const result = await handler.run(host, args, controls);
+           let result;
+           try {
+             result = await handler.run(host, args, controls);
+           } catch (error) {
+             const issue = error.diagnostics?.[0];
+             const at = issue?.code === 'LINK_UNAVAILABLE' && /^\/agreement\/dependencies\/(\d+)\/links\/(\d+)$/.exec(issue.path);
+             if (at && adapter.tasks && projectId.startsWith('TEAM:')) {
+               const dependencies = args.candidate?.agreement?.dependencies;
+               const link = dependencies?.[at[1]]?.links?.[at[2]];
+               const relationships = describedAtDiscovery?.semantics?.relationships;
+               const relation = relationships?.[link?.relationship];
+               linkedTaskSaveUnverified ||= relation?.from === 'tasks.create' && relation.to === 'TaskBeforeCreate'
+                 && link.from?.hook === 'TaskCreated' && link.to?.hook === 'TaskBeforeCreate'
+                 && dependencies.some(({ links }) => links.some(({ relationship, to }) =>
+                   relationships[relationship]?.to === 'tasks.linkedTask.status' && to.hook === 'TaskBeforeComplete'));
+             }
+             throw error;
+           }
            if (shownTarget && result.event?.terminal?.proposal) {
              const proposal = result.event?.terminal?.proposal, source = proposal?.source;
              if (!source || source.review.gaps.length
@@ -780,7 +803,8 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
            host: scoped, tools: [clarificationTool, ...(candidateTool ? [shownTarget ? shownTool(candidateTool) : candidateTool] : [])],
            maxProviderCalls: 2, maxRepairs: 1, requireDiagnosedRepair: true,
            hostTools: packet ? { prepare_candidate: prepareTool } : {}, context, state,
-            instructions: `${instructions}\n\nIn replies to the person, name the task, project, rule or view and describe what happens in everyday terms. For a limit, say what Daymark can or cannot do and what the person can try. Keep tool labels and terms such as declared or resolved settings out of the reply.${shownTarget
+             instructions: `${instructions}\n\nIn replies to the person, name the task, project, rule or view and describe what happens in everyday terms. For a limit, say what Daymark can or cannot do and what the person can try. Keep tool labels and terms such as declared or resolved settings out of the reply.${adapter.tasks && projectId.startsWith('TEAM:') && packet?.reviewDependencies
+               ? '\n\nFor each outcome, name only the events needed for that outcome. A rule that refuses an undated task before save does not by itself make the separate after-save creation outcome linked. If the person asks to keep the original open until its linked task is done, preserve the dependency between creating that task and checking it before completion. The catalog having a relationship is not a reason to use it: use it only if the outcome needs it and an ordered example shows it.' : ''}${shownTarget
               ? `\n\nAnswer questions directly. If the requested change is ambiguous, ask one question; do not prepare a replacement. Only for an explicit change to the displayed version, call prepare_candidate with change.kind and change.id matching editSource, an exact quote from the current request, and a separate description of the requested change. Keep existing example inputs and all unrelated expectations. For explicit resolved exclusion changes, use only project IDs named in that quote, in includeProjects (remove from exclusions) or excludeProjects (add to exclusions). Otherwise send empty lists. Set changeDefaults only when the user explicitly requests changing the declared defaults. Do not guess an expected example result from a run.${editSource?.view ? ' Compare a Task view with the version in use using taskView.inUse, including its resolved project exclusions. The displayed edit source and the in-use version can differ. If settings are unavailable, say so instead of inferring them from the rule or draft.' : ''}` : ''}`,
              discoverBeforeReply: true, transcript, pendingOfferId,
             input: { id: input.operationId, expectedVersion: input.expectedVersion, text: input.text, ...options }, signal: controller.signal });
@@ -814,8 +838,10 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
                    offerDiagnostic = { code: diagnostic.code, hook };
                }
              } else if (['SHARED_OFFER_INVALID', 'PROVIDER_REPLY_BODY_INTERRUPTED'].includes(code)) offerDiagnostic = diagnostic;
-              const failure = code === 'SHARED_OFFER_INVALID' && shared?.preparationFailure(actor, projectId, diagnostic?.code, !!base.selectionRevisionId);
-              const rejection = accepted ? result.rejection : undefined;
+               const rejection = accepted ? result.rejection : undefined;
+               const failure = (code === 'SHARED_OFFER_INVALID' || code === 'INVALID_TOOL_ARGUMENTS' && rejection)
+                 && shared?.preparationFailure(actor, projectId, diagnostic?.code ?? rejection?.preparationCode,
+                   !!base.selectionRevisionId, linkedTaskSaveUnverified);
               const text = failure || (rejection ? result.message : code ? safeMessage(code) : accepted ? result.message?.slice(0, 8192) : null);
               append(row, `${runId}-assistant`, 'assistant', text, undefined, newProposal,
                 rejection?.requestId ?? (failure ? input.operationId : undefined), rejection);

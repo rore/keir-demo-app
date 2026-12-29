@@ -114,7 +114,7 @@ export function daymarkSemantics({ target, personalReview, retainedReview }) {
     fields: taskFields(team),
     relationships: [
       relationship('causality', 'tasks.create', 'TaskBeforeCreate', 'A before-save rule also checks a task that a rule creates. DENY makes that create fail with NONE.', 'The task being created.',
-        'A before-save rule is on for the project.', 'While the task is being created.'),
+        'A before-save rule is on for the project.', 'While the task is being created.', undefined, team ? { during: 'TaskCreated' } : undefined),
       relationship('causality', 'tasks.create', 'TaskCreated', 'A task created by a rule does not start this event.', 'The task that was created.', 'Always.', 'Always.'),
       ...(team ? ['TaskBeforeComplete', 'TaskCompleted'].map(event =>
         relationship('causality', 'tasks.create', event, 'Completing a task that a rule created does not start this event.', 'The task that was created.', 'Always.', 'For the life of that task.')) : [
@@ -132,6 +132,8 @@ export function daymarkSemantics({ target, personalReview, retainedReview }) {
       ] : []),
       ...['TaskCreated', 'TaskCompleted'].map(during => relationship('visibility', 'tasks.create', 'tasks.openMatch.matches', 'matches is true for the title of the new task.', 'A task in the same project with exactly that title.', 'The create was confirmed.', 'While that task is open and keeps that title.',
         'No open task has that title because of this, so a check for the title finds one only if another task has it.', { during, readDuring: 'TaskBeforeCreate', match: { projectId: 'projectId', title: 'title' } })),
+      ...(team ? [relationship('causality', 'tasks.create', 'TaskBeforeCreate', 'A before-save rule also checks a task that a rule creates. DENY makes that create fail with NONE.', 'The task being created.',
+        'A before-save rule is on for the project.', 'While the task is being created.', undefined, { during: 'TaskCompleted' })] : []),
     ],
     limits: [
       'No event runs at a later time or on a schedule.',

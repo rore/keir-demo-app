@@ -67,6 +67,8 @@ export function daymarkNames(db, { actor, target }) {
   };
 }
 
+export const TEAM_SAVE_THEN_CLEAR_DUE = 'tasks.saveThenClearDue';
+
 // Readable names for what the examples show. They only change how a page reads: the examples, their check and the assistant keep the exact names.
 export function daymarkExampleWords(db, scope) {
   if (scope.personalReview) return {
@@ -78,7 +80,8 @@ export function daymarkExampleWords(db, scope) {
   const people = daymarkNames(db, scope).UserId, priority = { low: 'low', normal: 'normal', high: 'high' };
   const status = { OPEN: 'open', COMPLETED: 'completed', NOT_SAVED: 'not saved' };
   return {
-    operations: { 'tasks.add': 'Add a task', 'tasks.save': 'Add a task', 'tasks.complete': 'Complete a task' },
+    operations: { 'tasks.add': 'Add a task', 'tasks.save': 'Add a task', 'tasks.complete': 'Complete a task',
+      [TEAM_SAVE_THEN_CLEAR_DUE]: 'Add a task, then remove its due date before the after-save rule runs' },
     fields: { title: 'title', notes: 'notes', priority: 'priority', tags: 'tags', dueAt: 'due date', by: 'done by', savedStep: 'task from step',
       statusCode: 'result', taskSaved: 'task saved', message: 'message shown', status: 'task is', effect: 'what the rule did', linked: 'new task is linked',
       createdTitle: 'new task', createdDetails: 'new task details', 'createdDetails.assigneeId': 'new task, assigned to', 'createdDetails.dueAt': 'new task, due date',
@@ -90,7 +93,8 @@ export function daymarkExampleWords(db, scope) {
     outcome: { statusCode: { 403: 'not allowed', 422: 'stopped by a rule' }, status: { NOT_SAVED: 'not saved' }, taskSaved: { false: 'not saved' },
       effect: { UPDATED: 'changed this task', CREATED: 'created a task' }, createdTitle: true, 'createdDetails.assigneeId': 'assigned to', linked: { true: 'linked to this task' }, message: true },
     // What the person's own action did. The rule's effect is named after it, so the two are never confused.
-    done: { 'tasks.add': { taskSaved: { true: 'saved' } }, 'tasks.save': { status: { OPEN: 'saved', COMPLETED: 'saved' } }, 'tasks.complete': { status: { COMPLETED: 'completed' } } },
+    done: { 'tasks.add': { taskSaved: { true: 'saved' } }, 'tasks.save': { status: { OPEN: 'saved', COMPLETED: 'saved' } },
+      [TEAM_SAVE_THEN_CLEAR_DUE]: { status: { OPEN: 'saved, then due date removed' } }, 'tasks.complete': { status: { COMPLETED: 'completed' } } },
     unchanged: { effect: { NONE: 'no other change' } },
   };
 }
@@ -105,7 +109,8 @@ export function daymarkCaseFacts({ target, personalReview }) {
   };
   const team = target.startsWith('TEAM:');
   return {
-    operations: 'tasks.add works only when TaskBeforeCreate is the only program; it can also put an earlier task in place. With any other programs, only tasks.save and tasks.complete work.',
+    operations: `tasks.add works only when TaskBeforeCreate is the only program; it can also put an earlier task in place. With other programs use tasks.save and tasks.complete.${team
+      ? ` To check a date removed between the save and the after-save rule, use ${TEAM_SAVE_THEN_CLEAR_DUE} with a date at save. The after-save rule reads the task’s current date.` : ''}`,
     start: `Each case starts with an empty project${team ? ' and its current members' : ''}. Tasks saved by earlier actions in the same case are present for later ones.`,
     programs: 'Only the programs in this proposal run. Without a TaskCreated program, saving a task has effect NONE; the same holds for completing.',
     times: 'Every task is added at 2026-01-02T03:04:05.678Z and completed at 2026-01-02T04:04:05.678Z. An exact relative due date follows from these. Times have this UTC form.',

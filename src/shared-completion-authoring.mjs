@@ -50,12 +50,15 @@ function offerProblem(code, inUse) {
   switch (code) {
     case 'BASE_MODEL_UNSUPPORTED': return problem('The new rule would run at different points than the saved rule it changes.',
       inUse ? 'Turn off the rule in use, then start a new discussion for the different rule.' : 'Ask for a change that keeps when the saved rule runs.');
-    case 'EXAMPLES_FAILED': return { reason: 'The results didn’t match the examples.' };
+    case 'EXAMPLES_FAILED': return problem('The results didn’t match the examples.', 'Check what should happen in the example before trying again.');
     case 'EXAMPLES_INCOMPLETE': return { reason: 'Daymark couldn’t verify the proposal.' };
-    case 'EXAMPLES_UNAVAILABLE': return { reason: 'Daymark couldn’t finish checking the proposal.' };
+    case 'EXAMPLES_UNAVAILABLE': return problem('Daymark couldn’t finish checking the proposal.',
+      'Give one example of what should happen and what should stay the same.');
     case 'PROJECT_UNAVAILABLE': return problem('The proposal names a Personal project Daymark couldn’t verify.', 'Use the exact name of an available Personal project.');
     case 'LINK_UNAVAILABLE': return problem('Daymark couldn’t check that one step leads to the next.',
       'Describe what the first step changes and what the next step should do if that change didn’t happen.');
+    case 'REPAIR_CHANGED_CANDIDATE': return problem('Daymark couldn’t check a revised version of the rule.',
+      'Describe what each step should do and which steps need to depend on each other.');
     case 'CAPABILITY_UNAVAILABLE': case 'MODEL_NOT_AVAILABLE': case 'OPERATION_NOT_AVAILABLE': return problem('The rule needs something Daymark can’t do.', 'Ask what a rule can do here, then change the request.');
     case 'CANDIDATE_TOO_LARGE': return problem('The rule and its examples were too large.', 'Ask for a smaller rule.');
     default: return { reason: 'The proposal didn’t pass Daymark’s checks.' };
@@ -1084,12 +1087,10 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       appendOutcome(append, row, view, result);
       return { ...view, confirmation: result, code: 'RUN_INTERRUPTED' };
     },
-     preparationFailure(actor, key, code, inUse) {
-       if (code === 'LINK_UNAVAILABLE') {
-         const { reason, next } = offerProblem(code);
-         return `${reason} No draft was saved by this request. ${next}`;
-       }
-       if (code === 'BASE_MODEL_UNSUPPORTED') {
+     preparationFailure(actor, key, code, inUse, linkedTaskSaveUnverified) {
+       if (['LINK_UNAVAILABLE', 'BASE_MODEL_UNSUPPORTED', 'REPAIR_CHANGED_CANDIDATE', 'EXAMPLES_UNAVAILABLE', 'EXAMPLES_FAILED'].includes(code)) {
+         if (linkedTaskSaveUnverified && (code === 'LINK_UNAVAILABLE' || code === 'REPAIR_CHANGED_CANDIDATE'))
+           return 'The before-save rule would also check the linked task, but these examples couldn’t show that check separately. No draft was saved by this request. Is it enough to verify that the linked task is created and the original stays open until it is finished, or do you also need a separate example of the linked task’s save check?';
          const { reason, next } = offerProblem(code, inUse);
          return `${reason} No draft was saved by this request. ${next}`;
        }

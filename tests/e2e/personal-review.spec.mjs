@@ -127,6 +127,7 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
   const directory = mkdtempSync(join(tmpdir(), 'daymark-shown-'));
   let dispatches = 0;
   const draftWording = 'Explain Ready tasks as Tagged with a due date.';
+  const question = 'Which version am I editing?';
   const authoring = {
     config: readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
       KEIR_AI_MAX_USD: '5', OPENAI_API_KEY: 'offline-fixture' }),
@@ -134,6 +135,13 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
       const request = JSON.parse(body);
       const turn = JSON.parse(request.input.find(item => item.role === 'user').content);
       const { editSource, taskView } = turn.currentContext;
+      if (turn.currentUserMessage === question) {
+        assert.equal(editSource.kind, 'draft');
+        assert.deepEqual(taskView.editing, { kind: 'draft', excludedProjects: [] });
+        dispatches++;
+        return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
+          output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'You chose Draft v2.' }] }] });
+      }
       const candidate = turn.currentUserMessage === draftWording ? (() => {
         assert.equal(editSource.kind, 'draft');
         assert.deepEqual(editSource.params, { excludedProjects: [] });
@@ -150,7 +158,8 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
       if (turn.currentContext.editSource) {
         assert.ok(tool.parameters.required.includes('change'));
         const { kind, id } = turn.currentContext.editSource;
-        args.change = { kind, id, quote: turn.currentUserMessage, change: 'Use a clearer reason for Ready tasks.',
+         args.change = { kind, id, quote: turn.currentUserMessage,
+           change: turn.currentUserMessage === draftWording ? draftWording : 'Use a clearer reason for Ready tasks.',
           includeProjects: [], excludeProjects: [], changeDefaults: false };
       }
       dispatches++;
@@ -430,11 +439,18 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
      assert.deepEqual(snapshot().slice(1), restoredState.slice(1));
      assert.equal(dispatches, 2);
      await button('Edit task view', review).click();
+     await showConversation(page);
+     await expect(page.getByText('Editing: Live v1.', { exact: true })).toBeVisible();
+     await button('New discussion').click();
      await showRule(page);
      await button('Draft (version 2)').click();
      await showConversation(page);
      await expect(page.getByText('Editing: Draft v2.', { exact: true })).toBeVisible();
      const beforeDraftEdit = snapshot();
+     await composer.fill(question);
+     await button('Send').click();
+     await expect(page.getByText('You chose Draft v2.', { exact: true })).toBeVisible();
+     await expect(page.getByText('Editing: Draft v2.', { exact: true })).toBeVisible();
      await composer.fill(draftWording);
      await button('Send').click();
      await expect(page.locator('.studio-card').filter({ hasText: 'Proposed change to version 2' })).toBeVisible({ timeout: 45_000 });
@@ -446,7 +462,7 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
      await expect(proposal.getByRole('region', { name: 'Tasks that appear or disappear' }))
        .toContainText('Put away the samples · Someday: Hidden → Missing tags');
      await expect(button('Use this change', proposal)).toBeEnabled();
-     assert.equal(dispatches, 3);
+     assert.equal(dispatches, 4);
      assert.deepEqual(snapshot(), beforeDraftEdit);
   } finally { await page.close(); await host.close(); rmSync(directory, { recursive: true, force: true }); }
 });

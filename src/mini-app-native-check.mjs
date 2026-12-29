@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import Ajv from 'ajv';
 import { compareMiniApp } from '@keir/runtime-node/mini-app';
 import { isSharedPreparationPin } from '@keir/authoring/preparation-packet';
-import { observeHost, validInvocations, witnessesLink } from '@keir/authoring/verification';
+import { linkWitness, observeHost, validInvocations, witnessesLink } from '@keir/authoring/verification';
 import { AppError, normalizeCreate, openData, prepareSequenceTaskCreate, taskService, transaction } from './data.mjs';
 import { BEFORE_COMPLETE, BEFORE_CREATE, TASK_CREATED, TASK_HOOK, digest, json } from './extension-catalog.mjs';
-import { daymarkPublishedDefinition } from './feasibility-catalog.mjs';
+import { daymarkPublishedDefinition, TEAM_SAVE_THEN_CLEAR_DUE } from './feasibility-catalog.mjs';
 import { admitPublishedMiniApp, PREPARED_MINI_APP, PreparationError } from './mini-app-preparation.mjs';
 import { createTaskCreateGuard } from './task-create-guard.mjs';
 import { CHECK_ADDED_AT, CHECK_COMPLETED_AT, createSharedCompletion, observeNativeTeamMiniApp } from './shared-completion.mjs';
@@ -75,6 +75,19 @@ export const teamEventIsolation = Object.freeze({ initial: teamMiniAppIsolation.
   operations: [{ ...taskCreate, description: `${taskCreate.description} Use only for rules with the before-save hook alone.` },
     { ...teamSave, input: withMember(teamSave.input) }, teamComplete],
   actorSelection: 'For tasks.save or tasks.complete, omit by to act as the current admin or specify an exact ID from members.' });
+export const teamNestedProofVersion = 3;
+const saveAndClearDue = { ...teamEventIsolation.operations[1], id: TEAM_SAVE_THEN_CLEAR_DUE,
+  input: withMember(record({ ...teamSave.input.properties, dueAt: { type: 'string', minLength: 1 } })),
+  description: 'Save a dated task, then have its creator remove the date before settling the after-save event. Use empty dueAt for the saved task if the rule does not set it again.' };
+const teamSaveOperation = operation => operation === teamSave.id || operation === TEAM_SAVE_THEN_CLEAR_DUE;
+export const teamNestedIsolation = Object.freeze({ ...teamEventIsolation, operations: [...teamEventIsolation.operations, saveAndClearDue].map(operation => {
+  if (operation.id === taskCreate.id) return operation;
+  const from = teamSaveOperation(operation.id) ? TASK_CREATED : TASK_HOOK;
+  return { ...operation,
+    entrypoints: operation.entrypoints.includes(BEFORE_CREATE) ? operation.entrypoints : [...operation.entrypoints, BEFORE_CREATE],
+    nestedInvocation: { version: 1, from, capability: 'tasks.create', to: BEFORE_CREATE } };
+}) });
+export const usesSaveThenClearDue = cases => cases.some(({ actions }) => actions.some(({ operation }) => operation === TEAM_SAVE_THEN_CLEAR_DUE));
 export const TEAM_ACTION_BYTES = 40960;
 // Approval and activation use host-generated UUIDs; activation has the larger envelope.
 const uuid = '00000000-0000-4000-8000-000000000000';
@@ -142,10 +155,10 @@ function validatePersonalReviewCase({ initial, actions, expected }, index, secti
       throw new PreparationError('TYPE_MISMATCH', `${path}/expected/${step}/facts`);
   }
 }
-function validateEventPlan(programs, cases, team, members) {
+function validateEventPlan(programs, cases, team, members, nested = team) {
   if (team && members?.length > 32) throw new PreparationError('CASE_COVERAGE_UNAVAILABLE', '/cases');
   const hooks = programs.map(({ entrypoint }) => entrypoint);
-  const operations = team ? [teamSave, teamComplete] : [taskSave, taskComplete];
+  const operations = team ? [teamSave, teamComplete, ...(nested && hooks.includes(TASK_CREATED) ? [saveAndClearDue] : [])] : [taskSave, taskComplete];
   if (hooks.some(hook => !operations.some(op => op.entrypoints.includes(hook))) || new Set(hooks).size !== hooks.length)
     throw new PreparationError('CASE_COVERAGE_UNAVAILABLE', '/programs');
   const covered = new Set();
@@ -158,7 +171,8 @@ function validateEventPlan(programs, cases, team, members) {
       const { by, ...fields } = args;
       if (Object.hasOwn(args, 'by') && (!team || typeof by !== 'string' || members && !members.some(member => member.id === by)))
         throw new PreparationError('OPERATION_ARGUMENTS_INVALID', `${path}/actions/${step}/args/by`);
-      if (operation === taskSave.id && validArgs(fields) && (!team || !/\.(?:child|followup)$/.test(id))) {
+      if (teamSaveOperation(operation) && validArgs(fields) && (operation !== TEAM_SAVE_THEN_CLEAR_DUE || typeof fields.dueAt === 'string' && fields.dueAt)
+          && (!team || !/\.(?:child|followup)$/.test(id))) {
         try { normalizeCreate({ ...fields, projectId: 'validation' }); }
         catch { throw new PreparationError('OPERATION_ARGUMENTS_INVALID', `${path}/actions/${step}/args`); }
         saved.add(id);
@@ -216,15 +230,18 @@ function readMiniApp(scope, subject, source, artifacts, savedManifest, adapter) 
   if (source.parameters?.kind !== PREPARED_MINI_APP || !Array.isArray(programs) || !programs.length
       || !Array.isArray(cases) || cases.length < 1 || cases.length > 16)
     throw new PreparationError('CASE_COVERAGE_UNAVAILABLE', '/cases');
+  const nestedProof = source.proofVersion === teamNestedProofVersion && scope === 'TEAM' && !hostId && hasEventHooks(programs);
   const target = `${scope}:${subject}`;
   if (scope === 'PERSONAL') validatePersonalMiniAppPlan(programs, cases, view);
-  else if (!hostId && hasEventHooks(programs)) validateEventPlan(programs, cases, true);
+  else if (!hostId && hasEventHooks(programs)) validateEventPlan(programs, cases, true, undefined, nestedProof);
   else if (!hostId) for (const [index, scenario] of cases.entries()) validateTeamMiniAppCase(scenario, programs, index);
   const bytes = Object.fromEntries(Object.entries(artifacts).map(([hook, artifact]) => [hook, Buffer.from(artifact, 'utf8')]));
   const resolveDefinition = hostId ? (model, entrypoint) => adapter.resolveDefinition({ target, model, entrypoint })
     : (model, hook) => daymarkPublishedDefinition(target, model, hook);
   const miniApp = admitPublishedMiniApp(programs, bytes, resolveDefinition, !!hostId, source.params);
   const { configDigest } = miniApp;
+  const versionedProof = Object.hasOwn(source, 'proofVersion');
+  if (versionedProof && source.proofVersion !== 2 && !nestedProof) throw new PreparationError('ARTIFACT_MISMATCH', '/programs');
   if (view && !personalReviewPreparationMatches(source, configDigest !== undefined))
     throw new PreparationError('ARTIFACT_MISMATCH', '/preparation');
   const manifest = { format: PREPARED_MINI_APP, harness: PREPARED_MINI_APP, scope, subject,
@@ -232,13 +249,12 @@ function readMiniApp(scope, subject, source, artifacts, savedManifest, adapter) 
      ...(configDigest !== undefined && { configDigest }),
     sourceDigest: digest(json(source)), bundleDigest: miniApp.bundleDigest, caseDigest: digest(json(cases)),
      hooks: Object.fromEntries(Object.entries(miniApp.hooks).map(([hook, artifactDigest]) => [hook, { artifactDigest,
-       ...(scope === 'TEAM' && !hostId && source.proofVersion === 2 && { definitionId: miniApp.bindings[hook].host.pins.definitionId }),
+       ...(scope === 'TEAM' && !hostId && versionedProof && { definitionId: miniApp.bindings[hook].host.pins.definitionId }),
      }])) };
   if (savedManifest && json(savedManifest) !== json(manifest)) throw new PreparationError('ARTIFACT_MISMATCH', '/programs');
   for (const binding of Object.values(miniApp.bindings)) binding.manifest = manifest;
-  const versionedProof = Object.hasOwn(source, 'proofVersion');
-  if (versionedProof && source.proofVersion !== 2) throw new PreparationError('ARTIFACT_MISMATCH', '/programs');
   return { ...miniApp, manifest, executableIdentity: digest(json(manifest)), cases, ...(view && { view }),
+    ...(nestedProof && { nestedProof }),
     ...(isSharedPreparationPin(source.preparation) && programs.length > 1 && { dependencies: source.review?.dependencies ?? null }),
     // Preserve both the scalar-base correction marker and already-saved per-hook proofs.
     requiresInvocations: versionedProof || scope === 'PERSONAL' && !!source.selectionBase
@@ -260,6 +276,7 @@ const usesPersonalReview = bundle => bundle.manifest.scope === 'PERSONAL' && !!b
 const usesPersonalEvents = bundle => bundle.manifest.scope === 'PERSONAL' && !bundle.bindings[BEFORE_CREATE] && !usesPersonalReview(bundle);
 const usesTeamEvents = bundle => bundle.manifest.scope === 'TEAM' && !bundle.manifest.hostId
   && Object.keys(bundle.bindings).some(hook => hook !== BEFORE_CREATE);
+const teamProofIsolation = bundle => bundle.nestedProof ? teamNestedIsolation : teamEventIsolation;
 const nativeEvidenceDigest = (bundle, { caseDigest, nativeEvents }) =>
   digest(json({ executableIdentity: bundle.executableIdentity, caseDigest, nativeEvents }));
 const eventId = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
@@ -269,6 +286,9 @@ function validNativeEvents(bundle, item) {
   const eventInvocations = invocations.filter(({ entrypoint }) => [TASK_CREATED, TASK_HOOK].includes(entrypoint));
   if (!Array.isArray(nativeEvents) || nativeEvents.length !== eventInvocations.length
       || item.nativeEvidenceDigest !== nativeEvidenceDigest(bundle, item)) return false;
+  if (bundle.nestedProof && invocations.some(({ step, nested }) => nested
+      && (!nativeEvents.some(event => event?.step === step && event.entrypoint === nested.from && event.receiptDigest)
+        || !rows.some(row => row.step === step && row.state === 'KNOWN' && row.facts.effect === 'CREATED')))) return false;
   const seen = new Set();
   return nativeEvents.every((entry, index) => {
     if (!entry || Object.keys(entry).length !== 6) return false;
@@ -286,7 +306,7 @@ export function miniAppReportMatches(bundle, report) {
   const personal = usesPersonalEvents(bundle), team = usesTeamEvents(bundle), review = usesPersonalReview(bundle);
   const validObservation = review ? validReviewObservation : personal ? validEventFacts : team ? validTeamEventFacts : validFacts;
   const isolation = review ? personalReviewIsolation : bundle.manifest.scope === 'PERSONAL' ? personalMiniAppIsolation
-    : bundle.manifest.hostId ? undefined : team ? teamEventIsolation : teamMiniAppIsolation;
+    : bundle.manifest.hostId ? undefined : team ? teamProofIsolation(bundle) : teamMiniAppIsolation;
   if (report?.executableIdentity !== bundle.executableIdentity
       || !Array.isArray(report.cases) || report.cases.length !== bundle.cases.length
        || report.cases.some(item => !Array.isArray(item?.rows)
@@ -308,18 +328,19 @@ function verifiedDependencies(bundle, report, isolation) {
   return bundle.dependencies.every(row => {
     if (!Array.isArray(row?.links)) return false;
     if (row.mode === 'independent') return row.links.length === 0;
-     return row.mode === 'linked' && !!isolation && row.links.length > 0 && row.links.every(link => {
+       return row.mode === 'linked' && !!isolation && row.links.length > 0 && row.links.every(link => {
       const from = link?.from?.hook, to = link?.to?.hook;
       if (!Object.hasOwn(bundle.bindings, from) || !Object.hasOwn(bundle.bindings, to) || from === to) return false;
+      if (usesTeamEvents(bundle) && !bundle.nestedProof && linkWitness(link, teamNestedIsolation).writeStep !== undefined) return false;
       const index = bundle.cases.findIndex(({ id }) => id === link.example);
       return index >= 0 && report.outcomes[index].status === 'PASS'
-        && witnessesLink({ from, to }, bundle.cases[index], report.cases[index].invocations, isolation);
+        && witnessesLink(linkWitness(link, isolation), bundle.cases[index], report.cases[index].invocations, isolation);
     });
   });
 }
 
 export function miniAppEligible(bundle, report, isolation = usesPersonalEvents(bundle) ? personalMiniAppIsolation
-  : usesTeamEvents(bundle) ? teamEventIsolation : undefined) {
+  : usesTeamEvents(bundle) ? teamProofIsolation(bundle) : undefined) {
   return report?.passed === true && miniAppReportMatches(bundle, report) && verifiedDependencies(bundle, report, isolation)
     && (usesPersonalEvents(bundle) || usesTeamEvents(bundle) || usesPersonalReview(bundle) || bundle.requiresInvocations || bundle.manifest.hostId
       || report.cases.some(item => item.invocations !== undefined)
@@ -390,8 +411,8 @@ export function observeTeamMiniAppCase(input) {
 async function observeTeamEventCase(bundle, { actor, actions, caseDigest, check, signal, members }) {
   const scenario = { id: caseDigest, actors: [{ userId: actor, id: actor, role: 'ADMIN' },
     ...(members ?? []).filter(member => member.id !== actor).map(({ id, role }) => ({ userId: id, id, role }))],
-    actions: actions.map(({ id, operation, args: { by, ...fields } }) => operation === teamSave.id
-      ? { op: 'create', ref: id, actor: by ?? actor, ...fields }
+    actions: actions.map(({ id, operation, args: { by, ...fields } }) => teamSaveOperation(operation)
+      ? { op: 'create', ref: id, actor: by ?? actor, ...fields, ...(operation === TEAM_SAVE_THEN_CLEAR_DUE && { clearDueBeforeEvent: true }) }
       : { op: 'complete', ref: fields.savedStep, actor: by ?? actor }) };
   const observed = await observeNativeTeamMiniApp(bundle, scenario, check, signal);
   const invocations = [], nativeEvents = [];
@@ -405,6 +426,7 @@ async function observeTeamEventCase(bundle, { actor, actions, caseDigest, check,
       invocations.push({ step, entrypoint });
       nativeEvents.push({ step, entrypoint, id, originalKey, revisionId: item.revisionId,
         receiptDigest: item.receipt ? digest(json(item.receipt)) : null });
+      if (item.childSaveStep) invocations.push({ step, entrypoint: BEFORE_CREATE, nested: { from: entrypoint, writeStep: item.childSaveStep } });
     }
     return { step, state: 'KNOWN', facts: {
       status: item.human.status === 'not-created' ? 'NOT_SAVED' : item.human.status.toUpperCase(),

@@ -1,0 +1,23 @@
+{
+  "repository": "https://github.com/rore/keir-core",
+  "baseRevision": "1092c49b441f68877cf6bb2e558e2c08d208ed3b",
+  "sourceTree": "a3ad29b933494cc09957d518047a2f9ddb28fb1c",
+  "compilerAndRuntimeRevision": "1092c49b441f68877cf6bb2e558e2c08d208ed3b",
+  "status": "local-candidate",
+  "release": null,
+  "package": "@keir/authoring",
+  "version": "0.1.3-nested-proof",
+  "archive": "keir-authoring-0.1.3-nested-proof.tgz",
+  "sha256": "sha256:86ae405ad3675160908cbee4a3a603a2ef84388942189a901cb40d8004f68844",
+  "integrity": "sha512-L0nlRgviFCdEn16tG4nI/r1BSe9XxeDC+0pumZToYIizOd6oFDO3iyQfp2BSFCRA5fYHsEQ0LzgNB98Sx1xuYQ==",
+  "basePackage": "keir-authoring-0.1.3-shared-loop-provenance.json",
+  "changedFiles": [
+    { "path": "README.md", "sha256": "sha256:14e1406d9d3a5bb81a629b7c62cc4f25ff945607815d5f53605cd3fabede0905" },
+    { "path": "index.d.ts", "sha256": "sha256:5ed55af28dca91fc624e8726924b51f8d7b254a5f75a9ff307babfe93e405041" },
+    { "path": "index.mjs", "sha256": "sha256:61c99c525ad04a18552b056cf8d70aa054fef2ed0c3a5c921ada1a9d8b21199b" },
+    { "path": "mini-app-authoring.mjs", "sha256": "sha256:c947f426ae1ee81bc343aa12f2d8892b4028dcee3f2b8137ef0c3885e11ad549" },
+    { "path": "mini-app-preparation.mjs", "sha256": "sha256:b9daeae748d257d2ffd8db9dc71ce53f1516bc52b4f5aa12d4e5d2856d99103b" },
+    { "path": "package.json", "sha256": "sha256:83ba0cae31cec54d0e9ece2769d6bb0bdb8fa0471029b36984ee58af089d1859" },
+    { "path": "verification.mjs", "sha256": "sha256:d778ce79bc3a5ed2e14ae8ab21b1e96fd7c2d5e557c9b79bba5c0848d86df5d6" }
+  ]
+}

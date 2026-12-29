@@ -18,8 +18,9 @@ import { PREPARED_MINI_APP, PreparationError, validateScopedOperations } from '.
 import { daymarkPublishedDefinition, daymarkTeamMembers } from './feasibility-catalog.mjs';
 import { daymarkSemantics, requireCompatibleSemantics } from './host-semantics.mjs';
 import { readAuthoringCatalog, resolvePublishedDefinition } from './mini-app-authoring.mjs';
+import { linkWitness } from '@keir/authoring/verification';
 import { checkMiniApp, observePreparedCase, readTeamMiniApp, TEAM_ACTION_BYTES, miniAppEligible, miniAppReportMatches,
-   teamEventIsolation, validateTeamMiniAppPlan, validateTeamMiniAppSize } from './mini-app-native-check.mjs';
+   teamEventIsolation, teamNestedIsolation, teamNestedProofVersion, usesSaveThenClearDue, validateTeamMiniAppPlan, validateTeamMiniAppSize } from './mini-app-native-check.mjs';
 
 const hooks = ['TaskCreated', 'TaskBeforeComplete'];
 const template = readFileSync(new URL('../keir/team-review-v1.json', import.meta.url), 'utf8');
@@ -681,11 +682,16 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
       version(base.generation);
       if (base.selectionRevisionId !== null) id(base.selectionRevisionId);
       if (hostId !== undefined && hostId !== miniAppHost?.id) throw conflict();
-      const members = !hostId && source.programs.some(({ entrypoint }) => entrypoint !== BEFORE_CREATE)
-        ? daymarkTeamMembers(db, projectId) : null;
-      source = { ...source, parameters: { kind: PREPARED_MINI_APP, ...(hostId && { hostId }) },
-        ...(hostId && { isolationDigest }),
-        ...(members && { membersDigest: digest(json(members)) }), proofVersion: 2,
+       const members = !hostId && source.programs.some(({ entrypoint }) => entrypoint !== BEFORE_CREATE)
+         ? daymarkTeamMembers(db, projectId) : null;
+       const nestedIsolation = members && { ...teamNestedIsolation, members };
+       const nested = recheck ? source.proofVersion === teamNestedProofVersion
+         : nestedIsolation && (usesSaveThenClearDue(source.cases) || source.review?.dependencies?.some(({ links }) =>
+           links.some(link => linkWitness(link, nestedIsolation).writeStep !== undefined)));
+       if (nested && !recheck && isolationDigest !== digest(json(nestedIsolation))) throw conflict();
+       source = { ...source, parameters: { kind: PREPARED_MINI_APP, ...(hostId && { hostId }) },
+         ...(hostId && { isolationDigest }),
+         ...(members && { membersDigest: digest(json(members)) }), proofVersion: nested ? teamNestedProofVersion : 2,
          selectionBase: { revisionId: base.selectionRevisionId, generation: base.generation } };
          const revisionId = randomUUID();
          const check = (draftVersion, expectedRevision, allowRevoked = false) => {
@@ -727,7 +733,7 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
          };
          async function checkExamples(fence, checkSignal) {
            const report = await checkMiniApp(bundle, actor, fence, checkSignal, miniAppHost,
-             authority?.isolation ?? (members && { ...teamEventIsolation, members }));
+             authority?.isolation ?? (nested ? nestedIsolation : members && { ...teamEventIsolation, members }));
            if (!miniAppReportMatches(bundle, report)) throw conflict();
            return report;
          }

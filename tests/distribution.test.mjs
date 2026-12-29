@@ -84,8 +84,15 @@ test('authoring SDK archive, lock integrity and installed bytes match release pr
    assert.equal(repair.baseRevision, shared.revision);
    assert.equal(repair.compilerAndRuntimeRevision, shared.compilerAndRuntimeRevision);
    assert.deepEqual(repair.changedFiles.map(file => file.path), ['mini-app-authoring.mjs', 'package.json']);
-   const files = shared.files.map(file => repair.changedFiles.find(({ path }) => path === file.path) ?? file);
-   checkPackageArchive('@keir/authoring', '0.1.3-link-repair', { ...repair, files });
+   assert.equal('sha256:' + hash('sha256', readFileSync(`vendor/${repair.archive}`), 'hex'), repair.sha256);
+   const nested = JSON.parse(readFileSync('vendor/keir-authoring-0.1.3-nested-proof-provenance.json'));
+   assert.equal(nested.basePackage, repair.basePackage);
+   assert.equal(nested.baseRevision, shared.revision);
+   assert.equal(nested.compilerAndRuntimeRevision, shared.compilerAndRuntimeRevision);
+   assert.deepEqual(nested.changedFiles.map(({ path }) => path),
+     ['README.md', 'index.d.ts', 'index.mjs', 'mini-app-authoring.mjs', 'mini-app-preparation.mjs', 'package.json', 'verification.mjs']);
+   const files = shared.files.map(file => nested.changedFiles.find(({ path }) => path === file.path) ?? file);
+   checkPackageArchive('@keir/authoring', '0.1.3-nested-proof', { ...nested, files });
 });
 
 test('the retained 0.5.1 runtime archive still matches its original release provenance', () => {

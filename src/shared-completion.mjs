@@ -606,10 +606,14 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
   const db = openData(':memory:', { seed: false });
   db.exec(addSequenceCompletion);
   const nativeGuard = createTaskCreateGuard({ db, commitReserveMs: 100 });
-  let guardDecision, gateInvoked;
+  let guardDecision, gateInvoked, childGuard;
   const guard = bundle.preparedCheck ? { ...nativeGuard, async check(input) {
     const decision = await nativeGuard.check(input);
-    guardDecision = decision.status;
+    if (childGuard) {
+      childGuard.calls++;
+      if (input.pinned && input.teamRoot && input.requestKey.value === childGuard.originalKey)
+        childGuard.decision = decision.status;
+    } else guardDecision = decision.status;
     return decision;
   } } : nativeGuard;
   const staged = new Map(), receipts = new Map(), completionReceipts = new Map(), creators = new Map(), aliases = new Map(), completers = new Map(), rows = [];
@@ -681,9 +685,18 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
         || capture.project_id !== projectId || (created ? capture.initiator_id : capture.actor_id) !== actor
         || (created ? capture.source_task_id : capture.source_id) !== target
         || (!created && capture.root_id !== origin.eventId) || observedEvents.has(eventId)) throw unavailable();
+    if (action.clearDueBeforeEvent) {
+      if (!bundle.nestedProof || !created || !tasks.getTask(actor, target).dueAt) throw unavailable();
+      const changed = tasks.editTask(actor, target, { dueAt: null });
+      if (changed.dueAt !== null || json(read(target)) !== json(capture)) throw unavailable();
+    }
     observedEvents.add(eventId);
     const before = tasks.getTask(admin, target), beforeIds = taskIds();
-    if (!await executor.run(eventId) || await executor.run(eventId)) throw unavailable();
+    const child = bundle.nestedProof ? { originalKey: identity.originalKey, calls: 0 } : null;
+    childGuard = child;
+    try {
+      if (!await executor.run(eventId) || await executor.run(eventId)) throw unavailable();
+    } finally { childGuard = null; }
     const finished = executor.reaction(actor, target, false, hook);
     if (finished?.state !== 'FINISHED' || finished.eventId !== eventId || finished.originalKey !== identity.originalKey
         || finished.revisionId !== revisionId || finished.outcome?.classification !== 'COMPLETED'
@@ -718,7 +731,12 @@ async function checkNativeSequenceCase(bundle, revisionId, scenario, check, leas
     if (linked !== finished.linked || made.parentTaskId !== (linked ? target : null)) throw unavailable();
     const saved = JSON.parse((created ? read(target) : readCompletion(target)).receipt);
     (created ? receipts : completionReceipts).set(action.ref, saved);
+    const [write] = finished.outcome.effects;
+    const childSaveStep = child?.calls === 1 && child.decision === 'ALLOWED' && saved.capability === 'tasks.create'
+      && write.capability === 'tasks.create' && write.state === 'CONFIRMED' && saved.eventId === eventId
+      && saved.originalKey === identity.originalKey ? write.step : undefined;
     return { capture: settled, receipt: saved,
+      ...(childSaveStep && { childSaveStep }),
       effect: { kind: 'create', title: made.title, linked, assigneeId: made.assigneeId ?? null,
         priority: made.priority, tags: made.tags, dueAt: made.dueAt, notes: made.notes } };
   }
