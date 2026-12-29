@@ -944,9 +944,14 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
            const reviewSelection = state.hook_id === PERSONAL_REVIEW ? selectionView(owner, PERSONAL_REVIEW, state.id) : undefined;
            if (reviewSelection && reviewPresentation) {
              const { on, behavior, earlierPersonal, reviewBlocked: blocker } = reviewPresentation(`PERSONAL:${state.id}`) ?? {};
-             if (reviewSelection.eligible) reviewSelection.revision.rules = (on ? behavior : earlierPersonal?.behavior)?.miniApp?.review?.rules;
-             if (draftView) {
-               draftView.rules = behavior?.miniApp?.review?.rules;
+              const active = (on ? behavior : earlierPersonal?.behavior)?.miniApp;
+              if (reviewSelection.eligible) {
+                reviewSelection.revision.rules = active?.review?.rules;
+                reviewSelection.revision.reviewView = active?.view;
+              }
+              if (draftView) {
+                draftView.rules = behavior?.miniApp?.review?.rules;
+                draftView.reviewView = behavior?.miniApp?.view;
                reviewBlocked = blocker ?? (!draftView.rules ? 'description' : undefined);
              }
           }

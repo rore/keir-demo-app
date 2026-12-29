@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import type { Collection, State, StudioTarget } from "./Studio";
 import { pendingRequests } from "./Studio";
 import { describeRule } from "./rule-description";
-import { RuleSummary, Suggestions } from "./SharedCompletionStudio";
+import { MiniAppRules, RuleSummary, Suggestions } from "./SharedCompletionStudio";
 
 export function CustomizationsPage({ scopeControl, action, children }: { scopeControl?: ReactNode; action?: ReactNode; children: ReactNode }) {
   return <main className="customizations-main" aria-labelledby="customizations-heading">
@@ -192,9 +192,15 @@ export default function Customizations({ request, changed, beforeSelectionChange
           <div className="customization-copy"><div className="customization-title"><h2>{name}</h2><span className={`state-badge ${inUse ? "in-use" : ""}`}>{status}</span></div>
             {waiting && <p className="customization-waiting"><strong>{waiting}</strong></p>}
             {item.retired && <p>This earlier customization cannot run or be resumed. Its saved source, examples and history remain available.</p>}
-            {!item.retired && inUse && selected?.rules && <div className="customization-behavior"><h3>What’s in use</h3><RuleSummary rules={selected.rules} title={name} showReturns={personalReview} /></div>}
+             {!item.retired && inUse && selected?.rules && <div className="customization-behavior"><h3>What’s in use</h3>
+               {selected.reviewView ? <MiniAppRules review={{ rules: selected.rules }} view={selected.reviewView} bare />
+                 : personalReview ? <p>Open Studio to inspect the saved Task view.</p>
+                   : <RuleSummary rules={selected.rules} title={name} />}</div>}
             {draftBlocked === "project" && <p>A Personal project referenced by this draft is deleted or unavailable. Open Studio to revise it.</p>}
-            {!item.retired && item.draft?.rules && (!inUse || item.draft.id !== selected?.id) && <div className="customization-behavior"><h3>{item.turnedOff ? "What it did" : item.approved && !draftBlocked ? "What it will do when on" : "Saved draft"}</h3><RuleSummary rules={item.draft.rules} title={name} showReturns={personalReview} /></div>}
+             {!item.retired && item.draft?.rules && (!inUse || item.draft.id !== selected?.id) && <div className="customization-behavior"><h3>{item.turnedOff ? "What it did" : item.approved && !draftBlocked ? "What it will do when on" : "Saved draft"}</h3>
+               {item.draft.reviewView ? <MiniAppRules review={{ rules: item.draft.rules }} view={item.draft.reviewView} bare />
+                 : personalReview ? <p>Open Studio to inspect this Task view draft.</p>
+                   : <RuleSummary rules={item.draft.rules} title={name} />}</div>}
            {!item.retired && behavior && !selected?.rules && <p className="customization-line">{proposed && <span>In use </span>}{behavior.complete ? behavior.line : behavior.summary}</p>}
            {!item.retired && proposed && !item.draft?.rules && <p className="customization-line">{selectedItem && <span>New version </span>}{proposed.complete ? proposed.line : proposed.summary}</p>}
             {!item.retired && !behavior && !selected?.rules && inUse && <p>The behavior description is unavailable. Open the conversation to inspect what’s in use.</p>}

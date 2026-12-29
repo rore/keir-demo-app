@@ -90,7 +90,8 @@ for (const [width, height] of [[390, 844], [683, 384], [1440, 900]]) {
     try {
       await launcher.press('Enter');
       await read.promise;
-       await expect(page.getByRole('heading', { name: 'Task view', exact: true })).toBeFocused();
+       await expect(page.getByRole('heading', { name: 'Weekly review', exact: true })).toBeFocused();
+      await page.locator('.task-view-more > summary').press('Enter');
       const versions = page.getByLabel('Review version');
       await expect(versions).toHaveValue('live');
       await versions.press('ArrowDown');
@@ -99,7 +100,7 @@ for (const [width, height] of [[390, 844], [683, 384], [1440, 900]]) {
       await expect(review.getByRole('status')).toHaveText('Review unavailable.');
       const retry = review.getByRole('button', { name: 'Retry review' });
       await retry.press('Enter');
-      await expect(review.getByRole('status')).toHaveText(/Review incomplete.*1 shown.*1 hidden.*1 failed.*3 scanned.*not checked/);
+      await expect(review.getByRole('status')).toHaveText('Review incomplete. Showing 1 of 3 checked tasks. Daymark could not place 1 task. The remaining tasks were not checked.');
       await expect(retry).toBeFocused();
       await expect(retry).toBeInViewport({ ratio: 1 });
       release.resolve();

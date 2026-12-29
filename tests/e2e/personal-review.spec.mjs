@@ -176,9 +176,19 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.screenshot({ path: info.outputPath('personal-checked-proposal-1280x720.png') });
     assert.deepEqual(snapshot(), before);
-    assert.equal(dispatches, 1);
-    const applyPath = url => url.pathname.endsWith('/apply-suggestion');
-    let applies = 0;
+     assert.equal(dispatches, 1);
+     const applyPath = url => url.pathname.endsWith('/apply-suggestion');
+     const dropApply = route => route.abort('failed');
+     await page.route(applyPath, dropApply, { times: 1 });
+     await button('Use this view', proposal).click();
+     await expect(button('Check saved work')).toBeVisible();
+     await button('Check saved work').click();
+     await expect(page.getByText('That decision wasn’t saved and can no longer go through.', { exact: false })).toBeVisible();
+     await expect(button('Use this view', proposal)).toHaveCount(0);
+     assert.deepEqual(snapshot(), before);
+     await button('Check and preview', proposal).click();
+     await expect(button('Use this view', proposal)).toBeEnabled({ timeout: 45_000 });
+     let applies = 0;
     await page.route(applyPath, async route => {
       applies++;
       const result = await route.fetch();
@@ -234,8 +244,9 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
 
     await button('Back to Task view').click();
     await expect(task).toBeVisible();
-    await page.setViewportSize({ width: 390, height: 664 });
-    await button('Edit view settings', review).click();
+     await page.setViewportSize({ width: 390, height: 664 });
+     await review.locator('.task-view-more > summary').click();
+     await button('Edit view settings', review).click();
     const settings = review.getByRole('region', { name: 'Task view settings' });
     await expect(settings.getByRole('heading', { name: 'Task view settings', exact: true })).toBeFocused();
     const unchanged = snapshot();
@@ -250,8 +261,10 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
     await expect(button('Check example', settings)).toBeEnabled();
     await page.screenshot({ path: info.outputPath('settings-hidden-question-390x664.png') });
     assert.deepEqual(snapshot(), unchanged, 'Choosing Hidden must not check or save');
-    await button('Check example', settings).click();
-    await expect(settings.getByText('The change could not be fully verified.', { exact: false })).toBeVisible();
+     await button('Check example', settings).click();
+     await expect(settings.getByText('The change could not be fully verified.', { exact: false })).toBeVisible();
+     await expect(settings.getByRole('list', { name: 'Examples that didn’t match' }))
+       .toContainText('Expected: Hidden. The view showed: Missing tags · No tags.');
     await expect(button('Use this view', settings)).toHaveCount(0);
     assert.deepEqual(snapshot(), unchanged);
     // Change away and back to make a fresh exact settings request and expectation.
@@ -264,9 +277,38 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
     await expect(settings.getByText('Checks passed', { exact: false })).toBeVisible();
     await expect(settings.getByRole('list', { name: 'Tasks that appear or disappear' })).toContainText('Put away the samples · Someday: Hidden → Missing tags');
     assert.deepEqual(snapshot(), unchanged);
-    await page.setViewportSize({ width: 844, height: 390 });
-    await page.screenshot({ path: info.outputPath('settings-checked-844x390.png') });
-    let saves = 0;
+     await page.setViewportSize({ width: 844, height: 390 });
+     await page.screenshot({ path: info.outputPath('settings-checked-844x390.png') });
+     let droppedSettings;
+     await page.route(url => url.pathname.endsWith('/settings-apply'), async route => {
+       const request = route.request();
+       droppedSettings = { url: request.url(), data: request.postDataJSON(),
+         headers: { origin: host.origin, 'x-session-context': request.headers()['x-session-context'] } };
+       await route.abort('failed');
+     }, { times: 1 });
+     await button('Use this view', settings).click();
+     await page.route(url => url.pathname.includes('/settings-operations/'), async route => {
+       if (route.request().method() !== 'POST') return route.fallback();
+       const response = await route.fetch();
+       expect(await response.json()).toEqual({ operationId: droppedSettings.data.operationId, status: 'CLOSED' });
+       await route.abort('failed');
+     });
+     await button('Check saved work', review).click();
+     await expect(review.getByText('Daymark could not confirm the decision.', { exact: false })).toBeVisible();
+     await button('Check saved work', review).click();
+     await expect(review.getByText('That decision wasn’t saved and can no longer go through.', { exact: false })).toBeVisible();
+     await expect(settings.getByRole('checkbox', { name: 'Someday', exact: true })).not.toBeChecked();
+     await expect(button('Use this view', settings)).toHaveCount(0);
+     await expect(review.getByRole('region', { name: 'Unsaved Task view preview' })).toHaveCount(0);
+     const late = await page.request.post(droppedSettings.url, droppedSettings);
+     expect(late.status()).toBe(409);
+     assert.deepEqual(snapshot(), unchanged);
+     await button('Check settings', settings).click();
+     await section.selectOption('section:tags');
+     await settings.getByRole('textbox', { name: 'What reason should appear beside it?', exact: true }).fill('No tags');
+     await button('Check example', settings).click();
+     await expect(button('Save for later', settings)).toBeEnabled();
+     let saves = 0;
     await page.route(url => url.pathname.endsWith('/settings-save'), async route => {
       saves++;
       const result = await route.fetch();
@@ -281,23 +323,58 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
     assert.equal(saves, 1);
     await expect(review.getByRole('combobox', { name: 'Review version', exact: true }).locator('option:checked'))
       .toHaveText('Draft v2 · Checked · Off');
-    assert.equal(reads.get().n, 1);
-    const { decisionReceipt, beforeWitness } = JSON.parse(host.db.prepare(`SELECT m.payload FROM authoring_messages m
+     assert.equal(reads.get().n, 1);
+     const { decisionReceipt, beforeWitness } = JSON.parse(host.db.prepare(`SELECT m.payload FROM authoring_messages m
       JOIN authoring_conversations c ON c.id=m.conversation_id AND c.owner_id=m.owner_id
       WHERE json_extract(c.state,'$.definitionId')='daymark.review-settings/1'`).get().payload);
     const evidence = JSON.parse(host.db.prepare("SELECT payload FROM extension_evidence WHERE id=?").get(decisionReceipt.evidenceId).payload);
-    assert.equal(beforeWitness.after.evidenceId, decisionReceipt.evidenceId);
+     assert.equal(beforeWitness.after.evidenceId, decisionReceipt.evidenceId);
+     const settingsUrl = `${host.origin}/api/personal-review/${chosen}`;
+     const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+     const headers = { origin: host.origin, 'x-session-context': contextToken };
+     const saved = await (await page.request.get(`${settingsUrl}/settings`, { headers })).json();
+     assert.equal(saved.revisionId, decisionReceipt.revisionId);
+     assert.equal(saved.canUseSaved, true);
+     const use = { operationId: randomUUID(), revisionId: saved.revisionId, evidenceId: saved.evidenceId,
+       generation: saved.generation, draftVersion: saved.draftVersion };
+     const receiptUrl = `${settingsUrl}/settings-operations/${use.operationId}`;
+     const stateBeforeUse = snapshot();
+     const stale = await page.request.post(receiptUrl, { headers: { ...headers, 'x-session-context': 'stale' }, data: {} });
+     assert.equal(stale.status(), 401);
+     assert.equal((await page.request.get(receiptUrl, { headers })).status(), 404);
+     const closed = await page.request.post(receiptUrl, { headers, data: {} });
+     assert.deepEqual(await closed.json(), { operationId: use.operationId, status: 'CLOSED' });
+     const lateUse = await page.request.post(`${settingsUrl}/settings-use`, { headers, data: use });
+     assert.equal(lateUse.status(), 409);
+     assert.deepEqual(snapshot(), stateBeforeUse);
     assert.equal(beforeWitness.after.executableIdentity, evidence.executableIdentity);
     assert.equal(beforeWitness.configuration, beforeWitness.examples[0].invocations[0].configDigest);
     assert.notEqual(beforeWitness.configuration, beforeWitness.after.configuration);
     await page.reload();
-    await button('Task view').click({ timeout: 10_000 });
-    const versions = review.getByRole('combobox', { name: 'Review version', exact: true });
+     await button('Task view').click({ timeout: 10_000 });
+     await review.locator('.task-view-more > summary').click();
+     const versions = review.getByRole('combobox', { name: 'Review version', exact: true });
     await versions.selectOption({ label: 'Draft v2 · Checked · Off' }, { timeout: 10_000 });
-    await button('Use this view', review).click({ timeout: 10_000 });
-    await expect(versions.getByRole('option', { name: 'Live v2', exact: true })).toBeAttached();
-    assert.equal(reads.get().n, 2);
-    assert.equal(dispatches, 2);
+     await button('Use this view', review).click({ timeout: 10_000 });
+     await expect(versions.getByRole('option', { name: 'Live v2', exact: true })).toBeAttached();
+     assert.equal(reads.get().n, 2);
+     await button('Edit view settings', review).click();
+     await settings.getByRole('checkbox', { name: 'Someday', exact: true }).check();
+     await button('Check settings', settings).click();
+     await expect(button('Use this view', settings)).toBeEnabled();
+     const current = await (await page.request.get(`${settingsUrl}/settings`, { headers })).json();
+     const otherWindow = await page.request.post(`${settingsUrl}/restore`, { headers, data: {
+       revisionId: current.restore.revisionId, draftVersion: current.draftVersion, generation: current.generation,
+     } });
+     assert.equal(otherWindow.status(), 200);
+     const restoredState = snapshot();
+     await button('Use this view', settings).click();
+     await expect(review.getByText('This view changed in another window.', { exact: false })).toBeFocused();
+     await expect(settings).toHaveCount(0);
+     await expect(versions.locator('option:checked')).toHaveText('Live v1');
+     await expect(button('Edit view settings', review)).toBeEnabled();
+     assert.deepEqual(snapshot(), restoredState);
+     assert.equal(dispatches, 2);
   } finally { await page.close(); await host.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 
@@ -500,7 +577,10 @@ test('two people author Personal views and one keeps two independently approved 
           : ['Missing tags', 'Missing due date', 'Ready']);
       const examples = page.getByRole('region', { name: 'Examples in short' });
       if (text === requests.priority) await expect(examples).toContainText('priority “normal”');
-      if (text === requests.priority) await expect(page.getByText('How tasks are placed', { exact: true })).toBeVisible();
+       if (text === requests.priority) {
+         await expect(page.getByRole('region', { name: 'Review sections' })).toContainText('High priority');
+         await expect(page.getByText('How tasks are placed', { exact: true })).toHaveCount(0);
+       }
       if (text === requests.due) {
         const changes = page.getByRole('region', { name: 'What changes in the examples', exact: true });
         await expect(changes).toContainText('Example 1 (no tags and no due date): expected section changes from Missing tags to Missing due date.');
@@ -749,12 +829,12 @@ test('two people author Personal views and one keeps two independently approved 
     assert.equal(providerCalls.length, callsBeforeStale);
      await maya.getByText('Save a draft first', { exact: true }).click();
      await button(maya, 'Save draft and check').press('Enter');
-    const original = await preview(maya, '4 shown · 2 hidden · 0 failed · 6 scanned.', 'Missing tags (2)', 'maya-checked-draft.png');
+    const original = await preview(maya, 'Showing 4 of your 6 tasks.', 'Missing tags (2)', 'maya-checked-draft.png');
     const configComparison = await readApi(maya, `/compare/${oldDraft.revisionId}/${original}`);
     assert.equal(configComparison.status(), 200);
     const { counts: configCounts } = await configComparison.json();
     assert.deepEqual([configCounts.newlyVisible, configCounts.newlyHidden, configCounts.unchanged], [0, 0, 6]);
-    await readLive(maya, oldDraft.revisionId, '4 shown · 2 hidden · 0 failed · 6 scanned.', 'Missing tags (2)');
+    await readLive(maya, oldDraft.revisionId, 'Showing 4 of your 6 tasks.', 'Missing tags (2)');
     await review(maya).getByRole('button', { name: 'Edit task view' }).click();
     await showRule(maya);
     await activate(maya, 'maya', original, oldDraft.revisionId);
@@ -786,7 +866,7 @@ test('two people author Personal views and one keeps two independently approved 
     await send(leo, requests.priority);
     await leo.unroute(previewRoute, trackPreview);
     assert.equal(JSON.parse(rejectionState('leo').state).preparationRejections, undefined);
-    const different = await preview(leo, '5 shown · 1 hidden · 0 failed · 6 scanned.', 'High priority (1)', 'leo-checked-draft.png');
+    const different = await preview(leo, 'Showing 5 of your 6 tasks.', 'High priority (1)', 'leo-checked-draft.png');
     assert.deepEqual(previewReads.map(url => new URL(url).pathname), [`/api/personal-review/${leoViewId}/revisions/${different}`]);
     await showConversation(leo);
     const leoComposer = leo.getByRole('textbox', { name: 'Message to Daymark assistant' });
@@ -801,7 +881,7 @@ test('two people author Personal views and one keeps two independently approved 
     await showRule(leo);
     await expect(results(leo)).toContainText('Review unavailable.');
     await results(leo).getByRole('button', { name: 'Retry review' }).tap();
-    await expect(results(leo).getByRole('status')).toHaveText('5 shown · 1 hidden · 0 failed · 6 scanned.');
+    await expect(results(leo).getByRole('status')).toHaveText('Showing 5 of your 6 tasks.');
     await showConversation(leo);
     await expect(leoComposer).toHaveValue('Keep this unsent while reading the checked draft.');
     await leoComposer.clear();
@@ -819,22 +899,22 @@ test('two people author Personal views and one keeps two independently approved 
     await expect(changes).toContainText('Has both a tag and a due date');
     assert.equal(live('maya'), original);
     await send(maya, requests.due);
-    const revised = await preview(maya, '4 shown · 2 hidden · 0 failed · 6 scanned.', 'Missing due date (2)', 'maya-due-first-draft.png');
+    const revised = await preview(maya, 'Showing 4 of your 6 tasks.', 'Missing due date (2)', 'maya-due-first-draft.png');
     assert.notEqual(revised, original);
     assert.equal((await readApi(leo, `/revisions/${revised}`)).status(), 404);
-    await readLive(maya, original, '4 shown · 2 hidden · 0 failed · 6 scanned.', 'Missing tags (2)');
+    await readLive(maya, original, 'Showing 4 of your 6 tasks.', 'Missing tags (2)');
     await review(maya).getByRole('button', { name: 'Edit task view' }).click();
     await showRule(maya);
     await activate(maya, 'maya', revised, original);
     assert.equal((await readApi(maya, `/revisions/${original}`)).status(), 404);
-    await readLive(maya, revised, '4 shown · 2 hidden · 0 failed · 6 scanned.', 'Missing due date (2)');
+    await readLive(maya, revised, 'Showing 4 of your 6 tasks.', 'Missing due date (2)');
     await expect(review(maya).getByText('Send proposal', { exact: true })).toHaveCount(1);
     await expect(review(maya).getByRole('heading', { name: 'Missing tags (1)' })).toBeVisible();
     await maya.reload();
     await maya.setViewportSize({ width: 683, height: 384 });
-    await readLive(maya, revised, '4 shown · 2 hidden · 0 failed · 6 scanned.', 'Missing due date (2)');
+    await readLive(maya, revised, 'Showing 4 of your 6 tasks.', 'Missing due date (2)');
     await maya.screenshot({ path: info.outputPath('maya-live-short.png') });
-    await readLive(leo, different, '5 shown · 1 hidden · 0 failed · 6 scanned.', 'High priority (1)');
+    await readLive(leo, different, 'Showing 5 of your 6 tasks.', 'High priority (1)');
     await expect(review(leo).getByText('Someday project task', { exact: true })).toBeVisible();
     for (const [actor, text] of [['maya', requests.tags], ['leo', requests.priority]]) {
       const payload = providerCalls.map(request => JSON.parse(request.input.find(item => item.role === 'user').content))
@@ -884,9 +964,10 @@ test('two people author Personal views and one keeps two independently approved 
     await unableToVerify(maya, 'maya');
     await showRule(maya);
 
-    await button(maya, 'Tasks').click();
-    await button(maya, 'Task view').click();
-    await button(maya, 'Compare Live and Draft').click();
+     await button(maya, 'Tasks').click();
+     await button(maya, 'Task view').click();
+     await review(maya).locator('.task-view-more > summary').click();
+     await button(maya, 'Compare Live and Draft').click();
     const comparison = maya.getByRole('region', { name: 'Live and Draft comparison' });
     await expect(comparison.getByRole('status')).toContainText('0 changed section · 0 changed order');
     const renamedSection = comparison.getByRole('listitem').filter({ hasText: 'Send proposal' });
@@ -952,8 +1033,9 @@ test('two people author Personal views and one keeps two independently approved 
     await button(maya, 'Task view').click();
     await expect(review(maya).getByLabel('Review version')).toHaveValue(revised);
     await expect(review(maya).getByRole('status')).toHaveText('Review unavailable.');
-    assert.equal((await readApi(maya, `/revisions/${revised}`)).status(), 503);
-    await button(maya, 'Edit view settings').click();
+     assert.equal((await readApi(maya, `/revisions/${revised}`)).status(), 503);
+     await review(maya).locator('.task-view-more > summary').click();
+     await button(maya, 'Edit view settings').click();
     const editor = maya.getByRole('region', { name: 'Task view settings' });
     await expect(editor.getByRole('checkbox', { name: 'Now (deleted)', exact: true })).toBeChecked();
     await expect(editor).toContainText('Editing Live v3.');
@@ -972,10 +1054,13 @@ test('two people author Personal views and one keeps two independently approved 
     await expect(card.getByText('In use · Draft unavailable', { exact: true })).toBeVisible();
     await expect(card.getByText('Approved changes ready to turn on', { exact: false })).toHaveCount(0);
     await expect(card.getByText('A Personal project referenced by this draft is deleted or unavailable.', { exact: false })).toBeVisible();
-    for (const [heading, section] of [['What’s in use', 'Missing due date (“due”)'], ['Saved draft', 'Missing tags (“due”)']]) {
-      const rules = card.getByRole('heading', { name: heading, exact: true }).locator('..');
-      await expect(rules.locator('dt')).toHaveText(['reason', 'section', 'shown']);
-      await expect(rules.locator('dd').filter({ hasText: section })).toHaveCount(1);
+     for (const [heading, sections] of [
+       ['What’s in use', ['Missing tags', 'Missing due date', 'Ready']],
+       ['Saved draft', ['Missing due date', 'Missing tags', 'Ready']],
+     ]) {
+       const rules = card.getByRole('heading', { name: heading, exact: true }).locator('..');
+       await expect(rules.getByRole('region', { name: 'Review sections' }).getByRole('listitem')).toHaveText(sections);
+       await expect(rules.locator('dt').filter({ hasText: /^(reason|section)$/ })).toHaveCount(0);
       await expect(rules).not.toContainText('Someday');
     }
     assert.deepEqual(durable(), beforeCollection);
@@ -1078,9 +1163,10 @@ test('two people author Personal views and one keeps two independently approved 
       await page.getByRole('button', { name: new RegExp(`^Continue as ${name}\\b`) }).click();
       await expect(button(page, 'Tasks')).toBeVisible();
     }
-    await button(maya, 'Tasks').click();
-    await button(maya, 'Task view').click();
-    await maya.getByText('New task view', { exact: true }).click();
+     await button(maya, 'Tasks').click();
+     await button(maya, 'Task view').click();
+     await review(maya).locator('.task-view-more > summary').click();
+     await maya.getByText('New task view', { exact: true }).click();
     await maya.getByLabel('View name').fill('High priority');
     await button(maya, 'Create task view').click();
     await expect(studio(maya).getByRole('heading', { name: 'Customization Studio: High priority' })).toBeVisible();
@@ -1140,9 +1226,10 @@ test('two people author Personal views and one keeps two independently approved 
     assert.equal((await readApi(maya, `/revisions/${highDraft}`)).status(), 404);
     assert.equal((await readApi(leo, `/revisions/${highDraft}`)).status(), 404);
     assert.equal((await postReview('settings', { ...input, excludedProjects: [seeded.leo.someday] })).status(), 409);
-    await button(maya, 'Tasks').click();
-    await openWeekly(maya);
-    await button(maya, 'Edit view settings').click();
+     await button(maya, 'Tasks').click();
+     await openWeekly(maya);
+     await review(maya).locator('.task-view-more > summary').click();
+     await button(maya, 'Edit view settings').click();
     await expect(editor).toContainText(`Editing Live v${draftVersion}.`);
     await expect(editor.getByRole('checkbox', { name: /^now \(project ID / })).toBeVisible();
     const countRevisions = () => host.db.prepare('SELECT count(*) AS count FROM extension_revisions').get().count;
@@ -1209,7 +1296,7 @@ test('two people author Personal views and one keeps two independently approved 
     for (const [name, expected] of [['High priority', highDraft], ['Weekly review', settingsDraft.revisionId]]) {
       await picker(maya).selectOption({ label: name });
       await expect(review(maya).getByLabel('Review version')).toHaveValue(expected);
-      await expect(review(maya).getByRole('status')).toContainText('shown');
+      await expect(review(maya).getByRole('status')).toContainText('Showing');
     }
     const firstHighRead = Promise.withResolvers(), late = Promise.withResolvers(), lateSettled = Promise.withResolvers();
     const highResultPath = `/api/personal-review/${highId}/revisions/${highDraft}`;
@@ -1243,7 +1330,7 @@ test('two people author Personal views and one keeps two independently approved 
     await button(mobileMaya, 'Task view').tap();
     await expect(picker(mobileMaya)).toHaveValue(highId);
     await expect(review(mobileMaya).getByLabel('Review version')).toHaveValue(highDraft);
-    await expect(review(mobileMaya).getByRole('status')).toContainText('shown');
+    await expect(review(mobileMaya).getByRole('status')).toContainText('Showing');
     await mobileMaya.evaluate(() => localStorage.setItem('daymark-task-view:maya', 'unknown-view'));
     await mobileMaya.reload();
     await button(mobileMaya, 'Task view').tap();
@@ -1251,7 +1338,8 @@ test('two people author Personal views and one keeps two independently approved 
     assert.deepEqual(durable(), beforeSwitch);
     assert.deepEqual(host.db.prepare('SELECT * FROM extension_history ORDER BY rowid').all(), historyBeforeSwitch);
     assert.equal((await postHigh('restore', { revisionId: liveId, draftVersion: 1, generation: 1 })).status(), 404);
-     await button(maya, `Restore previous view · v${afterRestart.restore.version}`).click();
+      await review(maya).locator('.task-view-more > summary').click();
+      await button(maya, `Restore previous view · v${afterRestart.restore.version}`).click();
      await expect(review(maya).getByRole('region', { name: 'Restore an earlier view' })).toContainText(`Excluded projects: ${disambiguated}`);
     await button(maya, 'Restore this view').click();
     await expect.poll(() => live('maya')).toBe(liveId);

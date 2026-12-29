@@ -80,7 +80,7 @@ export async function openMoreAboutRule(studio) {
 // The shared Studio: narrow screens show the conversation or the rule, wide ones show both.
 const side = (page, name) => page.getByRole('group', { name: 'Show', exact: true }).getByRole('button', { name });
 export async function showRule(page) {
-  if (page.viewportSize().width <= 900) await side(page, /^Rule/).click({ timeout: 45_000 });
+  if (page.viewportSize().width <= 900) await side(page, /^(Rule|Preview)\b/).click({ timeout: 45_000 });
 }
 export async function showConversation(page) {
   const conversation = side(page, 'Conversation');

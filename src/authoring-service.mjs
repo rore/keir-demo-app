@@ -346,7 +346,8 @@ export function createAuthoringService({ db, lifecycle, teamCapability, config =
     list, read, turn, confirm, cancel, availability, allowance, messages: messagePage, transcript, team,
     ...(sharedTurns && { sharedCompletion: { ...sharedTurns,
        review: shared.review, decide: shared.decide, offerReady: shared.offerReady,
-       settingsPreview: shared.settingsPreview, applySettings: shared.applySettings, settingsReceipt: shared.settingsReceipt,
+        settingsPreview: shared.settingsPreview, applySettings: shared.applySettings, settingsReceipt: shared.settingsReceipt,
+        settleSettingsDecision: shared.settleSettingsDecision,
        useSavedSettings: shared.useSavedSettings, allowsCombinedDecisions: shared.allowsCombinedDecisions } }),
     assertItemIdle(owner, extensionId) {
       if ([...live.values()].some(ctx => ctx.owner === owner && ctx.extensionId === extensionId)) {

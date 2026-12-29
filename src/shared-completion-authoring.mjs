@@ -17,7 +17,7 @@ import { TEAM_CORE_BUSINESS_CHECK, teamBusinessCheck } from './team-business-pro
 import { projectAccess, teamCreateSelection, teamProjectService } from './team-native.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
 import { PREPARED_MINI_APP, validateScopedOperations } from './mini-app-preparation.mjs';
-import { evaluatePersonalReview, PERSONAL_REVIEW, preparePersonalReview, reviewProjectPresentation } from './personal-review.mjs';
+import { evaluatePersonalReview, PERSONAL_REVIEW, preparePersonalReview, reviewProjectPresentation, validPersonalReviewResult } from './personal-review.mjs';
 import { taskViewDisplaySemantics } from './host-semantics.mjs';
 import { currentReviewSettings } from './preparation-packet.mjs';
 import { authorizedSelectionHook, canPrepareWith, readAuthoringCatalog, resolvePublishedDefinition } from './mini-app-authoring.mjs';
@@ -570,22 +570,45 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       if (previews.get(key) !== pending) throw conflict();
       previews.delete(key);
       return { status: 'QUESTIONS', ...proof };
-    }
-    return { status: 'CHECKED', ...cachePreview(context, proof, pending), changed: proof.proposal.changed, matchesLive: proof.matchesLive,
-      visibilityChanges: proof.visibilityChanges,
-      sections: proof.proposal.source.view.sections };
+     }
+     const mismatches = proof.proposal.source.cases.flatMap((scenario, index) => scenario.expected.flatMap(({ step, facts }) => {
+       const observed = proof.report.cases[index]?.rows.find(row => row.step === step);
+       return observed?.state === 'KNOWN' && validPersonalReviewResult(observed.facts) && json(facts) !== json(observed.facts)
+         ? [{ expected: facts, observed: observed.facts }] : [];
+     }));
+     return { status: 'CHECKED', ...cachePreview(context, proof, pending), changed: proof.proposal.changed, matchesLive: proof.matchesLive,
+       visibilityChanges: proof.visibilityChanges,
+       sections: proof.proposal.source.view.sections, ...(mismatches.length && { mismatches }) };
   }
-  function settingsReceipt({ actor, key, lease }, operationId, expectedHash) {
-    access(actor, key, lease);
-    const row = db.prepare(`SELECT o.body_hash,m.payload
-      FROM authoring_operations o JOIN authoring_conversations c ON c.id=o.conversation_id AND c.owner_id=o.owner_id
-      JOIN authoring_messages m ON m.conversation_id=o.conversation_id AND m.message_id=o.operation_id
-      WHERE o.owner_id=? AND o.operation_id=? AND json_extract(c.state,'$.definitionId')='daymark.review-settings/1'
-        AND json_extract(c.state,'$.targetKey')=?`).get(actor, operationId, key);
-    if (!row) return null;
-    if (expectedHash && row.body_hash !== expectedHash) throw conflict();
-    return JSON.parse(row.payload).decisionReceipt;
-  }
+   const closedDecision = 'daymark.checked-decision/closed';
+   function decisionReceipt(actor, key, operationId, expectedHash, discussionId) {
+     const rows = db.prepare(`SELECT o.conversation_id,o.body_hash,c.state
+       FROM authoring_operations o JOIN authoring_conversations c ON c.id=o.conversation_id AND c.owner_id=o.owner_id
+       WHERE o.owner_id=? AND o.operation_id=? LIMIT 2`).all(actor, operationId);
+     if (!rows.length) return null;
+     const [row] = rows;
+     const state = JSON.parse(row.state);
+     if (rows.length !== 1 || state.targetKey !== key || (discussionId === undefined
+       ? state.definitionId !== 'daymark.review-settings/1' : row.conversation_id !== discussionId)
+       || expectedHash && row.body_hash !== expectedHash) throw conflict();
+     if (row.body_hash === closedDecision) return { operationId, status: 'CLOSED' };
+     const saved = db.prepare('SELECT payload FROM authoring_messages WHERE conversation_id=? AND owner_id=? AND message_id=?')
+       .get(row.conversation_id, actor, operationId);
+     const receipt = saved && JSON.parse(saved.payload).decisionReceipt;
+     if (!receipt || receipt.operationId !== operationId || !receipt.revisionId || typeof receipt.revisionId !== 'string'
+         || !receipt.evidenceId || typeof receipt.evidenceId !== 'string'
+         || typeof receipt.applied !== 'boolean' || (discussionId !== undefined && typeof receipt.offerDigest !== 'string')) throw conflict();
+     return receipt;
+   }
+   function settingsReceipt({ actor, key, lease }, operationId, expectedHash) {
+     access(actor, key, lease);
+     if (!lifecycle.isReview(actor, target(key).id)) throw conflict();
+     return decisionReceipt(actor, key, operationId, expectedHash);
+   }
+   function settleSettingsDecision(context, operationId) {
+     return transaction(db, () => settingsReceipt(context, operationId)
+       ?? recordSettingsDecision(context.actor, context.key, operationId, closedDecision, { operationId, status: 'CLOSED' }));
+   }
   function commitChecked(proof, apply) {
     const revisionId = proof.native.save();
     const checked = proof.native.record(revisionId, proof.report);
@@ -599,9 +622,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       VALUES (?,?,?,1,?,'REVIEW_AVAILABLE',0,?,?,'[]','{}',?)`).run(id, actor, operationId, runId, now,
       json({ definitionId: 'daymark.review-settings/1', targetKey: key }), now);
     db.prepare('INSERT INTO authoring_operations VALUES (?,?,?,?,?,1)').run(id, actor, operationId, bodyHash, runId);
-    db.prepare('INSERT INTO authoring_messages VALUES (?,?,1,?,?)').run(id, actor, operationId, json({
-      decisionReceipt: receipt, ...(beforeWitness && { beforeWitness }),
-    }));
+     if (bodyHash !== closedDecision) db.prepare('INSERT INTO authoring_messages VALUES (?,?,1,?,?)').run(id, actor, operationId, json({
+       decisionReceipt: receipt, ...(beforeWitness && { beforeWitness }),
+     }));
     return receipt;
   }
   const allowsCombinedDecisions = () => preparationAdapter?.allowCombinedDecisions === true;
@@ -661,20 +684,22 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     if (previews.get(cacheKey) === preview) previews.delete(cacheKey);
     return result;
   }
-  function suggestionReceipt({ actor, key, lease, current }, operationId, expectedHash) {
-    access(actor, key, lease);
-    const row = current();
-    if (!row) return null;
-    const match = db.prepare('SELECT conversation_id,body_hash FROM authoring_operations WHERE owner_id=? AND operation_id=?')
-      .get(actor, operationId);
-    if (!match) return null;
-    if (match.conversation_id !== row.id || expectedHash && match.body_hash !== expectedHash) throw conflict();
-    const saved = db.prepare('SELECT payload FROM authoring_messages WHERE conversation_id=? AND owner_id=? AND message_id=?')
-      .get(row.id, actor, operationId);
-    const receipt = saved && JSON.parse(saved.payload).decisionReceipt;
-    if (!receipt) throw conflict();
-    return receipt;
-  }
+   function suggestionReceipt({ actor, key, lease, current }, operationId, expectedHash) {
+     access(actor, key, lease);
+     const row = current();
+     if (!row) throw conflict();
+     return decisionReceipt(actor, key, operationId, expectedHash, row.id);
+   }
+   function settleSuggestionDecision(context, operationId) {
+     return transaction(db, () => {
+       const existing = suggestionReceipt(context, operationId);
+       if (existing) return existing;
+       const row = context.current();
+       db.prepare('INSERT INTO authoring_operations VALUES (?,?,?,?,?,?)')
+         .run(row.id, context.actor, operationId, closedDecision, randomUUID(), row.version);
+       return { operationId, status: 'CLOSED' };
+     });
+   }
   async function applySuggestion(context, apply) {
     const { actor, key, lease, input, signal, current, append } = context;
     const { operationId, token, ...locator } = input;
@@ -686,9 +711,16 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const ready = () => {
       if (!preview || preview.token !== token || preview.expires <= Date.now() || previews.get(cacheKey) !== preview
           || hash(preview.input) !== hash(locator) || apply && !allowsCombinedDecisions()) throw conflict();
-    };
-    ready();
-    const proof = await checkedSuggestion({ ...context, input: locator });
+     };
+     ready();
+     let proof;
+     try {
+       proof = await checkedSuggestion({ ...context, input: locator });
+     } catch (error) {
+       const existing = transaction(db, replay);
+       if (existing) return existing;
+       throw error;
+     }
     const receipt = transaction(db, () => {
       const existing = replay();
       if (existing) return existing;
@@ -957,8 +989,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         : state.selection.revision?.extensionName ? lifecycle.displayName(actor, state.selection.revision.extensionId, state.selection.revision.extensionName)
           : 'An earlier Personal rule' } };
   }
-    return { definitionId, access, allowsDiscussions, authoringBase, startsFresh, confirm, suggestionPreview, applySuggestion, suggestionReceipt,
-      settingsPreview, applySettings, settingsReceipt, useSavedSettings, allowsCombinedDecisions,
+     return { definitionId, access, allowsDiscussions, authoringBase, startsFresh, confirm, suggestionPreview, applySuggestion, suggestionReceipt, settleSuggestionDecision,
+       settingsPreview, applySettings, settingsReceipt, settleSettingsDecision, useSavedSettings, allowsCombinedDecisions,
        editVersion(actor, key, lease, edit) {
          const { view } = lifecycleView(actor, key, lease);
          if (view.editVersions[edit.kind] !== edit.id) throw Object.assign(conflict(), { code: 'STUDIO_VERSION_CHANGED' });

@@ -872,13 +872,31 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
         const suggestionDecision = await shared.applySuggestion(context, apply);
         return { ...readRow(actor, key, lease, context.current()), suggestionDecision };
       },
-      suggestionReceipt(actor, key, operationId, lease, discussionId) {
-        access(actor, key, lease);
-        if (!token(operationId)) throw conflict();
-        const row = selectedRow(actor, key, discussionId);
-        const suggestionDecision = shared.suggestionReceipt({ actor, key, lease, current: () => row }, operationId);
-        if (!suggestionDecision) throw new AppError(404, 'That action receipt is unavailable.');
-        return { ...readRow(actor, key, lease, row), suggestionDecision };
+       suggestionReceipt(actor, key, operationId, lease, discussionId, settle = false) {
+         access(actor, key, lease);
+         if (!token(operationId)) throw conflict();
+         let row;
+         if (discussionId !== undefined) row = selectedRow(actor, key, discussionId);
+         else {
+           const existing = db.prepare('SELECT conversation_id FROM authoring_operations WHERE owner_id=? AND operation_id=? LIMIT 2')
+             .all(actor, operationId);
+           if (existing.length > 1) throw conflict();
+           if (existing.length) {
+             row = rowFor(actor, key, existing[0].conversation_id);
+             if (!row) throw conflict();
+           } else if (settle) {
+             if (db.prepare(`SELECT 1 FROM authoring_conversations WHERE ${scope} LIMIT 1 OFFSET 1`)
+               .get(actor, definitionId, key)) throw conflict();
+             row = rowFor(actor, key);
+           }
+         }
+         if (!row) throw new AppError(404, 'That action receipt is unavailable.');
+         const context = { actor, key, lease, current: () => rowFor(actor, key, row.id) };
+         const suggestionDecision = settle ? shared.settleSuggestionDecision(context, operationId)
+           : shared.suggestionReceipt(context, operationId);
+         if (!suggestionDecision) throw new AppError(404, 'That action receipt is unavailable.');
+         return { ...readRow(actor, key, lease, context.current()),
+           ...(suggestionDecision.status === 'CLOSED' ? { closedDecision: suggestionDecision } : { suggestionDecision }) };
       },
       forgetDiscussion: sessionId => currentDiscussions.delete(sessionId),
       older(actor, key, before, lease, discussionId) {

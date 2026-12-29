@@ -65,7 +65,7 @@ type MiniAppBehavior = {
   liveComparison?: { revisionId: string; version: number; rules: MiniAppReview["rules"] } | null;
   agreement: { outcomes: string[]; exclusions: string[] };
   programs: { entrypoint: string; source: string }[];
-  view?: { entrypoint: string; sectionField: string; sections: { id: string; label: string }[] };
+  view?: EvaluationView;
   settings?: { excludedProjects: string[] };
   cases: { id: string; initial: MiniAppFacts; actions: { id: string; operation: string; args: MiniAppFacts }[];
     expected: { step: string; facts: MiniAppFacts }[] }[];
@@ -87,6 +87,7 @@ type Behavior = CompletionBehavior | { gate: { when: GateCondition; linked: bool
      openProjects?: (ProjectLabel & { titles: string[] })[]; referenceTasks?: ReferenceTask[]; expect: Decision }[];
 } } | { stages: Behavior[]; stageHooks?: string[] } | { miniApp: MiniAppBehavior };
 type ConfirmResult = { status: string; revisionId: string | null; draftVersion: number | null; passed: boolean | null; eligible: boolean | null };
+export type EvaluationView = { entrypoint: string; sectionField: string; sections: { id: string; label: string }[] };
 type ConfirmInput = { runId: string; expectedVersion: number; offerDigest: string };
 type PendingConfirm = ConfirmInput & { target: string; rejected?: true };
 type SuggestionPreview = { token?: string; eligible: boolean; canApply: boolean; results: PersonalReviewResult | null;
@@ -129,6 +130,7 @@ type Review = { scope: "PERSONAL" | "TEAM"; name: string; unnamed?: boolean; dra
    legacyDraft: boolean; activeTeam: ActiveTeam | null; earlierPersonal?: LiveVersion };
 type Snapshot = { availability: { available: boolean; code?: string | null; tasks?: boolean }; conversation: Conversation | null; review: Review; savedControls?: boolean; canContinue?: boolean;
   suggestionDecision?: SuggestionReceipt;
+  closedDecision?: { operationId: string; status: "CLOSED" };
   recoveredSavedOffer?: { draftVersion: number; behavior: Behavior; current: boolean };
   recoveredConfirm?: { runId: string; expectedVersion: number; receipt: (ConfirmResult & { offerDigest: string }) | null } };
 type DiscussionLease = { id: string | null; token: string };
@@ -474,7 +476,7 @@ function ReviewSections({ view, exact = false }: { view: NonNullable<MiniAppBeha
     <ol>{view.sections.map(({ id, label }) => <li key={id}>{label}{exact && <> (<code>{id}</code>)</>}</li>)}</ol>
   </section>;
 }
-function showTasksSummary(rule: MiniAppReview["rules"][number]) {
+function showTasksSummary(rule: RuleFacts) {
   const value = rule.returns?.find(item => item.label === "shown")?.value;
   if (!value) return null;
   if (/^yes when \(?the task['’]s status is open\)?, otherwise no$/i.test(value)) return "Shows open tasks.";
@@ -482,8 +484,8 @@ function showTasksSummary(rule: MiniAppReview["rules"][number]) {
     return "Shows open tasks in included Personal projects.";
   return null;
 }
-function MiniAppRules({ review: { rules }, title, bare, changed, view }: {
-  review: MiniAppReview; title?: string; bare?: boolean; changed?: boolean; view?: MiniAppBehavior["view"];
+export function MiniAppRules({ review: { rules }, title, bare, changed, view }: {
+  review: { rules: RuleFacts[] }; title?: string; bare?: boolean; changed?: boolean; view?: MiniAppBehavior["view"];
 }) {
   return <section aria-label="What it does" className="rule-parts">
     {!bare && <h4>{changed ? "The whole rule with this change" : "What it does"}</h4>}
@@ -495,11 +497,6 @@ function MiniAppRules({ review: { rules }, title, bare, changed, view }: {
        {view?.entrypoint === rule.entrypoint ? <>
            {summary ? <p>{summary}</p> : <RuleReturns rule={{ ...rule, returns: (rule.returns ?? []).filter(item => item.label === "shown") }} />}
           <ReviewSections view={view} />
-          {!!rule.returns?.some(item => item.label === "section") && <details><summary>How tasks are placed</summary>
-            <RuleReturns rule={{ ...rule, returns: rule.returns.filter(item => item.label === "section").map(item => ({
-               ...item, value: sectionNames(item.value, view),
-            })) }} />
-          </details>}
        </> : <RuleReturns rule={rule} />}
     </section>;
     })}
@@ -693,13 +690,9 @@ function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" 
     const summaryText = <><ul>{agreement.outcomes.map((outcome, index) => <li key={index}>{outcome}</li>)}</ul>
       {agreement.exclusions.length > 0 && <><h4>Outside this rule</h4>
         <ul>{agreement.exclusions.map((exclusion, index) => <li key={index}>{exclusion}</li>)}</ul></>}</>;
-    const summaryNote = settings ? "This is the assistant’s original summary. It may describe starting defaults. The list above shows what this version uses."
-      : view ? "This is the assistant’s original summary. See the rule above for current project names."
-      : "The assistant wrote this, and it can be wrong. Daymark reads the description above from the rule itself.";
-    const assistantSummary = <>
-      {settings && <p>Excluded projects for this version: {excludedProjects}</p>}
-      <h4>The assistant’s summary</h4>
-      <p className="muted">{summaryNote}</p>{summaryText}
+     const assistantSummary = <>
+       <h4>The assistant’s summary</h4>
+       <p className="muted">Daymark reads the description above from the rule itself.</p>{summaryText}
     </>;
     return <>
       {described && !summary && !view && <ExampleGaps review={review} />}
@@ -723,7 +716,7 @@ function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" 
          </div>)}
        </section>}
       {described && (summary || view) && <ExampleGaps review={review} />}
-      {described && summary && <MoreRow title="More about this rule" hint="What happens if something goes wrong, and the assistant’s own summary">
+       {described && summary && !view && <MoreRow title="More about this rule" hint="What happens if something goes wrong, and the assistant’s own summary">
           <RuleLimits rules={review.rules} />
            {assistantSummary}</MoreRow>}
       {!summary && <>
@@ -732,7 +725,7 @@ function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" 
           <p className="muted">{outcomes ? "What happened when Daymark ran the rule." : "What should happen, step by step."}</p>
           <ShortExamples cases={cases} outcomes={outcomes} observations={observations} words={shortWords} changes={review?.examples} />
          </section> : <ExampleDetails value={examples} label={outcomes ? miniAppCheckLabel(value.miniApp) : exampleLabel} />}
-        {described && <MoreRow title="More about this rule" hint="What happens if something goes wrong, and the assistant’s own summary">
+         {described && !view && <MoreRow title="More about this rule" hint="What happens if something goes wrong, and the assistant’s own summary">
           <RuleLimits rules={review.rules} />
            {assistantSummary}</MoreRow>}
          <MoreRow title="Technical details" hint="Every exact value in the examples, and the rule’s code">
@@ -1063,6 +1056,7 @@ function ScopedDiscussions(props: StudioProps) {
   const selecting = useRef(false);
   const [selectionError, setSelectionError] = useState(false);
   const initial = useRef<Snapshot | null>(null);
+  const submitted = useRef<string | null>(null);
   const bootstrapRequest = useRef(request); bootstrapRequest.current = request;
   function stopLegacyRead() {
     recovery.current?.abort();
@@ -1142,7 +1136,12 @@ function ScopedDiscussions(props: StudioProps) {
       {legacyRead === "unavailable" && <p role="alert">The earlier confirmation could not be verified. It has not been sent again.</p>}
     </>}
     initial={archived ? null : initial.current} place={archived ? undefined : place.current}
-    selectDiscussion={(id, snapshot) => snapshot ? select(id, snapshot) : void selectCurrent(id)} viewDiscussion={(id, from) => {
+    submittedHere={!archived && submitted.current === id}
+    selectDiscussion={(id, snapshot) => {
+      submitted.current = snapshot ? id : null;
+      if (snapshot) select(id, snapshot);
+      else void selectCurrent(id);
+    }} viewDiscussion={(id, from) => {
       stopLegacyRead();
       if (!archived) place.current = { discussion: selected, ...from };
       initial.current = null;
@@ -1153,8 +1152,8 @@ function ScopedDiscussions(props: StudioProps) {
 type Anchor = { sequence: string; offset: number };
 type Place = { discussion: string; view: string; anchor: Anchor | null };
 function Discussion({ target, request, back, backLabel = "Back to Customizations", drafts, draftScope, teamControls, loadTaskView,
-  discussionId, archived, place, initial = null, selectDiscussion, viewDiscussion, returnToDiscussion, legacyPending, legacyControl }: StudioProps & {
-  discussionId?: string; archived?: boolean; initial?: Snapshot | null; selectDiscussion?: (id: string, snapshot?: Snapshot) => void;
+  discussionId, archived, place, initial = null, submittedHere = false, selectDiscussion, viewDiscussion, returnToDiscussion, legacyPending, legacyControl }: StudioProps & {
+  discussionId?: string; archived?: boolean; initial?: Snapshot | null; submittedHere?: boolean; selectDiscussion?: (id: string, snapshot?: Snapshot) => void;
   place?: Place; viewDiscussion?: (id: string, from: Omit<Place, "discussion">) => void; returnToDiscussion?: () => void;
   legacyPending?: PendingConfirm | null; legacyControl?: React.ReactNode;
 }) {
@@ -1203,6 +1202,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const heading = useRef<HTMLHeadingElement>(null), setupInvoker = useRef<HTMLButtonElement>(null);
   const [setupFocus, setSetupFocus] = useState<{ invoker: HTMLButtonElement | null; refreshed: boolean }>();
   const list = useRef<HTMLDivElement>(null), follow = useRef(true), action = useRef(false);
+  const scrollPosition = useRef(0);
   const proposalCard = useRef<HTMLElement>(null), savedCard = useRef<HTMLElement>(null);
   const savedHeading = useRef<HTMLHeadingElement>(null);
   const returned = !archived && place?.discussion === discussionId ? place : undefined, historyButton = useRef<HTMLButtonElement>(null);
@@ -1287,7 +1287,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const before = history ? history.before : conversation?.before;
   const latestMessage = conversation?.messages.at(-1)?.sequence;
   const lastMessage = useRef<typeof latestMessage>(undefined);
-  const awaitingReply = useRef(false);
+  const awaitingReply = useRef(submittedHere && !place);
   const accept = (next: Snapshot, readConfirm = false, order = ++snapshotOrder.current.issued) => {
     if (discussionId && (discussionId === "new" ? next.conversation !== null : next.conversation?.id !== discussionId)) return;
     if (order < snapshotOrder.current.applied) return;
@@ -1370,7 +1370,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
     void bindDiscussion(controller.signal).catch(() => { if (!controller.signal.aborted) setDiscussionLease(undefined); });
     return () => controller.abort();
   }, [draftPath, archived, openDiscussionId, needsDiscussionBinding]);
-  useLayoutEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
+  useLayoutEffect(() => {
+    (submittedHere && !place ? document.getElementById("studio-message") : heading.current)?.focus({ preventScroll: true });
+  }, []);
   // History can't take the focus until the discussion has loaded.
   const returnFocus = useRef(!!returned);
   useEffect(() => {
@@ -1433,7 +1435,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
     (conversation.code.startsWith("PROVIDER_REPLY_") || ["PROVIDER_RESPONSE_INVALID", "PROVIDER_TIMEOUT", "PROVIDER_UNAVAILABLE"].includes(conversation.code));
    const replyRecovery = replyFailed && !uncertain && !error && !decisionUnverified ? conversation : null;
   const checkedReply = replyRecovery && replyReadback?.runId === replyRecovery.runId ? replyReadback : null;
-  function finishFirstTurn(next: Snapshot) {
+   function finishFirstTurn(next: Snapshot) {
     const id = next.conversation?.id;
     if (!id || id === "new" || !selectDiscussion) throw new Error("Missing discussion");
     rememberFirstTurn(null);
@@ -1535,9 +1537,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
     } else if (discussionId === "new" && !conversation) {
       // A new discussion starts at its own first words, not at the saved rule below them.
       list.current.scrollTop = 0;
-    } else if (awaitingReply.current && follow.current && hasNewMessage && (!conversation?.offer || !changed)) {
-      // Show the reply even when a long saved rule or the retained suggestion follows it.
-      list.current.querySelector(`[data-sequence="${latestMessage}"]`)?.scrollIntoView({ block: "nearest" });
+    } else if (awaitingReply.current && hasNewMessage) {
+      // Show the new turn even when Send was pressed while reading older messages.
+      list.current.querySelector(`[data-sequence="${latestMessage}"]`)?.scrollIntoView({ block: "start" });
       if (!running(conversation)) awaitingReply.current = false;
     } else if (changed && (follow.current || wasProposal && typeof currentDecision === "number")) {
       awaitingReply.current = false;
@@ -1551,6 +1553,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   function measure() {
     const node = list.current;
     if (!node) return;
+    scrollPosition.current = node.scrollTop;
     follow.current = node.scrollHeight - (node.scrollTop + node.clientHeight) < 24;
     setAtEnd(follow.current);
   }
@@ -1610,16 +1613,37 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
      setError("");
      setReadNotice(receipt.applied ? "The checked change was turned on." : "The checked draft was saved for later.");
      setSelection(undefined);
-     setView("rule");
-     if (receipt.applied && loadTaskView && next.review.on && next.review.editVersions?.live === receipt.revisionId) back();
-   }
+      setView("rule");
+      if (receipt.applied && loadTaskView && next.review.on && next.review.editVersions?.live === receipt.revisionId) back();
+      else focusSavedResult();
+    }
+    function focusSavedResult() {
+      requestAnimationFrame(() => {
+        if (document.activeElement !== document.body && document.activeElement instanceof HTMLElement
+          && !document.activeElement.matches(":disabled")) return;
+        const target = [savedHeading.current, rulePane.current, heading.current].find(element => element?.getClientRects().length);
+        target?.focus({ preventScroll: true });
+      });
+    }
     async function readSuggestionDecision(operation: SuggestionOperation) {
      if (action.current) return;
      action.current = true; setBusy("read-decision");
-     const signal = lifecycle.current?.signal;
-     try {
-        const next = await requestRef.current<Snapshot>(endpoint(`suggestion-operations/${encodeURIComponent(operation.operationId)}`), "GET", undefined, signal);
-        if (!signal?.aborted) finishSuggestion(next, operation);
+      const signal = lifecycle.current?.signal;
+      try {
+         const path = endpoint(`suggestion-operations/${encodeURIComponent(operation.operationId)}`);
+         const next = await requestRef.current<Snapshot>(path, "GET", undefined, signal).catch(failure => {
+           if ((failure as { status?: number })?.status !== 404 || signal?.aborted) throw failure;
+           return requestRef.current<Snapshot>(path, "POST", {}, signal);
+         });
+         if (signal?.aborted) return;
+         if (!next.suggestionDecision && next.closedDecision?.operationId === operation.operationId && next.closedDecision.status === "CLOSED") {
+           storeTab(suggestionKey, null);
+           setSuggestionOperation(null);
+           setPreview(undefined);
+           accept(next);
+           setError("");
+           setReadNotice("That decision wasn’t saved and can no longer go through. Check the suggestion again before deciding.");
+         } else finishSuggestion(next, operation);
      } catch {
        if (!signal?.aborted) setError("Daymark couldn’t verify that decision. It has not been sent again.");
      } finally { action.current = false; setBusy(""); }
@@ -1652,14 +1676,8 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
        const next = await requestRef.current<Snapshot>(endpoint(apply ? "apply-suggestion" : "save-suggestion"), "POST",
          { ...exact, operationId, token: result.token }, signal);
         if (!signal?.aborted) finishSuggestion(next, operation);
-     } catch (failure) {
-       if (signal?.aborted) return;
-       if ((failure as { status?: number })?.status === 409) {
-         storeTab(suggestionKey, null);
-         setSuggestionOperation(null);
-         setPreview(undefined);
-         setError("This suggestion changed or its check expired. Check it again before deciding.");
-       } else setError("Daymark can’t tell whether the decision was saved. Check saved work.");
+      } catch {
+        if (!signal?.aborted) setError("Daymark can’t tell whether the decision was saved. Check saved work.");
      } finally { action.current = false; setBusy(""); }
    }
    async function send(command: string, body: object, pending?: PendingConfirm, firstOperation?: string) {
@@ -1691,10 +1709,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
           requestAnimationFrame(() => rulePane.current?.focus({ preventScroll: true }));
         }
         // The rechecked version is a new one. Keep it open so the person can go on to approve it.
-        if (command === "recheck") setOpenedEarlierRule(`${next.conversation?.runId ?? "new"}:${next.review.draftVersion}`);
-        if (["confirm", "activate", "approve", "disable", "recheck"].includes(command)) requestAnimationFrame(() => {
-          if (document.activeElement === document.body) savedHeading.current?.focus({ preventScroll: true });
-        });
+         if (command === "recheck") setOpenedEarlierRule(`${next.conversation?.runId ?? "new"}:${next.review.draftVersion}`);
+         if (["confirm", "activate", "approve", "disable", "recheck"].includes(command)) focusSavedResult();
+         if (command === "undo-suggestion") requestAnimationFrame(focusComposer);
          if (command === "turn") changeText("");
       }
     } catch (failure) {
@@ -1732,6 +1749,12 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
        } else if (!pending) setError("The action could not be verified. Check saved work before continuing.");
     } finally { action.current = false; setBusy(""); }
   }
+  function focusComposer() {
+    if (document.activeElement === document.body || document.activeElement?.matches(":disabled")) {
+      const composer = document.getElementById("studio-message");
+      (composer?.getClientRects().length ? composer : rulePane.current)?.focus({ preventScroll: true });
+    }
+  }
   const stop = async () => {
     if (!conversation || !live || stopping) return;
     const signal = lifecycle.current?.signal;
@@ -1739,7 +1762,11 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
     setError("");
     try {
       const next = await requestRef.current<Snapshot>(endpoint("cancel"), "POST", { runId: conversation.runId, expectedVersion: conversation.version }, signal);
-      if (!signal?.aborted) accept(next);
+      if (!signal?.aborted) {
+        accept(next);
+        if (lastRequest && ["CANCELLING", "CANCELLED"].includes(next.conversation?.status ?? "")) changeText(text || lastRequest);
+        requestAnimationFrame(focusComposer);
+      }
     } catch {
       if (!signal?.aborted) setError("Daymark could not tell whether the request stopped. Check saved work.");
     } finally { setStopPending(false); }
@@ -1850,7 +1877,8 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
         ? "If you resume, your next request will use the latest saved draft. The view in use stays the same until you choose a replacement."
         : "If you resume, your next request will be based on the project’s latest saved version. The rule in use stays the same until you turn on a replacement."}</p>}
     </header>
-      {suggestionOperation && !busy ? <div className="rs-error" role="alert">{error || "Daymark hasn’t verified the last decision."}{" "}
+       {suggestionOperation && !busy ? <div className="rs-error" role="alert">{error || "Daymark hasn’t verified the last decision."}{" "}
+         If it wasn’t saved, checking will stop it.{" "}
         <button type="button" className="shared-readback" onClick={() => void readSuggestionDecision(suggestionOperation)}>Check saved work</button></div>
         : decisionUnverified ? <div className="rs-error" role="alert">{decisionUnverified}{" "}<button type="button" className="shared-readback" onClick={() => void readSavedState()}>Check saved work</button></div>
        : refusal && !firstTurn ? <p role="alert">{refusal}</p> : error ? <p role="alert">{error}</p> : firstTurn && !busy ?
@@ -1869,10 +1897,18 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
     <div className={`studio-panes${hasRule ? "" : " alone"}`} data-view={view} inert={!!discussionList}>
     {hasRule && <div className="studio-switch" role="group" aria-label="Show">
       <button type="button" aria-pressed={view === "talk"} onClick={() => setView("talk")}>Conversation</button>
-       <button type="button" aria-pressed={view === "rule"} onClick={() => setView("rule")}>Rule{presentedOffer && <span className="studio-new"> · {seenOffer === offered || !pendingOffer ? "Proposed" : "Proposal ready"}</span>}</button>
+        <button type="button" aria-pressed={view === "rule"} onClick={() => setView("rule")}>{loadTaskView ? "Preview" : "Rule"}{presentedOffer && <span className="studio-new"> · {seenOffer === offered || !pendingOffer ? "Proposed" : "Proposal ready"}</span>}</button>
     </div>}
     <div className="studio-talk">
-    <div ref={list} className="rs-messages" aria-label="Studio conversation" tabIndex={0} onScroll={measure}>
+     <div ref={list} className="rs-messages" aria-label="Studio conversation" tabIndex={0} onScroll={event => {
+       if (event.currentTarget.scrollTop < scrollPosition.current) awaitingReply.current = false;
+       measure();
+     }}
+       onWheel={event => { if (event.deltaY < 0) awaitingReply.current = false; }}
+       onTouchMove={() => { awaitingReply.current = false; }}
+       onKeyDown={event => {
+         if (["ArrowUp", "PageUp", "Home"].includes(event.key)) awaitingReply.current = false;
+       }}>
       {archived && <h2>Saved discussion · Read only</h2>}
       {discussionId === "new" && <section className="customization-empty" aria-label="New discussion">
         <h2>New discussion</h2>
@@ -1887,7 +1923,10 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
           {message.receipt?.status === "UNSAVED" && confirmationNeedsAttention && confirmation?.status === "UNSAVED" ? null
            : message.receipt?.status === "CHECKED" ? <p>{message.receipt.eligible
            ? "The draft was saved and its examples matched." : "The examples passed, but the draft did not qualify for approval."}</p>
-             : message === proposalMessage ? null : message.role === "assistant" ? replyText(message.text) : <p>{message.text}</p>}
+              : message === proposalMessage ? null : message.role === "assistant"
+                ? replyText(message.offer && /^Review what this proposal would do and what should happen in the examples\. It hasn['’]t been saved as a draft\.$/.test(message.text)
+                  ? closed(`Suggested: ${behaviorLabel(message.offer)}`) : message.text)
+                : <p>{message.text}</p>}
            {message === proposalMessage && liveCard}
            {message.offer && message !== proposalMessage &&
            <details><summary>View original proposal</summary>
@@ -1927,7 +1966,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
          {review?.legacyDraft && !conversation?.offer && <p>This project has an earlier Team draft.{teamControls && <> <button type="button" className="studio-link" onClick={teamControls.openEarlier}>Read or continue it</button></>}</p>}
     </div>
      <div className="shared-studio-tools">
-       {!atEnd && <button type="button" className="shared-jump" onClick={() => {
+        {!atEnd && !!latestMessage && <button type="button" className="shared-jump" onClick={() => {
         if (list.current) list.current.scrollTop = list.current.scrollHeight;
        measure();
      }}>Jump to latest</button>}
@@ -1936,7 +1975,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
            : checkedReply ? "Daymark couldn’t check saved work." : "See what Daymark kept."}{" "}
          Checking won’t send your message again.{pendingOffer?.retained && <> Your earlier suggestion is unchanged.</>}
       </p>}
-          {!suggestionOperation && !decisionUnverified && (!!error || slow || !!legacyPending || !!firstTurn || uncertain || unavailable || unreachable || replyFailed || !!confirmationNeedsAttention || !!readNotice) && <button type="button" className="shared-readback" aria-describedby={replyRecovery ? "studio-reply-recovery" : undefined}
+           {!suggestionOperation && !decisionUnverified && (!!error || slow || !!legacyPending || !!firstTurn || uncertain || unavailable || unreachable || replyFailed || !!confirmationNeedsAttention) && <button type="button" className="shared-readback" aria-describedby={replyRecovery ? "studio-reply-recovery" : undefined}
           disabled={!!firstTurn && !!busy} onClick={() => void readSavedState()}>{firstTurn ? "Check saved result" : "Check saved work"}</button>}
        {readNotice && <p role="status">{readNotice}</p>}
        {legacyControl}
@@ -1991,7 +2030,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
        {showProposal && <section ref={proposalCard} className="shared-proposal" aria-label="Current proposal">
         <div className="shared-decision">
               <h3 tabIndex={-1}>{archived ? "Proposed in this discussion" : revising ? "Proposed change" : loadTaskView ? "Proposed task view" : "Proposed rule"}</h3>
-             <p className="state-badge">Not saved</p>
+            <p className="state-badge">{suggestionOperation ? "Decision unverified" : "Not saved"}</p>
              {pendingOffer?.editKind && <p>Based on {pendingOffer.editKind === "proposal" ? "the earlier proposal"
                : pendingOffer.editKind === "live" ? liveVersion?.version == null ? "Live" : `Live v${liveVersion.version}` : `Draft v${review?.draftVersion}`}.</p>}
             {pendingOffer?.retained && <p>{retainedProposalNote}</p>}
@@ -2132,7 +2171,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
           : review.activeTeam?.status === "off" ? neutral ? "No rule is in use." : "No rule is on for new tasks."
           : "The current Team rule could not be verified."
           : loadTaskView ? review.inUse ? "Another version of this Task view is in use." : "No Task view is in use."
-            : review.inUse ? `In use now: ${review.inUse}` : "No rule is in use here."}</p>}
+             : review.inUse ? `In use now: ${review.inUse}` : review.turnedOff ? "This rule is turned off." : "No rule is in use here."}</p>}
           {!switchVersions && !archived && !decisionUnverified && review?.earlierPersonal && <section className="shared-proposal" aria-label="Earlier version in use">
           <h3>{personalLabel(review, review.earlierPersonal.behavior)}</h3>
           <p className="shared-decision-state">{review.earlierPersonal.version !== null && <>Version {review.earlierPersonal.version} · </>}In use now</p>

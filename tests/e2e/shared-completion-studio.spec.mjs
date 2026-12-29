@@ -2487,6 +2487,9 @@ test(`${scope} at ${width}: shared request progress and Stop settle without repl
     await expect.poll(host.awaiting).toBe(true);
     await stopWorking('Checking the rules…', 'proposing');
     await expect(page.getByText('You stopped this request. It saved no draft and changed no rule. The AI service may still charge for work it had started.', { exact: true })).toBeVisible();
+    const composer = page.getByRole('textbox', { name: 'Message to Daymark assistant' });
+    await expect(composer).toHaveValue(followUpRequest);
+    await expect(composer).toBeFocused();
     expect(await readSettled()).toMatchObject({ status: 'CANCELLED', offer: null, confirmation: null });
     expect(commands).toEqual(['turn', 'cancel']);
 
@@ -2926,6 +2929,8 @@ test('older messages keep their anchor and typed offer facts support a scoped ed
     await send(page, editRequest);
     const card = view.locator('.studio-card');
     await expect(card.getByRole('button', { name: 'Review', exact: true })).toBeAttached();
+    await expect(card).toBeInViewport();
+    await view.evaluate(node => { node.scrollTop = 0; });
     await expect(page.getByRole('button', { name: 'Jump to latest' })).toBeVisible();
     await page.getByRole('button', { name: 'Jump to latest' }).click();
     await expect(card).toBeInViewport();

@@ -1291,6 +1291,9 @@ function Workspace({
   const open = tasks.filter((task) => task.status === "open");
   const completed = tasks.filter((task) => task.status === "completed");
   function taskRow(task: Task) {
+    const linked = completionHold?.taskId === task.id
+      ? tasks.filter(child => child.projectId === task.projectId && child.parentTaskId === task.id && child.status === "open")
+      : [];
     return (
       <li key={task.id} className={`task-row ${task.status}`}>
         <button
@@ -1326,9 +1329,13 @@ function Workspace({
         {task.assigneeName && <small className="task-assignee">Assigned to {task.assigneeName}{task.assigneeId === session.user.id && " (you)"}</small>}
         {task.tags.length > 0 && <small className="task-tags">{task.tags.map(tag => <span key={tag}><span className="sr-only">Tag: </span>{tag}</span>)}</small>}
         {completionReason(task) && <small id={"task-reason-" + task.id} className="muted task-reason">{completionReason(task)}</small>}
-        {task.status === "open" && completionHold?.taskId === task.id && <p className="task-completion-hold">
-          <strong>This task stayed open.</strong> The rule said: “{completionHold.message}”
-        </p>}
+         {task.status === "open" && completionHold?.taskId === task.id && <div className="task-completion-hold">
+           <p><strong>This task stayed open.</strong> The rule said: “{completionHold.message}”</p>
+           {linked.map(child => <p key={child.id}>{child.title}{" "}
+             <button type="button" className="quiet-button" onClick={() => openCreatedTask(child)}>
+               Open linked task<span className="sr-only">: {child.title}</span>
+             </button></p>)}
+         </div>}
         {(task.priority === "high" || task.priority === "low" || task.dueAt) && <small className="muted">
           {task.priority === "high" ? "High priority" : task.priority === "low" ? "Low priority" : ""}
           {(task.priority === "high" || task.priority === "low") && task.dueAt && " · "}

@@ -230,6 +230,7 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     return value;
   };
   const noQuery = request => { if (Object.keys(request.query).length) throw new AppError(400, 'This customization request takes no query fields.'); };
+  const emptyObject = value => value && typeof value === 'object' && !Array.isArray(value) && !Object.keys(value).length;
   const pageQuery = request => {
     if (Object.keys(request.query).some(key => key !== 'before') || request.query.before !== undefined
         && (typeof request.query.before !== 'string' || !/^[A-Za-z0-9_-]{1,2048}$/.test(request.query.before))) throw new AppError(400, 'Use a valid page cursor.');
@@ -383,6 +384,11 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
       const receipt = studio.settingsReceipt(context, request.params.operationId);
       if (!receipt) throw new AppError(404, 'That settings decision is unavailable.');
       return receipt;
+    });
+    app.post('/api/personal-review/:extensionId/settings-operations/:operationId', { bodyLimit: 2048 }, request => {
+      const context = reviewContext(request);
+      if (!settingsToken(request.params.operationId) || !emptyObject(request.body)) throw new AppError(400, 'Use the original decision.');
+      return lifecycleResponse(studio.settleSettingsDecision(context, request.params.operationId));
     });
   }
   app.post('/api/personal-review/:extensionId/settings', async (request, reply) => {
@@ -641,6 +647,11 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     app.get('/api/shared-studio/:target/suggestion-operations/:operationId', request => {
       const args = context(request), [actor, key, lease] = args;
       return studioResponse(args, studio.suggestionReceipt(actor, key, request.params.operationId, lease, discussion(request)));
+    });
+    app.post('/api/shared-studio/:target/suggestion-operations/:operationId', { bodyLimit: 2048 }, request => {
+      const args = context(request), [actor, key, lease] = args;
+      if (!emptyObject(request.body)) throw new AppError(400, 'Use the original decision.');
+      return studioResponse(args, studio.suggestionReceipt(actor, key, request.params.operationId, lease, discussion(request), true));
     });
     for (const command of ['turn', 'confirm', 'cancel', 'approve', 'activate', 'disable', 'recheck']) app.post(`/api/shared-studio/:target/${command}`, async (request, reply) => {
       const args = context(request), [actor, key, lease] = args, id = discussion(request);

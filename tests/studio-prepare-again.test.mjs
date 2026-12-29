@@ -143,30 +143,56 @@ test('Shown Send and single-use Undo preserve the original Live base through rec
     assert.equal(response.statusCode, 200, response.body);
     return response.json();
   };
-  const proof = await preview();
-  assert.equal(proof.canApply, true);
-  assert.deepEqual(native(), before);
-  const action = { ...locator, token: proof.token, operationId: randomUUID() };
+   const proof = await preview();
+   assert.equal(proof.canApply, true);
+   assert.deepEqual(native(), before);
+   const dropped = { ...locator, token: proof.token, operationId: randomUUID() };
+   const settlement = `suggestion-operations/${dropped.operationId}`;
+   assert.equal((await actor(route(settlement))).statusCode, 404);
+   await post(`suggestion-operations/${undo.operationId}`, {}, 409);
+   const closedDecision = { operationId: dropped.operationId, status: 'CLOSED' };
+   assert.deepEqual((await post(settlement, {})).closedDecision, closedDecision);
+   // A still-valid preview is insufficient: the original operation itself is closed.
+   await post('apply-suggestion', dropped, 409);
+   assert.deepEqual(native(), before);
+   const action = { ...locator, token: proof.token, operationId: randomUUID() };
   db.exec("CREATE TEMP TRIGGER stop_apply BEFORE INSERT ON team_activations BEGIN SELECT RAISE(ABORT, 'activation failed'); END");
   await post('apply-suggestion', action, 500);
   assert.deepEqual(native(), before);
   db.exec('DROP TRIGGER stop_apply');
-  const applied = await post('apply-suggestion', action);
-  const decision = applied.suggestionDecision;
+   const [applied, duplicate] = await Promise.all([post('apply-suggestion', action), post('apply-suggestion', action)]);
+   const decision = applied.suggestionDecision;
+   assert.deepEqual(duplicate.suggestionDecision, decision);
   assert.equal(decision.applied, true);
   assert.ok(decision.activationId && decision.approvalId && decision.evidenceId);
   assert.equal(applied.review.on, true);
   assert.equal(applied.conversation.offer, null);
   assert.equal(db.prepare('SELECT count(*) n FROM team_revisions').get().n, before[1].length + 1);
   await post('confirm', locator, 409);
-  await app.close();
-  await boot();
-  const recoveredReceipt = await actor(route(`suggestion-operations/${action.operationId}`));
+   await app.close();
+   await boot();
+   assert.deepEqual((await post(settlement, {})).closedDecision, closedDecision);
+   await post('save-suggestion', dropped, 409);
+   const recoveredReceipt = await actor(route(`suggestion-operations/${action.operationId}`));
   assert.equal(recoveredReceipt.statusCode, 200, recoveredReceipt.body);
-  assert.deepEqual(recoveredReceipt.json().suggestionDecision, decision);
-  assert.deepEqual((await post('apply-suggestion', action)).suggestionDecision, decision);
-  await post('apply-suggestion', { ...action, token: randomUUID() }, 409);
-  assert.equal(providerCalls, dispatched);
+   assert.deepEqual(recoveredReceipt.json().suggestionDecision, decision);
+   assert.deepEqual((await post(`suggestion-operations/${action.operationId}`, {})).suggestionDecision, decision);
+   assert.deepEqual((await post('apply-suggestion', action)).suggestionDecision, decision);
+   await post('apply-suggestion', { ...action, token: randomUUID() }, 409);
+   const [other] = db.prepare(`INSERT INTO authoring_conversations
+     SELECT ?,owner_id,?,0,?,'IDLE',0,updated_at,state,'[]','{}',created_at
+     FROM authoring_conversations WHERE id=? RETURNING id`)
+     .all(randomUUID(), randomUUID(), randomUUID(), discussion);
+   const unqualified = `${path}/suggestion-operations/${action.operationId}`;
+   assert.deepEqual((await (await actor(unqualified)).json()).suggestionDecision, decision);
+   assert.deepEqual((await (await actor(unqualified, {})).json()).suggestionDecision, decision);
+   assert.equal((await actor(`${unqualified}?discussion=${other.id}`, {})).statusCode, 409);
+   const unknown = randomUUID();
+   const absent = `${path}/suggestion-operations/${unknown}`;
+   assert.equal((await actor(absent)).statusCode, 404);
+   assert.equal((await actor(absent, {})).statusCode, 409);
+   assert.equal(db.prepare('SELECT 1 FROM authoring_operations WHERE operation_id=?').get(unknown), undefined);
+   assert.equal(providerCalls, dispatched);
 });
 
 async function fixture(t, personal = false) {
