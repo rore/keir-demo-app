@@ -38,6 +38,7 @@ const facts: Record<string, Record<string, string>> = {
 const fact = (key: string, value: unknown) => facts[key]?.[String(value)] ?? "No supported observation was recorded";
 const identity = (value: unknown): string => JSON.stringify(value, (_, v) => v && typeof v === "object" && !Array.isArray(v)
   ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v);
+export const sameJsonValue = (left: unknown, right: unknown) => identity(left) === identity(right);
 export function replyText(text: string) {
   const inline = (line: string) => line.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/).map((part, i) =>
     part.startsWith("**") && part.endsWith("**") && part.length > 4 ? <strong key={i}>{part.slice(2, -2)}</strong>

@@ -54,6 +54,8 @@ function offerProblem(code, inUse) {
     case 'EXAMPLES_INCOMPLETE': return { reason: 'Daymark couldn’t verify the proposal.' };
     case 'EXAMPLES_UNAVAILABLE': return { reason: 'Daymark couldn’t finish checking the proposal.' };
     case 'PROJECT_UNAVAILABLE': return problem('The proposal names a Personal project Daymark couldn’t verify.', 'Use the exact name of an available Personal project.');
+    case 'LINK_UNAVAILABLE': return problem('Daymark couldn’t check that one step leads to the next.',
+      'Describe what the first step changes and what the next step should do if that change didn’t happen.');
     case 'CAPABILITY_UNAVAILABLE': case 'MODEL_NOT_AVAILABLE': case 'OPERATION_NOT_AVAILABLE': return problem('The rule needs something Daymark can’t do.', 'Ask what a rule can do here, then change the request.');
     case 'CANDIDATE_TOO_LARGE': return problem('The rule and its examples were too large.', 'Ask for a smaller rule.');
     default: return { reason: 'The proposal didn’t pass Daymark’s checks.' };
@@ -344,7 +346,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         if (view.editVersions.live !== prior.edit.id) return null;
         if (compare) comparisonRules = comparison(scope, proposal, entries, { id: prior.edit.id, version: view.on ? view.draftVersion
           : view.activeTeam?.status === 'on' ? view.activeTeam.version : view.earlierPersonal?.version ?? null });
-       } else if (compare && prior.edit?.kind === 'proposal') {
+        } else if (compare && (prior.edit?.kind === 'proposal'
+            || prior.edit?.kind === 'draft' && proposal.source.view?.entrypoint === PERSONAL_REVIEW)) {
+          if (prior.edit.kind === 'draft') comparisonRules = comparison(scope, proposal, entries);
          liveComparison = null;
          try {
            const { view, liveUnavailable } = lifecycleView(actor, key, lease);
@@ -435,11 +439,10 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
        ...(review && { review }),
       ...(report && { observations: report.cases.map(({ rows }) => rows), outcomes: report.outcomes }) } };
   }
-  function startsFresh(actor, key, authorize) {
+  function startsFresh(actor, key, authorize, explicitNew) {
     if (target(key).scope !== 'TEAM') return false;
-    // Nothing is in use after an earlier rule was. The latest draft may be newer than the rule that was stopped, and is just as inactive.
     const { revisionId, selectionRevisionId, generation } = authoringBase(actor, key, authorize, true);
-    return !!revisionId && selectionRevisionId === null && generation > 0;
+    return selectionRevisionId === null && (explicitNew || !!revisionId && generation > 0);
   }
   function authoringBase(actor, key, authorize, prepared = false) {
     authorize();
@@ -486,7 +489,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const scopeDigest = hash(before);
     const deadline = AbortSignal.timeout(15000), checkSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
     const report = await native.check(authorize, checkSignal);
-    let results = null, matchesLive = false, comparisonComplete = true;
+    let results = null, matchesLive = false, comparisonComplete = true, comparedLive = false;
     let visibilityChanges = [];
     if (binding) {
       const { artifact, host } = binding, { view, params } = proposal.source;
@@ -495,17 +498,21 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       const deadline = { clock, expiresAtMs: clock.nowMs() + 1000 };
       results = await evaluatePersonalReview({ snapshot: before.tasks, sections: view.sections, evaluate, authorize, signal: checkSignal, deadline });
       const liveId = proposal.base.hookSelections?.[PERSONAL_REVIEW]?.revisionId;
-      if (context.settings && liveId && !results.truncated && !results.failed) {
+      if (liveId && !results.truncated && !results.failed) {
         const live = lifecycle.personalReviewRevision(actor, id, liveId);
-        const actual = await evaluatePersonalReview({ snapshot: before.tasks, sections: live.sections,
-          evaluate: preparePersonalReview(live.artifactBytes, live), authorize, signal: checkSignal, deadline });
-        comparisonComplete = !actual.failed && !actual.truncated;
-        matchesLive = comparisonComplete && json(actual.sections) === json(results.sections);
-        if (comparisonComplete && !matchesLive) {
-          const shown = result => new Map(result.sections.flatMap(({ label, tasks }) => tasks.map(task => [task.id, label])));
-          const earlier = shown(actual), next = shown(results);
-          visibilityChanges = before.tasks.tasks.flatMap(({ id, title, projectName }) =>
-            earlier.has(id) === next.has(id) ? [] : [{ title, projectName, before: earlier.get(id) ?? null, after: next.get(id) ?? null }]);
+        const excluded = settings => [...(settings?.excludedProjects ?? [])].sort();
+        if (context.settings || json(excluded(params)) !== json(excluded(live.params))) {
+          const actual = await evaluatePersonalReview({ snapshot: before.tasks, sections: live.sections,
+            evaluate: preparePersonalReview(live.artifactBytes, live), authorize, signal: checkSignal, deadline });
+          comparisonComplete = !actual.failed && !actual.truncated;
+          comparedLive = comparisonComplete;
+          matchesLive = comparisonComplete && json(actual.sections) === json(results.sections);
+          if (comparisonComplete && !matchesLive) {
+            const shown = result => new Map(result.sections.flatMap(({ label, tasks }) => tasks.map(task => [task.id, label])));
+            const earlier = shown(actual), next = shown(results);
+            visibilityChanges = before.tasks.tasks.flatMap(({ id, title, projectName }) =>
+              earlier.has(id) === next.has(id) ? [] : [{ title, projectName, before: earlier.get(id) ?? null, after: next.get(id) ?? null }]);
+          }
         }
       }
     }
@@ -520,8 +527,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       && comparisonComplete && (!results || !results.failed && !results.truncated);
     const examples = report.cases.map(({ caseDigest, rows, invocations }) => ({ caseDigest, rows, invocations }));
     const material = hash({ scopeDigest, results, examples, outcomes: report.outcomes, executable: report.executableIdentity,
-      matchesLive, visibilityChanges, beforeWitness: proposal.beforeWitness });
-    return { native, report, eligible, results, matchesLive, visibilityChanges, material, assertCurrent };
+      comparedLive, matchesLive, visibilityChanges, beforeWitness: proposal.beforeWitness });
+    return { native, report, eligible, results, comparedLive, matchesLive, visibilityChanges, material, assertCurrent };
   }
   const reviewSnapshot = actor => ({ tasks: tasks.personalReviewSnapshot(actor),
     projects: db.prepare(`SELECT id,name FROM projects WHERE owner_id=? AND mode='PERSONAL' AND deleted_at IS NULL ORDER BY id`).all(actor) });
@@ -544,7 +551,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       previews.set(key, { token, expires: Date.now() + 120000, input: context.input, material: proof.material });
     } else previews.delete(key);
     return { ...(token && { token }), eligible: proof.eligible, canApply: proof.eligible && allowsCombinedDecisions(),
-      results: proof.results, outcomes: proof.report.outcomes, observations: proof.report.cases.map(({ rows }) => rows) };
+      results: proof.results, outcomes: proof.report.outcomes, observations: proof.report.cases.map(({ rows }) => rows),
+      ...(!context.settings && proof.comparedLive && { visibilityChanges: proof.visibilityChanges }) };
   }
   async function suggestionPreview(context) {
     const pending = beginPreview(context);
@@ -1022,7 +1030,10 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
          : view.on ? { version: view.draftVersion } : view.earlierPersonal;
        const selected = liveUnavailable ? null : candidate;
        const status = selected ? 'LIVE' : liveUnavailable || team?.status === 'unavailable' || view.inUse ? 'BLOCKED' : 'OFF';
-        return { ...(personalReview && { taskView: { name: view.name } }),
+         const liveBehavior = view.on ? view.behavior : view.earlierPersonal?.behavior;
+         const liveSettings = selected && liveBehavior?.miniApp?.settings;
+         return { ...(personalReview && { taskView: { name: view.name,
+           ...(selected && { inUse: { version: selected.version, settings: liveSettings || null } }) } }),
           selection: { status, ...(selected && { version: selected.version }) },
          draft: base.revisionId && !base.fresh ? { revisionId: base.revisionId, version: view.draftVersion,
            checked: !!view.checked || view.eligible || view.approved, eligible: view.eligible, approved: view.approved } : null,
@@ -1073,8 +1084,18 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       appendOutcome(append, row, view, result);
       return { ...view, confirmation: result, code: 'RUN_INTERRUPTED' };
     },
-    taskViewFailure(actor, key, code) {
-      if (!key.startsWith('PERSONAL:') || !allowsDiscussions(actor, key)) return;
+     preparationFailure(actor, key, code, inUse) {
+       if (code === 'LINK_UNAVAILABLE') {
+         const { reason, next } = offerProblem(code);
+         return `${reason} No draft was saved by this request. ${next}`;
+       }
+       if (code === 'BASE_MODEL_UNSUPPORTED') {
+         const { reason, next } = offerProblem(code, inUse);
+         return `${reason} No draft was saved by this request. ${next}`;
+       }
+       if (!code || code === 'INVALID_CANDIDATE' || code === 'INVALID_TOOL_ARGUMENTS')
+         return 'Daymark couldn’t turn this request into a rule it could check. No draft was saved by this request. Say when the rule should run and what should happen, or give one example.';
+       if (!key.startsWith('PERSONAL:') || !allowsDiscussions(actor, key)) return;
       return `${offerProblem(code).reason} No draft was saved by this request. Review your request before sending it again.`;
     },
     message(actor, key, { id, role, text, offer, receipt, failedRequestId }, confirmation) {
@@ -1109,7 +1130,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         try {
           const { entries } = JSON.parse(readAuthoringCatalog(preparationAdapter, { actor, target: key, authorize }));
           if (authorizedSelectionHook(diagnostic.hook, lifecycle.preparedSelections(actor, target(key).id), entries))
-            blockedBy = lifecycle.bundleOccupantNames(actor, [diagnostic.hook])[0];
+            blockedBy = lifecycle.bundleOccupants(actor, [diagnostic.hook])[0];
         } catch { /* No occupant projection without current authority. */ }
       }
       const notPrepared = row.status === 'BLOCKED' && view.code === 'SHARED_OFFER_INVALID' && !blockedBy
@@ -1119,7 +1140,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
          ...(view.offerMessageId && view.offerMessageId !== `${row.run_id}-assistant` && { retained: true }),
          ...(proposal.recoveryId && { recovered: true }),
         } : null, confirmation,
-         baseDraftVersion: state.baseDraft?.draftVersion ?? null, ...(blockedBy && { blockedBy }), ...(notPrepared && { notPrepared }),
+         baseDraftVersion: state.baseDraft?.draftVersion ?? null,
+         ...(blockedBy && { blockedBy: blockedBy.name, blockedById: blockedBy.id }), ...(notPrepared && { notPrepared }),
          canConfirm: !!behavior,
           offerStale: !!(proposal?.description || proposal?.kind === PREPARED_MINI_APP) && !behavior };
     },

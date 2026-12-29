@@ -78,7 +78,14 @@ test('authoring SDK archive, lock integrity and installed bytes match release pr
   assert.equal(shared.sourceTree, runtime.sourceTree);
   for (const key of ['evaluationPacket', 'settingsPacket', 'conversationGuide']) assert.equal(shared[key], configured[key]);
   assert.equal(shared.files.length, 77);
-  checkPackageArchive('@keir/authoring', '0.1.3', shared);
+   assert.equal('sha256:' + hash('sha256', readFileSync(`vendor/${shared.archive}`), 'hex'), shared.sha256);
+   const repair = JSON.parse(readFileSync('vendor/keir-authoring-0.1.3-link-repair-provenance.json'));
+   assert.equal(repair.basePackage, 'keir-authoring-0.1.3-shared-loop-provenance.json');
+   assert.equal(repair.baseRevision, shared.revision);
+   assert.equal(repair.compilerAndRuntimeRevision, shared.compilerAndRuntimeRevision);
+   assert.deepEqual(repair.changedFiles.map(file => file.path), ['mini-app-authoring.mjs', 'package.json']);
+   const files = shared.files.map(file => repair.changedFiles.find(({ path }) => path === file.path) ?? file);
+   checkPackageArchive('@keir/authoring', '0.1.3-link-repair', { ...repair, files });
 });
 
 test('the retained 0.5.1 runtime archive still matches its original release provenance', () => {

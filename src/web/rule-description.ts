@@ -14,8 +14,15 @@ export type RuleDescription = { coverage: "complete" | "partial" | "unavailable"
 
 const priority = (value: string) => value[0]?.toUpperCase() + value.slice(1).toLowerCase();
 const exampleClock = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
+const exactExampleClock = new Intl.DateTimeFormat("en", { timeZone: "UTC", year: "numeric", month: "short", day: "numeric",
+  hour: "numeric", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3 });
 export const readableTime = (value: string) => Number.isFinite(Date.parse(value))
   ? `${exampleClock.format(new Date(value))} UTC` : value;
+export function offerTime(value: string) {
+  const time = new Date(value);
+  if (!Number.isFinite(time.getTime()) || time.getTime() % 60_000 === 0) return readableTime(value);
+  return `${exactExampleClock.format(time).replace(/\.000(?=\s)/, "")} UTC`;
+}
 export const exactTitleText = (value: string) => value.replace(/[⟦\p{Cc}\p{Cf}\p{White_Space}\p{Default_Ignorable_Code_Point}]/gu,
   char => char === " " ? char : `⟦U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟧`);
 export function elapsedTime(seconds: number) {

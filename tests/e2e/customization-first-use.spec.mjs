@@ -55,7 +55,7 @@ test('Team due-date comparison names the field and the missing prior value in bo
     const next = linkedReviewCandidate(context);
     const creation = next.programs.find(program => program.entrypoint === 'TaskCreated');
     const source = JSON.parse(creation.source);
-    source.steps.at(-1).args.dueAt = { cel: `timestamp("${dueAt}")` };
+    source.steps.at(-1).args.dueAt = { cel: `has(task.dueAt) ? task.dueAt : timestamp("${dueAt}")` };
     creation.source = JSON.stringify(source);
     const expected = next.cases[0].expected;
     expected.find(result => result.step === 'Save').facts.createdDetails.dueAt = dueAt;
@@ -63,7 +63,12 @@ test('Team due-date comparison names the field and the missing prior value in bo
     return next;
   };
   const host = await sharedStudioHost({ preparation: await readDaymarkPreparationPacket(),
-    proposals: { [linked]: linkedReviewCandidate, [addDue]: dueCandidate('2027-02-02T10:00:00.000Z'),
+    proposals: { [linked]: context => {
+      const candidate = linkedReviewCandidate(context);
+      const facts = candidate.cases[0].expected.find(result => result.step === 'Save').facts;
+      facts.createdDetails = Object.fromEntries(Object.entries(facts.createdDetails).reverse());
+      return candidate;
+    }, [addDue]: dueCandidate('2027-02-02T10:00:05.678Z'),
       [changeDue]: dueCandidate('2027-02-03T10:00:00.000Z') } });
   try {
     await page.goto(host.origin);
@@ -83,6 +88,8 @@ test('Team due-date comparison names the field and the missing prior value in bo
     };
     await checkRelationship(proposal);
     await button(proposal, 'Check and preview').click();
+    await expect(proposal.getByRole('region', { name: 'Examples in short' })).toContainText('All matched');
+    await expect(proposal.getByRole('region', { name: 'Examples in short' })).not.toContainText('Did not match');
     await button(proposal, 'Turn on').click({ timeout: 45_000 });
     const saved = page.getByRole('region', { name: 'Saved draft' });
     await checkRelationship(saved);
@@ -95,6 +102,9 @@ test('Team due-date comparison names the field and the missing prior value in bo
     await expect(comparison.getByText('Due date', { exact: true })).toBeVisible();
     await expect(comparison).toContainText('No due date');
     await expect(comparison).toContainText('2027');
+    const behavior = proposal.getByRole('region', { name: 'What it does', exact: true });
+     await expect(behavior).toContainText('Feb 2, 2027, 10:00:05.678 AM UTC');
+    await expect(behavior).not.toContainText('2027-02-02T10:00:05.678Z');
     await page.screenshot({ path: info.outputPath('team-due-date-comparison.png') });
 
     const row = () => host.db.prepare('SELECT view FROM authoring_conversations WHERE owner_id=?').get('maya');

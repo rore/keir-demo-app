@@ -1142,11 +1142,14 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       return !isTaskBundle(prior.format) || json(presentHooks(prior)) !== json(hooks);
     },
     bundleOccupantNames(owner, hooks) {
+      return api.bundleOccupants(owner, hooks).map(({ name }) => name);
+    },
+    bundleOccupants(owner, hooks) {
       const rows = db.prepare(`SELECT DISTINCT e.id,CAST(e.name AS BLOB) AS name FROM extension_selections s
         JOIN extension_revision_links l ON l.owner_id=s.owner_id AND l.revision_id=s.revision_id
         JOIN extensions e ON e.owner_id=l.owner_id AND e.id=l.extension_id
         WHERE s.owner_id=? AND s.hook_id IN (${hooks.map(() => '?').join(',')}) ORDER BY name`).all(owner, ...hooks);
-      return rows.map(({ id, name }) => displayName(owner, id, Buffer.from(name).toString('utf8')));
+      return rows.map(({ id, name }) => ({ id, name: displayName(owner, id, Buffer.from(name).toString('utf8')) }));
     },
     async confirmTaskBundle(owner, input, authorize, { signal, saved, checked, prepared } = {}) {
       const { extensionId, revisionId, draftVersion, selections, offer, format = BUNDLE_MANIFEST, harness } = input;

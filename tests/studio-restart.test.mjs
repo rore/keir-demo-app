@@ -8,6 +8,8 @@ import { teamProjectService } from '../src/team-native.mjs';
 import { beforeCreateOffer, correction } from './fixtures/shared-before-create.mjs';
 import { openStudio, preparingPacket, studioInput, studioPath, textReply, until } from './fixtures/scoped-studio.mjs';
 import { followUpCandidate, linkedReviewCandidate, tagged, twoEventCandidate } from './fixtures/shared-studio-host.mjs';
+import { candidateArgs, requestTool } from './fixtures/candidate-wire.mjs';
+import { readDaymarkPreparationPacket } from '../src/preparation-packet.mjs';
 
 // Turning a rule off, starting over and turning it on again. The compiler, checks, database and task routes are real.
 const config = readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra', KEIR_AI_MAX_USD: '50', OPENAI_API_KEY: 'synthetic' });
@@ -24,15 +26,22 @@ function notesCandidate({ snapshot, base, entries }) {
 }
 const proposals = { 'either tag': tagged('||'), 'both tags': tagged('&&'), 'follow up': context => followUpCandidate(context, 'Initial check'), 'linked review': linkedReviewCandidate, 'require notes': notesCandidate, 'two events': twoEventCandidate };
 
-async function open(t, scope) {
+async function open(t, scope, { preparation = preparingPacket, fetchImpl } = {}) {
   const db = openData(':memory:'), contexts = [];
-  const { app, login } = await openStudio(db, { authoring: { config, preparation: preparingPacket, async fetchImpl(_, { body }) {
+  const { app, login } = await openStudio(db, { authoring: { config, preparation, fetchImpl: fetchImpl ?? (async (_, { body }) => {
     const { currentContext, currentUserMessage } = JSON.parse(JSON.parse(body).input.find(item => item.role === 'user').content);
     contexts.push(currentContext);
     if (!proposals[currentUserMessage]) return textReply('Which tasks?');
+    const request = JSON.parse(body);
+    const args = { candidate: JSON.stringify(proposals[currentUserMessage](currentContext)) };
+    if (requestTool(request).parameters.required.includes('change')) {
+      const { kind, id } = currentContext.editSource;
+      args.change = { kind, id, quote: currentUserMessage, change: 'Require a note before a task is saved.',
+        includeProjects: [], excludeProjects: [], changeDefaults: false };
+    }
     return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [{ type: 'function_call', call_id: randomUUID(),
-      name: 'prepare_candidate', arguments: JSON.stringify({ candidate: JSON.stringify(proposals[currentUserMessage](currentContext)) }) }] });
-  } } });
+      name: 'prepare_candidate', arguments: JSON.stringify(args) }] });
+  }) } });
   t.after(async () => { await app.close(); db.close(); });
   const call = await login('maya');
   const project = scope === 'TEAM' ? taskService(db).createProject('maya', { name: 'Fulfillment', mode: 'TEAM' }).id
@@ -42,10 +51,11 @@ async function open(t, scope) {
     : `PERSONAL:${(await call('/api/shared-studio/new-personal', { operationId: randomUUID() })).json().extensionId}`);
   const ok = async (url, body) => { const result = await call(url, body); assert.equal(result.statusCode, 200, result.body); return result.json(); };
   const at = (command, id) => `${path}${command && `/${command}`}${id ? `?discussion=${id}` : ''}`;
-  async function send(text, id) {
+  async function send(text, id, options) {
     const before = id === 'new' ? null : (await ok(at('', id))).conversation;
     const { review } = await ok(at('', id));
-    const sent = await ok(at('turn', id), studioInput({ text, expectedVersion: before?.version ?? 0, expectedDraftVersion: review.draftVersion }));
+    const sent = await ok(at('turn', id), studioInput({ text, expectedVersion: before?.version ?? 0,
+      expectedDraftVersion: review.draftVersion, ...options }));
     const actual = id && sent.conversation.id;
     return until(async () => {
       const { conversation } = await ok(at('', actual));
@@ -106,6 +116,89 @@ test('a fresh Team discussion after Turn off can prepare a different kind of rul
   assert.match(resumed.notPrepared.reason, /different points/);
   assert.ok(resumed.notPrepared.next);
   assert.doesNotMatch(JSON.stringify(resumed), /BASE_MODEL_UNSUPPORTED|\/programs/);
+});
+
+test('a fresh Team discussion leaves a never-used draft alone and can propose a different rule', async t => {
+  const f = await open(t, 'TEAM');
+  const first = await f.send('follow up', 'new');
+  const saved = await f.ok(f.at('confirm', first.id), f.offered(first));
+  assert.equal(saved.conversation.confirmation.status, 'CHECKED');
+  assert.deepEqual(f.selection(), { revision_id: null, generation: 0 });
+  const before = snapshot(f.db);
+
+  const fresh = await f.send('What would you suggest?', 'new');
+  assert.equal(f.contexts.at(-1).prior, null);
+  assert.equal(fresh.freshTeamStart, true);
+  const chosen = await f.send('require notes', fresh.id, { shown: { kind: 'draft', id: saved.conversation.confirmation.revisionId } });
+  assert.equal(f.contexts.at(-1).editSource.id, saved.conversation.confirmation.revisionId);
+  assert.equal(chosen.canConfirm, false, 'Choosing the earlier draft must keep its model compatibility check.');
+  const offer = await f.send('require notes', fresh.id);
+  assert.equal(offer.canConfirm, true);
+  assert.equal(f.contexts.at(-1).prior, null);
+  assert.deepEqual(snapshot(f.db), before);
+});
+
+test('one Team Send can correct a declared link and check the three-part task rule without saving', async t => {
+  const title = 'Prepare the label', date = '2027-03-09T08:35:00.000Z';
+  const refused = 'Add a due date for this exhibit.';
+  let calls = 0;
+  const f = await open(t, 'TEAM', { preparation: await readDaymarkPreparationPacket(), async fetchImpl(_, { body }) {
+    calls++;
+    const request = JSON.parse(body);
+    const { currentContext: context } = JSON.parse(request.input.find(item => item.role === 'user').content);
+    const candidate = linkedReviewCandidate(context, { title, assignee: 'leo', extraTask: false });
+    const [creation, completion] = candidate.programs;
+    const source = JSON.parse(creation.source);
+    source.steps.splice(1, 0, { id: 'exhibit', let: { cel: '"exhibit" in task.tags' } });
+    Object.assign(source.steps.at(-1), { when: 'exhibit' });
+    source.steps.at(-1).args.dueAt = { cel: `has(task.dueAt) ? task.dueAt : timestamp("${date}")` };
+    source.return.record.status = { cel: 'exhibit ? "CREATED" : "NO_OP"' };
+    creation.source = JSON.stringify(source);
+    const gate = JSON.parse(completion.source);
+    gate.return.record.decision = { cel: 'linked.status == "OPEN" ? "DENY" : "ALLOW"' };
+    gate.return.record.message = { cel: 'linked.status == "OPEN" ? "Finish the linked review first." : ""' };
+    completion.source = JSON.stringify(gate);
+    const model = context.entries.find(entry => entry.entrypoints.TaskBeforeCreate);
+    candidate.programs.unshift({ entrypoint: 'TaskBeforeCreate', model: model.model.digest,
+      source: JSON.stringify({ language: 'keir/3', name: 'exhibit-due', entrypoint: 'TaskBeforeCreate',
+        domain: { ...model.domain, fingerprint: model.model.digest },
+        steps: [{ id: 'blocked', let: { cel: '"exhibit" in input.tags && !input.hasDueDate' } }],
+        return: { record: { decision: { cel: 'blocked ? "DENY" : "ALLOW"' }, message: { literal: refused } } } }) });
+    candidate.agreement.outcomes.push('Refuse an exhibit with no due date.');
+    const links = candidate.agreement.dependencies;
+    links.push({ outcome: 2, hooks: ['TaskBeforeCreate'], mode: 'independent', links: [] });
+    if (calls === 1) links[0].links[0].relationship = 63;
+    const [ordered] = candidate.cases;
+    Object.assign(ordered.actions[0].args, { tags: ['exhibit'], dueAt: date });
+    for (const row of ordered.expected) {
+      row.facts.dueAt = date;
+      if (row.step !== 'Child') row.facts.tags = ['exhibit'];
+    }
+    ordered.expected[0].facts.createdDetails.dueAt = date;
+    const quiet = { ...ordered.expected.at(-1).facts, tags: [], dueAt: '' };
+    const add = (id, tags, dueAt, facts) => ({ id, initial: {}, actions: [
+      { id: 'Save', operation: 'tasks.save', args: { title: id, notes: '', priority: 'normal', tags, dueAt } },
+    ], expected: [{ step: 'Save', facts }] });
+    // A short save case isolates assignment and timing from the later completion checks.
+    candidate.cases.push(add('DatedExhibit', ['exhibit'], date, structuredClone(ordered.expected[0].facts)));
+    candidate.cases.push(add('UndatedExhibit', ['exhibit'], null,
+      { ...quiet, tags: ['exhibit'], status: 'NOT_SAVED', statusCode: 422, message: refused }));
+    candidate.cases.push(add('OtherTask', [], null, { ...quiet, status: 'OPEN', statusCode: 201 }));
+    return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
+      output: [{ type: 'function_call', call_id: randomUUID(), name: 'prepare_candidate',
+        arguments: JSON.stringify(candidateArgs(candidate, requestTool(request))) }] });
+  } });
+  const before = snapshot(f.db);
+  const offer = await f.send('Require an exhibit due date, assign a linked label task to Leo on the same date, and wait for it before completing the exhibit.', 'new');
+  const diagnostic = JSON.parse(f.db.prepare('SELECT state FROM authoring_conversations WHERE id=?').get(offer.id).state);
+  assert.equal(offer.canConfirm, true, JSON.stringify({ offer, rejections: diagnostic.preparationRejections }));
+  assert.equal(calls, 2);
+  const exact = offer.offer.miniApp;
+  assert.equal(exact.programs.length, 3);
+  assert.deepEqual(exact.review.gaps, []);
+  assert.equal(exact.review.dependencies[0].links[0].example, 'Order');
+  assert.deepEqual(snapshot(f.db), before);
+  assert.equal(f.db.prepare('SELECT count(*) AS count FROM tasks WHERE project_id=?').get(f.project).count, 0);
 });
 
 test('a fresh Team discussion after Turn off also ignores a newer draft that was never turned on', async t => {

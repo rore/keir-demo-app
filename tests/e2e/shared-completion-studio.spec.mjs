@@ -211,11 +211,15 @@ test('Personal Studio checks and replaces a native task save rule from the pinne
         expect(turn.status()).toBe(200);
         await expect.poll(async () => (await (await page.request.get(other, { headers: headers() })).json()).conversation)
           .toMatchObject({ status: 'BLOCKED', blockedBy: expect.stringMatching(/^Before a task is saved: /), offer: null });
-        const otherStudio = await page.context().newPage();
-        try {
-          await otherStudio.goto(`${host.origin}/#customization=${otherId}`);
-          await expect(otherStudio.getByText(/already runs at that point in a task/)).toBeVisible();
-          await expect(otherStudio.getByText('No rule is in use here.')).toHaveCount(0);
+         const otherStudio = await page.context().newPage();
+         try {
+           await otherStudio.goto(`${host.origin}/#customization=${otherId}`);
+           await expect(otherStudio.getByText(/already runs at that point in a task/)).toBeVisible();
+           const blocker = otherStudio.getByRole('link', { name: 'Open the rule in use' });
+           await expect(blocker).toBeVisible();
+           await blocker.click();
+           await expect(otherStudio).not.toHaveURL(new RegExp(`#customization=${otherId}$`));
+           await expect(otherStudio.getByText('No rule is in use here.')).toHaveCount(0);
         } finally { await otherStudio.close(); }
         expect(selected()).toEqual(active);
         expect(requests).toHaveLength(2);
@@ -976,7 +980,7 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     withholdRelationship = true;
     const dispatchesBeforeWithholding = requests.length;
     await send(page, linkedRequest);
-    await expect(page.getByText(/The required relationship between the steps was not verified/)).toBeVisible(proposed);
+    await expect(page.getByText(/Daymark couldn’t check that one step leads to the next/)).toBeVisible(proposed);
     await showRule(page);
     await expect(proposal).toHaveCount(0);
     expect(requests).toHaveLength(dispatchesBeforeWithholding + 1);
@@ -1043,7 +1047,7 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     phase = 'missing-hook';
     await send(page, 'Check a sequence that never invokes the release rule.');
     await expect(noDraft).toHaveCount(scopedChanges.length + 3, proposed);
-    await expect(noDraft.last()).toContainText('The required relationship between the steps was not verified.');
+    await expect(noDraft.last()).toContainText('Daymark couldn’t check that one step leads to the next.');
     // Confirm keeps its own check: a draft whose examples never reach a rule cannot be approved.
     const partialSource = { ...savedSource.sourceBundle, cases: sent.cases };
     await team.confirmPreparedMiniApp('maya', host.team.id, {
@@ -1805,7 +1809,7 @@ for (const width of [1440, 390]) test(`Team fresh discussion recovers its first 
   const saved = page.getByRole('region', { name: 'Saved draft' });
   const rows = () => host.db.prepare("SELECT id,version FROM authoring_conversations WHERE json_extract(state,'$.targetKey')=?").all(`TEAM:${host.team.id}`);
   const selection = () => host.db.prepare('SELECT revision_id,generation FROM team_selections WHERE project_id=?').get(host.team.id);
-  let firstOperation, posted = 0;
+  let firstInput, firstOperation, posted = 0;
   try {
     await enter(page, host, 'TEAM');
     await send(page, followUpRequest);
@@ -1829,16 +1833,23 @@ for (const width of [1440, 390]) test(`Team fresh discussion recovers its first 
 
     await page.route(url => url.href === `${studio}/turn?discussion=new`, async route => {
       posted++;
-      firstOperation = route.request().postDataJSON().operationId;
+      firstInput = route.request().postDataJSON();
+      firstOperation = firstInput.operationId;
       const response = await route.fetch();
       expect(response.status()).toBe(200);
       await route.abort();
     }, { times: 1 });
     await showConversation(page);
     await box.fill('Another fresh Team request');
-    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await page.getByRole('button', { name: 'Send', exact: true }).press('Enter');
+    await expect(box).toBeFocused();
     await expect(page.getByRole('button', { name: 'Check saved result' })).toBeEnabled();
     await expect.poll(() => host.requests.length).toBe(before + 1);
+    expect(firstInput).not.toHaveProperty('shown');
+    expect(firstInput).not.toHaveProperty('edit');
+    expect(firstInput).not.toHaveProperty('explainOnly');
+    expect(host.requests.at(-1).currentContext).not.toHaveProperty('editSource');
+    expect(host.requests.at(-1).currentContext.prior).toBeNull();
     expect(host.requests.at(-1).transcript.messages).toEqual([]);
     expect(host.requests.at(-1).currentContext.priorOffer).toBeUndefined();
     const first = rows().find(row => row.id !== earlier.id);
@@ -3049,7 +3060,7 @@ test('Task view distinguishes failed changes from an earlier proposal and puts r
   function candidate({ entries, snapshot, base }, wrong = false) {
     const { domain, model, params } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
     const program = programSource({ entrypoint, name: 'open-tasks', domain: { ...domain, fingerprint: model.digest },
-      steps: [{ id: 'shown', let: { cel: 'input.status == "OPEN"' } }],
+      steps: [{ id: 'shown', let: { cel: 'input.status == "OPEN" && !input.hasDueDate' } }],
       return: { record: { visible: { cel: 'shown' }, sectionId: { cel: 'shown ? "open-tasks" : ""' },
         reason: { cel: 'shown ? "Still open" : ""' } } },
     });
@@ -3057,11 +3068,11 @@ test('Task view distinguishes failed changes from an earlier proposal and puts r
     return { snapshot, base, programs: [{ model: model.digest, entrypoint, source }],
       agreement: { outcomes: [ask], exclusions: [] },
       view: { entrypoint, sectionField: 'sectionId', sections: [{ id: 'open-tasks', label: 'Open tasks' }] },
-      cases: ['OPEN', 'COMPLETED'].map(status => ({
-        id: status === 'OPEN' ? 'Open' : 'Completed', initial: {},
+      cases: [['Open', 'OPEN', false], ['Dated', 'OPEN', true], ['Completed', 'COMPLETED', false]].map(([id, status, hasDueDate]) => ({
+        id, initial: {},
         actions: [{ id: 'Review', operation: 'tasks.review',
-          args: { status, projectId: 'example-personal-project', priority: 'normal', tags: [], hasDueDate: false } }],
-        expected: [{ step: 'Review', facts: status === 'OPEN'
+          args: { status, projectId: 'example-personal-project', priority: 'normal', tags: [], hasDueDate } }],
+        expected: [{ step: 'Review', facts: status === 'OPEN' && !hasDueDate
           ? { visible: true, sectionId: 'open-tasks', reason: wrong ? 'Different reason' : 'Still open' }
           : { visible: false, sectionId: '', reason: '' } }],
       })),
@@ -3114,7 +3125,7 @@ test('Task view distinguishes failed changes from an earlier proposal and puts r
     await send(page, unsupported);
     await expect(page.getByText(refusal, { exact: true })).toBeVisible();
     await expect(recovery).toHaveCount(0);
-    const note = 'This is the earlier proposal. It doesn’t include your latest request.';
+    const note = 'Your suggestion is unchanged.';
     const card = page.locator('.studio-card').filter({ hasText: 'Proposed Task view' });
     await expect(card.getByText(note, { exact: true })).toBeVisible();
     await button(card, 'Review').click();
@@ -3126,6 +3137,7 @@ test('Task view distinguishes failed changes from an earlier proposal and puts r
     const summary = proposal.getByRole('region', { name: 'What it does' });
     const examples = proposal.getByRole('region', { name: 'Examples in short' });
     await expect(summary).toContainText('Open tasks');
+    await expect(summary).toContainText('Shows tasks when the task is open and the task has no due date.');
     await expect(examples).toContainText('Open tasks');
     for (const region of [summary, examples]) await expect(region).not.toContainText(/open-tasks|example-personal-project/);
     await openExactExamples(proposal);
@@ -3203,6 +3215,33 @@ test('Task view distinguishes failed changes from an earlier proposal and puts r
     await expect(page.getByText('Your current view stays in use.', { exact: false })).toHaveCount(0);
     expect(host.requests).toHaveLength(calls);
     expect(host.db.prepare('SELECT revision_id FROM personal_review_selections').get()?.revision_id ?? null).toBeNull();
+
+    // A settings save can leave a history-only proposal in the same discussion.
+    // Keep the real activation response and reproduce that presentation state.
+    await showRule(page);
+    await button(saved, 'Approve').click();
+    await page.route(url => url.pathname.endsWith('/activate'), async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      if (response.ok()) {
+        json.conversation.offer = null;
+        json.conversation.offerStale = true;
+        json.conversation.canConfirm = false;
+        json.conversation.unsavedHistoryOffer = { id: 'old-proposal', behavior: json.review.behavior };
+      }
+      await route.fulfill({ response, json });
+    }, { times: 1 });
+    await button(saved, 'Use this view').click();
+    await expect(page.getByText('Weekly review is now in use.', { exact: true })).toBeVisible();
+    const history = page.getByRole('status', { name: 'Why this proposal cannot be confirmed' });
+    const earlier = button(page.getByRole('group', { name: 'Rule version' }), 'Proposal');
+    await expect(history).toHaveCount(0);
+    await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+    await earlier.click();
+    await expect(history).toBeVisible();
+    await expect(proposal.getByText('This proposal is here for reference and cannot be confirmed.')).toBeVisible();
+    expect(host.db.prepare('SELECT revision_id FROM personal_review_selections').get().revision_id).toBe(revisionId);
+    expect(host.requests).toHaveLength(calls);
   } finally { await host.app.close(); host.db.close(); }
 });
 

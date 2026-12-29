@@ -1,6 +1,7 @@
 import { Fragment } from "react";
 import { RuleSummary as SharedRuleSummary } from "@keir/authoring/studio/rules";
 import { when, type Labelled, type RuleFacts } from "@keir/authoring/studio/rule-changes";
+import { offerTime } from "./rule-description";
 
 const sentence = (text: string) => text[0].toUpperCase() + text.slice(1);
 
@@ -19,7 +20,10 @@ export function RuleLines({ rule }: { rule: RuleFacts }) {
       : <><p>Stops the action {when(rule.refuses.when)}.</p><Values items={rule.refuses.shows} /></>)}
     {rule.actions.map((action, index) => {
       const name = action.values.find(({ label, value }) => label === "title" && value.startsWith("“"));
-      return <div key={index}><p>{action.does}{name && <> <strong>{name.value}</strong></>} {when(action.when)}.</p><Values items={action.values.filter(item => item !== name)} /></div>;
+      const values = action.values.filter(item => item !== name).map(item => item.label === "due"
+        ? { ...item, value: item.value.replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z\b/g, offerTime) }
+        : item);
+      return <div key={index}><p>{action.does}{name && <> <strong>{name.value}</strong></>} {when(action.when)}.</p><Values items={values} /></div>;
     })}
   </>;
 }

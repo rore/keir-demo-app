@@ -206,12 +206,13 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     if (!row) return { availability: availability(), conversation: null, ...compatibility };
     const { proposal, ...view } = JSON.parse(row.view), step = row.status === 'RUNNING' && live.get(row.run_id)?.step;
     const projected = shared?.readView(actor, projectId, lease, proposal, view, row);
-    const { suggestions } = JSON.parse(row.state);
+    const { suggestions, freshStart } = JSON.parse(row.state);
+    const freshTeamStart = freshStart === true && !savedHere(row);
     return { availability: availability(), ...compatibility, conversation: {
       id: row.id, version: row.version, status: row.status, runId: row.run_id,
       ...(shared ? { code: view.code, ...page(row, actor, projectId),
         ...(step && { progress: { step, elapsedMs: Math.max(0, Date.now() - row.updated_at) } }),
-         ...projected, ...(projected.offer && suggestions?.previous && !view.confirmationDigest
+          ...projected, ...(freshTeamStart && { freshTeamStart: true }), ...(projected.offer && suggestions?.previous && !view.confirmationDigest
            && suggestions.current?.digest === projected.offer.digest && { canUndoSuggestion: true }),
          ...(!projected.offer && (!view.confirmationDigest || projected.confirmation?.status === 'UNSAVED')
            && (view.offerMessageId || !['RUNNING', 'CANCELLING'].includes(row.status))
@@ -267,7 +268,8 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     return { saved: null, receipt };
   }
   function recoveryBase(actor, key, authorize, row, offer) {
-    const current = baseFor(actor, key, authorize, row, true, JSON.parse(row.state).freshStart === true);
+    const { freshStart } = JSON.parse(row.state);
+    const current = baseFor(actor, key, authorize, row, true, freshStart === true && offer.base?.fresh === true);
     if (!current.hookSelections) return isDeepStrictEqual(current, offer.base) ? current : null;
     // Personal decisions depend on the affected hooks. An unrelated rule can be turned off independently.
     const hooks = offer.source.programs.map(program => program?.entrypoint);
@@ -515,10 +517,10 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
       try { return !editSource || json(readEditSource()) === json(editSource); }
       catch { return false; }
     };
-    // A Team discussion started after its last rule was turned off does not revise that rule, however many messages it takes.
+    // A fresh Team discussion does not inherit an inactive draft, however many messages it takes.
     // Once it saves a draft of its own, it revises that draft. The draft and selection versions are still checked every time.
-    const freshStart = prior ? JSON.parse(prior.state).freshStart === true : !!packet && shared.startsFresh(actor, projectId, authorize);
-    const readBase = () => baseFor(actor, projectId, authorize, prior, !!packet, freshStart);
+    const freshStart = prior ? JSON.parse(prior.state).freshStart === true : !!packet && shared.startsFresh(actor, projectId, authorize, fresh);
+    const readBase = () => baseFor(actor, projectId, authorize, prior, !!packet, freshStart && editSource?.kind !== 'draft');
     const readCatalog = () => readAuthoringCatalog(adapter, hostScope);
     // The assistant gets only what the host has described. An undescribed event or operation stays out of its catalog.
     const describe = entries => {
@@ -552,8 +554,8 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
         if (!offer) continue;
         if (id === previousWithdrawal || offer.kind !== PREPARED_MINI_APP || offer.hostId !== adapter.id || saved.has(digest(json(offer)))
             || !canExport(offer.source, entries)) return null;
-         const { agreement, programs, cases, view } = offer.source;
-         return { agreement, programs, cases, ...(view && { view }) };
+         const { agreement, programs, cases, view, params } = offer.source;
+         return { agreement, programs, cases, ...(view && { view, params: params ?? null }) };
       }
       return null;
     };
@@ -778,7 +780,8 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
            host: scoped, tools: [clarificationTool, ...(candidateTool ? [shownTarget ? shownTool(candidateTool) : candidateTool] : [])],
            maxProviderCalls: 2, maxRepairs: 1, requireDiagnosedRepair: true,
            hostTools: packet ? { prepare_candidate: prepareTool } : {}, context, state,
-             instructions: shownTarget ? `${instructions}\n\nAnswer questions directly. If the requested change is ambiguous, ask one question; do not prepare a replacement. Only for an explicit change to the displayed version, call prepare_candidate with change.kind and change.id matching editSource, an exact quote from the current request, and a separate description of the requested change. Keep existing example inputs and all unrelated expectations. For explicit resolved exclusion changes, use only project IDs named in that quote, in includeProjects (remove from exclusions) or excludeProjects (add to exclusions). Otherwise send empty lists. Set changeDefaults only when the user explicitly requests changing the declared defaults. Do not guess an expected example result from a run.` : instructions,
+            instructions: `${instructions}\n\nIn replies to the person, name the task, project, rule or view and describe what happens in everyday terms. For a limit, say what Daymark can or cannot do and what the person can try. Keep tool labels and terms such as declared or resolved settings out of the reply.${shownTarget
+              ? `\n\nAnswer questions directly. If the requested change is ambiguous, ask one question; do not prepare a replacement. Only for an explicit change to the displayed version, call prepare_candidate with change.kind and change.id matching editSource, an exact quote from the current request, and a separate description of the requested change. Keep existing example inputs and all unrelated expectations. For explicit resolved exclusion changes, use only project IDs named in that quote, in includeProjects (remove from exclusions) or excludeProjects (add to exclusions). Otherwise send empty lists. Set changeDefaults only when the user explicitly requests changing the declared defaults. Do not guess an expected example result from a run.${editSource?.view ? ' Compare a Task view with the version in use using taskView.inUse, including its resolved project exclusions. The displayed edit source and the in-use version can differ. If settings are unavailable, say so instead of inferring them from the rule or draft.' : ''}` : ''}`,
              discoverBeforeReply: true, transcript, pendingOfferId,
             input: { id: input.operationId, expectedVersion: input.expectedVersion, text: input.text, ...options }, signal: controller.signal });
         await Promise.allSettled([...ctx.tracked]);
@@ -811,7 +814,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
                    offerDiagnostic = { code: diagnostic.code, hook };
                }
              } else if (['SHARED_OFFER_INVALID', 'PROVIDER_REPLY_BODY_INTERRUPTED'].includes(code)) offerDiagnostic = diagnostic;
-             const failure = code === 'SHARED_OFFER_INVALID' && shared?.taskViewFailure(actor, projectId, diagnostic?.code);
+              const failure = code === 'SHARED_OFFER_INVALID' && shared?.preparationFailure(actor, projectId, diagnostic?.code, !!base.selectionRevisionId);
               const rejection = accepted ? result.rejection : undefined;
               const text = failure || (rejection ? result.message : code ? safeMessage(code) : accepted ? result.message?.slice(0, 8192) : null);
               append(row, `${runId}-assistant`, 'assistant', text, undefined, newProposal,
