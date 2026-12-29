@@ -102,7 +102,7 @@ test('Team due-date comparison names the field and the missing prior value in bo
     const savedRows = () => ['team_revisions', 'team_evidence', 'team_approvals', 'team_selections'].map(table =>
       host.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
     const before = savedRows();
-    const target = page.getByText('Talking about Proposal.', { exact: false });
+    const target = page.getByText('Editing: this suggestion.', { exact: true });
     await showConversation(page);
     await expect(target).toBeVisible();
     const compilations = host.compilations();

@@ -198,8 +198,8 @@ export default function Customizations({ request, changed, beforeSelectionChange
                    : <RuleSummary rules={selected.rules} title={name} />}</div>}
             {draftBlocked === "project" && <p>A Personal project referenced by this draft is deleted or unavailable. Open Studio to revise it.</p>}
               {!item.retired && item.draft?.rules && (!inUse || item.draft.id !== selected?.id) && <div className="customization-behavior"><h3>{item.turnedOff ? "What it did" : item.approved && !draftBlocked ? "What it will do when on" : "Saved draft"}</h3>
-                {personalReview && inUse && <p>A saved change is waiting. Open Studio to compare it with the view in use.</p>}
-               {item.draft.reviewView ? <MiniAppRules review={{ rules: item.draft.rules }} view={item.draft.reviewView} bare />
+                {personalReview && inUse ? <p>A saved change is waiting. Open Studio to compare it with the view in use.</p>
+                  : item.draft.reviewView ? <MiniAppRules review={{ rules: item.draft.rules }} view={item.draft.reviewView} bare />
                  : personalReview ? <p>Open Studio to inspect this Task view draft.</p>
                    : <RuleSummary rules={item.draft.rules} title={name} />}</div>}
            {!item.retired && behavior && !selected?.rules && <p className="customization-line">{proposed && <span>In use </span>}{behavior.complete ? behavior.line : behavior.summary}</p>}

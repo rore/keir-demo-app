@@ -1198,6 +1198,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const decisionReadback = useRef<HTMLButtonElement>(null);
   const decisionResult = useRef<HTMLParagraphElement>(null);
   const decisionFocus = useRef<"readback" | "result" | null>(null);
+  const moreSettings = useRef<HTMLElement>(null);
   const [setupOpen, setSetupOpen] = useState(false), [stopToken, setStopToken] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(false);
   const [openedEarlierRule, setOpenedEarlierRule] = useState<string | null>(null);
@@ -1413,7 +1414,8 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
     // Restore after React attaches the current button, including the first-save replacement.
     if (document.activeElement === document.body || document.activeElement === setupFocus.invoker) {
       const button = setupInvoker.current;
-      const target = button && !button.disabled && button.getClientRects().length ? button : setupFocus.refreshed ? heading.current : null;
+       const target = button && !button.disabled && button.getClientRects().length ? button
+         : setupFocus.refreshed ? moreSettings.current ?? heading.current : null;
       target?.focus({ preventScroll: true });
     }
     if (setupFocus.refreshed) setSetupFocus(undefined);
@@ -1884,10 +1886,19 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   return <section className={`read-studio shared-completion-studio${teamControls ? " shared-team-studio" : ""}`} aria-label="Customization Studio">
     <header className="rs-chat-head">
       <button type="button" className="quiet-button shared-studio-back" onClick={back}>{backLabel}</button>
-      {!archived && canOpenSettings && <button type="button" ref={setupInvoker} className="quiet-button shared-studio-back shared-studio-settings"
-        disabled={!!busy || live || uncertain || !!firstTurn} onClick={() => setSetupOpen(true)}>Assistant settings</button>}
+       {!archived && canOpenSettings && <details className="studio-more-settings">
+         <summary ref={moreSettings}>More<span className="sr-only"> Studio options</span></summary>
+         <div><button type="button" ref={setupInvoker} className="quiet-button shared-studio-back shared-studio-settings"
+           disabled={!!busy || live || uncertain || !!firstTurn} onClick={event => {
+             event.currentTarget.closest("details")?.removeAttribute("open");
+             moreSettings.current?.focus({ preventScroll: true });
+             setSetupOpen(true);
+           }}>Assistant settings</button></div>
+       </details>}
+      <div className="studio-heading">
         <h1 ref={heading} tabIndex={-1}><span className="sr-only">Customization Studio: </span>{loadTaskView ? review?.name ?? "Task view" : teamControls ? teamControls.project.name : review?.name ?? "New customization"}</h1>
         {teamControls ? <p>Team admin</p> : <p className="shared-personal-scope">{loadTaskView ? "Across all your Personal projects" : "Personal"}</p>}
+      </div>
       {!archived && (teamControls || loadTaskView && conversation || loadTaskView && discussionId === "new") && <div className="shared-studio-tools">
         <button type="button" disabled={discussionId === "new" || discussionSwitchBlocked} onClick={() => selectDiscussion?.("new")}>New discussion</button>
         <button ref={historyButton} type="button" disabled={discussionSwitchBlocked} onClick={() => void readDiscussions()}>History</button>
@@ -2023,7 +2034,8 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
          disabled={!live || unavailable || stopping} onClick={() => void stop()}>Stop this request</button>}
        </div>}
        {!archived && (shown || conversation?.canUndoSuggestion) && <div className="studio-request-options">
-         {shown && <span>Talking about {shownLabel}.{pendingOffer && " A checked change replaces the current suggestion."}</span>}
+          {shown && <span>Editing: {shown.kind === "proposal" ? "this suggestion" : shownLabel}.
+            {pendingOffer && shown.kind !== "proposal" && " A checked edit replaces the current suggestion."}</span>}
          {conversation?.canUndoSuggestion && pendingOffer && <button type="button" className="studio-link"
            disabled={!!busy || live || uncertain || !!decisionUnverified} onClick={() => void send("undo-suggestion", {
              operationId: crypto.randomUUID(), runId: conversation.runId, expectedVersion: conversation.version, offerDigest: pendingOffer.digest,
@@ -2069,7 +2081,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
                      || pendingOffer.recovered && discussionLease?.id !== conversation.id} onClick={() => void checkSuggestion({
                        runId: conversation.runId, expectedVersion: conversation.version, offerDigest: pendingOffer.digest,
                      })}>{busy === "suggestion-preview" ? "Checking…" : "Check and preview"}</DecisionButton>}
-                    {exactPreview?.result.token && <>
+                     {exactPreview?.result.token && !suggestionOperation && <>
                       <p role="status">Examples matched</p>
                       <div className="checked-suggestion-actions">
                         <button type="button" className="quiet-button" disabled={!!busy || !!suggestionOperation}
@@ -2109,7 +2121,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
             {liveReference && <button type="button" onClick={() => showVersion("live")}>Read the Live version</button>}
           </section>}
             {previewResults && <section className="task-view-preview" aria-label="Suggestion preview on your tasks">
-              <h4>Unsaved preview on your tasks</h4>
+              <h4>{suggestionOperation ? "Task preview" : "Unsaved preview on your tasks"}</h4>
               <ReviewResults id={pendingOffer?.digest ?? ""} load={loadPreviewResults} />
             </section>}
             <Proposal value={exactPreview && "miniApp" in presentedOffer ? { miniApp: { ...presentedOffer.miniApp,

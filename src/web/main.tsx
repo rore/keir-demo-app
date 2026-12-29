@@ -1219,7 +1219,7 @@ function Workspace({
     </nav>;
   }
   const parentTitle = (task: Task) => task.parentTaskId ? tasks.find(item => item.id === task.parentTaskId)?.title : undefined;
-  async function completeRequest(task: Task) {
+  async function completeRequest(task: Task, refresh = "Tasks") {
     try { return { saved: await request<Task>(`tasks/${task.id}/complete`, "POST", {}) }; }
     catch (failure) {
       if (lifetime.current.signal.aborted) throw failure;
@@ -1231,7 +1231,7 @@ function Workspace({
       });
       if (saved?.status === "completed") return { saved };
       if (saved && failure instanceof ApiError && failure.status === 503 && failure.code === "CHECK_UNAVAILABLE") throw failure;
-      throw new Error("Daymark didn’t confirm completion. Refresh Tasks to check before trying again.");
+      throw new Error(`Daymark didn’t confirm completion. Refresh ${refresh} to check before trying again.`);
     }
   }
   function complete(task: Task, invoker?: HTMLButtonElement) {
@@ -1291,7 +1291,7 @@ function Workspace({
   async function completeReviewTask(viewId: string, revisionId: string, taskId: string, invoker: HTMLButtonElement) {
     const task = await exactReviewTask(viewId, revisionId, taskId, invoker);
     if (task.status === "completed") return;
-    const { saved, hold } = await completeRequest(task);
+    const { saved, hold } = await completeRequest(task, "the review");
     if (!saved) throw new Error(hold);
     if (!lifetime.current.signal.aborted) updateTask(saved);
   }

@@ -1201,8 +1201,13 @@ test(`${scope} at ${width}: assistant settings reopen after setup and a real spe
       : { status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }], usage: { input_tokens: 20, output_tokens: 10 } });
   } } });
   const settings = page.getByRole('button', { name: 'Assistant settings', exact: true });
+  const moreSettings = page.locator('.studio-more-settings > summary');
   const configure = page.getByRole('button', { name: 'Configure', exact: true });
   const dialog = page.getByRole('dialog', { name: 'Assistant settings', exact: true });
+  async function openSettings() {
+    if (!await settings.isVisible()) await moreSettings.click();
+    await settings.click();
+  }
   const box = page.getByRole('textbox', { name: 'Message to Daymark assistant' });
   const conversations = () => host.db.prepare('SELECT id,version,status FROM authoring_conversations').all();
   async function save(service, key, limit) {
@@ -1223,18 +1228,19 @@ test(`${scope} at ${width}: assistant settings reopen after setup and a real spe
     await save('openai', 'first-synthetic-key', '5');
     await expect(dialog).toHaveCount(0);
     await expect(configure).toHaveCount(0);
-    await expect(settings).toBeFocused();
+    await expect(moreSettings).toBeFocused();
     expect(sent).toHaveLength(0);
 
     await send(page, 'First question.');
     await expect.poll(() => !!release).toBe(true);
+    await moreSettings.click();
     await expect(settings).toBeDisabled();
     release();
     await expect(page.getByText('Reply 1', { exact: true })).toBeVisible();
     await expect(settings).toBeEnabled();
 
     // A limit below the most that one request could cost is saved, then refuses the next Send.
-    await settings.click();
+    await openSettings();
     await expect(dialog.getByLabel('API key', { exact: true })).toHaveValue('');
     await expect(dialog.getByText(/These settings apply to everyone in this demo\./)).toBeInViewport();
     await expect(dialog.getByText(/that message can also send recent messages from its discussion to the new service\./)).toBeInViewport();
@@ -1242,7 +1248,7 @@ test(`${scope} at ${width}: assistant settings reopen after setup and a real spe
     await expect(dialog.getByRole('alert')).toContainText('Settings were not saved.');
     await save('openai', 'first-synthetic-key', '0.4');
     await expect(dialog).toHaveCount(0);
-    await expect(settings).toBeFocused();
+    await expect(moreSettings).toBeFocused();
     await send(page, 'Second question.');
     await expect(page.getByText(/The assistant’s spending limit doesn’t cover this\..*in Assistant settings\.$/)).toBeVisible();
     const [refused] = conversations();
@@ -1252,15 +1258,15 @@ test(`${scope} at ${width}: assistant settings reopen after setup and a real spe
     // Reviewing and changing settings keeps the unsent text and sends nothing.
     await showConversation(page);
     await box.fill('Third question.');
-    await settings.click();
+    await openSettings();
     await expect(dialog.getByText(/^Estimated cost so far: /)).toBeVisible();
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await expect(settings).toBeFocused();
-    await settings.click();
+    await expect(moreSettings).toBeFocused();
+    await openSettings();
     await save('anthropic', 'second-synthetic-key', '5');
     await expect(dialog).toHaveCount(0);
-    await expect(settings).toBeFocused();
-    await expect(settings).toBeInViewport();
+    await expect(moreSettings).toBeFocused();
+    await expect(moreSettings).toBeInViewport();
     await expect(box).toHaveValue('Third question.');
     expect(sent).toHaveLength(1);
     expect(conversations()).toEqual([refused]);
@@ -1279,7 +1285,9 @@ test(`${scope} at ${width}: assistant settings reopen after setup and a real spe
 
     if (scope === 'TEAM') {
       await page.getByRole('button', { name: 'New discussion', exact: true }).click();
+      await moreSettings.click();
       await expect(settings).toBeEnabled();
+      await moreSettings.click();
       await page.getByRole('button', { name: 'History', exact: true }).click();
       await page.getByRole('region', { name: 'Discussion history' }).getByRole('button').filter({ hasText: 'First question.' }).click();
       await expect(page.getByRole('heading', { name: 'Saved discussion · Read only' })).toBeVisible();
@@ -3113,7 +3121,7 @@ test('Task view distinguishes failed changes from an earlier proposal and puts r
     const savedViews = () => ['extensions', 'extension_revisions', 'extension_evidence', 'extension_approvals', 'personal_review_selections']
       .map(table => host.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
     const before = savedViews();
-     await expect(page.getByText('Talking about Proposal.', { exact: false })).toBeVisible();
+      await expect(page.getByText('Editing: this suggestion.', { exact: true })).toBeVisible();
     await send(page, mismatch);
     await expect(page.getByLabel('Studio conversation')).toContainText('The results didn’t match the examples. No draft was saved by this request.');
     await expect(recovery).toBeVisible();

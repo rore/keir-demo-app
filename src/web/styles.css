@@ -1027,6 +1027,7 @@ p {
 .task-projects .task-view-launcher { align-self:flex-start; margin-bottom:12px; }
 .task-view-intro { padding:16px; border:1px solid var(--line); border-radius:8px; }
 .task-view-intro h2 { font-size:16px; }
+.task-view-intro li button { text-align:left; white-space:normal; }
 .task-view-setup { display:grid; gap:12px; justify-items:start; }
 .task-view-preview { padding:12px 0; border-bottom:1px solid var(--line); margin-bottom:12px; }
 @media (max-width:900px) {
@@ -1038,6 +1039,10 @@ p {
 .personal-review-actions h1 { margin:0; }
 .personal-review-version select { max-width:100%; }
 .task-view-more > summary { cursor:pointer; font-weight:600; }
+.task-view-controls { display:flow-root; }
+.task-view-edit { float:right; margin-left:8px; }
+.task-view-more > summary { min-height:36px; align-content:center; }
+.task-view-more > :nth-child(2) { clear:both; }
 .task-view-more[open] > * + * { margin-top:8px; }
 .task-view-settings { background:white; border:1px solid var(--line); border-radius:8px; padding:12px; }
 .personal-review:has(.task-view-settings) { scroll-padding-block:16px 106px; }

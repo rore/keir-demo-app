@@ -242,7 +242,7 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
 
     await button('Edit task view', review).click();
     await showConversation(page);
-    await expect(page.getByText('Talking about Live v1.', { exact: false })).toBeVisible();
+     await expect(page.getByText('Editing: Live v1.', { exact: true })).toBeVisible();
     await composer.fill(requests.explanation);
     await button('Send').click();
     await showRule(page);
@@ -283,8 +283,8 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
     // Change away and back to make a fresh exact settings request and expectation.
     await settings.getByRole('checkbox', { name: 'Someday', exact: true }).check();
     await settings.getByRole('checkbox', { name: 'Someday', exact: true }).uncheck();
-    await button('Check settings', settings).click();
-    await section.selectOption('section:tags');
+      await button('Check settings', settings).click();
+      await section.selectOption('section:tags');
     await settings.getByRole('textbox', { name: 'What reason should appear beside it?', exact: true }).fill('No tags');
     await button('Check example', settings).click();
     await expect(settings.getByText('Checks passed', { exact: false })).toBeVisible();
@@ -303,9 +303,10 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
       await button('Check saved work', review).click();
      await expect(review.getByText('This check is out of date. Check again.', { exact: true })).toBeVisible();
      await expect(settings.getByRole('checkbox', { name: 'Someday', exact: true })).not.toBeChecked();
-     await expect(button('Check saved work', review)).toHaveCount(0);
-     assert.deepEqual(snapshot(), unchanged);
-     await button('Check settings', settings).click();
+      await expect(button('Check saved work', review)).toHaveCount(0);
+      assert.deepEqual(snapshot(), unchanged);
+      await button('Check settings', settings).click();
+      await expect(review.getByText('This check is out of date. Check again.', { exact: true })).toHaveCount(0);
      await section.selectOption('section:tags');
      await settings.getByRole('textbox', { name: 'What reason should appear beside it?', exact: true }).fill('No tags');
      await button('Check example', settings).click();
@@ -410,6 +411,7 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
      await expect(review.getByRole('heading', { level: 1 })).toBeVisible();
      await button('Complete Dated and tagged', review).press('Enter');
      await expect(review.getByRole('heading', { level: 1 })).toBeFocused();
+     await expect(review.getByText('Dated and tagged completed.', { exact: true })).toBeVisible();
      assert.equal(host.db.prepare('SELECT status FROM tasks WHERE id=?').get(taskRow.id).status, 'completed');
      assert.deepEqual(snapshot().slice(1), restoredState.slice(1));
      assert.equal(dispatches, 2);
@@ -1092,15 +1094,13 @@ test('two people author Personal views and one keeps two independently approved 
     await expect(card.getByText('In use · Draft unavailable', { exact: true })).toBeVisible();
     await expect(card.getByText('Approved changes ready to turn on', { exact: false })).toHaveCount(0);
     await expect(card.getByText('A Personal project referenced by this draft is deleted or unavailable.', { exact: false })).toBeVisible();
-     for (const [heading, sections] of [
-       ['What’s in use', ['Missing tags', 'Missing due date', 'Ready']],
-       ['Saved draft', ['Missing due date', 'Missing tags', 'Ready']],
-     ]) {
-       const rules = card.getByRole('heading', { name: heading, exact: true }).locator('..');
-       await expect(rules.getByRole('region', { name: 'Review sections' }).getByRole('listitem')).toHaveText(sections);
-       await expect(rules.locator('dt').filter({ hasText: /^(reason|section)$/ })).toHaveCount(0);
-      await expect(rules).not.toContainText('Someday');
-    }
+     const rules = card.getByRole('heading', { name: 'What’s in use', exact: true }).locator('..');
+     await expect(rules.getByRole('region', { name: 'Review sections' }).getByRole('listitem')).toHaveText(['Missing tags', 'Missing due date', 'Ready']);
+     await expect(rules.locator('dt').filter({ hasText: /^(reason|section)$/ })).toHaveCount(0);
+     await expect(rules).not.toContainText('Someday');
+     const waitingDraft = card.getByRole('heading', { name: 'Saved draft', exact: true }).locator('..');
+     await expect(waitingDraft).toContainText('A saved change is waiting.');
+     await expect(waitingDraft.getByRole('region', { name: 'Review sections' })).toHaveCount(0);
     assert.deepEqual(durable(), beforeCollection);
     assert.equal(live('maya'), revised);
     assert.equal(live('leo'), different);
@@ -1113,7 +1113,7 @@ test('two people author Personal views and one keeps two independently approved 
      const offerRow = () => host.db.prepare(`SELECT view, version, status FROM authoring_conversations WHERE owner_id='leo'
        AND json_extract(state, '$.targetKey') LIKE 'PERSONAL:%' ORDER BY updated_at DESC LIMIT 1`).get();
      const earlierOffer = JSON.parse(offerRow().view).proposal;
-      await expect(leo.getByText('Talking about Proposal.', { exact: false })).toBeVisible();
+       await expect(leo.getByText('Editing: this suggestion.', { exact: true })).toBeVisible();
      await ask(leo, waitingQuestion);
      await expect(leo.getByText('The proposal is not in use.', { exact: true })).toBeVisible();
      assert.deepEqual(JSON.parse(offerRow().view).proposal, earlierOffer);
