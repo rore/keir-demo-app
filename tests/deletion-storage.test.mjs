@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
-import { openData, resetData } from '../src/data.mjs';
+import { openData, resetData, schemaVersion } from '../src/data.mjs';
 import { seedTaskEffectBinding } from './fixtures/task-effect-schema.mjs';
 
 const snapshot = db => Object.fromEntries(db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all()
@@ -40,7 +40,7 @@ function integrity(db) {
 
 test('fresh schema validates deletion timestamps and retains tombstones through reopen', t => {
   const { db, path, extension } = fixture(t);
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 26);
+   assert.equal(db.prepare('PRAGMA user_version').get().user_version, schemaVersion);
   assert.equal(db.prepare('SELECT deleted_at FROM extensions WHERE id=?').get(extension).deleted_at, null);
   for (const timestamp of [-1, 1.5, 'invalid']) assert.throws(() => db.prepare('UPDATE extensions SET deleted_at=? WHERE id=?').run(timestamp, extension));
   for (const timestamp of [0, 123, null, 9007199254740991]) db.prepare('UPDATE extensions SET deleted_at=? WHERE id=?').run(timestamp, extension);

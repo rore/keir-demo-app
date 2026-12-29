@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { bindModel, invokeProgram, prepareProgram } from '@keir/runtime-node';
+import { fromBinary } from '@bufbuild/protobuf';
+import { CheckedExprSchema } from '@bufbuild/cel-spec/cel/expr/checked_pb.js';
 
 const reviewModel = readFileSync(new URL('../extensions/personal-review/dcm.json', import.meta.url));
 export const PERSONAL_REVIEW = 'PersonalReview';
@@ -30,11 +32,17 @@ export function validPersonalReviewView(view) {
 }
 
 // Nominal project constants only enter this capability-free model through typed lets.
-function* reviewProjectReferences(programs, cases) {
+function* reviewProjectReferences(programs, cases, params) {
+  if (Array.isArray(params?.excludedProjects)) {
+    for (const [index, id] of params.excludedProjects.entries()) yield { id, path: `/params/excludedProjects/${index}` };
+  }
   for (const [index, program] of programs.entries()) {
     let source;
     try { source = JSON.parse(program.source); }
     catch { yield { path: `/programs/${index}/source` }; continue; }
+    if (params === undefined && Array.isArray(source.params?.defaults?.excludedProjects))
+      for (const [entry, id] of source.params.defaults.excludedProjects.entries())
+        yield { id, path: `/programs/${index}/source/params/defaults/excludedProjects/${entry}` };
     if (!Array.isArray(source?.steps)) {
       yield { path: `/programs/${index}/source/steps` };
       continue;
@@ -53,17 +61,17 @@ function* reviewProjectReferences(programs, cases) {
   }
 }
 
-export function unavailableReviewProject(db, owner, programs, cases) {
+export function unavailableReviewProject(db, owner, programs, cases, params) {
   const owned = db.prepare("SELECT 1 FROM projects WHERE id=? AND owner_id=? AND mode='PERSONAL' AND deleted_at IS NULL");
-  for (const { id, path } of reviewProjectReferences(programs, cases)) {
+  for (const { id, path } of reviewProjectReferences(programs, cases, params)) {
     if (typeof id !== 'string' || !owned.get(id, owner)) return path;
   }
   return null;
 }
 
 // These are display labels for the exact saved IDs, never bindings by name.
-export function reviewProjectPresentation(db, owner, { programs, cases }) {
-  const ids = new Set([...reviewProjectReferences(programs, cases)].map(({ id }) => id));
+export function reviewProjectPresentation(db, owner, { programs, cases, params }) {
+  const ids = new Set([...reviewProjectReferences(programs, cases, params)].map(({ id }) => id));
   const labels = Object.create(null);
   if (!ids.size) return { labels, unavailable: false };
   const projects = new Map(), counts = new Map();
@@ -88,10 +96,11 @@ export function reviewProjectPresentation(db, owner, { programs, cases }) {
 }
 
 // A stored revision must already have been matched to its proof by the caller.
-export function preparePersonalReview(artifactBytes) {
-  const binding = bindModel(reviewModel, {});
+export function preparePersonalReviewInvocation(artifactBytes, { model = reviewModel, params } = {}) {
+  const binding = bindModel(model, {});
   if (binding.diagnostic || !binding.boundModel) throw new Error('The Personal review model is unavailable.');
-  const program = prepareProgram(artifactBytes, binding.boundModel);
+  const program = params === undefined ? prepareProgram(artifactBytes, binding.boundModel)
+    : prepareProgram(artifactBytes, binding.boundModel, params);
   if (program.diagnostic || !program.prepared) throw new Error('The Personal review revision is unavailable.');
   return async (id, input, deadline, signal) => {
     signal?.throwIfAborted();
@@ -99,15 +108,93 @@ export function preparePersonalReview(artifactBytes) {
       bindings: {}, requestKey: Object.freeze(Object.create(null)), event: { id: randomUUID(), source: id }, deadline,
     });
     signal?.throwIfAborted();
-    if (deadline.clock.nowMs() < deadline.expiresAtMs && outcome.classification === 'COMPLETED'
-        && Array.isArray(outcome.effects) && outcome.effects.length === 0) return outcome.result;
+    const completed = deadline.clock.nowMs() < deadline.expiresAtMs && outcome.classification === 'COMPLETED'
+      && Array.isArray(outcome.effects) && outcome.effects.length === 0;
+    return { result: completed ? outcome.result : undefined, configDigest: outcome.configDigest };
   };
 }
 
-// The caller prepares one checked revision and supplies its exact ordered sections.
-// Only a successfully validated runtime outcome supplies a result here.
-export async function evaluatePersonalReview({ snapshot, sections, evaluate, authorize, deadline, signal }) {
+export function reviewSettingsProjects(db, owner, storedIds) {
+  const active = db.prepare("SELECT id FROM projects WHERE owner_id=? AND mode='PERSONAL' AND deleted_at IS NULL ORDER BY name,id")
+    .all(owner).map(({ id }) => id);
+  const available = new Set(active);
+  const ids = [...new Set([...active, ...storedIds])];
+  const { labels } = reviewProjectPresentation(db, owner, { programs: [], cases: [], params: { excludedProjects: ids } });
+  return ids.map(id => ({ id, name: labels[id], available: available.has(id) }));
+}
+
+// This model has only one settings field and no calls. Follow the checked
+// bindings reachable from the return, so an unused let cannot expose a setting.
+export function usesReviewSettings(bytes) {
+  const artifact = JSON.parse(Buffer.from(bytes).toString('utf8'));
+  if (!artifact.params) return false;
+  const binds = new Map(artifact.steps.map(step => [step.id, step.value]));
+  const pending = Object.values(artifact.return.fields);
+  const seen = new Set();
+  while (pending.length) {
+    const { expr } = pending.pop() ?? {};
+    if (!expr || seen.has(expr)) continue;
+    seen.add(expr);
+    const checked = fromBinary(CheckedExprSchema, Buffer.from(artifact.expressions[expr].checked, 'base64'));
+    for (const { name } of Object.values(checked.referenceMap)) {
+      if (name === 'params') return true;
+      if (binds.has(name)) pending.push(binds.get(name));
+    }
+  }
+  return false;
+}
+
+export function preparePersonalReview(artifactBytes, options) {
+  const invoke = preparePersonalReviewInvocation(artifactBytes, options);
+  return async (id, input, deadline, signal) => {
+    const { result, configDigest } = await invoke(id, input, deadline, signal);
+    return configDigest === options?.configDigest ? result : undefined;
+  };
+}
+
+// Classify a single side against its exact reviewed sections. The caller owns
+// the shared snapshot, authorization and deadline for the read.
+export function personalReviewReader(sections, evaluate) {
   if (!validSections(sections)) throw new Error('Review sections are unavailable.');
+  const sectionIds = new Set(sections.map(({ id }) => id));
+  return async (task, deadline, signal) => {
+    signal?.throwIfAborted();
+    if (deadline.clock.nowMs() >= deadline.expiresAtMs) return { state: 'UNPROCESSED' };
+    const { id, title, projectId, status, tags, hasDueDate, priority } = task;
+    const reviewStatus = status === 'open' ? 'OPEN' : status === 'completed' ? 'COMPLETED' : undefined;
+    let result;
+    try { result = await evaluate(id, { projectId, status: reviewStatus, tags, hasDueDate, priority }, deadline, signal); }
+    catch { /* A runtime failure is not a hidden result. */ }
+    signal?.throwIfAborted();
+    if (deadline.clock.nowMs() >= deadline.expiresAtMs || !validPersonalReviewResult(result)) return { state: 'FAILED' };
+    if (!result.visible) return { state: 'HIDDEN' };
+    const { sectionId, reason } = result;
+    return sectionIds.has(sectionId) ? { state: 'SHOWN', sectionId, reason, sortKey: [title, id] } : { state: 'FAILED' };
+  };
+}
+
+// Traverse each task once and give both versions the same overall deadline.
+export async function evaluatePersonalReviewPair({ snapshot, live, draft, authorize, deadline, signal }) {
+  const readLive = personalReviewReader(live.sections, live.evaluate);
+  const readDraft = personalReviewReader(draft.sections, draft.evaluate);
+  const pairs = [];
+  for (const [index, task] of snapshot.tasks.entries()) {
+    if (index % 16 === 0) await nextTurn();
+    signal?.throwIfAborted();
+    authorize();
+    const liveSide = await readLive(task, deadline, signal);
+    authorize();
+    const draftSide = await readDraft(task, deadline, signal);
+    pairs.push({ id: task.id, live: liveSide, draft: draftSide });
+  }
+  signal?.throwIfAborted();
+  authorize();
+  const incomplete = pairs.some(({ live, draft }) => live.state === 'UNPROCESSED' || draft.state === 'UNPROCESSED');
+  return { pairs, truncated: snapshot.truncated || incomplete };
+}
+
+export async function evaluatePersonalReview({ snapshot, sections, evaluate, authorize, deadline, signal }) {
+  const read = personalReviewReader(sections, evaluate);
   const byId = new Map(sections.map(({ id, label }) => [id, { id, label, tasks: [] }]));
   let shown = 0, hidden = 0, failed = 0;
   for (const [index, task] of snapshot.tasks.entries()) {
@@ -116,22 +203,13 @@ export async function evaluatePersonalReview({ snapshot, sections, evaluate, aut
     signal?.throwIfAborted();
     if (deadline.clock.nowMs() >= deadline.expiresAtMs) break;
     authorize();
-    const { id, title, projectName, projectId, status, tags, hasDueDate, priority } = task;
-    let result;
-    try {
-      const reviewStatus = status === 'open' ? 'OPEN' : status === 'completed' ? 'COMPLETED' : undefined;
-      result = await evaluate(id, { projectId, status: reviewStatus, tags, hasDueDate, priority }, deadline, signal);
-    } catch {
-      failed++;
-      continue;
-    }
-    signal?.throwIfAborted();
-    const section = result && byId.get(result.sectionId);
-    if (deadline.clock.nowMs() >= deadline.expiresAtMs || !validPersonalReviewResult(result)) failed++;
-    else if (!result.visible) hidden++;
-    else if (!section) failed++;
+    const result = await read(task, deadline, signal);
+    if (result.state === 'UNPROCESSED') break;
+    if (result.state === 'FAILED') failed++;
+    else if (result.state === 'HIDDEN') hidden++;
     else {
-      section.tasks.push({ id, title, projectName, reason: result.reason });
+      const { id, title, projectName } = task;
+      byId.get(result.sectionId).tasks.push({ id, title, projectName, reason: result.reason });
       shown++;
     }
   }

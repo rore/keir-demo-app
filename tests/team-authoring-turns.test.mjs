@@ -19,7 +19,7 @@ test('Studio history stays within 64 KiB for combined presentation and examples'
     { id: 'run-confirm', role: 'host', receipt: { status: 'CHECK_FAILED', offerDigest: digest(json(offer)) } }];
   for (const [i, item] of messages.entries()) insert.run(id, i + 1, item.id, JSON.stringify(item));
   const turns = createScopedAuthoringTurns({ db, access() {}, shared: {
-    definitionId, message(_actor, _key, item, receipt) {
+    definitionId, allowsDiscussions: () => true, message(_actor, _key, item, receipt) {
       return { ...item, ...(item.offer && {
         orderedExamples: [{ text: 'é'.repeat(16400) }], offerCheck: { status: receipt.status, eligible: false },
       }) };

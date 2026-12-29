@@ -1,0 +1,60 @@
+{
+  "repository": "https://github.com/rore/keir-core",
+  "revision": "1092c49b441f68877cf6bb2e558e2c08d208ed3b",
+  "status": "verified-candidate",
+  "release": null,
+  "package": "@keir/runtime-node",
+  "version": "0.6.0",
+  "archive": "keir-runtime-node-0.6.0-configured.tgz",
+  "sha256": "sha256:efc4079947ec62b35c995bb4dd54785956a7f9d8dbd2b5d1ca57f6f46372ef52",
+  "integrity": "sha512-f+eSUAXAAjn1zz3wu9MaWh8IfsXxw14Cb32EqPpqTRanwN+xX6I11KUdjnuwBZRj2teVMyf2x0KUlyNLRET30A==",
+  "files": [
+    {
+      "path": "LICENSE",
+      "sha256": "sha256:1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6"
+    },
+    {
+      "path": "README.md",
+      "sha256": "sha256:47c17b381afc9bbec6befeaed4fe7cca94177368c64f0286975b2846c7304d2b"
+    },
+    {
+      "path": "package.json",
+      "sha256": "sha256:0b7254018485e71d0c84c74bd50205cf18d4ab734c16e55f3d83d797a4a90cfe"
+    },
+    {
+      "path": "src/canonical.js",
+      "sha256": "sha256:4789fa540125f571fb586a95f3c564d78a8364e6a091d6e1608c001c377cf4f7"
+    },
+    {
+      "path": "src/cel.js",
+      "sha256": "sha256:c1e0cbfc8982997a2d239012ee2bd74d304dedae4b5194cb57a3ef3bccaafd9e"
+    },
+    {
+      "path": "src/index.js",
+      "sha256": "sha256:6561feade083358cb060ae1224035e651e29a7a51b0d4b64b412b7145b850ae7"
+    },
+    {
+      "path": "src/mini-app.js",
+      "sha256": "sha256:c8e4b210e1291740c952df26ea06ddaeab5fb880be7209084213b3b28db7d12e"
+    },
+    {
+      "path": "src/model.js",
+      "sha256": "sha256:901ca9f4c73d9ddd1c38d1735d9f39e66822f303735f003998f78b69d618ab35"
+    },
+    {
+      "path": "src/numeric.js",
+      "sha256": "sha256:6c630970f413d5d00281b9b8ebb18dd3d35f6250e00057911378e7c5c81641a6"
+    },
+    {
+      "path": "src/validation.js",
+      "sha256": "sha256:f14c65e13aea5fcde946c78a13a0d8206f4d01248ecc5c5e7c33862c0bf51757"
+    }
+  ],
+  "environment": {
+    "celJava": "0.14.0",
+    "celNode": "0.6.1",
+    "protobufJava": "4.35.1",
+    "protobufNode": "2.6.2"
+  },
+  "sourceTree": "e6f0d9612d527f23c21b1b6aede99e90c06ec5ab"
+}

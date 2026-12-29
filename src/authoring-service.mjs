@@ -3,7 +3,7 @@ import { TASK_DEFINITION, digest, json } from './extension-catalog.mjs';
 import { estimateAuthoringMicros, readAuthoringConfig, LEGACY_OPENAI_RESERVE_MICROS, REPRICED_OPENAI_RESERVE_MICROS } from './authoring-config.mjs';
 import { AuthoringError, createAuthoringProvider, PROVIDER_REPLY_CODES } from './authoring-provider.mjs';
 import { createScopedAuthoringTurns, createTeamAuthoringTurns } from './team-authoring-turns.mjs';
-import { sharedCompletionAuthoring } from './shared-completion-authoring.mjs';
+import { NO_PROPOSAL_MESSAGE, sharedCompletionAuthoring } from './shared-completion-authoring.mjs';
 import { projectAccess } from './team-native.mjs';
 
 export const AUTHORING_CODES = Object.freeze(['AI_NOT_CONFIGURED', 'AI_CONFIG_INVALID', 'AI_CREDENTIALS_MISSING', 'HOST_UNAVAILABLE', 'LEGACY_CUSTOMIZATION_RETIRED',
@@ -32,7 +32,7 @@ const safeMessage = code => code === 'PROVIDER_REPLY_BODY_INTERRUPTED'
   BUDGET_EXHAUSTED: 'This authoring run reached its resource limit.', REVIEW_NOT_READY: 'Run the current independent examples before offering review.',
   INVALID_TOOL_ARGUMENTS: 'The assistant could not finish preparing the example checks. Saved work is kept. Continue explicitly to try again.',
   TEAM_OFFER_INVALID: 'Daymark couldn’t prepare a proposal. No draft was saved. You can send a new message with the change you want, including any details you’ve already agreed to.',
-  SHARED_OFFER_INVALID: 'Daymark couldn’t prepare a proposal. Nothing was saved. Ask the assistant to try again before confirming.',
+   SHARED_OFFER_INVALID: NO_PROPOSAL_MESSAGE,
   PERSONAL_OFFER_INVALID: 'Daymark could not compile the proposed rule or validate its examples. No draft was saved. Ask the assistant to correct the proposal, then review it before confirming again.',
 }[code] ?? 'Authoring could not finish safely. Check saved state before continuing.');
 const error = (status, code) => { const value = new AppError(status, safeMessage(code)); value.code = codeFor(code); return value; };
@@ -49,11 +49,11 @@ const readableDefinition = id => id === TASK_DEFINITION || id === 'daymark.task-
 
 // One app/data owner. The database journals work; the map contains only live cancellation/settlement handles.
 export function createAuthoringService({ db, lifecycle, teamCapability, config = readAuthoringConfig(), fetchImpl,
-  checkpointFault = () => {}, sharedCompletionCompiler, preparationPacket, preparationFor = () => preparationPacket, preparationAdapter }) {
+  checkpointFault = () => {}, sharedCompletionCompiler, preparationPacket, preparationFor = () => preparationPacket, preparationAdapter, exampleClock }) {
   // New work uses only the pinned Core packet. Without it, saved work stays readable and Send is unavailable.
   const ready = !!preparationPacket && typeof preparationAdapter?.discover === 'function';
   const authoring = { instructions: ready ? preparationPacket.instructions : null, preparationPacket, preparationFor,
-    compiler: sharedCompletionCompiler, adapter: preparationAdapter };
+    compiler: sharedCompletionCompiler, adapter: preparationAdapter, exampleClock };
   const live = new Map(); let closing = false;
   const rowFor = (owner, id) => db.prepare('SELECT * FROM authoring_conversations WHERE id=? AND owner_id=?').get(id, owner);
   const linkFor = (owner, id) => db.prepare('SELECT * FROM extension_conversation_links WHERE owner_id=? AND conversation_id=?').get(owner, id);
@@ -345,7 +345,9 @@ export function createAuthoringService({ db, lifecycle, teamCapability, config =
   return {
     list, read, turn, confirm, cancel, availability, allowance, messages: messagePage, transcript, team,
     ...(sharedTurns && { sharedCompletion: { ...sharedTurns,
-      review: shared.review, decide: shared.decide, offerReady: shared.offerReady } }),
+       review: shared.review, decide: shared.decide, offerReady: shared.offerReady,
+       settingsPreview: shared.settingsPreview, applySettings: shared.applySettings, settingsReceipt: shared.settingsReceipt,
+       useSavedSettings: shared.useSavedSettings, allowsCombinedDecisions: shared.allowsCombinedDecisions } }),
     assertItemIdle(owner, extensionId) {
       if ([...live.values()].some(ctx => ctx.owner === owner && ctx.extensionId === extensionId)) {
         const failure = new AppError(409, 'Open this customization and use Stop, then wait for authoring to settle before deleting it.');

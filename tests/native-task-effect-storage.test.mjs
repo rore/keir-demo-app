@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
-import { openData, resetData, taskService, taskEffectService, transaction, revokeTaskAdmissions } from '../src/data.mjs';
+import { openData, resetData, schemaVersion, taskService, taskEffectService, transaction, revokeTaskAdmissions } from '../src/data.mjs';
 import { invocationFor, nativeEffectService, seedTaskEffectBinding } from './fixtures/task-effect-schema.mjs';
 
 const stores = ['task_events', 'task_effect_receipts'];
@@ -67,7 +67,7 @@ test('reopen retains exact task, customization and receipt bytes', async t => {
   db.close();
 
   db = openData(path);
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 26);
+   assert.equal(db.prepare('PRAGMA user_version').get().user_version, schemaVersion);
   const { type, notnull, dflt_value } = db.prepare("SELECT * FROM pragma_table_info('tasks') WHERE name='tags'").get();
   assert.deepEqual({ type, notnull, dflt_value }, { type: 'TEXT', notnull: 1, dflt_value: "'[]'" });
   assert.deepEqual(snapshot(db), before);

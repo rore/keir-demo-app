@@ -53,10 +53,15 @@ const taskArgs = (title, tags) => ({ title, notes: '', priority: 'normal', tags,
 // With an assignee, its example also adds a second task halfway, as a revision would.
 export function linkedReviewCandidate(context, { title = 'Check intake', assignee } = {}) {
   const { snapshot, base } = context;
+  const relationship = context.semantics?.relationships?.findIndex(({ from, to }) =>
+    from === 'tasks.create.parentTaskId' && to === 'tasks.linkedTask.status');
+  const links = relationship >= 0 ? [{ outcome: 1, mode: 'linked', hooks: ['TaskCreated', 'TaskBeforeComplete'],
+    links: [{ relationship, from: { hook: 'TaskCreated', step: 'make' }, to: { hook: 'TaskBeforeComplete', step: 'linked' }, example: 'Order' }] }] : undefined;
   const quiet = { status: 'OPEN', statusCode: 201, priority: 'normal', tags: [], dueAt: '', effect: 'NONE', createdTitle: '', createdDetails: {}, linked: false, message: '' };
   const saved = step => ({ step, facts: { ...quiet, effect: 'CREATED', linked: true, createdTitle: title,
     createdDetails: { notes: '', tags: [], priority: 'normal', dueAt: '', assigneeId: assignee ?? '' } } });
-  return { snapshot, base, agreement: { outcomes: [`Add “${title}” to each new task and hold the task until it is done.`], exclusions: [] },
+  return { snapshot, base, agreement: { outcomes: [`Add “${title}” to each new task and hold the task until it is done.`], exclusions: [],
+    ...(links && { dependencies: links }) },
     programs: [program(context, 'TaskCreated', [{ id: 'task', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
       { id: 'make', call: 'tasks.create', args: { projectId: cel('task.projectId'), parentTaskId: cel('input.taskId'), title: { literal: title }, ...(assignee && { assigneeId: { literal: assignee, type: 'UserId' } }) } }], { status: { literal: 'CREATED' } }),
     program(context, 'TaskBeforeComplete', [{ id: 'linked', call: 'tasks.linkedTask', args: { parentTaskId: cel('input.taskId'), originEventId: cel('input.creationEventId') } }],
@@ -107,15 +112,22 @@ export async function sharedStudioHost({ lost = false, loseWrite = false, provid
       config: readAuthoringConfig(providerOff ? {} : { KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra', KEIR_AI_MAX_USD: '50', OPENAI_API_KEY: 'offline-fixture' }),
       checkpointFault({ phase }) { if (phase === 'SHARED_CONFIRM' && (typeof lost === 'function' ? lost() : lost)) throw new Error('Synthetic lost response'); },
       async fetchImpl(_, { body }) {
-        const user = JSON.parse(JSON.parse(body).input.find(item => item.role === 'user').content), text = user.currentUserMessage;
+        const request = JSON.parse(body), user = JSON.parse(request.input.find(item => item.role === 'user').content), text = user.currentUserMessage;
         requests.push(user);
         if (holdReply) { const release = holdReply; holdReply = null; await release; }
         if (text === interruptedRequest) return new Response(new ReadableStream({ pull(controller) { controller.error(new Error('Synthetic interrupted reply')); } }),
           { headers: { 'content-type': 'application/json' } });
-        const call = (name, args) => ({ type: 'function_call', call_id: randomUUID(), name, arguments: JSON.stringify(args) });
+        const call = (name, args) => {
+          if (name === 'prepare_candidate' && requestTool(request)?.parameters.required.includes('change')) {
+            const { kind, id } = user.currentContext.editSource;
+            args.change = { kind, id, quote: text, change: `Update the described behavior: ${text}`,
+              includeProjects: [], excludeProjects: [], changeDefaults: false };
+          }
+          return { type: 'function_call', call_id: randomUUID(), name, arguments: JSON.stringify(args) };
+        };
         const output = text === scopeQuestion ? call('ask_clarification', { question: 'Which tasks should this cover?' })
           : proposals[text] ? call('prepare_candidate', preparation === preparingPacket ? { candidate: JSON.stringify(proposals[text](user.currentContext)) }
-            : candidateArgs(proposals[text](user.currentContext), requestTool(JSON.parse(body))))
+            : candidateArgs(proposals[text](user.currentContext), requestTool(request)))
           : Object.hasOwn(titles, text) ? call('prepare_candidate', { candidate: JSON.stringify(followUpCandidate(user.currentContext, titles[text],
             { declared: text !== invalidRequest, ...(wrongExpectation && { expectedTitle: 'A different title' }) })) })
            : { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: replies[text] ?? `Reply to ${text}` }] };

@@ -20,7 +20,9 @@ type ActionInput = ChoiceInput | ControlInput;
 type ListedVersion = { revisionId: string; behavior: string | null; revoked: boolean; current: boolean; draft: boolean; openRoots: number; pendingEffects: number };
 type RevisionPage = { items: ListedVersion[]; next: string | null };
 type Receipt = { id: string; kind: ActionKind; operationId: string; actorId: string; revisionId: string;
-  evidenceId?: string; approvalId?: string; generation?: number; input?: ActionInput & { kind: string } };
+  evidenceId?: string; approvalId?: string; generation?: number; input?: ActionInput & { kind: string };
+  result?: { after?: { generation: number } } };
+type ActionResult = { receipt: Receipt | null; target?: { revisionId: string; label?: string | null }; current?: State["selection"] };
 type State = { draftVersion: number; draft: Revision | null; selected: Revision | null; evidence: { id: string; caseDigest: string } | null; examples: Example[];
   eligibility: { eligible: boolean; reason: string }; approval: Receipt | null;
   selection: { available: boolean; generation: number | null; revisionId: string | null; activation: Receipt | null } };
@@ -56,12 +58,13 @@ const actionMessages = { approvals: "Draft approved. It’s not on yet.", activa
   deactivations: "Turned off for new tasks. Existing tasks keep the rule they started with.",
   revocations: "The chosen version was permanently revoked. Saved work was not undone." };
 
-export default function TeamCapability({ project, request, scopeControl, back, backToTasks, openShared, operationScope, controlsOnly, neutral, tasks = true, onControl, onStopPending,
+export default function TeamCapability({ project, request, scopeControl, back, backToTasks, openShared, operationScope, controlsOnly, neutral, tasks = true, onControl, onStopPending, onStopVerified,
   stopIn, earlierStop }: {
   project: { id: string; name: string }; request: Request; scopeControl: ReactNode;
   back: () => void; backToTasks: () => void; openShared: () => void; operationScope: string | null;
    controlsOnly?: boolean; neutral?: boolean; tasks?: boolean; onControl?: () => void; stopIn?: { element: HTMLElement; version: number; generation?: number; replacement?: boolean; liveView?: boolean };
-  onStopPending?: (pending: boolean) => void;
+   onStopPending?: (pending: boolean) => void;
+  onStopVerified?: (notice: string) => void;
   earlierStop?: { name: string; version: number | null; generation: number };
 }) {
   const [state, setState] = useState<State | null>(null), [members, setMembers] = useState<{ id: string; name: string }[]>([]);
@@ -301,12 +304,18 @@ export default function TeamCapability({ project, request, scopeControl, back, b
       if (value) sessionStorage.setItem(operationKey, JSON.stringify(value)); else sessionStorage.removeItem(operationKey);
     } catch { setChoiceNotice("Tab recovery is unavailable. Keep this page open to check the original action."); }
   }
+  function reportStop({ receipt, target, current }: ActionResult) {
+    if (receipt?.kind !== "deactivations" || !onStopVerified) return;
+    const rule = target?.revisionId === receipt.revisionId && target.label ? `“${target.label}”` : "The Team rule";
+    const off = current?.available && current.revisionId === null && current.generation === receipt.result?.after?.generation;
+    onStopVerified(off ? `${rule} is now off.` : `${rule} was turned off. Current use has changed or could not be verified.`);
+  }
   async function checkChoice() {
     if (!pendingChoice || busy) return;
     const read = ++serial.current;
     setBusy("readback"); setError("");
     try {
-      const result = await request<{ receipt: Receipt | null }>(`${base}/operations/${pendingChoice.body.operationId}`, "GET", undefined, lifetime.current.signal);
+       const result = await request<ActionResult>(`${base}/operations/${pendingChoice.body.operationId}`, "GET", undefined, lifetime.current.signal);
       if (read !== serial.current || lifetime.current.signal.aborted) return;
       if (!result.receipt) {
         if (pendingChoice.rejected) {
@@ -317,7 +326,8 @@ export default function TeamCapability({ project, request, scopeControl, back, b
       }
       if (result.receipt.operationId !== pendingChoice.body.operationId || identity(result.receipt.input) !== identity({ kind: pendingChoice.kind, ...pendingChoice.body }))
         throw new Error("The saved result does not match this action. Nothing was retried.");
-      setChoiceReceipt(result.receipt); setChoiceNotice(""); rememberChoice(null);
+       setChoiceReceipt(result.receipt); setChoiceNotice(""); rememberChoice(null);
+       reportStop(result);
       await refresh();
       onControl?.();
     } catch (e) { if (read === serial.current) failure(e); }
@@ -335,10 +345,11 @@ export default function TeamCapability({ project, request, scopeControl, back, b
     const read = ++serial.current;
     setBusy(kind); setError(""); setChoiceReceipt(null); setChoiceNotice(""); rememberChoice({ kind, body });
     try {
-      const result = await request<{ receipt: Receipt }>(`${base}/${kind}`, "POST", body, lifetime.current.signal);
+       const result = await request<ActionResult>(`${base}/${kind}`, "POST", body, lifetime.current.signal);
       if (read !== serial.current || lifetime.current.signal.aborted) return;
-      if (result.receipt.operationId !== body.operationId || identity(result.receipt.input) !== identity({ kind, ...body })) throw new Error("The reply did not identify this action.");
-      setChoiceReceipt(result.receipt); rememberChoice(null);
+       if (result.receipt?.operationId !== body.operationId || identity(result.receipt.input) !== identity({ kind, ...body })) throw new Error("The reply did not identify this action.");
+       setChoiceReceipt(result.receipt); rememberChoice(null);
+       reportStop(result);
       if (kind !== "revocations") choiceFocus.current = true;
       await refresh();
       onControl?.();

@@ -3,18 +3,22 @@ import { isDeepStrictEqual } from 'node:util';
 import { AppError, transaction } from './data.mjs';
 import { BEFORE_CREATE, digest, json } from './extension-catalog.mjs';
 import { AuthoringError } from './authoring-provider.mjs';
-import { clarificationTool, createAuthoringState, describedCatalog, offerContext, retainsOffer, runAuthoringTurn } from './keir-authoring-agent.mjs';
+import { checkEditOffer, clarificationTool, createAuthoringState, describedCatalog, normalizeSendOptions, offerContext, runAuthoringTurn } from './keir-authoring-agent.mjs';
 import { authoringTranscript } from './authoring-transcript.mjs';
 import { examineExamples } from './mini-app-examples.mjs';
 import { authorizedSelectionHook, candidateArgs, canPrepareWith, miniAppAuthoringHandler, readAuthoringCatalog, resolvePublishedDefinition } from './mini-app-authoring.mjs';
 import { PREPARED_MINI_APP, validateScopedOperations } from './mini-app-preparation.mjs';
+import { taskViewDisplaySemantics } from './host-semantics.mjs';
+import { unavailableReviewProject } from './personal-review.mjs';
 
 const teamDefinition = 'daymark.team-authoring/1';
 const token = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const version = value => Number.isSafeInteger(value) && value >= 0;
 const draftMatches = (a, b) => a?.revisionId === b?.revisionId && a?.draftVersion === b?.draftVersion && a?.suiteDigest === b?.suiteDigest;
 const conflict = () => new AppError(409, 'The saved discussion or draft changed. Read it before continuing.');
-const unavailableDiscussion = () => Object.assign(new AppError(404, 'That Team discussion is unavailable.'), { code: 'DISCUSSION_UNAVAILABLE' });
+const unavailableDiscussion = key => Object.assign(new AppError(404,
+  key.startsWith('TEAM:') ? 'That Team discussion is unavailable.' : 'That discussion is unavailable.'),
+  { code: 'DISCUSSION_UNAVAILABLE' });
 const discussionRunning = row => ['RUNNING', 'CANCELLING'].includes(row?.status);
 const digestToken = value => typeof value === 'string' && /^sha256:[a-f0-9]{64}$/.test(value);
 const unusableSource = () => new AppError(422, 'This proposal could not be prepared from the saved material. Review it and revise your request.');
@@ -23,9 +27,48 @@ const savedStatuses = ['SAVED_UNCHECKED', 'CHECK_FAILED', 'CHECK_INCONCLUSIVE', 
 const offerMessageId = row => `${row.run_id}-assistant`;
 const retainedSource = offer => offer?.kind === PREPARED_MINI_APP && Array.isArray(offer.source?.programs)
   && offer.source.programs.length > 0 && Array.isArray(offer.source?.cases) && offer.source.cases.length > 0 && !!offer.source?.agreement;
+function shownEdit(value) {
+  if (!value || typeof value !== 'object' || !['proposal', 'draft', 'live'].includes(value.kind)
+      || Object.keys(value).some(key => !['kind', 'id', 'offerDigest'].includes(key))
+      || !(value.kind === 'proposal' ? digestToken(value.id) && value.offerDigest === value.id : token(value.id))
+      || (Object.hasOwn(value, 'offerDigest') && !digestToken(value.offerDigest)))
+    throw new AppError(400, 'Use the exact displayed proposal, draft or Live version.');
+  return { kind: value.kind, id: value.id, ...(value.offerDigest && { offerDigest: value.offerDigest }) };
+}
+function shownTool(tool) {
+  const text = { type: 'string' };
+  const keys = ['kind', 'id', 'quote', 'change', 'includeProjects', 'excludeProjects', 'changeDefaults'];
+  const projects = { type: 'array', maxItems: 8, items: text };
+  const change = { type: 'object', additionalProperties: false, required: keys, properties: {
+    kind: { type: 'string', enum: ['proposal', 'draft', 'live'] }, id: text, quote: text, change: text,
+    includeProjects: projects, excludeProjects: projects, changeDefaults: { type: 'boolean' },
+  } };
+  return { ...tool, parameters: { ...tool.parameters,
+    properties: { ...tool.parameters.properties, change },
+    required: [...tool.parameters.required, 'change'] } };
+}
+function shownChange(claim, source, text, references) {
+  const reject = () => { throw new AuthoringError('INVALID_TOOL_ARGUMENTS'); };
+  if (!claim || Object.keys(claim).length !== 7 || claim.kind !== source.kind || claim.id !== source.id
+      || typeof claim.quote !== 'string' || !claim.quote.trim() || !text.includes(claim.quote)
+      || typeof claim.change !== 'string' || !claim.change.trim() || claim.change.trim() === claim.quote.trim()
+      || Buffer.byteLength(claim.change) > 1024 || typeof claim.changeDefaults !== 'boolean'
+      || !Array.isArray(claim.includeProjects) || !Array.isArray(claim.excludeProjects)) reject();
+  const { includeProjects, excludeProjects } = claim;
+  const ids = [...includeProjects, ...excludeProjects], original = source.params?.excludedProjects;
+  if (!ids.length) return source.params ?? undefined;
+  const matched = references?.(claim.quote);
+  if (!original || matched?.tooMany || new Set(ids).size !== ids.length || ids.length > 8
+      || ids.some(id => !matched?.matched.some(project => project.projectId === id))) reject();
+  const next = [...original.filter(id => !includeProjects.includes(id)), ...excludeProjects.filter(id => !original.includes(id))];
+  if (next.length > 8 || isDeepStrictEqual(original, next)) reject();
+  return { excludedProjects: next };
+}
 function verificationWithdrawn(row, message) {
   const { withdrawnOffer, offerDiagnostic } = JSON.parse(row.state);
-  return withdrawnOffer === message.id || ['EXAMPLES_FAILED', 'EXAMPLES_UNAVAILABLE'].includes(offerDiagnostic?.code);
+  // Old rows sometimes recorded withdrawal only as a diagnostic.
+  return withdrawnOffer === message.id || withdrawnOffer === undefined
+    && ['EXAMPLES_FAILED', 'EXAMPLES_UNAVAILABLE'].includes(offerDiagnostic?.code);
 }
 // The first Team discussions stay readable. They can't start or confirm new work.
 export function createTeamAuthoringTurns(options) { return createScopedAuthoringTurns(options); }
@@ -39,16 +82,16 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
   const rowFor = (actor, projectId, id) => db.prepare(`SELECT * FROM authoring_conversations WHERE ${scope}
     ${id === undefined ? 'ORDER BY created_at DESC, rowid DESC LIMIT 1' : 'AND id=?'}`)
     .get(actor, definitionId, projectId, ...(id === undefined ? [] : [id]));
-  function teamDiscussion(key) {
-    if (!shared || !key.startsWith('TEAM:')) throw new AppError(400, 'Choose a Team discussion.');
+  function requireDiscussions(actor, key) {
+    if (!shared?.allowsDiscussions(actor, key)) throw new AppError(400, 'Choose a Team or Task view discussion.');
   }
   function selectedRow(actor, key, id) {
     if (id === undefined) return rowFor(actor, key);
-    teamDiscussion(key);
+    requireDiscussions(actor, key);
     if (id === 'new') return undefined;
-    if (!token(id)) throw new AppError(400, 'Choose an exact Team discussion.');
+    if (!token(id)) throw new AppError(400, 'Choose an exact discussion.');
     const row = rowFor(actor, key, id);
-    if (!row) throw unavailableDiscussion();
+    if (!row) throw unavailableDiscussion(key);
     return row;
   }
   const savedWork = (actor, projectId, lease, row) => {
@@ -72,11 +115,13 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     ORDER BY sequence DESC LIMIT 20`).all(row.id, row.owner_id).reverse().map(item => JSON.parse(item.payload));
   const savedHere = row => !!db.prepare(`SELECT 1 FROM authoring_messages WHERE conversation_id=? AND owner_id=?
     AND json_extract(payload,'$.receipt.revisionId') IS NOT NULL LIMIT 1`).get(row.id, row.owner_id);
-  function append(row, id, role, text, receipt, offer) {
+  function append(row, id, role, text, receipt, offer, failedRequestId, rejection, undoReceipt, decisionReceipt) {
     if (!text) return;
     const sequence = db.prepare('SELECT coalesce(max(sequence),0)+1 AS n FROM authoring_messages WHERE conversation_id=?').get(row.id).n;
     db.prepare('INSERT INTO authoring_messages VALUES (?,?,?,?,?)')
-      .run(row.id, row.owner_id, sequence, id, JSON.stringify({ id, role, kind: 'text', text, ...(receipt && { receipt }), ...(offer && { offer }) }));
+      .run(row.id, row.owner_id, sequence, id, JSON.stringify({ id, role, kind: 'text', text,
+        ...(receipt && { receipt }), ...(offer && { offer }), ...(failedRequestId && { failedRequestId }), ...(rejection && { rejection }),
+        ...(undoReceipt && { undoReceipt }), ...(decisionReceipt && { decisionReceipt }) }));
   }
   function offerReceipt(row, message, recovery = false) {
     if (!message.offer || message.role !== 'assistant' || !message.id.endsWith('-assistant')) return;
@@ -93,11 +138,22 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     return receipt;
   }
   function latestOfferMessage(row) {
+    const { suggestions } = JSON.parse(row.state);
+    if (suggestions) return pointedOffer(row, suggestions.current);
     const saved = db.prepare(`SELECT message_id,payload FROM authoring_messages WHERE conversation_id=? AND owner_id=?
       AND json_extract(payload,'$.role')='assistant' AND json_type(payload,'$.offer')='object'
       ORDER BY sequence DESC LIMIT 1`).get(row.id, row.owner_id);
     const message = saved && JSON.parse(saved.payload);
     return message?.id === saved?.message_id ? message : undefined;
+  }
+  function pointedOffer(row, pointer) {
+    if (!pointer) return undefined;
+    const saved = db.prepare('SELECT payload FROM authoring_messages WHERE conversation_id=? AND owner_id=? AND message_id=?')
+      .get(row.id, row.owner_id, pointer.messageId);
+    const message = saved && JSON.parse(saved.payload);
+    if (message?.role === 'assistant' && message.id === pointer.messageId && message.offer
+        && digest(json(message.offer)) === pointer.digest) return message;
+    return undefined;
   }
   function unsavedHistoryOffer(row, actor, key, lease) {
     const message = latestOfferMessage(row);
@@ -150,11 +206,14 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     if (!row) return { availability: availability(), conversation: null, ...compatibility };
     const { proposal, ...view } = JSON.parse(row.view), step = row.status === 'RUNNING' && live.get(row.run_id)?.step;
     const projected = shared?.readView(actor, projectId, lease, proposal, view, row);
+    const { suggestions } = JSON.parse(row.state);
     return { availability: availability(), ...compatibility, conversation: {
       id: row.id, version: row.version, status: row.status, runId: row.run_id,
       ...(shared ? { code: view.code, ...page(row, actor, projectId),
         ...(step && { progress: { step, elapsedMs: Math.max(0, Date.now() - row.updated_at) } }),
-         ...projected, ...(!projected.offer && (!view.confirmationDigest || projected.confirmation?.status === 'UNSAVED')
+         ...projected, ...(projected.offer && suggestions?.previous && !view.confirmationDigest
+           && suggestions.current?.digest === projected.offer.digest && { canUndoSuggestion: true }),
+         ...(!projected.offer && (!view.confirmationDigest || projected.confirmation?.status === 'UNSAVED')
            && (view.offerMessageId || !['RUNNING', 'CANCELLING'].includes(row.status))
            && { unsavedHistoryOffer: unsavedHistoryOffer(row, actor, projectId, lease) }) }
         : { ...view, messages: messagesFor(row), agreement: proposal?.agreement ?? null }),
@@ -165,14 +224,16 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     const saved = shared.authoringBase(actor, key, authorize, prepared);
     return fresh && saved.revisionId && saved.selectionRevisionId === null && !(prior && savedHere(prior)) ? { ...saved, fresh: true } : saved;
   }
-  function preparationHandler({ packet, adapter, hostScope, catalog, described, isolation, base, baseRef, saved, check, checkExample = check }) {
+  function preparationHandler({ packet, adapter, hostScope, catalog, described, isolation, base, baseRef, saved, editSource,
+    params = editSource?.params ?? undefined, check, checkExample = check, exampleClock }) {
     const { entries, snapshot } = JSON.parse(catalog);
     const { target, actor } = hostScope, compiler = authoring.compiler;
     return miniAppAuthoringHandler(packet, {
       compiler, target, base, hostId: adapter.id, snapshot: () => digest(catalog), isolation, isolationDigest: digest(json(isolation)),
       described: () => described, saved, names: () => adapter.names?.(hostScope),
+      params, ...(editSource && { comparison: () => editSource.cases }),
       examine: (prepared, altered, { signal }) => examineExamples(packet, prepared, altered, { target, actor, adapter, isolation,
-        compiler, signal, resolveDefinition: (model, entrypoint) => adapter.resolveDefinition({ ...hostScope, model, entrypoint }), check: checkExample }),
+        compiler, signal, exampleClock, resolveDefinition: (model, entrypoint) => adapter.resolveDefinition({ ...hostScope, model, entrypoint }), check: checkExample }),
       check(candidate) {
         check();
         if (candidate.base !== baseRef || candidate.snapshot !== snapshot) throw new AuthoringError('STALE_CONTEXT');
@@ -271,7 +332,8 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     if (!version(row.version + 1) || preparingAgain.has(actor)) throw conflict();
     const hostScope = { actor, target: key, authorize };
     const packet = authoring.preparationFor?.(hostScope) ?? (authoring.preparationFor ? null : authoring.preparationPacket);
-    if (!packet || offer.source.preparation && offer.source.preparation !== packet.manifestDigest) throw unusableSource();
+     if (!packet || (packet.reviewDependencies || offer.source.view || offer.source.preparation !== undefined)
+         && offer.source.preparation !== packet.manifestDigest) throw unusableSource();
     const environment = () => {
       const catalog = readAuthoringCatalog(adapter, hostScope), { entries, snapshot } = JSON.parse(catalog);
       const isolation = adapter.isolation(hostScope), described = packet.readHostSemantics(adapter.semantics?.(hostScope) ?? null, entries);
@@ -287,21 +349,22 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
         if (!isDeepStrictEqual(start, environment())) throw conflict();
       };
       const baseRef = digest(json({ id: row.id, runId, base, actor, key, sessionId: lease.sessionId }));
-      const { agreement, programs, cases, view } = offer.source;
+       const { agreement, programs, cases, view, params } = offer.source;
       const args = candidateArgs({ snapshot, base: baseRef, agreement, programs, cases, ...(view && { view }) }, packet.prepareCandidateTool(isolation, described.entries));
-      const decoded = packet.readCandidate(args, isolation).candidate;
+      const decoded = packet.readCandidate(args, isolation, described.entries).candidate;
       // Conversion may change JSON formatting, but cannot silently drop source or expected facts.
       const comparable = list => list.map(program => ({ ...program, source: JSON.parse(program.source) }));
       if (!decoded || !isDeepStrictEqual([agreement, comparable(programs), cases, view],
         [decoded.agreement, comparable(decoded.programs), decoded.cases, decoded.view]))
         throw unusableSource();
-      const prepare = preparationHandler({ packet, adapter, hostScope, catalog, described, isolation, base, baseRef, check,
+       const prepare = preparationHandler({ packet, adapter, hostScope, catalog, described, isolation, base, baseRef, check, params,
         checkExample() {
           try { authorize(); } catch { throw new AuthoringError('STALE_CONTEXT'); }
         },
         saved: () => base.fresh ? [] : adapter.readPrior?.(hostScope)?.cases ?? [] });
-      try { terminal = (await prepare.run(null, args, { signal })).event.terminal; }
-      catch (cause) { if (!cause.fallback?.proposal) throw cause; terminal = cause.fallback; }
+       try { terminal = (await prepare.run(null, args, { signal })).event.terminal; }
+       catch (cause) { if (!cause.fallback?.proposal) throw cause; terminal = cause.fallback; }
+       if (!isDeepStrictEqual(terminal.proposal.source.params, params)) throw unusableSource();
     } catch (cause) {
       failure = cause instanceof AppError ? cause : unusableSource();
     } finally {
@@ -314,29 +377,96 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
           || now.row.cancel_requested !== row.cancel_requested || !isDeepStrictEqual(now.receipt, entry.receipt)) throw conflict();
       if (failure) throw failure;
       check();
-      const proposal = { ...terminal.proposal, recoveryId: runId };
+       const proposal = { ...terminal.proposal, recoveryId: runId };
+       const state = JSON.parse(row.state), pointer = state.suggestions?.current;
+       const suggestions = pointer && { ...state.suggestions,
+         current: { ...pointer, messageId: `${runId}-assistant`, digest: digest(json(proposal)) } };
       const { generation, fresh, ...baseDraft } = base;
       append(row, `${runId}-assistant`, 'assistant', terminal.message, undefined, proposal);
       db.prepare('INSERT INTO authoring_operations VALUES (?,?,?,?,?,?)').run(row.id, actor, runId, digest(json(input)), runId, row.version + 1);
       db.prepare(`UPDATE authoring_conversations SET version=?,run_id=?,status='AWAITING_USER',cancel_requested=0,updated_at=?,state=?,view=?
         WHERE id=? AND owner_id=?`).run(row.version + 1, runId, Date.now(), JSON.stringify({
-         ...JSON.parse(row.state), sessionId: lease.sessionId, base, baseDraft, handles: baseDraft, offerDiagnostic: undefined, withdrawnOffer: undefined,
+           ...state, sessionId: lease.sessionId, base, baseDraft, handles: baseDraft, offerDiagnostic: undefined,
+            preparationRejections: undefined, withdrawnOffer: undefined, edit: pointer?.edit, suggestions,
       }), JSON.stringify({ proposal }), row.id, actor);
       return null;
     });
     return saved ? openSaved(saved) : read();
   }
 
+  function undoSuggestion(actor, key, input, lease, discussionId) {
+    access(actor, key, lease);
+    if (!input || Object.keys(input).length !== 4 || !token(input.operationId) || !token(input.runId)
+        || !version(input.expectedVersion) || !digestToken(input.offerDigest))
+      throw new AppError(400, 'Use the exact current suggestion.');
+    const hash = digest(json({ undoSuggestion: [input.runId, input.expectedVersion, input.offerDigest] }));
+    const undoReceipt = transaction(db, () => {
+      const row = selectedRow(actor, key, discussionId);
+      if (!row) throw conflict();
+      const replay = db.prepare('SELECT conversation_id,body_hash FROM authoring_operations WHERE owner_id=? AND operation_id=?')
+        .get(actor, input.operationId);
+      if (replay) {
+        if (replay.conversation_id !== row.id || replay.body_hash !== hash) throw conflict();
+        const saved = db.prepare('SELECT payload FROM authoring_messages WHERE conversation_id=? AND owner_id=? AND message_id=?')
+          .get(row.id, actor, input.operationId);
+        const receipt = saved && JSON.parse(saved.payload).undoReceipt;
+        if (!receipt) throw conflict();
+        return receipt;
+      }
+      const state = JSON.parse(row.state), view = JSON.parse(row.view), { suggestions } = state;
+      const current = pointedOffer(row, suggestions?.current), previous = pointedOffer(row, suggestions?.previous);
+      if (row.run_id !== input.runId || row.version !== input.expectedVersion || !version(row.version + 1)
+          || !current || !previous || suggestions.current.digest !== input.offerDigest
+          || view.confirmationDigest || !view.proposal || digest(json(view.proposal)) !== input.offerDigest
+          || offerReceipt(row, previous) || verificationWithdrawn(row, previous)
+          || !shared.offerReady(actor, key, lease, row)) throw conflict();
+      const nextState = { ...state, edit: suggestions.previous.edit, base: previous.offer.base,
+        suggestions: { current: suggestions.previous }, offerDiagnostic: undefined, withdrawnOffer: null };
+      const nextView = { proposal: previous.offer, offerMessageId: previous.id };
+      if (!shared.offerReady(actor, key, lease, { ...row, state: json(nextState), view: json(nextView) })) throw conflict();
+      const runId = randomUUID(), nextVersion = row.version + 1;
+      const receipt = { operationId: input.operationId, version: nextVersion, offerDigest: suggestions.previous.digest };
+      db.prepare('INSERT INTO authoring_operations VALUES (?,?,?,?,?,?)').run(row.id, actor, input.operationId, hash, runId, nextVersion);
+      append(row, input.operationId, 'host', 'Restored the previous suggestion.', undefined, undefined, undefined, undefined, receipt);
+      db.prepare(`UPDATE authoring_conversations SET version=?,run_id=?,updated_at=?,state=?,view=?
+        WHERE id=? AND owner_id=?`).run(nextVersion, runId, Date.now(), json(nextState), json(nextView), row.id, actor);
+      return receipt;
+    });
+    return { ...read(actor, key, lease, discussionId), undoReceipt };
+  }
+  function suggestionContext(actor, key, input, lease, signal, discussionId, decision = false) {
+    access(actor, key, lease);
+    if (!input || Object.keys(input).length !== (decision ? 5 : 3) || !token(input.runId)
+        || !version(input.expectedVersion) || !digestToken(input.offerDigest)
+        || decision && (!token(input.operationId) || !token(input.token))) throw conflict();
+    const locator = { runId: input.runId, expectedVersion: input.expectedVersion, offerDigest: input.offerDigest };
+    const row = selectedRow(actor, key, discussionId);
+    if (!row) throw conflict();
+    return { actor, key, lease, signal, input: decision ? { ...locator, token: input.token, operationId: input.operationId } : locator,
+      current: () => rowFor(actor, key, row.id), append };
+  }
+
   async function turn(actor, projectId, input, lease, { discussionId } = {}) {
     access(actor, projectId, lease);
-    const notesOption = !!input && Object.hasOwn(input, 'includeTaskNotes');
-    if (!input || Object.keys(input).length !== (notesOption ? 5 : 4)
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new AppError(400, 'Send a short request with its saved version.');
+    const { explainOnly, edit, shown, ...request } = input;
+    const shownTarget = Object.hasOwn(input, 'shown') ? shownEdit(shown) : undefined;
+    if (shownTarget && (!shared || Object.hasOwn(input, 'edit') || Object.hasOwn(input, 'explainOnly')))
+      throw new AppError(400, 'Send with one exact edit target.');
+    const notesOption = Object.hasOwn(request, 'includeTaskNotes');
+    if (Object.keys(request).length !== (notesOption ? 5 : 4)
         || notesOption && (!shared || !projectId.startsWith('PERSONAL:') || typeof input.includeTaskNotes !== 'boolean')
         || !token(input.operationId) || !version(input.expectedVersion)
         || !version(input.expectedDraftVersion) || typeof input.text !== 'string' || !input.text.trim() || !input.text.isWellFormed()
         || Buffer.byteLength(input.text) > 8192) throw new AppError(400, 'Send a short request with its saved version.');
-    const prior = selectedRow(actor, projectId, discussionId), hash = digest(json(input));
-    if (discussionId === undefined && shared && projectId.startsWith('TEAM:') && db.prepare(
+    let options;
+    try { options = normalizeSendOptions({ explainOnly, edit: shownTarget ? {
+      kind: shownTarget.kind, id: shownTarget.id,
+      ...(shownTarget.kind !== 'proposal' && shownTarget.offerDigest && { replaceOfferId: shownTarget.offerDigest }),
+    } : edit }); }
+    catch { throw new AppError(400, 'Choose an exact version to edit or ask for an explanation.'); }
+    const prior = selectedRow(actor, projectId, discussionId), hash = digest(json({ ...request, ...(shownTarget ? { shown: shownTarget } : options) }));
+    if (discussionId === undefined && shared?.allowsDiscussions(actor, projectId) && db.prepare(
       `SELECT 1 FROM authoring_conversations WHERE ${scope} LIMIT 1 OFFSET 1`).get(actor, definitionId, projectId)) throw conflict();
     const fresh = discussionId === 'new';
     const replay = db.prepare('SELECT conversation_id,body_hash FROM authoring_operations WHERE owner_id=? AND operation_id=?')
@@ -362,11 +492,29 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     const previousWithdrawal = latestOffer && verificationWithdrawn(prior, latestOffer) ? latestOffer.id : undefined;
     const pending = prior && !previousWithdrawal && shared.offerReady(actor, projectId, lease, prior) ? JSON.parse(prior.view) : null;
     const pendingMessageId = pending ? pending.offerMessageId ?? `${prior.run_id}-assistant` : undefined;
+    const pendingOfferId = pending ? digest(json(pending.proposal)) : undefined;
+    try { checkEditOffer(options.edit, pendingOfferId); }
+    catch { throw conflict(); }
     const id = prior?.id ?? randomUUID(), runId = randomUUID(), controller = new AbortController();
     const readIsolation = () => { authorize(); return json(adapter.isolation?.(hostScope) ?? null); };
     const isolation = readIsolation(), isolationDeclarations = JSON.parse(isolation);
     const packet = authoring.compiler && canPrepareWith(adapter) && isolation !== 'null'
       ? preparationPacket : undefined;
+    const readEditSource = () => {
+      if (!options.edit) return;
+      const { kind, id } = options.edit;
+      const source = kind === 'proposal' ? pending.proposal.source : shared.editVersion(actor, projectId, lease, options.edit);
+      if (!source?.programs || !Array.isArray(source.cases)) throw conflict();
+       const { programs, agreement, cases, view, params, retainedTaskView } = source;
+       return { kind, id, programs, agreement, cases, view: view ?? null, params: params ?? null,
+         ...(retainedTaskView === true && { retainedTaskView }) };
+    };
+    if (options.edit && !packet) throw conflict();
+    const editSource = readEditSource();
+    const editCurrent = () => {
+      try { return !editSource || json(readEditSource()) === json(editSource); }
+      catch { return false; }
+    };
     // A Team discussion started after its last rule was turned off does not revise that rule, however many messages it takes.
     // Once it saves a draft of its own, it revises that draft. The draft and selection versions are still checked every time.
     const freshStart = prior ? JSON.parse(prior.state).freshStart === true : !!packet && shared.startsFresh(actor, projectId, authorize);
@@ -390,6 +538,13 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     // The latest proposal in this discussion that no confirmation saved. It informs the next request;
     // the saved draft stays the only base a new proposal can revise.
     const readUnsaved = entries => {
+      if (previousState?.suggestions) {
+        const offer = latestOffer?.offer;
+        if (!offer || previousWithdrawal || offerReceipt(prior, latestOffer)?.revisionId
+            || offer.hostId !== adapter.id || !canExport(offer.source, entries)) return null;
+        const { agreement, programs, cases, view } = offer.source;
+        return { agreement, programs, cases, ...(view && { view }) };
+      }
       const saved = new Set();
       for (const { payload } of transcriptRows()) {
         const { id, offer, receipt } = JSON.parse(payload);
@@ -418,31 +573,38 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
         const catalog = readCatalog();
         if (catalogAtDiscovery !== undefined && catalogAtDiscovery !== catalog) throw new AuthoringError('STALE_CONTEXT');
         catalogAtDiscovery = catalog;
-          const declarations = JSON.parse(catalog), described = preparationPacket && describe(declarations.entries), caseFacts = adapter.caseFacts?.(hostScope, input.text);
+         const declarations = JSON.parse(catalog), described = preparationPacket && describe(declarations.entries), caseFacts = adapter.caseFacts?.(hostScope, input.text);
          const projectReferences = adapter.projectReferences?.(hostScope, input.text);
         if (describedAtDiscovery && meaningOf(describedAtDiscovery) !== meaningOf(described)) throw new AuthoringError('STALE_CONTEXT');
         describedAtDiscovery = described || undefined;
-        const saved = packet && !base.fresh && adapter.readPrior?.(hostScope);
+           // An exactly selected retained view is an input for a checked successor, not a declaration in today's catalog.
+           if (editSource && !editSource.retainedTaskView
+               && (!canExport(editSource, described.entries) || packet.undescribedUse(editSource.programs, described.entries)))
+            throw new AuthoringError('STALE_CONTEXT');
+          const saved = !editSource && packet && !base.fresh && adapter.readPrior?.(hostScope);
         // The examples of an older draft can lack facts that are observed now. Its rules are still the base to revise.
-        const prior = !saved || saved.unavailable === true ? null : [saved, { ...saved, cases: [], casesUnavailable: true }]
+         const prior = !saved || saved.unavailable === true ? null : saved.retainedTaskView ? saved : [saved, { ...saved, cases: [], casesUnavailable: true }]
           .find(item => canExport(item, declarations.entries)) ?? null, priorUnavailable = !!saved && !prior;
-         savedExamples = prior?.cases ?? [];
-         const status = packet ? shared.authoringContext(actor, projectId, lease, base) : {};
-         let liveRules;
+          savedExamples = editSource?.kind === 'proposal' ? [] : editSource?.cases ?? prior?.cases ?? [];
+          const status = packet ? shared.authoringContext(actor, projectId, lease, base) : {};
+          const { taskView } = status;
+          const providerCatalog = taskView ? { ...described, semantics: taskViewDisplaySemantics(described.semantics) } : described;
+          let liveRules;
          const liveSource = status.liveSource;
          if (liveSource && (!liveSource.isolationDigest || liveSource.isolationDigest === digest(isolation))
              && canExport(liveSource, described.entries)
              && !packet.undescribedUse(liveSource.programs, described.entries)) {
            // Only the human-facing review substitutes teammate display names.
-            liveRules = packet.reviewPrograms(liveSource.programs, described.entries, described.semantics, undefined, liveSource.view).rules;
-         }
-         const facts = { ...(described ? describedCatalog(declarations, described) : declarations),
+             liveRules = packet.reviewPrograms(liveSource.programs, described.entries, providerCatalog.semantics, undefined, liveSource.view).rules;
+          }
+          const facts = { ...(providerCatalog ? describedCatalog(declarations, providerCatalog) : declarations),
+            ...(taskView && { taskView }),
            ...(projectReferences && { projectReferences }),
           ...(isolationDeclarations && { isolation: { ...isolationDeclarations, ...(caseFacts && { facts: caseFacts }) } }),
-           ...(packet ? { base: baseRef, prior, selection: status.selection, draft: status.draft, ...(priorUnavailable && { priorUnavailable }),
-             ...(status.liveDiffers && !liveRules && { liveRulesOmitted: true }) }
-            : { preparation: 'UNAVAILABLE' }) };
-        const unsavedProposal = packet && !priorUnavailable && readUnsaved(declarations.entries);
+           ...(packet ? { base: baseRef, ...(editSource ? { editSource } : { prior }), selection: status.selection, draft: status.draft, ...(priorUnavailable && { priorUnavailable }),
+              ...(status.liveDiffers && !liveRules && { liveRulesOmitted: true }) }
+            : { preparation: 'UNAVAILABLE' }), ...(options.explainOnly && { explainOnly: true }) };
+         const unsavedProposal = packet && !priorUnavailable && editSource?.kind !== 'proposal' && readUnsaved(declarations.entries);
          const packed = offerContext(facts, { unsavedProposal: unsavedProposal || undefined, liveRules }, omitOptional);
         optionalIncluded = !!(packed.unsavedProposal || packed.liveRules);
         return packed;
@@ -453,25 +615,39 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     const state = createAuthoringState({ ownerId: actor, sessionId: lease.sessionId, conversationId: id, runId });
     Object.assign(state, { version: input.expectedVersion, definitionId, projectId, handles: start, baseDraft: start });
     const base = scoped.base();
-    const baseRef = packet && digest(json({ id, runId, base, actor, projectId, sessionId: lease.sessionId }));
+     const baseRef = packet && digest(json({ id, runId, base, actor, projectId, sessionId: lease.sessionId, ...(editSource && { edit: options.edit, source: digest(json(editSource)) }) }));
     // Keep the latest HTTP or transport failure in private state without a schema change.
-    const previousFailure = prior ? JSON.parse(prior.state).providerFailure : undefined;
-    const encoded = ({ offerDiagnostic, carriedBase, providerFailure = previousFailure, withdrawnOffer = previousWithdrawal } = {}) => JSON.stringify({
+     const previousState = prior && JSON.parse(prior.state);
+     const oldPointer = pending && { messageId: pendingMessageId, digest: pendingOfferId, edit: previousState?.edit };
+     const initialSuggestions = previousState?.suggestions ?? (shownTarget && oldPointer ? { current: oldPointer } : undefined);
+       const encoded = ({ offerDiagnostic, carriedBase, retainedEdit = options.edit, providerFailure = previousState?.providerFailure, preparationRejections,
+        suggestions = initialSuggestions,
+       lastPreparationRejection = previousState?.lastPreparationRejection,
+       withdrawnOffer = previousWithdrawal ?? null } = {}) => JSON.stringify({
        definitionId, targetKey: projectId, base: carriedBase ?? base, ...(freshStart && { freshStart }),
-       sessionId: lease.sessionId, baseDraft: start, handles: state.handles, offerDiagnostic, providerFailure, withdrawnOffer });
+        sessionId: lease.sessionId, baseDraft: start, handles: state.handles, offerDiagnostic, providerFailure,
+          preparationRejections, lastPreparationRejection, withdrawnOffer, edit: retainedEdit, suggestions });
     const row = { id, owner_id: actor };
     const transcriptRows = () => prior ? db.prepare(`SELECT payload FROM authoring_messages
       WHERE conversation_id=? AND owner_id=? ORDER BY sequence DESC`).iterate(prior.id, actor) : [];
-    const transcript = facts => facts.priorUnavailable ? { messages: [], truncated: true }
-      : authoringTranscript(transcriptRows(), offer => packet && offer.kind === PREPARED_MINI_APP
-        && !(previousWithdrawal && isDeepStrictEqual(offer, latestOffer.offer))
-        && offer.hostId === adapter.id && canExport(offer.source, JSON.parse(catalogAtDiscovery).entries));
+     const transcript = facts => {
+       if (facts.priorUnavailable) return { messages: [], truncated: true };
+       const history = authoringTranscript(transcriptRows(), offer => packet && offer.kind === PREPARED_MINI_APP
+         && !(previousWithdrawal && isDeepStrictEqual(offer, latestOffer.offer))
+         && offer.hostId === adapter.id && canExport(offer.source, JSON.parse(catalogAtDiscovery).entries));
+       if (!facts.taskView || facts.taskView.name.toLowerCase() === 'weekly review') return history;
+       // Earlier inspection replies could copy the old hook label as the view's name.
+       // Correct that phrasing only after the transcript's offer export checks.
+       return { ...history, messages: history.messages.map(message => message.role === 'assistant'
+         ? { ...message, text: message.text.replace(/^It would create a Weekly review section\b/i, 'This view would get a section') }
+         : message) };
+     };
     const ctx = { owner: actor, projectId, id, runId, lease, controller, admitted: false, tracked: new Set(),
       ...(projectId.startsWith('PERSONAL:') && { extensionId: projectId.slice('PERSONAL:'.length) }) };
      const currentRow = () => rowFor(actor, projectId, id);
     const ownsRun = saved => saved?.id === id && saved.run_id === runId && saved.version === state.version;
     const current = () => {
-      if (controller.signal.aborted) return false;
+       if (controller.signal.aborted) return false;
       try { authorize(); } catch { return false; }
       const saved = currentRow();
       return ctx.admitted ? ownsRun(saved) && JSON.parse(saved.state).sessionId === lease.sessionId && saved.cancel_requested === 0
@@ -479,32 +655,65 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
            : fresh || !rowFor(actor, projectId)) && draftMatches(start, scoped.readDraft())
            && json(base) === json(scoped.base());
     };
-    const catalogCurrent = () => {
-      if (catalogAtDiscovery === undefined) return true;
+     let claimedChange, claimedParams;
+     const changeCurrent = () => !claimedChange || isDeepStrictEqual(claimedParams,
+       shownChange(claimedChange, editSource, input.text, quote => adapter.projectReferences?.(hostScope, quote)))
+       && (!claimedParams || !unavailableReviewProject(db, actor, [], [], claimedParams));
+     const catalogCurrent = () => {
+       if (!editCurrent()) return false;
+       if (catalogAtDiscovery === undefined) return true;
       try {
-        return readCatalog() === catalogAtDiscovery && readIsolation() === isolation
+         return changeCurrent() && readCatalog() === catalogAtDiscovery && readIsolation() === isolation
           && (!describedAtDiscovery || meaningOf(describe(JSON.parse(catalogAtDiscovery).entries)) === meaningOf(describedAtDiscovery));
       }
       catch { return false; }
     };
-    let handler, withdrawOffer = false;
+     let handler, checkedProposal, frozenChange;
     const prepareTool = packet && {
       invalidOfferCode: 'SHARED_OFFER_INVALID', retainOfferDiagnostic: true,
-      async run(...args) {
-        if (!catalogAtDiscovery) throw new AuthoringError('STALE_CONTEXT');
-        handler ??= preparationHandler({ packet, adapter, hostScope, catalog: catalogAtDiscovery, described: describedAtDiscovery,
-          isolation: isolationDeclarations, base, baseRef, saved: () => savedExamples,
-          check() {
-            if (!current() || !catalogCurrent() || json(base) !== json(scoped.base())) throw new AuthoringError('STALE_CONTEXT');
-          },
-          checkExample() { if (!current()) throw new AuthoringError('STALE_CONTEXT'); },
-        });
-        try { return await handler.run(...args); }
-        catch (error) {
-          if (!retainsOffer(error)) withdrawOffer = true;
-          throw error;
-        }
-      },
+       async run(host, args, controls) {
+         if (!catalogAtDiscovery) throw new AuthoringError('STALE_CONTEXT');
+         let params = editSource?.params ?? undefined;
+         if (shownTarget) {
+           const { change, ...candidate } = args;
+           params = shownChange(change, editSource, input.text, quote => adapter.projectReferences?.(hostScope, quote));
+           const settings = candidate.candidate?.programs?.map(program => program.params ?? null);
+           if (!Array.isArray(settings)) throw new AuthoringError('INVALID_TOOL_ARGUMENTS');
+           const identity = json({ change, params, settings });
+           if (frozenChange !== undefined && frozenChange !== identity) throw new AuthoringError('INVALID_TOOL_ARGUMENTS');
+           if (editSource.params && !change.changeDefaults) {
+             const defaults = editSource.programs.map(program => JSON.parse(program.source).params ?? null);
+             if (!isDeepStrictEqual(defaults, settings.map(value => {
+               try { return value === null ? null : { type: value.type, defaults: JSON.parse(value.defaults) }; }
+               catch { return null; }
+             }))) throw new AuthoringError('INVALID_TOOL_ARGUMENTS');
+           }
+           frozenChange = identity;
+           claimedChange = change;
+           claimedParams = params;
+           args = candidate;
+         }
+          handler ??= preparationHandler({ packet, adapter, hostScope, catalog: catalogAtDiscovery, described: describedAtDiscovery,
+             isolation: isolationDeclarations, base, baseRef, saved: () => savedExamples, editSource, params, exampleClock: authoring.exampleClock,
+           check() {
+             if (!current() || !catalogCurrent() || json(base) !== json(scoped.base())) throw new AuthoringError('STALE_CONTEXT');
+           },
+           checkExample() { if (!current()) throw new AuthoringError('STALE_CONTEXT'); },
+         });
+          const result = await handler.run(host, args, controls);
+           if (shownTarget && result.event?.terminal?.proposal) {
+             const proposal = result.event?.terminal?.proposal, source = proposal?.source;
+             if (!source || source.review.gaps.length
+                 || !(editSource.retainedTaskView && params === undefined) && !isDeepStrictEqual(source.params, params)
+                || isDeepStrictEqual([source.programs, source.view ?? null, source.params ?? null],
+                  [editSource.programs, editSource.view, editSource.params])
+                || !editSource.cases.every(({ id, initial, actions }) => source.cases.some(item =>
+                  item.id === id && isDeepStrictEqual([item.initial, item.actions], [initial, actions]))))
+              throw new AuthoringError('INVALID_TOOL_ARGUMENTS');
+            checkedProposal = proposal;
+          }
+          return result;
+       },
     };
      const context = { ownerId: actor, sessionId: lease.sessionId, conversationId: id, runId, current: () => current() && catalogCurrent(),
        checkpoint(value) {
@@ -527,11 +736,20 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
              if (micros === false) return false;
             db.prepare('INSERT INTO authoring_dispatches VALUES (?,?,?,?,?,?,?,NULL,NULL)')
               .run(id, actor, runId, cp.ordinal, cp.kind, cp.callId ?? null, micros);
-          } else if (cp.phase === 'RESULT') {
+           } else if (cp.phase === 'RESULT') {
              recordDispatchResult(id, actor, runId, cp, cp.kind === 'provider' && native.takeEstimate());
-            const providerFailure = cp.providerFailure && { runId, ordinal: cp.ordinal, ...cp.providerFailure };
-            db.prepare('UPDATE authoring_conversations SET state=? WHERE id=? AND run_id=?')
-               .run(encoded({ providerFailure, withdrawnOffer: withdrawOffer ? latestOffer?.id : previousWithdrawal }), id, runId);
+             const providerFailure = cp.providerFailure && { runId, ordinal: cp.ordinal, ...cp.providerFailure };
+             const privateState = JSON.parse(currentRow().state);
+             const preparationRejections = privateState.preparationRejections;
+             if (cp.branchHintIncluded !== undefined) {
+               const rejected = preparationRejections?.find(({ ordinal }) => ordinal === cp.branchHintIncluded);
+               if (rejected?.branchHintOffered) rejected.branchHintIncluded = true;
+             }
+             const rejections = cp.preparationRejection
+               ? [...(preparationRejections ?? []), { ordinal: cp.ordinal, ...cp.preparationRejection }].slice(0, 2)
+               : preparationRejections;
+             db.prepare('UPDATE authoring_conversations SET state=? WHERE id=? AND run_id=?')
+                 .run(encoded({ providerFailure: providerFailure ?? privateState.providerFailure, preparationRejections: rejections }), id, runId);
           }
          });
          if (allowed === false) return false;
@@ -552,34 +770,37 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     live.set(runId, ctx);
     ctx.promise = (async () => {
       try {
+         const candidateTool = packet?.prepareCandidateTool(isolationDeclarations, publishedEntries(), { snapshot: publishedSnapshot(), base: baseRef });
          const result = await runAuthoringTurn({ provider: { ...native, complete: value => track(() => {
            if (!catalogCurrent()) throw new AuthoringError('STALE_CONTEXT');
            return native.complete(value);
          }) },
-           host: scoped, tools: [clarificationTool, ...(packet ? [packet.prepareCandidateTool(isolationDeclarations, publishedEntries(), { snapshot: publishedSnapshot(), base: baseRef })] : [])],
+           host: scoped, tools: [clarificationTool, ...(candidateTool ? [shownTarget ? shownTool(candidateTool) : candidateTool] : [])],
            maxProviderCalls: 2, maxRepairs: 1, requireDiagnosedRepair: true,
            hostTools: packet ? { prepare_candidate: prepareTool } : {}, context, state,
-           instructions, discoverBeforeReply: true, transcript,
-           input: { id: input.operationId, expectedVersion: input.expectedVersion, text: input.text }, signal: controller.signal });
+             instructions: shownTarget ? `${instructions}\n\nAnswer questions directly. If the requested change is ambiguous, ask one question; do not prepare a replacement. Only for an explicit change to the displayed version, call prepare_candidate with change.kind and change.id matching editSource, an exact quote from the current request, and a separate description of the requested change. Keep existing example inputs and all unrelated expectations. For explicit resolved exclusion changes, use only project IDs named in that quote, in includeProjects (remove from exclusions) or excludeProjects (add to exclusions). Otherwise send empty lists. Set changeDefaults only when the user explicitly requests changing the declared defaults. Do not guess an expected example result from a run.` : instructions,
+             discoverBeforeReply: true, transcript, pendingOfferId,
+            input: { id: input.operationId, expectedVersion: input.expectedVersion, text: input.text, ...options }, signal: controller.signal });
         await Promise.allSettled([...ctx.tracked]);
         if (!ctx.admitted) throw new AppError(409, safeMessage(codeFor(result.code)));
         transaction(db, () => {
           const saved = currentRow();
           if (!ownsRun(saved)) return;
           const cancelled = saved.cancel_requested === 1 || controller.signal.aborted;
-          const accepted = !cancelled && current() && catalogCurrent() && draftMatches(state.handles, scoped.readDraft())
-            && json(base) === json(scoped.base());
-           const code = cancelled ? 'CANCELLED' : !accepted ? 'STALE_CONTEXT' : result.code ? codeFor(result.code) : null;
-           const newProposal = accepted && packet ? result.proposal : undefined;
-            const withdrawnOffer = newProposal ? null : withdrawOffer ? latestOffer?.id : previousWithdrawal;
-            let carried = false;
-            if (pending && packet && !newProposal && !withdrawnOffer && retainsOffer(result) && (accepted || cancelled)) {
+           const accepted = !cancelled && current() && catalogCurrent() && draftMatches(state.handles, scoped.readDraft())
+             && json(base) === json(scoped.base());
+            const provisional = shownTarget && result.proposal && (!checkedProposal || !isDeepStrictEqual(checkedProposal, result.proposal));
+            const code = cancelled ? 'CANCELLED' : !accepted ? 'STALE_CONTEXT' : provisional ? 'SHARED_OFFER_INVALID' : result.code ? codeFor(result.code) : null;
+            const newProposal = accepted && packet && !provisional ? result.proposal : undefined;
+             const withdrawnOffer = newProposal ? null : previousWithdrawal ?? null;
+             let carried = false;
+             if (pending && packet && !newProposal && (accepted || cancelled || shownTarget)) {
               try { carried = shared.offerReady(actor, projectId, lease, prior); }
               catch { /* Losing the session stops carry, but must not stop finalization. */ }
             }
            const proposal = newProposal || (carried ? pending.proposal : undefined);
            const offerMessageId = carried ? pendingMessageId : undefined;
-            const status = carried ? 'AWAITING_USER' : cancelled ? 'CANCELLED' : accepted ? result.status : 'BLOCKED';
+            const status = carried ? 'AWAITING_USER' : cancelled ? 'CANCELLED' : accepted && !provisional ? result.status : 'BLOCKED';
             const diagnostic = result.diagnostics?.[0];
              let offerDiagnostic;
              if (packet && projectId.startsWith('PERSONAL:') && diagnostic?.code === 'SELECTION_OCCUPIED') {
@@ -590,12 +811,24 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
                    offerDiagnostic = { code: diagnostic.code, hook };
                }
              } else if (['SHARED_OFFER_INVALID', 'PROVIDER_REPLY_BODY_INTERRUPTED'].includes(code)) offerDiagnostic = diagnostic;
-           const text = code ? safeMessage(code) : accepted ? result.message?.slice(0, 8192) : null;
-           append(row, `${runId}-assistant`, 'assistant', text, undefined, newProposal);
+             const failure = code === 'SHARED_OFFER_INVALID' && shared?.taskViewFailure(actor, projectId, diagnostic?.code);
+              const rejection = accepted ? result.rejection : undefined;
+              const text = failure || (rejection ? result.message : code ? safeMessage(code) : accepted ? result.message?.slice(0, 8192) : null);
+              append(row, `${runId}-assistant`, 'assistant', text, undefined, newProposal,
+                rejection?.requestId ?? (failure ? input.operationId : undefined), rejection);
+             const { providerFailure, preparationRejections } = JSON.parse(saved.state);
+             const suggestions = newProposal && (shownTarget || initialSuggestions) ? {
+               current: { messageId: `${runId}-assistant`, digest: digest(json(newProposal)), edit: options.edit },
+               ...(shownTarget && oldPointer && { previous: initialSuggestions?.current ?? oldPointer }),
+             } : initialSuggestions;
+            const lastPreparationRejection = (failure || rejection) && preparationRejections?.length
+              ? { runId, version: saved.version, userMessageId: input.operationId, rejections: preparationRejections }
+              : previousState?.lastPreparationRejection;
           db.prepare(`UPDATE authoring_dispatches SET outcome='UNKNOWN' WHERE conversation_id=? AND owner_id=? AND run_id=? AND outcome IS NULL`).run(id, actor, runId);
            db.prepare('UPDATE authoring_conversations SET status=?,cancel_requested=?,updated_at=?,state=?,view=? WHERE id=? AND run_id=?')
-               .run(status, carried ? 0 : saved.cancel_requested, Date.now(), encoded({ offerDiagnostic, withdrawnOffer, carriedBase: carried ? proposal.base : undefined,
-               providerFailure: JSON.parse(saved.state).providerFailure }),
+                .run(status, carried ? 0 : saved.cancel_requested, Date.now(), encoded({ offerDiagnostic, withdrawnOffer, carriedBase: carried ? proposal.base : undefined,
+                   retainedEdit: !newProposal && (carried || suggestions) ? suggestions?.current?.edit ?? previousState?.edit ?? null : options.edit,
+                   providerFailure, preparationRejections, lastPreparationRejection, suggestions }),
                JSON.stringify({ code, proposal, offerMessageId }), id, runId);
         });
       } finally { live.delete(runId); }
@@ -630,7 +863,24 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
   }
   return { read, turn, cancel, confirm,
     ...(!shared && { savedWork: (actor, projectId, lease) => savedWork(actor, projectId, lease, rowFor(actor, projectId)) }),
-    ...(shared && { chooseDiscussion, prepareAgain, forgetDiscussion: sessionId => currentDiscussions.delete(sessionId),
+    ...(shared && { chooseDiscussion, prepareAgain, undoSuggestion,
+      suggestionPreview(actor, key, input, lease, signal, discussionId) {
+        return shared.suggestionPreview(suggestionContext(actor, key, input, lease, signal, discussionId));
+      },
+      async applySuggestion(actor, key, input, lease, signal, discussionId, apply) {
+        const context = suggestionContext(actor, key, input, lease, signal, discussionId, true);
+        const suggestionDecision = await shared.applySuggestion(context, apply);
+        return { ...readRow(actor, key, lease, context.current()), suggestionDecision };
+      },
+      suggestionReceipt(actor, key, operationId, lease, discussionId) {
+        access(actor, key, lease);
+        if (!token(operationId)) throw conflict();
+        const row = selectedRow(actor, key, discussionId);
+        const suggestionDecision = shared.suggestionReceipt({ actor, key, lease, current: () => row }, operationId);
+        if (!suggestionDecision) throw new AppError(404, 'That action receipt is unavailable.');
+        return { ...readRow(actor, key, lease, row), suggestionDecision };
+      },
+      forgetDiscussion: sessionId => currentDiscussions.delete(sessionId),
       older(actor, key, before, lease, discussionId) {
       access(actor, key, lease);
       const row = selectedRow(actor, key, discussionId);
@@ -638,7 +888,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
       return page(row, actor, key, before);
     }, discussions(actor, key, lease, before) {
       access(actor, key, lease);
-      teamDiscussion(key);
+       requireDiscussions(actor, key);
       if (before !== undefined && (!token(before) || before === 'new')) throw conflict();
       const cursor = before === undefined ? null : selectedRow(actor, key, before).created_at;
       const rows = db.prepare(`SELECT id, created_at, status, (SELECT json_extract(payload,'$.text')
@@ -651,17 +901,17 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
       return { items, before: rows.length > items.length ? items.at(-1).id : null };
     }, recoverDiscussion(actor, key, lease, operationId) {
       access(actor, key, lease);
-      teamDiscussion(key);
+       requireDiscussions(actor, key);
       if (!token(operationId)) throw new AppError(400, 'Use the original discussion operation.');
       const operation = db.prepare(`SELECT conversation_id AS discussionId, run_id AS runId, admitted_version AS version
         FROM authoring_operations WHERE owner_id=? AND operation_id=?`).get(actor, operationId);
       const row = operation && rowFor(actor, key, operation.discussionId);
-      if (!row || row.creation_operation_id !== operationId || operation.version !== 1) throw unavailableDiscussion();
+      if (!row || row.creation_operation_id !== operationId || operation.version !== 1) throw unavailableDiscussion(key);
       return { ...read(actor, key, lease, row.id), operation: { ...operation, id: operationId } };
     }, recoverConfirmation(actor, key, lease, input) {
       access(actor, key, lease);
       const unavailable = () => key.startsWith('PERSONAL:')
-        ? new AppError(404, 'That saved confirmation is unavailable.') : unavailableDiscussion();
+         ? new AppError(404, 'That saved confirmation is unavailable.') : unavailableDiscussion(key);
       const { runId, expectedVersion, offerDigest, rejected } = input;
       if (!token(runId) || !version(expectedVersion) || typeof offerDigest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(offerDigest))
         throw new AppError(400, 'Use the original confirmation identity.');

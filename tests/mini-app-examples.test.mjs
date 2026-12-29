@@ -5,7 +5,7 @@ import { readAuthoringConfig } from '../src/authoring-config.mjs';
 import { openData, taskService } from '../src/data.mjs';
 import { daymarkExampleWords, daymarkFeasibilityCatalog } from '../src/feasibility-catalog.mjs';
 import { daymarkSemantics } from '../src/host-semantics.mjs';
-import { loadPreparationPacket, readPackagedPreparationPacket } from '../src/preparation-packet.mjs';
+import { loadDaymarkPreparationPacket, readDaymarkPreparationPacket } from '../src/preparation-packet.mjs';
 import { ruleChanges } from '../src/web/rule-changes.ts';
 import { followUpCandidate } from './fixtures/shared-studio-host.mjs';
 import { personalMiniAppIsolation, teamEventIsolation } from '../src/mini-app-native-check.mjs';
@@ -15,7 +15,7 @@ import { candidateArgs, requestTool } from './fixtures/candidate-wire.mjs';
 import { openStudio, studioInput, studioPath, until } from './fixtures/scoped-studio.mjs';
 
 // The published packet, compiler, isolated checks and database are real. Only the assistant's replies are scripted.
-const preparation = await readPackagedPreparationPacket();
+const preparation = await readDaymarkPreparationPacket();
 assert.ok(preparation, 'The installed authoring SDK must supply the preparation packet.');
 const cel = text => ({ cel: text }), refusal = 'Add notes for a rush order.';
 
@@ -34,13 +34,13 @@ const normal = ['NormalOrder', 'normal', ['order'], '', false], otherTask = ['Ot
 const complete = [refused, withNotes, normal, otherTask];
 
 // Sends one request and answers each provider call with the next scripted proposal.
-async function propose(t, replies, revise = [], compiler) {
+async function propose(t, replies, revise = [], compiler, exampleClock = () => 0) {
   const db = openData(':memory:'), requests = [];
   const projectId = taskService(db).createProject('maya', { name: 'Orders', mode: 'TEAM' }).id;
   let semantics = replies[0].semantics ?? daymarkSemantics;
   const { app, login } = await openStudio(db, { ...(compiler && { compiler }), semantics: scope => semantics(scope), authoring: {
     config: readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra', KEIR_AI_MAX_USD: '50', OPENAI_API_KEY: 'synthetic' }),
-    preparation,
+    preparation, exampleClock,
     async fetchImpl(_, { body }) {
       const request = JSON.parse(body), { currentContext } = JSON.parse(request.input.find(item => item.role === 'user').content);
       const next = [...replies, ...revise][requests.push(request) - 1];
@@ -91,6 +91,19 @@ test('examples that show every part are offered at once, with what the rule does
   assert.deepEqual(review.behavior.miniApp.review, offered.review);
 });
 
+test('an expired native example cannot offer proof', async t => {
+  let now = 0;
+  const { conversation, offered, db } = await propose(t, [{ examples: complete }], [], undefined, () => {
+    const sampled = now;
+    now += 1000;
+    return sampled;
+  });
+  assert.ok(now >= 2000, 'The isolated native save sampled the fixture clock.');
+  assert.equal(conversation.status, 'BLOCKED');
+  assert.equal(offered, undefined);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM team_evidence').get().n, 0);
+});
+
 test('the assistant is told once what the examples do not show, and may only add examples', async t => {
   const { offered, told } = await propose(t, [{ examples: [withNotes, normal, otherTask] }, { examples: [withNotes, normal, otherTask, refused] }]);
   assert.match(told[0].next, /nothing shows this happening[^]*Add examples after the existing ones/);
@@ -99,7 +112,7 @@ test('the assistant is told once what the examples do not show, and may only add
 });
 
 test('negating either tag leaves two separate negative conditions in both scopes', async () => {
-  const packet = await loadPreparationPacket(preparation);
+  const packet = await loadDaymarkPreparationPacket(preparation);
   for (const [target, isolation] of [['PERSONAL:x', personalMiniAppIsolation], ['TEAM:x', teamEventIsolation]]) {
     const { entries, semantics } = packet.readHostSemantics(daymarkSemantics({ target }), daymarkFeasibilityCatalog({ target }).entries);
     const { programs } = followUpCandidate({ entries, isolation }, 'Follow up');
@@ -144,9 +157,10 @@ test('a title edit compares the exact draft in current words and preserves its o
     [{ event: 'After a task is completed', label: 'Create a task, title', part: 'Create a task', field: 'title', before: '“Original”', after: '“Revised”' }]);
   unavailable = true;
   const { conversation } = await read();
-  assert.equal(conversation.offer.miniApp.comparison, null);
-  assert.equal(conversation.canConfirm, true);
+  assert.equal(conversation.offer, null);
+  assert.equal(conversation.offerStale, true);
   unavailable = false;
+  assert.equal((await read()).conversation.canConfirm, true);
   db.prepare('UPDATE team_drafts SET draft_version=draft_version+1 WHERE project_id=?').run(projectId);
   const stale = (await read()).conversation;
   assert.equal(stale.offer, null);
@@ -261,7 +275,8 @@ test('one message makes at most two requests, and the next message has its own t
   const { heldMicros } = (await call('/api/authoring/setup')).json().allowance;
   assert.equal(heldMicros, 0);
   script.push(short, still);
-  const next = await send(studioInput({ expectedVersion: conversation.version, text: 'Again, please.' }));
+  const next = await send(studioInput({ expectedVersion: conversation.version, text: 'Again, please.',
+    edit: { kind: 'proposal', id: conversation.offer.digest } }));
   assert.equal(requests.length, 4);
   assert.notEqual(next.runId, conversation.runId);
   assert.equal(providers(next.runId).length, 2);
@@ -355,7 +370,7 @@ for (const [name, first, second] of [
   assert.equal(conversation.offer, null);
 });
 
-test('an added example that fails withdraws the earlier proposal', async t => {
+test('a failed added example blocks a provisional proposal in the same Send', async t => {
   const first = { rule: wrong, examples: [refused, withNotes, otherTask] };
   const added = { rule: wrong, examples: [...first.examples, normal] };
   const { conversation } = await propose(t, [first, added]);

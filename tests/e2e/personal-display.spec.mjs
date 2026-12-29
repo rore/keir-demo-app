@@ -95,7 +95,7 @@ for (const width of [390, 1440]) test(`Personal examples and completed tasks at 
     await capture(matchedRow, 'completed-created');
     await linked.tap();
     const detail = page.getByRole('dialog', { name: 'Task details' });
-    const due = detail.getByLabel('Due time', { exact: true });
+    const due = detail.getByLabel('Due date and time', { exact: true });
     await expect(detail.getByLabel('Task title', { exact: true })).toHaveValue(title);
     await expect(due).toHaveValue(/^\d{4}-\d\d-\d\dT\d\d:\d\d$/);
     await expect(due).toHaveAccessibleDescription(/Saved time: .* \d{1,2}:\d\d [AP]M GMT-/);

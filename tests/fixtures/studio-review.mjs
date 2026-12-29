@@ -86,3 +86,10 @@ export async function showConversation(page) {
   const conversation = side(page, 'Conversation');
   if (await conversation.isVisible()) await conversation.click();
 }
+
+export async function clickConfirm(scope) {
+  const stage = scope.getByText('Save a draft first', { exact: true });
+  await expect(stage).toBeVisible({ timeout: 45_000 });
+  if (!await stage.locator('..').evaluate(details => details.open)) await stage.click();
+  await scope.getByRole('button', { name: 'Confirm and check', exact: true }).click();
+}

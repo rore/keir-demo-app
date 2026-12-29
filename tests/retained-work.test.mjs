@@ -31,9 +31,9 @@ test(`earlier work ${file} from ${from} reads the same, refuses new source and n
   };
   t.after(async () => { await close(); rmSync(directory, { recursive: true, force: true }); });
   let call = await boot();
+  const before = savedRows(db);
   assert.deepEqual(await savedViews(db, call), views, `Recorded by ${source}: ${covers.join('; ')}`);
 
-  const before = savedRows(db);
   const refused = async (url, payload) => {
     const response = await call(url, payload);
     assert.ok([400, 403, 404, 409, 410].includes(response.statusCode), `${response.statusCode} ${url} ${response.body}`);

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { AppError, notFound, transaction, revokeTaskAdmissions } from './data.mjs';
-import { loadHost, readCurrentDefinition, readDefinitionForPins, definitionForPins, authoringDefinition, admitArtifact, digest, json, definitionKey, BEFORE_CREATE, TASK_CREATED, TASK_HOOK, TASK_HOOKS, TASK_DEFINITION } from './extension-catalog.mjs';
+import { loadHost, readCurrentDefinition, readDefinitionForPins, definitionForPins, authoringDefinition, personalReviewDefinition, admitArtifact, digest, json, definitionKey, BEFORE_CREATE, TASK_CREATED, TASK_HOOK, TASK_HOOKS, TASK_DEFINITION } from './extension-catalog.mjs';
 import { runTaskEffectSimulation, taskEffectProofMatches, preflightTaskEffectScenarios, taskEffectExpected, taskEffectVersions, noncanonicalTagScenarios } from './task-effect-simulation.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
 import { evidenceSummary } from './authoring-example.mjs';
@@ -8,10 +8,12 @@ import { SHARED_MANIFEST, completionOffer, completionProofMatches, completionRep
 import { checkSharedCompletion } from './shared-completion.mjs';
 import { BUNDLE_MANIFEST, COMPOSED_MANIFEST, isTaskBundle, bundleDescriptionOptions, bundleHooks, presentHooks, primaryHook, cachedBundleProof, cachedTaskBundle, checkTaskBundle, compileTaskBundle } from './shared-task-bundle.mjs';
 import { checkMiniApp, miniAppEligible, miniAppReportMatches, preparedPersonalPins, readPersonalMiniApp, validatePersonalMiniAppPlan } from './mini-app-native-check.mjs';
+import { canForkReviewSettings, currentReviewSettings, SHARED_PACKET_PIN } from './preparation-packet.mjs';
 import { PREPARED_MINI_APP, PreparationError } from './mini-app-preparation.mjs';
 import { checkReceipt } from '@keir/authoring/verification';
 import { daymarkSemantics, requireCompatibleSemantics, semanticsStatus } from './host-semantics.mjs';
-import { PERSONAL_REVIEW, unavailableReviewProject } from './personal-review.mjs';
+import { PERSONAL_REVIEW, PERSONAL_REVIEW_SAMPLE_PROJECT, reviewProjectPresentation, unavailableReviewProject,
+  reviewSettingsProjects, usesReviewSettings, validPersonalReviewResult } from './personal-review.mjs';
 
 const conflict = () => { throw new AppError(409, 'This extension changed. Review the current version before trying again.'); };
 const deleted = () => { const error = new AppError(410, 'This customization was deleted. Return to your customizations.'); error.code = 'CUSTOMIZATION_DELETED'; throw error; };
@@ -211,10 +213,30 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     return text ? Array.from(text).slice(0, 160).join('') : undefined;
   }
   const wasActivated = (owner, id) => !!db.prepare("SELECT 1 FROM extension_history WHERE owner_id=? AND revision_id=? AND operation='activate' LIMIT 1").get(owner, id);
+  function reviewNames(owner) {
+    const rows = db.prepare(`SELECT id,CAST(name AS BLOB) AS name FROM extensions
+      WHERE owner_id=? AND hook_id='PersonalReview' AND deleted_at IS NULL ORDER BY created_at,id`).all(owner)
+      .map(({ id, name }) => ({ id, name: Buffer.from(name).toString('utf8') }));
+    const counts = new Map(), suffixes = new Map();
+    const key = name => name.trim().normalize('NFC').toLowerCase();
+    for (const { name } of rows) counts.set(key(name), (counts.get(key(name)) ?? 0) + 1);
+    const used = new Set(counts.keys());
+    return new Map(rows.map(({ id, name }) => {
+      const group = key(name);
+      if (counts.get(group) === 1) return [id, name];
+      let number = suffixes.get(group) ?? 0, label;
+      do { label = `${name} (${++number})`; } while (used.has(key(label)));
+      suffixes.set(group, number);
+      used.add(key(label));
+      return [id, label];
+    }));
+  }
   function displayName(owner, extensionId, name) {
+    if (isReview(owner, extensionId)) return reviewNames(owner).get(extensionId);
     if (name.trim() && name !== UNNAMED) return name;
     // Name unnamed work by what its rule does: the one in use, or else the saved draft. Before there is a rule, show the request as a request.
-    const saved = db.prepare(`SELECT coalesce((SELECT s.revision_id FROM extension_selections s JOIN extension_revision_links l
+    const saved = db.prepare(`SELECT coalesce((SELECT r.revision_id FROM personal_review_selections r WHERE r.owner_id=e.owner_id AND r.extension_id=e.id),
+      (SELECT s.revision_id FROM extension_selections s JOIN extension_revision_links l
       ON l.owner_id=s.owner_id AND l.revision_id=s.revision_id WHERE s.owner_id=e.owner_id AND l.extension_id=e.id LIMIT 1),e.draft_revision_id) id
       FROM extensions e WHERE e.owner_id=? AND e.id=?`).get(owner, extensionId)?.id;
     const rule = saved && ruleName(stored(revision(owner, saved, extensionId))?.sourceBundle?.review?.rules);
@@ -248,19 +270,21 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         AND CASE WHEN json_valid(c.state) THEN json_extract(c.state,'$.definitionId') END = ?`).get(owner, extensionId, TASK_DEFINITION);
   }
   const requireTask = (owner, extensionId) => { if (!taskItem(owner, extensionId)) retired(); };
-  function selection(owner, hookId = TASK_HOOK) {
-    const state = db.prepare('SELECT * FROM extension_selections WHERE owner_id=? AND hook_id=?').get(owner, hookId);
-    if (!state && hookId === PERSONAL_REVIEW) return { revision_id: null, generation: 0, binding_pins: null };
+  const isReview = (owner, extensionId) => typeof extensionId === 'string' && !!db.prepare('SELECT 1 FROM extensions WHERE owner_id=? AND id=? AND hook_id=? AND deleted_at IS NULL')
+    .get(owner, extensionId, PERSONAL_REVIEW);
+  function selection(owner, hookId = TASK_HOOK, extensionId) {
+    const state = hookId === PERSONAL_REVIEW
+      ? isReview(owner, extensionId) && db.prepare('SELECT * FROM personal_review_selections WHERE owner_id=? AND extension_id=?').get(owner, extensionId)
+      : db.prepare('SELECT * FROM extension_selections WHERE owner_id=? AND hook_id=?').get(owner, hookId);
     if (!state) throw notFound();
     return state;
   }
-  const reviewExtension = owner => db.prepare('SELECT id FROM extensions WHERE owner_id=? AND hook_id=? AND deleted_at IS NULL').get(owner, PERSONAL_REVIEW)?.id ?? null;
   function liveReviewProof(owner, row, item, selected) {
     if (!item?.miniApp?.bindings[PERSONAL_REVIEW]
         || !api.semanticsCurrent(item.miniApp.manifest.subject, item.sourceBundle)) return false;
     try {
       const approvedId = JSON.parse(selected.binding_pins)?.approvedEvidenceId;
-      const proof = evidence(owner, approvedId);
+      const proof = evidence(owner, approvedId, item.miniApp.manifest.subject);
       return selected.binding_pins === json(preparedPersonalPins(item.miniApp, PERSONAL_REVIEW, proof.id))
         && !!db.prepare('SELECT 1 FROM extension_approvals WHERE owner_id=? AND revision_id=? AND evidence_id=?').get(owner, row.id, proof.id)
         && approved(row, proof);
@@ -348,8 +372,8 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
   function commit(owner, extensionId, authorize, action, taskOnly = true) {
     return transaction(db, () => { authorize(); const state = draft(owner, extensionId); if (taskOnly && state.hook_id !== PERSONAL_REVIEW) requireTask(owner, extensionId); const result = action(); authorize(); return result; });
   }
-  function change(owner, generation, row, operation, hookId = TASK_HOOK, expectedEvidenceId, recordHistory = true) {
-    const selected = selection(owner, hookId), outgoing = selected.revision_id;
+  function change(owner, generation, row, operation, hookId = TASK_HOOK, expectedEvidenceId, recordHistory = true, extensionId) {
+    const selected = selection(owner, hookId, extensionId), outgoing = selected.revision_id;
     if (outgoing && isTaskBundle(JSON.parse(revision(owner, outgoing).identity).format)
         || row && isTaskBundle(JSON.parse(row.identity).format)) conflict();
     if (selected.generation !== generation || selected.generation === Number.MAX_SAFE_INTEGER) conflict();
@@ -362,19 +386,28 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       if (operation === 'activate' && expectedEvidenceId !== approvedEvidenceId) conflict();
       pins = json(item.miniApp ? preparedPersonalPins(item.miniApp, hookId, approvedEvidenceId) : { ...item.pins, approvedEvidenceId });
     }
-    if (hookId === PERSONAL_REVIEW && row) db.prepare('INSERT INTO extension_selections(owner_id,hook_id,generation) VALUES (?,?,0) ON CONFLICT DO NOTHING').run(owner, hookId);
-    if (db.prepare('UPDATE extension_selections SET revision_id=?,generation=generation+1,binding_pins=? WHERE owner_id=? AND hook_id=? AND generation=?')
-      .run(row?.id ?? null, pins, owner, hookId, generation).changes !== 1) conflict();
+    const update = hookId === PERSONAL_REVIEW
+      ? db.prepare('UPDATE personal_review_selections SET revision_id=?,generation=generation+1,binding_pins=? WHERE owner_id=? AND extension_id=? AND generation=?')
+      : db.prepare('UPDATE extension_selections SET revision_id=?,generation=generation+1,binding_pins=? WHERE owner_id=? AND hook_id=? AND generation=?');
+    if (update.run(row?.id ?? null, pins, owner, hookId === PERSONAL_REVIEW ? extensionId : hookId, generation).changes !== 1) conflict();
     if (recordHistory) db.prepare('INSERT INTO extension_history(owner_id,revision_id,generation,operation) VALUES (?,?,?,?)')
       .run(owner, row?.id ?? outgoing, generation + 1, operation);
+  }
+  function personalDecisionReceipt(owner, extensionId, revisionId, evidenceId, hook) {
+    const generation = selection(owner, hook, extensionId).generation;
+    const event = db.prepare(`SELECT id FROM extension_history WHERE owner_id=? AND revision_id=? AND generation=?
+      AND operation='activate' ORDER BY id DESC LIMIT 1`).get(owner, revisionId, generation);
+    if (!event) conflict();
+    return { generation, approval: { revisionId, evidenceId }, activationId: event.id };
   }
   function exactPreparedSelection(owner, extensionId, base) {
     const bases = Object.hasOwn(base, 'generation') ? { [BEFORE_CREATE]: base } : base;
     const hooks = Object.keys(bases).sort();
-    const reviewOnly = hooks.length === 1 && hooks[0] === PERSONAL_REVIEW && reviewExtension(owner) === extensionId;
-    if (!hooks.length || !reviewOnly && hooks.some(hook => !TASK_HOOKS.includes(hook))) conflict();
+    if (isReview(owner, extensionId)
+      ? hooks.length !== 1 || hooks[0] !== PERSONAL_REVIEW
+      : !hooks.length || hooks.some(hook => !TASK_HOOKS.includes(hook))) conflict();
     for (const hook of hooks) {
-      const current = api.preparedSelection(owner, hook);
+      const current = api.preparedSelection(owner, hook, extensionId);
       if (json(current) !== json(bases[hook])) conflict();
       if (current.revisionId !== null) {
         const outgoing = JSON.parse(revision(owner, current.revisionId, extensionId).identity);
@@ -388,7 +421,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
   // primary event, must account for every change of each event since this version was made. Any other change breaks the count.
   function stoppedSelection(owner, row, item = stored(row)) {
     const base = item?.miniApp && item.sourceBundle.selectionBase;
-    if (!base) return null;
+    if (!base || item.pins.hook === PERSONAL_REVIEW) return null;
     const bases = Object.hasOwn(base, 'generation') ? { [BEFORE_CREATE]: base } : base;
     const steps = db.prepare("SELECT generation,operation FROM extension_history WHERE owner_id=? AND revision_id=? AND operation<>'draft-superseded' ORDER BY generation")
       .all(owner, row.id);
@@ -422,6 +455,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
   }
   function saveHead(owner, extensionId, revisionId, hookId, composed = false) {
     const state = draft(owner, extensionId);
+    if ((state.hook_id === PERSONAL_REVIEW) !== (hookId === PERSONAL_REVIEW)) conflict();
     if (state.hook_id !== null && state.hook_id !== hookId && (!composed || db.prepare(`SELECT 1
       FROM extension_selections s JOIN extension_revision_links l ON l.owner_id=s.owner_id AND l.revision_id=s.revision_id
       WHERE s.owner_id=? AND l.extension_id=?`).get(owner, extensionId))) conflict();
@@ -451,8 +485,8 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         return Array.from(first.text.trim()).slice(0, 160).join('');
     } catch { /* Missing or uncertain original intent has no excerpt. */ }
   }
-  function selectionView(owner, hookId = TASK_HOOK) {
-    const active = selection(owner, hookId), row = active.revision_id ? revision(owner, active.revision_id) : null;
+  function selectionView(owner, hookId = TASK_HOOK, extensionId) {
+    const active = selection(owner, hookId, extensionId), row = active.revision_id ? revision(owner, active.revision_id, hookId === PERSONAL_REVIEW ? extensionId : undefined) : null;
     let approvedEvidenceId = null;
     try {
       const id = JSON.parse(active.binding_pins)?.approvedEvidenceId, proof = id && evidence(owner, id);
@@ -460,7 +494,8 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     } catch { /* Missing captured proof never borrows a later approval. */ }
     const available = !!row && (hookId === PERSONAL_REVIEW ? liveReviewProof(owner, row, stored(row), active)
       : eligible(row) && (row.provenance === 'operator' || approvedEvidenceId !== null));
-    return { generation: active.generation, revision: view(row), eligible: available, approvedEvidenceId };
+    return { generation: active.generation, revision: view(row), eligible: available,
+      approvedEvidenceId: hookId === PERSONAL_REVIEW && !available ? null : approvedEvidenceId };
   }
   function choices() { return []; }
   const pageRows = 20, pageBytes = 262144;
@@ -558,18 +593,22 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       throw error;
     }
   }
+  const reviewVersion = (owner, extensionId, id) => db.prepare(`SELECT count(*) AS version FROM extension_revision_links
+    WHERE owner_id=? AND extension_id=? AND rowid<=(SELECT rowid FROM extension_revision_links WHERE owner_id=? AND revision_id=?)`)
+    .get(owner, extensionId, owner, id).version;
   const api = {
-    reviewExtension,
-    reviewVersions(owner) {
-      const extensionId = reviewExtension(owner);
-      if (extensionId === null) return { extensionId, versions: [] };
-      const state = draft(owner, extensionId), selected = selection(owner, PERSONAL_REVIEW), versions = [];
+    isReview,
+    reviewViews(owner) {
+      return [...reviewNames(owner)].map(([id, name]) => ({
+        id, name, live: selectionView(owner, PERSONAL_REVIEW, id).eligible,
+      }));
+    },
+    reviewVersions(owner, extensionId) {
+      const state = draft(owner, extensionId), selected = selection(owner, PERSONAL_REVIEW, extensionId), versions = [];
       if (selected.revision_id) {
         const live = revision(owner, selected.revision_id, extensionId);
-        const { version } = live.id === state.draft_id ? { version: state.draft_version } : db.prepare(`SELECT count(*) AS version FROM extension_revision_links
-          WHERE owner_id=? AND extension_id=? AND rowid<=(SELECT rowid FROM extension_revision_links WHERE owner_id=? AND revision_id=?)`)
-          .get(owner, extensionId, owner, live.id);
-        versions.push({ id: live.id, kind: 'live', version });
+        const version = live.id === state.draft_id ? state.draft_version : reviewVersion(owner, extensionId, live.id);
+        if (liveReviewProof(owner, live, stored(live), selected)) versions.push({ id: live.id, kind: 'live', version });
       }
       if (state.draft_id && state.draft_id !== selected.revision_id) {
         const row = revision(owner, state.draft_id, extensionId);
@@ -577,17 +616,289 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       }
       return { extensionId, versions };
     },
-    personalReviewRevision(owner, id) {
-      const extensionId = reviewExtension(owner);
-      if (!extensionId) throw notFound();
-      const state = draft(owner, extensionId), selected = selection(owner, PERSONAL_REVIEW);
+    personalReviewRevision(owner, extensionId, id) {
+      const state = draft(owner, extensionId), selected = selection(owner, PERSONAL_REVIEW, extensionId);
       if (id !== state.draft_id && id !== selected.revision_id) throw notFound();
       const row = revision(owner, id, extensionId), item = stored(row);
-      const checked = id === selected.revision_id ? liveReviewProof(owner, row, item, selected)
-        : item?.miniApp?.view && api.semanticsCurrent(extensionId, item.sourceBundle) && passing(row, latestEvidence(row));
+      const isLive = id === selected.revision_id, proof = isLive ? null : latestEvidence(row);
+      const checked = isLive ? liveReviewProof(owner, row, item, selected)
+        : item?.miniApp?.view && api.semanticsCurrent(extensionId, item.sourceBundle) && passing(row, proof);
       if (!checked)
         throw new AppError(503, 'The exact review is unavailable.');
-      return { artifactBytes: item.artifactBytes, sections: item.miniApp.view.sections };
+      const { params, configDigest } = item.miniApp;
+      if (params !== undefined && unavailableReviewProject(db, owner, item.sourceBundle.programs, item.sourceBundle.cases, params))
+        throw new AppError(503, 'A Personal project used by this task view is unavailable.');
+      return { artifactBytes: item.artifactBytes, sections: item.miniApp.view.sections, model: item.binding.host.dcmBytes,
+        params, configDigest, readPin: isLive ? json({ generation: selected.generation, pins: selected.binding_pins })
+          : json({ draftVersion: state.draft_version, evidenceId: proof.id }) };
+    },
+    personalReviewPair(owner, extensionId, liveId, draftId) {
+      const state = draft(owner, extensionId), selected = selection(owner, PERSONAL_REVIEW, extensionId);
+      if (selected.revision_id !== liveId || state.draft_id !== draftId || liveId === draftId) throw notFound();
+      return { live: api.personalReviewRevision(owner, extensionId, liveId), draft: api.personalReviewRevision(owner, extensionId, draftId),
+        generation: selected.generation, selectionPins: selected.binding_pins, draftVersion: state.draft_version };
+    },
+    reviewSettings(owner, extensionId, requestedRevision) {
+      const active = selection(owner, PERSONAL_REVIEW, extensionId);
+      const state = draft(owner, extensionId);
+      if (!state.draft_id) return null;
+      const id = requestedRevision ?? state.draft_id;
+      if (id !== state.draft_id && id !== active.revision_id) throw notFound();
+      const row = revision(owner, id, extensionId), item = stored(row);
+      const latest = latestEvidence(row);
+      const checked = id === active.revision_id ? liveReviewProof(owner, row, item, active) : passing(row, latest);
+      if (item?.miniApp?.configDigest === undefined || !checked || !usesReviewSettings(item.artifactBytes)) return null;
+      const prior = db.prepare(`SELECT revision_id AS id FROM extension_history WHERE owner_id=? AND revision_id<>?
+        AND operation IN ('activate','rollback') AND revision_id IN (SELECT revision_id FROM extension_revision_links
+          WHERE owner_id=? AND extension_id=?) ORDER BY rowid DESC LIMIT 1`)
+        .get(owner, active.revision_id ?? '', owner, extensionId);
+      const priorRow = prior && revision(owner, prior.id, extensionId), priorSource = priorRow && stored(priorRow)?.sourceBundle;
+      const excludedProjects = item.miniApp.params.excludedProjects;
+      const priorProjects = priorSource?.params?.excludedProjects ?? null;
+      const projects = reviewSettingsProjects(db, owner, excludedProjects);
+      const priorLabels = priorProjects && reviewProjectPresentation(db, owner, priorSource).labels;
+      const restore = priorSource ? {
+        revisionId: prior.id, version: reviewVersion(owner, extensionId, prior.id),
+        excludedProjects: priorProjects?.map(id => priorLabels[id]) ?? null,
+        available: approved(priorRow) && api.semanticsCurrent(extensionId, priorSource)
+          && !unavailableReviewProject(db, owner, priorSource.programs, priorSource.cases, priorSource.params),
+      } : null;
+      return { revisionId: row.id, draftVersion: state.draft_version, generation: active.generation,
+        version: row.id === state.draft_id ? state.draft_version : reviewVersion(owner, extensionId, row.id),
+        isLive: row.id === active.revision_id, evidenceId: latest?.id, editable: canForkReviewSettings(item.sourceBundle),
+        canActivate: row.id !== active.revision_id && currentReviewSettings(item.sourceBundle)
+          && api.semanticsCurrent(extensionId, item.sourceBundle)
+          && !unavailableReviewProject(db, owner, item.sourceBundle.programs, item.sourceBundle.cases, item.sourceBundle.params)
+          && json(item.sourceBundle.selectionBase?.[PERSONAL_REVIEW]) === json(api.preparedSelection(owner, PERSONAL_REVIEW, extensionId)),
+        excludedProjects, projects, restore };
+    },
+    async prepareReviewSettings(owner, extensionId, input, authorize, signal) {
+      const { revisionId, draftVersion, generation, excludedProjects, expectations } = input ?? {};
+      if (!input || Object.keys(input).length !== (expectations === undefined ? 4 : 5)
+          || typeof revisionId !== 'string' || !Number.isSafeInteger(draftVersion) || !Number.isSafeInteger(generation)
+          || !Array.isArray(excludedProjects) || excludedProjects.length > 8 || excludedProjects.some(id => typeof id !== 'string')
+          || new Set(excludedProjects).size !== excludedProjects.length
+          || expectations !== undefined && (!Array.isArray(expectations) || expectations.length > 128
+            || expectations.some(value => !value || Object.keys(value).length !== 3 || typeof value.caseId !== 'string'
+              || typeof value.step !== 'string' || !validPersonalReviewResult(value.facts))))
+        throw new AppError(400, 'Send the exact view and up to eight Personal projects.');
+      const settings = api.reviewSettings(owner, extensionId, revisionId);
+      if (!settings || settings.draftVersion !== draftVersion || settings.generation !== generation) conflict();
+      const item = stored(revision(owner, revisionId, extensionId));
+      if (!canForkReviewSettings(item.sourceBundle)) conflict();
+      const params = { excludedProjects };
+      const original = item.sourceBundle, { programs, view } = original;
+      const added = excludedProjects.filter(id => !settings.excludedProjects.includes(id));
+      const removed = settings.excludedProjects.filter(id => !excludedProjects.includes(id));
+      if (!added.length && !removed.length) throw new AppError(400, 'Choose different excluded projects.');
+      const selectionBase = api.preparedSelections(owner, extensionId);
+      const fence = () => {
+        authorize(); abort(signal);
+        const current = api.reviewSettings(owner, extensionId, revisionId);
+        if (!current || json(current) !== json(settings) || unavailableReviewProject(db, owner, programs, original.cases, params)) conflict();
+      };
+      fence();
+      const hidden = { visible: false, sectionId: '', reason: '' };
+      const affected = [...added, ...removed];
+      const cases = structuredClone(original.cases), questions = [], changed = [], comparison = original.cases.filter(scenario =>
+        scenario.actions.some(action => affected.includes(action.args.projectId)));
+      const remembered = [];
+      for (const { id } of db.prepare(`SELECT r.id FROM extension_revisions r JOIN extension_revision_links l ON l.revision_id=r.id
+        WHERE l.owner_id=? AND l.extension_id=? ORDER BY r.rowid DESC LIMIT 16`).all(owner, extensionId)) {
+        const row = revision(owner, id, extensionId), saved = stored(row), prior = saved?.sourceBundle;
+        if (prior && saved.artifactBytes?.equals(item.artifactBytes)
+            && json([prior.programs, prior.view, prior.params, prior.semantics]) === json([programs, view, params, original.semantics])
+            && passing(row, latestEvidence(row)))
+          remembered.push(...prior.cases);
+      }
+      const answerKey = ({ caseId, step }) => json([caseId, step]);
+      const supplied = new Map((expectations ?? []).map(answer => [answerKey(answer), answer.facts]));
+      const adapt = (scenario, action, expected) => {
+        const { projectId, ...task } = action.args, before = expected.facts;
+        if (!added.includes(projectId) && !removed.includes(projectId)) return;
+        let facts = hidden;
+        if (removed.includes(projectId)) {
+          const known = remembered.filter(example => example.id === scenario.id && json(example.initial) === json(scenario.initial)
+            && json(example.actions) === json(scenario.actions))
+            .flatMap(example => example.expected.filter(row => row.step === expected.step).map(row => row.facts));
+          facts = known.length && known.every(value => json(value) === json(known[0])) ? known[0] : undefined;
+          if (!facts) {
+            const reasons = view.sections.flatMap(({ id }) => {
+              const exact = known.filter(value => value.visible && value.sectionId === id);
+              return exact.length && exact.every(value => value.reason === exact[0].reason) ? [[id, exact[0].reason]] : [];
+            });
+            const question = { caseId: scenario.id, step: expected.step, before, task: {
+              ...task, project: settings.projects.find(project => project.id === projectId)?.name,
+            }, reasons: Object.fromEntries(reasons) };
+            questions.push(question);
+            facts = supplied.get(answerKey(question));
+            if (!facts) return;
+            if (facts.visible && Object.hasOwn(question.reasons, facts.sectionId)
+                && facts.reason !== question.reasons[facts.sectionId]) conflict();
+          }
+        }
+        if (facts.visible && !view.sections.some(section => section.id === facts.sectionId)) conflict();
+        expected.facts = facts;
+        changed.push({ project: settings.projects.find(project => project.id === projectId)?.name, before, after: facts });
+      };
+      for (const scenario of cases) for (const expected of scenario.expected)
+        adapt(scenario, scenario.actions.find(action => action.id === expected.step), expected);
+      const sample = original.cases.flatMap(scenario => scenario.actions.flatMap(action => {
+        const facts = scenario.expected.find(item => item.step === action.id)?.facts;
+        return facts?.visible ? [{ args: action.args, facts }] : [];
+      }))[0];
+      for (const [index, projectId] of affected.entries()) {
+        const excluding = added.includes(projectId);
+        const covered = original.cases.some(example => example.actions.some(({ id, args }) => args.projectId === projectId
+          && (!excluding || example.expected.some(row => row.step === id && row.facts.visible))));
+        if (covered) continue;
+        if (!sample || cases.length === 16) throw new AppError(422, 'Add an example for this project in Studio before changing its settings.');
+        let n = index + 1;
+        while (cases.some(scenario => scenario.id === `Settings${n}`)) n++;
+        const actions = [{ id: 'Review', operation: 'tasks.review', args: { ...sample.args, projectId } }];
+        const example = { id: `Settings${n}`, initial: {}, actions, expected: [{ step: 'Review', facts: excluding ? sample.facts : hidden }] };
+        comparison.push(structuredClone(example));
+        adapt(example, actions[0], example.expected[0]);
+        cases.push(example);
+      }
+      if (expectations === undefined) return { questions, sections: view.sections };
+      if (questions.length !== expectations.length || supplied.size !== questions.length || questions.some(question => !supplied.has(answerKey(question))))
+        throw new AppError(409, 'Confirm the expected result of each affected example first.');
+      const artifacts = { [PERSONAL_REVIEW]: item.artifactBytes };
+      const { review, agreement, semantics: pinnedSemantics, parameters } = original;
+      const source = { parameters, programs, view, params, cases, preparation: SHARED_PACKET_PIN, semantics: pinnedSemantics,
+        agreement, review: { rules: review.rules, gaps: review.gaps } };
+      if (Buffer.byteLength(json(cases)) > 32768) throw new AppError(422, 'The checked examples are too large.');
+      let beforeWitness;
+      if (comparison.length) {
+        const before = readPersonalMiniApp(extensionId, { ...original, cases: comparison }, artifacts);
+        const report = await checkMiniApp(before, owner, fence, signal);
+        if (!miniAppEligible(before, report)) throw new AppError(422, 'An affected example could not be verified against the earlier settings.');
+        beforeWitness = { revisionId, configuration: before.configDigest, executableIdentity: report.executableIdentity,
+          examples: report.cases.map(({ caseDigest, rows, invocations }) => ({ caseDigest, rows, invocations })) };
+      }
+      const bundle = readPersonalMiniApp(extensionId, source, artifacts);
+      fence();
+      return { source, bundleDigest: bundle.bundleDigest, changed, beforeWitness, assertCurrent: fence,
+        artifacts: { [PERSONAL_REVIEW]: item.artifactBytes.toString('utf8') },
+        base: { draftVersion, revisionId: draft(owner, extensionId).draft_id, hookSelections: selectionBase } };
+    },
+    restoreReview(owner, extensionId, { revisionId, draftVersion, generation }, authorize) {
+      return commit(owner, extensionId, authorize, () => {
+        const active = selection(owner, PERSONAL_REVIEW, extensionId);
+        if (!active.revision_id || active.revision_id === revisionId || active.generation !== generation
+            || draft(owner, extensionId).draft_version !== draftVersion) conflict();
+        const row = revision(owner, revisionId, extensionId), item = stored(row), source = item?.sourceBundle;
+        if (!source || !wasActivated(owner, revisionId) || unavailableReviewProject(db, owner, source.programs, source.cases, source.params)) conflict();
+        requireCompatibleSemantics(source, semantics({ target: `PERSONAL:${extensionId}` }));
+        change(owner, generation, row, 'rollback', PERSONAL_REVIEW, undefined, true, extensionId);
+        return { revisionId };
+      });
+    },
+    async editReviewSettings(owner, extensionId, input, authorize, signal) {
+      const { revisionId, draftVersion, generation, excludedProjects, expectations } = input ?? {};
+      if (!input || Object.keys(input).length !== (expectations === undefined ? 4 : 5)
+          || typeof revisionId !== 'string' || !Number.isSafeInteger(draftVersion) || !Number.isSafeInteger(generation)
+          || !Array.isArray(excludedProjects) || excludedProjects.length > 8
+          || excludedProjects.some(id => typeof id !== 'string') || new Set(excludedProjects).size !== excludedProjects.length
+          || expectations !== undefined && (!Array.isArray(expectations) || expectations.length > 128 || expectations.some(entry =>
+            !entry || Object.keys(entry).length !== 3 || typeof entry.caseId !== 'string' || typeof entry.step !== 'string'
+            || !validPersonalReviewResult(entry.facts))))
+        throw new AppError(400, 'Send the saved version and up to eight distinct Personal projects.');
+      if (!isReview(owner, extensionId)) throw notFound();
+      const identity = { extensionId, revisionId, draftVersion };
+      authorize();
+      const row = currentDraft(owner, identity), item = stored(row);
+      if (item?.miniApp?.configDigest === undefined || !passing(row, latestEvidence(row)) || !usesReviewSettings(item.artifactBytes)) conflict();
+       if (!canForkReviewSettings(item.sourceBundle)) throw new AppError(409, 'Check a current draft before editing this earlier view’s settings.');
+      const selectionBase = api.preparedSelections(owner, extensionId);
+      if (selectionBase[PERSONAL_REVIEW].generation !== generation) conflict();
+      const params = { excludedProjects };
+      if (json(params) === json(item.miniApp.params)) throw new AppError(400, 'Choose a different set of excluded projects.');
+       const initial = { ...item.sourceBundle, params, selectionBase, preparation: SHARED_PACKET_PIN };
+      const { programs, cases, view } = initial;
+      requireCompatibleSemantics(initial, semantics({ target: `PERSONAL:${extensionId}` }));
+      const artifacts = { [PERSONAL_REVIEW]: item.artifactBytes };
+      const fence = () => {
+        authorize();
+        abort(signal);
+        currentDraft(owner, identity);
+        exactPreparedSelection(owner, extensionId, selectionBase);
+        if (unavailableReviewProject(db, owner, programs, cases, params)) conflict();
+      };
+      const verify = async source => {
+        const bundle = readPersonalMiniApp(extensionId, source, artifacts);
+        const report = await checkMiniApp(bundle, owner, fence, signal);
+        if (!miniAppReportMatches(bundle, report)) conflict();
+        fence();
+        return { bundle, report };
+      };
+      fence();
+      let source = initial, { bundle, report } = await verify(source);
+      const changes = [], { labels } = reviewProjectPresentation(db, owner, initial);
+      const visibleExamples = [];
+      for (const [index, scenario] of cases.entries()) {
+        for (const { step, facts } of scenario.expected) {
+          const observed = report.cases[index].rows.find(result => result.step === step);
+          if (observed?.state !== 'KNOWN') throw new AppError(503, 'The example result is unavailable.');
+          const { args } = scenario.actions.find(action => action.id === step);
+          if (facts.visible && args.status === 'OPEN') visibleExamples.push({ args, facts, nowHidden: observed.facts.visible === false });
+          if (json(observed.facts) !== json(facts)) {
+            const { projectId, ...task } = args;
+            changes.push({ caseId: scenario.id, step, before: facts, task: {
+              ...task, project: projectId === PERSONAL_REVIEW_SAMPLE_PROJECT ? 'Example project' : labels[projectId],
+            } });
+          }
+        }
+      }
+      const added = excludedProjects.filter(id => !item.miniApp.params.excludedProjects.includes(id));
+      const uncovered = added.filter(id => !visibleExamples.some(example => example.args.projectId === id && example.nowHidden));
+      let coverage;
+      if (uncovered.length) {
+        const sample = visibleExamples.find(({ args }) => !uncovered.includes(args.projectId));
+        const missingCoverage = () => new AppError(422, 'These exclusions need a checked example that was shown before and is hidden with the new settings. Revise the examples in Studio.');
+        if (!sample || cases.length >= 16) throw missingCoverage();
+        let number = 1;
+        while (cases.some(({ id }) => id === `Exclusions${number}`)) number++;
+        // Fix both expectations before invoking the runtime; never copy an observed result.
+        const actions = uncovered.map((projectId, index) => ({
+          id: `Project${index + 1}`, operation: 'tasks.review', args: { ...sample.args, projectId },
+        }));
+        const shown = { id: `Exclusions${number}`, initial: {}, actions,
+          expected: actions.map(({ id }) => ({ step: id, facts: sample.facts })) };
+        const hidden = { visible: false, sectionId: '', reason: '' };
+        coverage = { ...shown, expected: actions.map(({ id }) => ({ step: id, facts: hidden })) };
+        const before = await verify({ ...item.sourceBundle, cases: [shown] });
+        const after = await verify({ ...initial, cases: [coverage] });
+        if (!before.report.passed || !after.report.passed) throw missingCoverage();
+      }
+      if (expectations === undefined) return { status: 'CHECKED', conflicts: changes, sections: view.sections };
+      const rowKey = ({ caseId, step }) => json([caseId, step]);
+      const edits = new Map(expectations.map(entry => [rowKey(entry), entry.facts]));
+      if (edits.size !== expectations.length || edits.size !== changes.length || changes.some(change => !edits.has(rowKey(change))))
+        throw new AppError(409, 'Review and explicitly update each conflicting example first.');
+      if (edits.size || coverage) {
+        const updatedCases = cases.map(scenario => ({ ...scenario, expected: scenario.expected.map(result => ({
+          ...result, facts: edits.get(rowKey({ caseId: scenario.id, step: result.step })) ?? result.facts,
+        })) }));
+        if (coverage) updatedCases.push(coverage);
+        if (Buffer.byteLength(json(updatedCases)) > 32768) throw new AppError(422, 'The checked examples are too large.');
+        source = { ...initial, cases: updatedCases };
+        ({ bundle, report } = await verify(source));
+      }
+      if (!miniAppEligible(bundle, report)) throw new AppError(422, 'The view did not match the expected example results.');
+      const receipt = commit(owner, extensionId, authorize, () => {
+        fence();
+        const { programs, ...metadata } = source;
+        const id = saveAuthored(owner, extensionId, { ...content(row),
+          suite: json({ ...metadata, programs: programs.map(({ source, ...program }) => program) }),
+        }, item.binding.host, bundle.manifest);
+        const saved = checkReceipt(id, draftVersion + 1, report, true);
+        db.prepare('INSERT INTO extension_evidence VALUES (?,?,?,?,?,?,?)')
+          .run(saved.evidenceId, owner, id, json(bundle.manifest), bundle.manifest.caseDigest, json(report), 1);
+        return saved;
+      });
+      return { status: 'SAVED', revisionId: receipt.revisionId };
     },
     assertAvailable(owner, extensionId, terminal = false) { draft(owner, extensionId, terminal); },
     assertSharedStudio(owner, extensionId) {
@@ -612,16 +923,8 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     },
     // An offer can be confirmed only in the session it was made in, so the caller says whether one still is.
     collection(owner, { before, offerReady = () => false, reviewPresentation } = {}) {
-       const reviewId = reviewExtension(owner);
-       const selections = Object.fromEntries([...TASK_HOOKS, ...(reviewId ? [PERSONAL_REVIEW] : [])]
-         .map(hook => [hook, selectionView(owner, hook)]));
-      let review;
-      const readReview = () => review ??= reviewPresentation?.(`PERSONAL:${reviewId}`) ?? {};
-      const live = selections[PERSONAL_REVIEW]?.revision;
-      if (reviewPresentation && live?.extensionId === reviewId) {
-        const { on, behavior, earlierPersonal } = readReview();
-        live.rules = (on ? behavior : earlierPersonal?.behavior)?.miniApp?.review?.rules;
-      }
+       const selections = Object.fromEntries(TASK_HOOKS.map(hook => [hook, selectionView(owner, hook)]));
+       let names;
       const base = { owner: ownerView(owner), selection: selections[TASK_HOOK], selections, catalog: choices(), hostCatalog: host?.catalog ?? { hooks: [] }, executionAvailability: api.executionAvailability() };
       const anchor = readCursor(before, 'collection', owner);
       if (anchor && !db.prepare('SELECT 1 FROM extensions WHERE owner_id=? AND created_at=? AND id=?').get(owner, anchor.at, anchor.id)) invalidCursor();
@@ -638,17 +941,22 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
           const request = excerpt ?? (sharedStudio ? firstRequest(owner, row.id) : undefined);
           const draftView = view(candidate);
           let reviewBlocked;
-          if (reviewPresentation && row.id === reviewId && draftView) {
-            const { behavior, reviewBlocked: blocker } = readReview();
-            draftView.rules = behavior?.miniApp?.review?.rules;
-            reviewBlocked = blocker ?? (!draftView.rules ? 'description' : undefined);
+           const reviewSelection = state.hook_id === PERSONAL_REVIEW ? selectionView(owner, PERSONAL_REVIEW, state.id) : undefined;
+           if (reviewSelection && reviewPresentation) {
+             const { on, behavior, earlierPersonal, reviewBlocked: blocker } = reviewPresentation(`PERSONAL:${state.id}`) ?? {};
+             if (reviewSelection.eligible) reviewSelection.revision.rules = (on ? behavior : earlierPersonal?.behavior)?.miniApp?.review?.rules;
+             if (draftView) {
+               draftView.rules = behavior?.miniApp?.review?.rules;
+               reviewBlocked = blocker ?? (!draftView.rules ? 'description' : undefined);
+             }
           }
-          return { ...(sharedStudio && { displayName: displayName(owner, state.id, state.name) }), ...(waiting && { waiting }),
-           ...(sharedStudio && !candidate && !latest && state.name === UNNAMED && { unused: true }),
+           return { ...(sharedStudio && { displayName: reviewSelection
+             ? (names ??= reviewNames(owner)).get(state.id) : displayName(owner, state.id, state.name) }), ...(waiting && { waiting }),
+            ...(sharedStudio && state.hook_id !== PERSONAL_REVIEW && !candidate && !latest && state.name === UNNAMED && { unused: true }),
             ...(sharedStudio && state.hook_id !== PERSONAL_REVIEW && candidate && wasActivated(owner, candidate.id) && { turnedOff: true }),
            retired: !sharedStudio && !taskItem(owner, state.id), ...(sharedStudio && { sharedStudio }),
            extension: { id: state.id, name: state.name, hookId: state.hook_id, creationOperationId: state.creation_operation_id },
-           draftVersion: state.draft_version, draft: draftView, approved: approved(candidate), ...(reviewBlocked && { reviewBlocked }),
+            draftVersion: state.draft_version, draft: draftView, approved: approved(candidate), ...(reviewSelection && { reviewSelection }), ...(reviewBlocked && { reviewBlocked }),
           ...(request === undefined ? {} : { requestExcerpt: request }) };
       }, row => cursor('collection', owner, undefined, row), base, 'items');
     },
@@ -695,7 +1003,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
            ...(sharedEvidenceStatus(candidate, latest) ?? { passed: !outdatedTags && passing(candidate, latest),
              ...(outdatedTags && { outdatedTags: true }) }) } : null,
          approved: hasApproval, approvedEvidenceId: hasApproval ? approvedProof.id : null,
-        selection: selectionView(owner, state.hook_id ?? TASK_HOOK), restoreTargets: targets.rows, restoreTargetsNext: targets.next,
+         selection: selectionView(owner, state.hook_id ?? TASK_HOOK, extensionId), restoreTargets: targets.rows, restoreTargetsNext: targets.next,
         history: history.rows, historyNext: history.next, evidenceHistory: proofs.rows, evidenceHistoryNext: proofs.next };
     },
     admit(owner, { extensionId, operationId, hash, name, personalReview }, authorize) {
@@ -704,12 +1012,11 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       ownerView(owner); creationInput(operationId, hash, name);
       const existing = creation(owner, operationId, hash);
       if (existing) return api.state(owner, existing.id);
-      const existingReview = personalReview && reviewExtension(owner);
-      if (existingReview) return api.state(owner, existingReview);
       if (typeof extensionId !== 'string' || !extensionId || extensionId.length > 128) throw new AppError(400, 'Use a valid extension identity.');
       if (db.prepare('SELECT 1 FROM extensions WHERE id=?').get(extensionId)) conflict();
       db.prepare('INSERT INTO extensions(id,owner_id,hook_id,name,created_at,creation_operation_id,creation_hash,draft_version,draft_revision_id) VALUES (?,?,?,?,?,?,?,0,NULL)')
-        .run(extensionId, owner, personalReview ? PERSONAL_REVIEW : null, name.trim(), Date.now(), operationId, hash);
+         .run(extensionId, owner, personalReview ? PERSONAL_REVIEW : null, name.trim(), Date.now(), operationId, hash);
+       if (personalReview) db.prepare('INSERT INTO personal_review_selections(owner_id,extension_id,generation) VALUES (?,?,0)').run(owner, extensionId);
       authorize(); return api.state(owner, extensionId);
     },
     delete(owner, input, authorize, assertIdle = () => {}) {
@@ -721,7 +1028,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         const retained = db.prepare('SELECT deleted_at FROM extensions WHERE owner_id=? AND id=?').get(owner, input.extensionId);
         if (!retained) throw notFound();
         if (retained.deleted_at !== null) return { extensionId: input.extensionId, deletedAt: retained.deleted_at };
-        const state = draft(owner, input.extensionId), active = selection(owner, state.hook_id ?? TASK_HOOK);
+         const state = draft(owner, input.extensionId), active = selection(owner, state.hook_id ?? TASK_HOOK, input.extensionId);
         if (state.hook_id === PERSONAL_REVIEW) conflict();
         if (state.name !== input.expectedName || state.draft_version !== input.draftVersion || active.generation !== input.generation) conflict();
         assertIdle();
@@ -869,19 +1176,19 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       });
       return result;
     },
-    preparedSelection(owner, hook = BEFORE_CREATE) {
-      const { revision_id: revisionId, generation, binding_pins: pins } = selection(owner, hook);
+     preparedSelection(owner, hook = BEFORE_CREATE, extensionId) {
+       const { revision_id: revisionId, generation, binding_pins: pins } = selection(owner, hook, extensionId);
       return { revisionId, generation, pinsDigest: pins === null ? null : digest(pins) };
     },
     preparedSelections(owner, extensionId) {
-      const hooks = extensionId && reviewExtension(owner) === extensionId ? [PERSONAL_REVIEW] : TASK_HOOKS;
-      return Object.fromEntries(hooks.map(hook => [hook, api.preparedSelection(owner, hook)]));
+       const hooks = extensionId && isReview(owner, extensionId) ? [PERSONAL_REVIEW] : TASK_HOOKS;
+       return Object.fromEntries(hooks.map(hook => [hook, api.preparedSelection(owner, hook, extensionId)]));
     },
     semanticsCurrent: (extensionId, source) => ['SAME', 'COMPATIBLE'].includes(semanticsStatus(source, semantics({ target: `PERSONAL:${extensionId}` }))),
     preparedSelectionCurrent(owner, extensionId, bases) {
       try { exactPreparedSelection(owner, extensionId, bases); return true; } catch { return false; }
     },
-    validatePreparedPlan(owner, extensionId, programs, cases, view) {
+    validatePreparedPlan(owner, extensionId, programs, cases, view, params) {
       validatePersonalMiniAppPlan(programs, cases, view);
       if (Buffer.byteLength(json(cases)) > 32768) throw new PreparationError('CANDIDATE_TOO_LARGE', '/cases');
       const state = draft(owner, extensionId);
@@ -890,7 +1197,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       if (state.hook_id !== null && state.hook_id !== primary || primary === PERSONAL_REVIEW && state.hook_id !== PERSONAL_REVIEW)
         throw new PreparationError('CASE_COVERAGE_UNAVAILABLE', '/programs');
       if (primary === PERSONAL_REVIEW) {
-        const unavailable = unavailableReviewProject(db, owner, programs, cases);
+        const unavailable = unavailableReviewProject(db, owner, programs, cases, params);
         if (unavailable) throw new PreparationError('PROJECT_UNAVAILABLE', unavailable);
       }
       if (state.draft_id) {
@@ -899,10 +1206,13 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         const original = prior?.miniApp
           ? Object.fromEntries(prior.sourceBundle.programs.map(({ entrypoint, model }) => [entrypoint, model]))
           : prior && !prior.bundle ? { [prior.pins.hook]: prior.pins.modelRef?.digest } : null;
-        if (json(original) !== json(models))
+        const configuredSuccessor = primary === PERSONAL_REVIEW
+          && original?.[PERSONAL_REVIEW] === personalReviewDefinition().pins.modelDigest
+          && models[PERSONAL_REVIEW] === personalReviewDefinition(true).pins.modelDigest;
+        if (!configuredSuccessor && json(original) !== json(models))
           throw new PreparationError('BASE_MODEL_UNSUPPORTED', '/programs/0/model');
       }
-      const active = Object.fromEntries(Object.keys(models).map(hook => [hook, api.preparedSelection(owner, hook)]));
+       const active = Object.fromEntries(Object.keys(models).map(hook => [hook, api.preparedSelection(owner, hook, extensionId)]));
       try { exactPreparedSelection(owner, extensionId, active); }
       catch {
         const occupied = Object.keys(active).find(hook => active[hook].revisionId !== null);
@@ -925,7 +1235,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         source: item.sourceBundle, artifacts: Object.fromEntries(Object.entries(item.miniApp.bindings).map(([hook, { artifact }]) => [hook, artifact])),
         bundleDigest: item.miniApp.bundleDigest }, authorize, controls);
     },
-    async confirmPreparedMiniApp(owner, extensionId, { base, source, artifacts, bundleDigest }, authorize, { signal, saved, checked } = {}) {
+    prepareMiniApp(owner, extensionId, { base, source, artifacts, bundleDigest }, authorize, { signal, saved, checked } = {}) {
       if (!base.hookSelections && (source.programs.length !== 1 || source.programs[0].entrypoint !== BEFORE_CREATE)) conflict();
       const selectionBase = base.hookSelections
         ? Object.fromEntries(source.programs.map(({ entrypoint }) => [entrypoint, base.hookSelections[entrypoint]]))
@@ -938,14 +1248,14 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       };
       const before = () => exact(base.draftVersion, base.revisionId);
       before();
-      api.validatePreparedPlan(owner, extensionId, source.programs, source.cases, source.view);
+      api.validatePreparedPlan(owner, extensionId, source.programs, source.cases, source.view, source.params);
       requireCompatibleSemantics(source, semantics({ target: `PERSONAL:${extensionId}` }));
       const sourceBundle = { ...source, selectionBase, proofVersion: 2 };
       const miniApp = readPersonalMiniApp(extensionId, sourceBundle, artifacts);
-      if (miniApp.bundleDigest !== bundleDigest) conflict();
+      if (miniApp.bundleDigest !== bundleDigest || miniApp.configDigest !== undefined && !currentReviewSettings(sourceBundle)) conflict();
       const { programs, ...metadata } = sourceBundle;
       const primary = preparedPrimary(miniApp.manifest), binding = miniApp.bindings[primary];
-      const id = commit(owner, extensionId, authorize, () => {
+       const save = () => {
         before();
         const id = saveAuthored(owner, extensionId, { label: primary === PERSONAL_REVIEW ? 'Weekly review' : primary === BEFORE_CREATE ? 'Task save rule' : 'Task workflow',
           source: Buffer.from(programs.find(program => program.entrypoint === primary).source),
@@ -957,18 +1267,50 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         saved?.({ revisionId: id, draftVersion: base.draftVersion + 1 });
         exact(base.draftVersion + 1, id);
         return id;
-      }, false);
-      const after = () => exact(base.draftVersion + 1, id);
-      const checkSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000);
-      const report = await checkMiniApp(miniApp, owner, () => { abort(checkSignal); after(); }, checkSignal);
-      if (!miniAppReportMatches(miniApp, report)) conflict();
-      const result = checkReceipt(id, base.draftVersion + 1, report, miniAppEligible(miniApp, report));
-      commit(owner, extensionId, () => { abort(checkSignal); after(); }, () => {
-        db.prepare('INSERT INTO extension_evidence VALUES (?,?,?,?,?,?,?)')
-          .run(result.evidenceId, owner, id, json(miniApp.manifest), miniApp.manifest.caseDigest, json(report), Number(report.passed));
-        checked?.(result);
-      });
-      return result;
+       };
+       const after = id => exact(base.draftVersion + 1, id);
+       async function check(fence, checkSignal) {
+         const report = await checkMiniApp(miniApp, owner, () => { abort(checkSignal); fence(); }, checkSignal);
+         if (!miniAppReportMatches(miniApp, report)) conflict();
+         return report;
+       }
+       const eligible = report => miniAppEligible(miniApp, report);
+       function record(id, report) {
+         after(id);
+         const result = checkReceipt(id, base.draftVersion + 1, report, eligible(report));
+         db.prepare('INSERT INTO extension_evidence VALUES (?,?,?,?,?,?,?)')
+           .run(result.evidenceId, owner, id, json(miniApp.manifest), miniApp.manifest.caseDigest, json(report), Number(report.passed));
+         checked?.(result);
+         return result;
+       }
+       const activate = result => {
+         const input = { extensionId, revisionId: result.revisionId, draftVersion: result.draftVersion, evidenceId: result.evidenceId,
+           generation: selectionBase[primary].generation };
+         api.approve(owner, input, authorize, true);
+         api.activate(owner, input, authorize, true);
+         return personalDecisionReceipt(owner, extensionId, result.revisionId, result.evidenceId, primary);
+       };
+       return { bundle: miniApp, before, after, save, check, eligible, record, activate };
+    },
+    activateCheckedReview(owner, input, authorize) {
+      if (!isReview(owner, input.extensionId)) throw notFound();
+      const row = currentDraft(owner, input), proof = latestEvidence(row);
+      if (!proof || proof.id !== input.evidenceId || !passing(row, proof)
+          || selection(owner, PERSONAL_REVIEW, input.extensionId).revision_id === row.id) conflict();
+      const exact = { ...input, evidenceId: proof.id };
+      api.approve(owner, exact, authorize, true);
+      api.activate(owner, exact, authorize, true);
+      return { revisionId: row.id, evidenceId: proof.id, draftVersion: input.draftVersion,
+        ...personalDecisionReceipt(owner, input.extensionId, row.id, proof.id, PERSONAL_REVIEW) };
+    },
+    async confirmPreparedMiniApp(owner, extensionId, proposal, authorize, controls = {}) {
+       const operation = api.prepareMiniApp(owner, extensionId, proposal, authorize, controls);
+       const id = commit(owner, extensionId, authorize, operation.save, false);
+       const deadline = AbortSignal.timeout(15000);
+       const signal = controls.signal ? AbortSignal.any([controls.signal, deadline]) : deadline;
+       const after = () => operation.after(id);
+       const report = await operation.check(after, signal);
+       return commit(owner, extensionId, () => { abort(signal); after(); }, () => operation.record(id, report));
     },
     activateTaskBundle(owner, input, authorize) {
       return commit(owner, input.extensionId, authorize, () =>
@@ -982,7 +1324,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     // Retained-format support only: no app route creates these. Native tests use them to build earlier saved work.
     restart(owner, input, authorize) {
       commit(owner, input.extensionId, authorize, () => {
-        const state = draft(owner, input.extensionId), active = selection(owner, state.hook_id ?? TASK_HOOK);
+         const state = draft(owner, input.extensionId), active = selection(owner, state.hook_id ?? TASK_HOOK, input.extensionId);
         if (state.draft_version !== input.draftVersion || active.generation !== input.generation || active.revision_id !== input.revisionId) conflict();
         const row = revision(owner, input.revisionId, input.extensionId);
         if (!eligible(row) || stored(row).binding) conflict();
@@ -1039,41 +1381,48 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         }); return api.state(owner, input.extensionId);
       } finally { simulations.delete(owner); }
     },
-    approve(owner, input, authorize) {
-      commit(owner, input.extensionId, authorize, () => {
+     approve(owner, input, authorize, inTransaction = false) {
+       const write = () => {
         const row = currentDraft(owner, input), proof = evidence(owner, input.evidenceId, input.extensionId);
-        const item = stored(row);
-        if (item.miniApp) {
-          if (item.pins.hook === PERSONAL_REVIEW && unavailableReviewProject(db, owner, item.sourceBundle.programs, item.sourceBundle.cases)) conflict();
+         const item = stored(row);
+         if (item?.miniApp?.configDigest !== undefined && !currentReviewSettings(item.sourceBundle)) conflict();
+         if (item.miniApp) {
+           if (item.pins.hook === PERSONAL_REVIEW && unavailableReviewProject(db, owner, item.sourceBundle.programs, item.sourceBundle.cases, item.sourceBundle.params)) conflict();
           requireCompatibleSemantics(item.sourceBundle, semantics({ target: `PERSONAL:${input.extensionId}` }));
           exactPreparedSelection(owner, input.extensionId, item.sourceBundle.selectionBase);
         }
         if (!passing(row, proof) || outdatedTagExamples(row).length || item.binding && latestEvidence(row)?.id !== proof.id) conflict();
         db.prepare('INSERT INTO extension_approvals VALUES (?,?,?) ON CONFLICT(owner_id,revision_id) DO UPDATE SET evidence_id=excluded.evidence_id').run(owner, row.id, proof.id);
-      }); return api.state(owner, input.extensionId);
+       };
+       if (inTransaction) { authorize(); write(); return; }
+       commit(owner, input.extensionId, authorize, write);
+       return api.state(owner, input.extensionId);
     },
-    activate(owner, input, authorize) {
-      commit(owner, input.extensionId, authorize, () => {
+     activate(owner, input, authorize, inTransaction = false) {
+       const write = () => {
         const row = currentDraft(owner, input);
-        const item = stored(row);
-        if (item.binding && latestEvidence(row)?.id !== input.evidenceId) conflict();
+         const item = stored(row);
+         if (item?.miniApp?.configDigest !== undefined && !currentReviewSettings(item.sourceBundle)) conflict();
+         if (item.binding && latestEvidence(row)?.id !== input.evidenceId) conflict();
         if (item.miniApp) {
-          if (item.pins.hook === PERSONAL_REVIEW && unavailableReviewProject(db, owner, item.sourceBundle.programs, item.sourceBundle.cases)) conflict();
+           if (item.pins.hook === PERSONAL_REVIEW && unavailableReviewProject(db, owner, item.sourceBundle.programs, item.sourceBundle.cases, item.sourceBundle.params)) conflict();
           requireCompatibleSemantics(item.sourceBundle, semantics({ target: `PERSONAL:${input.extensionId}` }));
           const bases = stoppedSelection(owner, row, item)
             ?? exactPreparedSelection(owner, input.extensionId, item.sourceBundle.selectionBase);
           if (input.generation !== bases[item.pins.hook].generation) conflict();
           for (const [hook, base] of Object.entries(bases))
-            change(owner, base.generation, row, 'activate', hook, input.evidenceId, hook === item.pins.hook);
+             change(owner, base.generation, row, 'activate', hook, input.evidenceId, hook === item.pins.hook, input.extensionId);
           return;
         }
         change(owner, input.generation, row, 'activate', item.pins.hook, input.evidenceId);
-      });
+       };
+       if (inTransaction) { authorize(); write(); return; }
+       commit(owner, input.extensionId, authorize, write);
       return api.state(owner, input.extensionId);
     },
     disable(owner, input, authorize) {
       commit(owner, input.extensionId, authorize, () => {
-       const state = draft(owner, input.extensionId), active = selection(owner, state.hook_id ?? TASK_HOOK);
+        const state = draft(owner, input.extensionId), active = selection(owner, state.hook_id ?? TASK_HOOK, input.extensionId);
        if (state.hook_id === PERSONAL_REVIEW) conflict();
         if (!active.revision_id) conflict();
         revision(owner, active.revision_id, input.extensionId);

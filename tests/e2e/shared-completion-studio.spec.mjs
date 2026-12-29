@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openExactExamples, showConversation, showRule } from '../fixtures/studio-review.mjs';
+import { clickConfirm, openExactExamples, showConversation, showRule } from '../fixtures/studio-review.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
 import { createHash, randomUUID } from 'node:crypto';
@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { backup } from 'node:sqlite';
 import { start } from '../../src/server.mjs';
-import { readPackagedPreparationPacket } from '../../src/preparation-packet.mjs';
+import { loadDaymarkPreparationPacket, readDaymarkPreparationPacket } from '../../src/preparation-packet.mjs';
 import { createCompiler } from '../../src/compiler.mjs';
 import { readAuthoringConfig } from '../../src/authoring-config.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
@@ -49,6 +49,7 @@ async function enter(page, host, scope) {
 }
 // Daymark compiles a proposal and tries its examples before showing it.
 const proposed = { timeout: 45_000 };
+const checkOffer = scope => scope.getByRole('button', { name: 'Check and preview', exact: true });
 async function send(page, text) {
   const box = page.getByRole('textbox', { name: 'Message to Daymark assistant' });
   await showConversation(page);
@@ -57,9 +58,17 @@ async function send(page, text) {
   await expect(box).toHaveValue('');
 }
 
+function padDiscussion(db, conversationId) {
+  const { n: sequence } = db.prepare('SELECT max(sequence) AS n FROM authoring_messages WHERE conversation_id=?').get(conversationId);
+  const insert = db.prepare('INSERT INTO authoring_messages VALUES (?,?,?,?,?)');
+  for (let i = 1; i <= 22; i++) {
+    const id = `paged-text-${i}`, role = i % 2 ? 'user' : 'assistant';
+    insert.run(conversationId, 'maya', sequence + i, id, JSON.stringify({ id, role, kind: 'text', text: 'More discussion' }));
+  }
+}
 
 async function studioPreparationPacket() {
-  const packet = await readPackagedPreparationPacket();
+  const packet = await readDaymarkPreparationPacket();
   assert.ok(packet, 'The installed authoring SDK must supply the preparation packet.');
   return packet;
 }
@@ -82,14 +91,18 @@ test('Personal Studio checks and replaces a native task save rule from the pinne
       const occupied = currentUserMessage === occupiedRequest;
       const index = occupied ? 0 : texts.indexOf(currentUserMessage);
       assert.ok(index >= 0);
-      assert.equal(request.instructions, `${preparation.skillBytes}\n\n${preparation.referenceBytes}`);
+      const instructions = (await loadDaymarkPreparationPacket(preparation)).instructions;
+      if (index) assert.ok(request.instructions.startsWith(`${instructions}\n\nAnswer questions directly.`));
+      else assert.equal(request.instructions, instructions);
       assert.deepEqual(request.tools.map(tool => tool.name), ['ask_clarification', 'prepare_candidate']);
-      const { entries, snapshot, base, isolation, prior } = currentContext;
+      const { entries, snapshot, base, isolation, prior, editSource } = currentContext;
       assert.equal(isolation.operations[0].id, 'tasks.add');
       assert.match(isolation.operations[0].description, /Personal/);
-      assert.deepEqual(prior, index ? {
-        draftVersion: 1, agreement: candidates[0].agreement, programs: candidates[0].programs, cases: candidates[0].cases,
-      } : null);
+      if (index) {
+        assert.equal(editSource.kind, 'live');
+        assert.deepEqual(editSource.programs, candidates[0].programs);
+        assert.deepEqual(editSource.cases, candidates[0].cases);
+      } else assert.equal(prior, null);
       const declaration = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
       assert.equal(declaration.domain.id, 'daymark.shared-before-create.personal');
       const model = declaration.model.digest;
@@ -107,8 +120,12 @@ test('Personal Studio checks and replaces a native task save rule from the pinne
       const candidate = { snapshot, base, agreement: { outcomes: [currentUserMessage], exclusions: ['Low-priority tasks are unchanged.'] },
         programs: [{ model, entrypoint, source }], cases };
       if (!occupied) candidates.push(candidate);
+      const args = candidateArgs(candidate, requestTool(request));
+      if (editSource) args.change = { kind: editSource.kind, id: editSource.id, quote: currentUserMessage,
+        change: 'Block normal-priority task saves when intake notes are empty.',
+        includeProjects: [], excludeProjects: [], changeDefaults: false };
       return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
-        output: [{ type: 'function_call', name: 'prepare_candidate', call_id: `personal-${index}`, arguments: JSON.stringify(candidateArgs(candidate, requestTool(request))) }] });
+        output: [{ type: 'function_call', name: 'prepare_candidate', call_id: `personal-${index}`, arguments: JSON.stringify(args) }] });
     },
   };
   const socket = createServer();
@@ -143,7 +160,7 @@ test('Personal Studio checks and replaces a native task save rule from the pinne
       await expect(proposal.getByText('Not checked yet', { exact: true })).toBeVisible(proposed);
       const taskCount = host.db.prepare('SELECT count(*) AS n FROM tasks').get().n;
       const confirmed = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/confirm'));
-      await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+      await clickConfirm(proposal);
       const response = await confirmed;
       expect(response.status(), await response.text()).toBe(200);
       const input = response.request().postDataJSON(), { conversation } = await response.json();
@@ -246,7 +263,7 @@ test('Personal Studio checks and replaces a native task save rule from the pinne
 test('Studio prepares, checks, and replaces a Team mini-app from the pinned Core packet', async ({ page, browser }) => {
   test.setTimeout(120_000);
   const preparation = await studioPreparationPacket();
-  const instructions = `${preparation.skillBytes.toString('utf8')}\n\n${preparation.referenceBytes.toString('utf8')}`;
+  const { instructions } = await loadDaymarkPreparationPacket(preparation);
   const first = 'In this Team project, require notes when someone adds a high-priority task. If the notes are blank, don’t save the task and show “Add handoff notes before saving.” Leave other priorities alone.';
   const second = 'Require those handoff notes for normal-priority tasks too. Keep the same message and leave low-priority tasks alone.';
   const message = 'Add handoff notes before saving.';
@@ -305,8 +322,8 @@ test('Studio prepares, checks, and replaces a Team mini-app from the pinned Core
       repairs.push(output);
       assert.equal(output.remainingAttempts, 1);
       assert.equal(output.saved, false);
-      assert.deepEqual(output.diagnostics, [{ code: 'NOMINAL_MISMATCH', path: '/programs/0/source/return/record/message' }]);
-      assert.match(output.next, /requires String.*Remove the type annotation/);
+      assert.deepEqual(output.diagnostics, [{ code: 'NOMINAL_MISMATCH', path: '/programs/0/source/return/record' }]);
+      assert.match(output.next, /\/return\/record\/message requires String\. Remove the type annotation\./);
       assert.deepEqual(request.tools.map(tool => tool.name), ['prepare_candidate']);
       assert.equal(host.db.prepare('SELECT count(*) AS n FROM team_revisions').get().n, 0);
       args = candidateArgs(authored[0], requestTool(request));
@@ -352,7 +369,7 @@ test('Studio prepares, checks, and replaces a Team mini-app from the pinned Core
       await expect(proposal.getByText('Not checked yet', { exact: true })).toBeVisible(proposed);
       expect(count('team_revisions')).toBe(index);
       const confirmation = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/confirm'));
-      await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+      await clickConfirm(proposal);
       const confirmRequest = await confirmation, confirmInput = confirmRequest.postDataJSON();
       await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeEnabled();
       expect(host.db.prepare("SELECT count(*) AS n FROM authoring_dispatches WHERE run_id=? AND kind='provider'")
@@ -429,6 +446,7 @@ test('ordinary Team Studio checks and replaces an event workflow from the pinned
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 390, height: 844 });
   const preparation = await studioPreparationPacket();
+  const { instructions } = await loadDaymarkPreparationPacket(preparation);
   const hooks = ['TaskCreated', 'TaskCompleted'], authored = [], receipts = [];
   let historical, dispatches = 0;
   const texts = ['Tag intake tasks after save and completion.', 'Use the revised tags for new intake tasks.'];
@@ -446,7 +464,7 @@ test('ordinary Team Studio checks and replaces an event workflow from the pinned
       async fetchImpl(_, { body }) {
         dispatches++;
         const request = JSON.parse(body);
-        assert.equal(request.instructions, `${preparation.skillBytes}\n\n${preparation.referenceBytes}`);
+        assert.equal(request.instructions, instructions);
         assert.deepEqual(request.tools.map(tool => tool.name), ['ask_clarification', 'prepare_candidate']);
         const { currentUserMessage, currentContext } = JSON.parse(request.input.find(item => item.role === 'user').content);
         const { snapshot, base, entries, prior } = currentContext;
@@ -474,7 +492,8 @@ test('ordinary Team Studio checks and replaces an event workflow from the pinned
             { step: 'Complete', facts: { ...facts, status: 'COMPLETED', statusCode: 200,
               tags: matches ? [...tags, `saved-${version}`, `done-${version}`] : tags } }] };
         });
-        const candidate = { snapshot, base, programs, cases, agreement: { outcomes: [currentUserMessage], exclusions: ['Other tasks are unchanged.'] } };
+        const candidate = { snapshot, base, programs, cases, agreement: { outcomes: [currentUserMessage], exclusions: ['Other tasks are unchanged.'],
+          dependencies: [{ outcome: 1, hooks, mode: 'independent', links: [] }] } };
         authored.push(candidate);
         return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
           output: [{ type: 'function_call', name: 'prepare_candidate', call_id: `event-${version}`,
@@ -542,8 +561,10 @@ test('ordinary Team Studio checks and replaces an event workflow from the pinned
       await send(page, text);
       await showRule(page);
       await expect(proposal.getByText('Not checked yet', { exact: true })).toBeVisible(proposed);
+      await expect(proposal.getByRole('region', { name: 'How the rules work together' }))
+        .toContainText('The rules for this outcome work independently: After a task is saved, After a task is completed.');
       const confirmation = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/confirm'));
-      await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+      await clickConfirm(proposal);
       const reply = await confirmation;
       expect(reply.status(), await reply.text()).toBe(200);
       const receipt = (await reply.json()).conversation.confirmation;
@@ -673,7 +694,12 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
   };
   const semantics = adapter.semantics;
   let changedMeaning = false;
-  adapter.semantics = () => changedMeaning ? { ...semantics(), version: 2 } : withdrawn ? describeCatalog(discover().entries.slice(0, 1)) : semantics();
+  let withholdRelationship = false;
+  const noDraft = page.getByLabel('Studio conversation').getByText(/No draft was saved\./);
+  const [relationship] = semantics().relationships;
+  adapter.semantics = () => changedMeaning ? { ...semantics(), version: 2 }
+    : withdrawn ? describeCatalog(discover().entries.slice(0, 1))
+      : withholdRelationship ? { ...semantics(), relationships: [] } : semantics();
   const requests = [];
   const date = '2026-06-21T12:00:00.000Z';
   const actions = [
@@ -692,7 +718,7 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
   const host = await startAuthoringFixture({ authoringOverride: { preparation, preparationAdapter: adapter, async fetchImpl(_, { body }) {
     const request = JSON.parse(body);
     requests.push(request);
-    assert.equal(request.instructions, `${preparation.skillBytes.toString('utf8')}\n\n${preparation.referenceBytes.toString('utf8')}`);
+    assert.equal(request.instructions, (await loadDaymarkPreparationPacket(preparation)).instructions);
     const { currentContext: { snapshot, base, entries, isolation, prior, priorUnavailable }, transcript } = JSON.parse(request.input.find(item => item.role === 'user').content);
     assert.deepEqual(isolation.operations.map(op => op.id), ['lots.receive', 'lots.release']);
     if (phase === 'withdrawn') {
@@ -718,7 +744,10 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
         { decision: { cel: 'policy.restricted ? "DENY" : "ALLOW"' } }),
     ];
     sent = { snapshot, base, programs, agreement: { outcomes: ['Mark review lots on receipt and block their release.'],
-      exclusions: ['Unmarked lots can still be released.'] }, cases: [{ id: 'LotSequence', initial: {}, actions, expected }] };
+      exclusions: ['Unmarked lots can still be released.'],
+      dependencies: [{ outcome: 1, hooks: programs.map(({ entrypoint }) => entrypoint), mode: 'linked',
+        links: [{ relationship: 0, from: { hook: 'LotReceived', step: 'mark' }, to: { hook: 'BeforeLotRelease', step: 'policy' },
+          example: 'LotSequence' }] }] }, cases: [{ id: 'LotSequence', initial: {}, actions, expected }] };
     if (phase === 'undeclared') sent.cases[0].actions = [{ ...actions[0], operation: 'lots.unpublished' }, ...actions.slice(1)];
     if (phase === 'changed-examples') {
       const [first] = sent.cases;
@@ -745,13 +774,21 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     await expect(page.getByText('A Team customization is a rule Daymark follows in this project.', { exact: false })).toBeVisible();
     await expect(taskAdvice).toHaveCount(0);
     await page.getByRole('button', { name: 'New customization', exact: true }).click();
-    await send(page, 'Mark lots labelled review on receipt and block release of those lots. Leave unmarked lots alone.');
+    const linkedRequest = 'Mark lots labelled review on receipt and block release of those lots. Leave unmarked lots alone.';
+    const checkLinkReview = async pane => {
+      const links = pane.getByRole('region', { name: 'How the rules work together' });
+      await expect(links).toBeVisible();
+      for (const text of [relationship.fact, relationship.sameObject, relationship.condition, relationship.holds,
+        relationship.otherwise, 'Shown in Example 1.']) await expect(links).toContainText(text);
+    };
+    await send(page, linkedRequest);
     const proposal = page.getByRole('region', { name: 'Current proposal' });
     const saved = page.getByRole('region', { name: 'Saved draft' });
     await showRule(page);
-    await expect(proposal.getByRole('button', { name: 'Confirm and check' })).toBeEnabled(proposed);
+     await expect(proposal.getByRole('button', { name: 'Check and preview' })).toBeEnabled(proposed);
     await expect(proposal.getByRole('heading', { name: 'After a lot is received' })).toBeVisible();
     await expect(proposal.getByRole('heading', { name: 'Before a lot is released' })).toBeVisible();
+    await checkLinkReview(proposal);
     await proposal.getByText('Expected examples · Not checked', { exact: true }).click();
     await expect(proposal.getByRole('heading', { name: 'LotSequence', exact: true })).toBeVisible();
     await expect(proposal.getByRole('region', { name: 'Examples in short' })).toHaveCount(0);
@@ -773,8 +810,9 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     const changedIsolation = { ...isolation(), operations: isolation().operations.slice(0, 1) };
     const decisionCount = table => host.db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
     expect(state().draft).toBeNull();
-    await proposal.getByRole('button', { name: 'Confirm and check' }).click();
+     await clickConfirm(proposal);
     await expect(saved.getByRole('button', { name: 'Approve this draft' })).toBeEnabled({ timeout: 20_000 });
+    await checkLinkReview(saved);
     const checked = state();
     expect(checked.eligibility.eligible).toBe(true);
     expect(checked.selection.revisionId).toBeNull();
@@ -833,6 +871,7 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     expect(observed.rows.map(({ facts }) => facts)).toEqual(expected.map(({ facts }) => facts));
     await page.reload();
     await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+    await checkLinkReview(saved);
     await saved.getByText('Checked examples', { exact: true }).click();
     await expect(saved.getByRole('heading', { name: 'LotSequence · PASS' })).toBeVisible();
     const newerEvidence = randomUUID();
@@ -850,6 +889,18 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     expect(team.source('maya', host.team.id, checked.draft.revisionId, () => 'maya').sourceBundle.programs)
       .toEqual(sent.programs);
     withdrawn = false;
+    phase = 'withheld';
+    withholdRelationship = true;
+    const dispatchesBeforeWithholding = requests.length;
+    await send(page, linkedRequest);
+    await expect(page.getByText(/The required relationship between the steps was not verified/)).toBeVisible(proposed);
+    await showRule(page);
+    await expect(proposal).toHaveCount(0);
+    expect(requests).toHaveLength(dispatchesBeforeWithholding + 1);
+    expect(state().selection.revisionId).toBe(checked.draft.revisionId);
+    expect(decisionCount('team_revisions')).toBe(1);
+    expect(decisionCount('team_evidence')).toBe(1);
+    withholdRelationship = false;
     const scopedChanges = [
       ['undeclared', () => {}],
       ['narrow-input', operation => { operation.input.properties.lot.const = 'OnlyThisLot'; }],
@@ -861,7 +912,7 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
       isolationOverride = structuredClone(isolation());
       change(isolationOverride.operations[0]);
       await send(page, `Check the current scope: ${name}.`);
-      await expect(page.getByText(/couldn’t prepare a proposal/)).toHaveCount(index + 1);
+      await expect(noDraft).toHaveCount(index + 2, proposed);
       await showRule(page);
       await expect(proposal).toHaveCount(0);
     }
@@ -882,14 +933,14 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     isolationOverride = undefined;
     phase = 'missing-hook';
     await send(page, 'Check a sequence that never invokes the release rule.');
-    await expect(page.getByText(/couldn’t prepare a proposal/)).toHaveCount(scopedChanges.length + 1, proposed);
+    await expect(noDraft).toHaveCount(scopedChanges.length + 2, proposed);
     await showRule(page);
     await expect(proposal).toHaveCount(0);
     phase = 'changed-examples';
     await send(page, 'Use another lot in the example and leave out the missing lot.');
     const changedExamples = proposal.getByRole('region', { name: 'Changed examples' });
     await showRule(page);
-    await expect(proposal.getByRole('button', { name: 'Confirm and check' })).toBeEnabled(proposed);
+     await expect(proposal.getByRole('button', { name: 'Check and preview' })).toBeEnabled(proposed);
     await proposal.locator('summary').filter({ hasText: 'Technical details' }).click();
     await expect(changedExamples).toBeVisible(proposed);
     await expect(proposal.getByRole('heading', { name: 'After a lot is received' })).toBeVisible();
@@ -898,7 +949,8 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
       'Step 2. What is entered, lot number: was “LotA”, now “LotC”', 'Step 2. Expected result, lot number: was “LotA”, now “LotC”', 'Step 5: this version has no step at this position.']);
     phase = 'missing-hook';
     await send(page, 'Check a sequence that never invokes the release rule.');
-    await expect(page.getByText(/couldn’t prepare a proposal/)).toHaveCount(scopedChanges.length + 2, proposed);
+    await expect(noDraft).toHaveCount(scopedChanges.length + 3, proposed);
+    await expect(noDraft.last()).toContainText('The required relationship between the steps was not verified.');
     // Confirm keeps its own check: a draft whose examples never reach a rule cannot be approved.
     const partialSource = { ...savedSource.sourceBundle, cases: sent.cases };
     await team.confirmPreparedMiniApp('maya', host.team.id, {
@@ -961,7 +1013,7 @@ test('edition-3 Studio receives the real JVM catalog without a preparation lifec
       await send(page, `What can ${snapshot} observe?`);
       await expect(page.getByText(`Saw ${snapshot}.`, { exact: true })).toBeVisible();
       const request = requests[index];
-      expect(request.instructions).toBe(`${preparation.skillBytes.toString('utf8')}\n\n${preparation.referenceBytes.toString('utf8')}`);
+      expect(request.instructions).toBe((await loadDaymarkPreparationPacket(preparation)).instructions);
       expect(JSON.parse(request.input.at(-1).content).currentContext).toEqual({
         snapshot, status: 'COMPLETE', entries: currentEntries, semantics: describeCatalog(currentEntries), preparation: 'UNAVAILABLE',
       });
@@ -1270,7 +1322,7 @@ for (const width of [1440, 390]) test(`Team unresolved turns keep the earlier ru
     await enter(page, host, 'TEAM');
     await send(page, otherRequest);
     await showRule(page);
-    await page.getByRole('button', { name: 'Confirm and check' }).click();
+     await clickConfirm(page);
     const saved = page.getByRole('region', { name: 'Saved draft' });
     await saved.getByRole('button', { name: 'Approve this draft' }).click();
     await expect(saved.getByRole('status')).toHaveText('Approved · Off');
@@ -1280,6 +1332,7 @@ for (const width of [1440, 390]) test(`Team unresolved turns keep the earlier ru
     const turnOn = saved.getByRole('button', { name: 'Turn on', exact: true });
     const name = saved.getByRole('heading', { level: 3 }).first();
     const noDraft = saved.getByText('This request created no draft. The earlier saved rule is unchanged.');
+    const rejected = page.getByLabel('Studio conversation').getByText(/No draft was saved\./);
     const jump = page.getByRole('button', { name: 'Jump to latest' });
     const plain = 'Should this apply to tasks already in the project?';
     await send(page, plain);
@@ -1312,7 +1365,7 @@ for (const width of [1440, 390]) test(`Team unresolved turns keep the earlier ru
     expect(host.requests).toHaveLength(4);
 
     await send(page, invalidRequest);
-    await expect(page.getByText(/Daymark couldn’t prepare a proposal/)).toBeVisible();
+    await expect(rejected).toHaveCount(1, proposed);
     if (await jump.isVisible()) await jump.click();
     await showRule(page);
     await expect(noDraft).toBeInViewport();
@@ -1333,7 +1386,7 @@ for (const width of [1440, 390]) test(`Team unresolved turns keep the earlier ru
     await turnOn.click();
     await expect(saved.getByRole('status')).toHaveText('In use now');
     await send(page, invalidRequest);
-    await expect(page.getByText(/Daymark couldn’t prepare a proposal/)).toHaveCount(2);
+    await expect(rejected).toHaveCount(2, proposed);
     await showRule(page);
     await expect(saved.getByRole('status')).toHaveText('In use now');
     await expect(saved.getByRole('button', { name: 'Turn off' })).toBeEnabled();
@@ -1347,14 +1400,13 @@ for (const width of [1440, 390]) test(`Team upgrade restores an unchanged offer 
   await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
   const host = await sharedStudioHost();
   const studio = `${host.origin}/api/shared-studio/${encodeURIComponent(`TEAM:${host.team.id}`)}`;
-  const confirm = page.getByRole('button', { name: 'Confirm and check' });
   const release = Promise.withResolvers();
   let posts = 0;
   try {
     await enter(page, host, 'TEAM');
     await send(page, followUpRequest);
     await showRule(page);
-    await expect(confirm).toBeEnabled();
+    await expect(checkOffer(page)).toBeEnabled();
     const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
     const headers = { origin: host.origin, 'x-session-context': contextToken };
     const a = (await (await page.request.get(studio, { headers })).json()).conversation;
@@ -1367,7 +1419,7 @@ for (const width of [1440, 390]) test(`Team upgrade restores an unchanged offer 
       await release.promise;
       await route.abort().catch(() => {});
     }, { times: 1 });
-    await confirm.click();
+     await clickConfirm(page);
     const scopedKey = await page.evaluate(id => Object.keys(sessionStorage).find(key => key.endsWith(`:${id}:confirm`)), a.id);
     await expect.poll(() => page.evaluate(key => JSON.parse(sessionStorage.getItem(key))?.rejected, scopedKey)).toBe(true);
     const base = scopedKey.slice(0, -`:${a.id}:confirm`.length);
@@ -1412,7 +1464,7 @@ for (const width of [1440, 390]) test(`Team upgrade restores an unchanged offer 
       canConfirm: true, confirmation: null });
     expect(result.recoveredConfirm.receipt).toBeNull();
     await showRule(page);
-    await expect(confirm).toBeEnabled();
+    await expect(checkOffer(page)).toBeEnabled();
     await showConversation(page);
     await expect(page.getByText('Confirmation was not accepted. The same offer is still available.', { exact: true })).toBeVisible();
     expect(await storage(legacyKey)).toBeNull();
@@ -1438,7 +1490,7 @@ for (const width of [1440, 390]) test(`Team upgrade recovers the legacy Confirm 
     await enter(page, host, 'TEAM');
     await send(page, followUpRequest);
     await showRule(page);
-    await confirm.click();
+     await clickConfirm(page);
     await expect(page.getByRole('alert')).toContainText('The confirmation reply is unavailable');
     const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
     const headers = { origin: host.origin, 'x-session-context': contextToken };
@@ -1641,7 +1693,7 @@ for (const width of [1440, 390]) test(`Team fresh discussion recovers its first 
     await enter(page, host, 'TEAM');
     await send(page, followUpRequest);
     await showRule(page);
-    await confirm.click();
+     await clickConfirm(page);
     await saved.getByRole('button', { name: 'Approve this draft' }).click();
     await expect(saved.getByRole('status')).toHaveText('Approved · Off');
     const [earlier] = rows(), off = selection();
@@ -1728,6 +1780,7 @@ for (const width of [1440, 390]) test(`Team fresh discussion recovers its first 
     await saved.getByRole('button', { name: 'Turn off' }).click();
     await saved.getByRole('button', { name: 'Confirm turn off' }).click();
     await expect(saved.getByText('Turned off', { exact: true })).toBeVisible();
+    await expect(page.getByText(/“[^”]*Initial check[^”]*” is now off\./)).toBeVisible();
     expect(selection()).toEqual({ revision_id: null, generation: active.generation + 1 });
 
     expect((await get('?discussion=not-a-discussion')).status()).toBe(404);
@@ -1751,7 +1804,6 @@ for (const width of [1440, 390]) test(`Team busy Confirm restores an unchanged o
   await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
   const host = await sharedStudioHost(), other = await browser.newContext();
   const studio = host.origin + '/api/shared-studio/' + encodeURIComponent(`TEAM:${host.team.id}`);
-  const confirm = page.getByRole('button', { name: 'Confirm and check' });
   let releaseCompile, posts = 0;
   page.on('request', request => { if (request.method() === 'POST' && request.url().split('?')[0] === `${studio}/confirm`) posts++; });
   try {
@@ -1759,7 +1811,7 @@ for (const width of [1440, 390]) test(`Team busy Confirm restores an unchanged o
     await enter(page, host, 'TEAM');
     await send(page, followUpRequest);
     await showRule(page);
-    await expect(confirm).toBeEnabled();
+    await expect(checkOffer(page)).toBeEnabled();
     const headers = await signIn(other.request, host, 'leo');
     releaseCompile = host.hold();
     const otherTurn = await other.request.post(`${studio}/turn`, { headers, data: {
@@ -1770,12 +1822,12 @@ for (const width of [1440, 390]) test(`Team busy Confirm restores an unchanged o
 
     const rejected = page.waitForResponse(response => response.url().split('?')[0] === `${studio}/confirm` && response.status() === 409);
     const readBack = page.waitForResponse(response => response.url().split('?')[0] === studio && response.request().method() === 'GET');
-    await confirm.click();
+     await clickConfirm(page);
     const input = (await rejected).request().postDataJSON();
     expect((await (await readBack).json()).conversation).toMatchObject({
       runId: input.runId, version: input.expectedVersion, offer: { digest: input.offerDigest }, canConfirm: true, confirmation: null,
     });
-    await expect(confirm).toBeEnabled();
+    await expect(checkOffer(page)).toBeEnabled();
     await expect(page.getByRole('alert')).toHaveText('Confirmation was not accepted. The same offer is still available.');
     expect(posts).toBe(1);
     expect(host.db.prepare('SELECT count(*) AS n FROM team_revisions').get().n).toBe(0);
@@ -1805,7 +1857,7 @@ for (const committed of [false, true]) test(`Team checks an unconfirmed turn-on 
     await enter(page, host, 'TEAM');
     await send(page, followUpRequest);
     await showRule(page);
-    await page.getByRole('button', { name: 'Confirm and check' }).click();
+     await clickConfirm(page);
     await saved.getByRole('button', { name: 'Approve this draft' }).click();
     await expect(turnOn).toBeEnabled();
     const team = createTeamCapability(host.db);
@@ -1883,7 +1935,7 @@ for (const width of [1440, 390]) test(`Team late Approved Off read preserves act
     await enter(page, host, 'TEAM');
     await send(page, followUpRequest);
     await showRule(page);
-    await page.getByRole('button', { name: 'Confirm and check' }).click();
+     await clickConfirm(page);
     await saved.getByRole('button', { name: 'Approve this draft' }).click();
     await expect(saved.getByRole('status')).toHaveText('Approved · Off');
     await page.route(url => url.href.split('?')[0] === studio, async route => {
@@ -1933,7 +1985,7 @@ for (const width of [1440, 390]) test(`Team late activation cannot undo a verifi
     await enter(page, host, 'TEAM');
     await send(page, followUpRequest);
     await showRule(page);
-    await page.getByRole('button', { name: 'Confirm and check' }).click();
+     await clickConfirm(page);
     await saved.getByRole('button', { name: 'Approve this draft' }).click();
     await expect(saved.getByRole('status')).toHaveText('Approved · Off');
     await page.route(url => url.href.split('?')[0] === `${studio}/activate`, async route => {
@@ -1987,12 +2039,12 @@ for (const width of [1440, 390]) test(`Team late pre-Confirm snapshot cannot reo
     await enter(page, host, 'TEAM');
     await send(page, otherRequest);
     await showRule(page);
-    await confirm.click();
+     await clickConfirm(page);
     await saved.getByRole('button', { name: 'Approve this draft' }).click();
     await expect(saved.getByRole('status')).toHaveText('Approved · Off');
     await send(page, followUpRequest);
     await showRule(page);
-    await expect(confirm).toBeEnabled();
+    await expect(checkOffer(page)).toBeEnabled();
     await page.route(url => url.href.split('?')[0] === studio, async route => {
       const response = await route.fetch();
       staleHeld.resolve(await response.json());
@@ -2009,7 +2061,7 @@ for (const width of [1440, 390]) test(`Team late pre-Confirm snapshot cannot reo
       await confirming;
       await route.fulfill({ response });
     }, { times: 1 });
-    await confirm.click();
+     await clickConfirm(page);
     await expect(page.getByText('Saving and checking the confirmed offer…', { exact: true })).toBeVisible();
     await expect(saved.getByRole('button', { name: 'Turn on', exact: true })).toHaveCount(0);
     await expect(page.getByText(/No draft was saved|This request created no draft/)).toHaveCount(0);
@@ -2074,27 +2126,25 @@ test('an unrelated later receipt cannot settle a lost Confirm; exact paged histo
     await send(page, followUpRequest);
     const pendingRequest = page.waitForRequest(request => request.method() === 'POST' && request.url().split('?')[0] === `${studio}/confirm`);
     await showRule(page);
-    await page.getByRole('button', { name: 'Confirm and check' }).click();
+     await clickConfirm(page);
     const pending = (await pendingRequest).postDataJSON();
     await expect(page.getByRole('alert')).toContainText('The confirmation reply is unavailable');
     dropReply = false;
     const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
     const headers = { origin: host.origin, 'x-session-context': contextToken };
-    let version = pending.expectedVersion;
-    async function turn(text, ready) {
-      const result = await page.request.post(`${studio}/turn`, { headers, data: {
-        operationId: randomUUID(), expectedVersion: version++, expectedDraftVersion: 1, text,
-      } });
-      expect(result.ok(), await result.text()).toBe(true);
-      let latest;
-      await expect.poll(async () => {
-        ({ conversation: latest } = await (await page.request.get(studio, { headers })).json());
-        return latest?.status;
-      }, { intervals: [50, 100] }).toBe(ready);
-      return latest;
-    }
-    for (let i = 0; i < 10; i++) await turn(`Discuss potential rules ${i}.`, 'IDLE');
-    const newer = await turn(otherRequest, 'AWAITING_USER');
+    const { conversation: original } = await (await page.request.get(studio, { headers })).json();
+    expect(original.messages.some(message => message.id === `${pending.runId}-confirm` && message.receipt?.offerDigest === pending.offerDigest)).toBe(true);
+    padDiscussion(host.db, original.id);
+    const result = await page.request.post(`${studio}/turn`, { headers, data: {
+      operationId: randomUUID(), expectedVersion: original.version, expectedDraftVersion: 1, text: otherRequest,
+    } });
+    expect(result.ok(), await result.text()).toBe(true);
+    let newer;
+    await expect.poll(async () => {
+      ({ conversation: newer } = await (await page.request.get(studio, { headers })).json());
+      return newer?.status;
+    }, { intervals: [50, 100] }).toBe('AWAITING_USER');
+    expect(newer.offer.digest).not.toBe(pending.offerDigest);
     const confirmed = await page.request.post(`${studio}/confirm`, { headers, data: { runId: newer.runId,
       expectedVersion: newer.version, offerDigest: newer.offer.digest } });
     expect(confirmed.ok(), await confirmed.text()).toBe(true);
@@ -2124,6 +2174,7 @@ test('an unrelated later receipt cannot settle a lost Confirm; exact paged histo
     await expect(page.getByRole('alert')).toHaveCount(0);
     expect(historyReads).toBe(2);
     expect(host.db.prepare('SELECT count(*) AS n FROM team_revisions WHERE project_id=?').get(host.team.id).n).toBe(2);
+    expect(host.requests).toHaveLength(2);
     expect(host.writes()).toBe(0);
   } finally { await page.close(); await host.app.close(); host.db.close(); }
 });
@@ -2183,9 +2234,9 @@ for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390]) {
       expect(host.compilations()).toBe(1);
       expect(host.db.prepare('SELECT (SELECT count(*) FROM extension_revisions)+(SELECT count(*) FROM team_revisions) AS n').get().n).toBe(0);
       await expect(card.getByText('Not saved', { exact: true })).toBeVisible();
-      await decision(card, { action: 'Confirm and check' });
+       await decision(card, { action: 'Check and preview' });
       await capture('proposal', card);
-      await card.getByRole('button', { name: 'Confirm and check' }).click();
+       await clickConfirm(card);
       if (lost) {
         await expect(page.getByRole('alert')).toContainText('confirmation reply is unavailable');
         await page.getByRole('button', { name: 'Check saved work' }).click();
@@ -2240,7 +2291,7 @@ for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390]) {
       if (lost) {
         await send(page, editRequest);
         await showRule(page);
-        await card.getByRole('button', { name: 'Confirm and check' }).click();
+         await clickConfirm(card);
         await expect(page.getByRole('alert')).toContainText('confirmation reply is unavailable');
         await page.getByRole('button', { name: 'Check saved work' }).click();
          await expect(saved.getByText(/Create “Queue check”/).first()).toBeVisible();
@@ -2347,7 +2398,7 @@ test(`${scope} at ${width}: shared request progress and Stop settle without repl
 
     await send(page, followUpRequest);
     await showRule(page);
-    await expect(page.getByRole('button', { name: 'Confirm and check' })).toBeEnabled();
+     await expect(page.getByRole('button', { name: 'Check and preview' })).toBeEnabled();
     expect(commands).toEqual(['turn', 'cancel', 'turn']);
     expect(host.requests).toHaveLength(2);
     expect(host.writes()).toBe(0);
@@ -2394,7 +2445,7 @@ test(`a long wait at ${width} shows the running step and survives lost reads`, a
     await page.screenshot({ path: info.outputPath('checking.png') });
     releases[1]();
     await showRule(page);
-    await expect(page.getByRole('button', { name: 'Confirm and check' })).toBeEnabled();
+     await expect(page.getByRole('button', { name: 'Check and preview' })).toBeEnabled();
     await expect(pending).toHaveCount(0);
     expect(host.requests).toHaveLength(1);
   } finally { releases.forEach(release => release()); await page.close(); await host.app.close(); host.db.close(); }
@@ -2436,7 +2487,7 @@ test('a refused read ends the wait without claiming a result, and checking saved
     await expect(work.getByRole('status')).toHaveText('Thinking and writing…');
     releases[0]();
     await showRule(page);
-    await expect(page.getByRole('button', { name: 'Confirm and check' })).toBeEnabled();
+     await expect(page.getByRole('button', { name: 'Check and preview' })).toBeEnabled();
     expect([host.requests.length, sends]).toEqual([1, 1]);
 
     // Losing the project itself closes Studio, so nothing is left on screen to go stale.
@@ -2505,7 +2556,7 @@ test('a late read cannot undo a newer one, whether Daymark refused it or answere
     await expect(pending).toBeVisible();
     releases[0]();
     await showRule(page);
-    await expect(page.getByRole('button', { name: 'Confirm and check' })).toBeEnabled();
+     await expect(page.getByRole('button', { name: 'Check and preview' })).toBeEnabled();
     expect(host.requests).toHaveLength(1);
   } finally { releases.forEach(release => release()); await page.close(); await host.app.close(); host.db.close(); }
 });
@@ -2534,9 +2585,9 @@ test('a refused read while a draft is being saved still warns against confirming
     await enter(page, host, 'TEAM');
     await send(page, followUpRequest);
     await showRule(page);
-    await expect(confirm).toBeEnabled();
+    await expect(checkOffer(page)).toBeEnabled();
     reading = 'saving';
-    await confirm.click();
+     await clickConfirm(page);
     await expect.poll(() => preparing).toBeGreaterThan(1);
     await expect(saving).toBeVisible();
     reading = 'refused';
@@ -2567,8 +2618,8 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: switch between the liv
     const button = name => saved.getByRole('button', { name, exact: true });
     await send(page, followUpRequest);
     await showRule(page);
-    await expect(confirm).toBeEnabled(proposed);
-    await confirm.click();
+    await expect(checkOffer(proposal)).toBeEnabled(proposed);
+     await clickConfirm(proposal);
     await button('Approve this draft').click();
     await button('Turn on').click();
     await expect(button('Turn off')).toBeEnabled();
@@ -2588,7 +2639,7 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: switch between the liv
 
     await send(page, editRequest);
     await showRule(page);
-    await expect(confirm).toBeEnabled(proposed);
+    await expect(checkOffer(proposal)).toBeEnabled(proposed);
     const original = (await snapshot()).conversation, nativeV1 = nativeState();
     const exactOffer = JSON.parse(row().view).proposal;
     const expectOffer = async title => {
@@ -2609,7 +2660,7 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: switch between the liv
       await expect(page.getByText(reply, { exact: true })).toBeVisible();
       await expect(page.getByText('Daymark: the proposal below is not saved or checked.')).toBeVisible();
       await showRule(page);
-      await expect(confirm).toBeEnabled();
+      await expect(checkOffer(proposal)).toBeEnabled();
       expect(JSON.parse(row().view).proposal).toEqual(exactOffer);
     }
     let afterText = (await snapshot()).conversation;
@@ -2636,7 +2687,7 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: switch between the liv
       await expect(saved.getByRole('region', { name: 'Ready' })).toContainText('Initial check');
       await expect(saved).not.toContainText('Queue check');
       await pick('Proposal').click();
-      await expect(confirm).toBeEnabled();
+      await expect(checkOffer(proposal)).toBeEnabled();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2)).toBe(true);
     }
     expect(nativeState()).toEqual(nativeV1);
@@ -2645,21 +2696,15 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: switch between the liv
 
     if (scope === 'TEAM') {
       // Keep this visit open while the original offer ages out of the latest page.
-      const author = row().id;
-      const sequence = host.db.prepare('SELECT max(sequence) AS n FROM authoring_messages WHERE conversation_id=?').get(author).n;
-      const insert = host.db.prepare('INSERT INTO authoring_messages VALUES (?,?,?,?,?)');
-      for (let i = 1; i <= 22; i++) {
-        const id = `paged-text-${i}`, role = i % 2 ? 'user' : 'assistant';
-        insert.run(author, 'maya', sequence + i, id, JSON.stringify({ id, role, kind: 'text', text: 'More discussion' }));
-      }
+      padDiscussion(host.db, row().id);
       await send(page, 'One final question.');
       await expect(page.getByText('Reply to One final question.', { exact: true })).toBeVisible();
       afterText = (await snapshot()).conversation;
       expect(afterText.messages.some(message => message.id === original.offer.messageId)).toBe(false);
       await showRule(page);
-      await expect(confirm).toBeEnabled();
+      await expect(checkOffer(proposal)).toBeEnabled();
     }
-    await confirm.click();
+     await clickConfirm(proposal);
     await expect(button('Approve this draft')).toBeEnabled();
     const checked = (await snapshot()).conversation;
     if (scope === 'TEAM') {
@@ -2714,7 +2759,7 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: switch between the liv
 
     await send(page, otherRequest);
     await showRule(page);
-    await expect(confirm).toBeEnabled(proposed);
+    await expect(checkOffer(proposal)).toBeEnabled(proposed);
     await pick('Draft (version 2)').click();
     await expect(saved).toContainText('Queue check');
     await expect(button('Approve this draft')).toBeDisabled();
@@ -2737,7 +2782,7 @@ test('older messages keep their anchor and typed offer facts support a scoped ed
     await enter(page, host, 'TEAM');
     await send(page, followUpRequest);
     await showRule(page);
-    await expect(page.getByRole('button', { name: 'Confirm and check' })).toBeVisible();
+     await expect(page.getByRole('button', { name: 'Check and preview' })).toBeVisible();
     const old = JSON.parse(host.db.prepare("SELECT view FROM authoring_conversations WHERE json_extract(state,'$.targetKey')=?").get('TEAM:' + host.team.id).view).proposal;
     const seen = await (await page.request.get(host.origin + '/api/session')).json();
     const path = `${host.origin}/api/shared-studio/${encodeURIComponent('TEAM:' + host.team.id)}`;
@@ -2849,81 +2894,183 @@ test('ordinary HTTP completion with the provider off keeps legacy pins and reade
   } finally { await host.app.close(); host.db.close(); }
 });
 
-test('Studio opens the exact checked review preview and returns to the same decision and unsent message', async ({ browser }, info) => {
-  const host = await sharedStudioHost();
-  const context = await browser.newContext({ hasTouch: true, viewport: { width: 390, height: 844 } });
-  const page = await context.newPage();
-  try {
-    await enter(page, host, 'PERSONAL');
-    await send(page, followUpRequest);
-    await showRule(page);
-    await page.getByRole('button', { name: 'Confirm and check', exact: true }).click();
-    const saved = page.getByRole('region', { name: 'Saved draft' });
-    await expect(saved.getByRole('button', { name: 'Approve this draft', exact: true })).toBeEnabled();
-    const studioApi = url => /^\/api\/shared-studio\/PERSONAL%3A[^/]+$/i.test(url.pathname);
-    await page.route(studioApi, async route => {
-      const response = await route.fetch(), json = await response.json();
-      await route.fulfill({ response, json: { ...json, review: { ...json.review, personalReviewRevisionId: 'checked-draft' } } });
-    });
-    await page.reload();
-    const composer = page.getByRole('textbox', { name: 'Message to Daymark assistant' });
-    await showConversation(page);
-    const unsent = 'Keep this question while reading the checked preview.';
-    await composer.fill(unsent);
-    await showRule(page);
-    const preview = saved.getByRole('button', { name: 'Preview draft', exact: true });
-    await expect(preview).toBeVisible();
-    const browserReads = [], writes = [];
-    page.on('request', request => {
-      if (request.method() !== 'GET' && new URL(request.url()).pathname.startsWith('/api/')) writes.push(request.url());
-    });
-    let draftAvailable = true;
-    await page.route('**/api/personal-review', route => route.fulfill({ json: { extensionId: 'review', versions: [
-      { id: 'active-version', kind: 'live', version: 1 },
-      ...(draftAvailable ? [{ id: 'checked-draft', kind: 'draft', version: 2, approved: false }] : []),
-    ],
-    } }));
-    await page.route('**/api/personal-review/revisions/*', route => {
-      browserReads.push(new URL(route.request().url()).pathname.split('/').at(-1));
-      return route.fulfill({ json: { scanned: 0, shown: 0, hidden: 0, failed: 0, truncated: false, sections: [] } });
-    });
-
-    const studio = page.locator('.studio-main');
-    const readingPosition = () => studio.evaluate(main => [main, main.querySelector('.studio-rule-body')].map(element => element.scrollTop));
-    await preview.scrollIntoViewIfNeeded();
-    const before = await readingPosition();
-    await preview.tap();
-    const review = page.getByRole('main', { name: 'Weekly review' });
-    await expect(review.getByLabel('Review version')).toHaveValue('checked-draft');
-    await expect(review).toContainText('No tasks in your Personal projects yet.');
-    await expect(saved).toBeHidden();
-    await page.screenshot({ path: info.outputPath('checked-review-preview.png') });
-    await review.getByRole('button', { name: 'Back to Studio' }).press('Enter');
-    await expect(preview).toBeFocused();
-    expect(await readingPosition()).toEqual(before);
-    await expect(saved.getByRole('button', { name: 'Approve this draft', exact: true })).toBeEnabled();
-    draftAvailable = false;
-    await preview.tap();
-    await expect(review.getByText('The requested review version is unavailable.')).toBeVisible();
-    await expect(review.getByLabel('Review version')).toHaveValue('');
-    await review.getByRole('button', { name: 'Back to Studio' }).tap();
-    await expect(preview).toBeFocused();
-    await showConversation(page);
-    await expect(composer).toHaveValue(unsent);
-    expect(browserReads).toEqual(['checked-draft']);
-    expect(writes).toEqual([]);
-  } finally { await context.close(); await host.app.close(); host.db.close(); }
-});
-
 test('a proposal whose examples give another result is never offered', async ({ page }) => {
   const host = await sharedStudioHost({ wrongExpectation: true });
   try {
     await enter(page, host, 'PERSONAL');
     await send(page, followUpRequest);
     await showRule(page);
-    await expect(page.getByText('Daymark couldn’t prepare a proposal. Nothing was saved.')).toBeVisible();
+    await expect(page.getByLabel('Studio conversation').getByText(/The isolated examples .* No draft was saved\./)).toBeVisible(proposed);
     await expect(page.getByRole('region', { name: 'Current proposal' })).toHaveCount(0);
     expect(host.db.prepare("SELECT count(*) n FROM extension_revisions WHERE provenance='customer'").get().n).toBe(0);
+  } finally { await host.app.close(); host.db.close(); }
+});
+
+test('Task view distinguishes failed changes from an earlier proposal and puts readable results first', async ({ page }) => {
+  test.setTimeout(90_000);
+  const ask = 'Show open tasks in Open tasks.', mismatch = 'Show open tasks with a different reason.';
+  const explore = 'What Task view should I try?', suggestion = 'Try showing all open tasks together.';
+  const malformed = 'Yes, use the view you suggested.', question = 'What happened?';
+  const explanation = 'Your Task view has not changed.';
+  const unsupported = 'Sort by due date.', refusal = 'Task view can’t sort by due date.';
+  const entrypoint = 'PersonalReview';
+  function candidate({ entries, snapshot, base }, wrong = false) {
+    const { domain, model, params } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
+    const program = programSource({ entrypoint, name: 'open-tasks', domain: { ...domain, fingerprint: model.digest },
+      steps: [{ id: 'shown', let: { cel: 'input.status == "OPEN"' } }],
+      return: { record: { visible: { cel: 'shown' }, sectionId: { cel: 'shown ? "open-tasks" : ""' },
+        reason: { cel: 'shown ? "Still open" : ""' } } },
+    });
+    const source = JSON.stringify({ ...JSON.parse(program), language: 'keir/4', params: { type: params, defaults: { excludedProjects: [] } } });
+    return { snapshot, base, programs: [{ model: model.digest, entrypoint, source }],
+      agreement: { outcomes: [ask], exclusions: [] },
+      view: { entrypoint, sectionField: 'sectionId', sections: [{ id: 'open-tasks', label: 'Open tasks' }] },
+      cases: ['OPEN', 'COMPLETED'].map(status => ({
+        id: status === 'OPEN' ? 'Open' : 'Completed', initial: {},
+        actions: [{ id: 'Review', operation: 'tasks.review',
+          args: { status, projectId: 'example-personal-project', priority: 'normal', tags: [], hasDueDate: false } }],
+        expected: [{ step: 'Review', facts: status === 'OPEN'
+          ? { visible: true, sectionId: 'open-tasks', reason: wrong ? 'Different reason' : 'Still open' }
+          : { visible: false, sectionId: '', reason: '' } }],
+      })),
+    };
+  }
+  const host = await sharedStudioHost({ preparation: await studioPreparationPacket(),
+    proposals: { [ask]: candidate, [mismatch]: context => candidate(context, true), [malformed]: context => ({ ...candidate(context), cases: [] }) },
+    replies: { [unsupported]: refusal, [explore]: suggestion, [question]: explanation } });
+  try {
+    const button = (where, name) => where.getByRole('button', { name, exact: true });
+    await page.goto(host.origin);
+    await page.getByRole('button', { name: /Continue as Maya/ }).click();
+    await button(page, 'Task view').click();
+    await button(page, 'Set up task view').click();
+    const row = () => host.db.prepare("SELECT id,run_id,version,state,view FROM authoring_conversations WHERE owner_id='maya' ORDER BY rowid DESC LIMIT 1").get();
+    await send(page, mismatch);
+    const notice = page.getByRole('status', { name: 'Why there is no proposal' });
+    await expect(notice).toHaveText('The results didn’t match the examples. No draft was saved by this request.', proposed);
+    await expect(page.getByText('No draft was saved by this request.', { exact: false })).toHaveCount(1);
+    await expect(button(page, 'Check and preview')).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Current proposal' })).toHaveCount(0);
+    await send(page, explore);
+    await expect(page.getByText(suggestion, { exact: true })).toBeVisible();
+    await send(page, malformed);
+    await expect(notice).toHaveText('The proposal didn’t pass Daymark’s checks. No draft was saved by this request.', proposed);
+    const failed = JSON.parse(row().state).lastPreparationRejection;
+    expect(failed).toMatchObject({ runId: expect.any(String), userMessageId: expect.any(String), rejections: expect.any(Array) });
+    await send(page, question);
+    await expect(page.getByText(explanation, { exact: true })).toBeVisible();
+    expect(JSON.stringify(host.requests.at(-1))).not.toMatch(/lastPreparationRejection|preparationRejections|failedRequestId/);
+    expect(JSON.parse(row().state).lastPreparationRejection).toEqual(failed);
+    await expect(page.getByText('The proposal didn’t pass Daymark’s checks. No draft was saved by this request. Review your request before sending it again.', { exact: true })).toBeVisible();
+    const recovery = button(page, 'Review my failed request');
+    const composer = page.getByRole('textbox', { name: 'Message to Daymark assistant' });
+    await composer.fill('My unsent edit');
+    await expect(recovery).toHaveCount(0);
+    await composer.clear();
+    const beforePrefill = host.requests.length;
+    await recovery.click();
+    await expect(composer).toHaveValue(malformed);
+    expect(host.requests).toHaveLength(beforePrefill);
+    expect(host.db.prepare('SELECT count(*) AS n FROM extension_revisions').get().n).toBe(0);
+
+    await send(page, ask);
+    const proposal = page.getByRole('region', { name: 'Current proposal' });
+    const check = button(proposal, 'Check and preview');
+    await expect(check).toBeEnabled(proposed);
+    await expect(recovery).toHaveCount(0);
+    const original = JSON.parse(row().view).proposal;
+    await send(page, unsupported);
+    await expect(page.getByText(refusal, { exact: true })).toBeVisible();
+    await expect(recovery).toHaveCount(0);
+    const note = 'This is the earlier proposal. It doesn’t include your latest request.';
+    const card = page.locator('.studio-card').filter({ hasText: 'Proposed Task view' });
+    await expect(card.getByText(note, { exact: true })).toBeVisible();
+    await button(card, 'Review').click();
+    await expect(proposal.getByText(note, { exact: true })).toBeVisible();
+    await expect(check).toBeEnabled();
+    expect(JSON.parse(row().view).proposal).toEqual(original);
+    expect(host.db.prepare('SELECT count(*) AS n FROM extension_revisions').get().n).toBe(0);
+
+    const summary = proposal.getByRole('region', { name: 'What it does' });
+    const examples = proposal.getByRole('region', { name: 'Examples in short' });
+    await expect(summary).toContainText('Open tasks');
+    await expect(examples).toContainText('Open tasks');
+    for (const region of [summary, examples]) await expect(region).not.toContainText(/open-tasks|example-personal-project/);
+    await openExactExamples(proposal);
+    await expect(proposal.getByRole('region', { name: 'Open', exact: true })).toContainText('example-personal-project');
+    await expect(proposal.getByRole('region', { name: 'Open', exact: true })).toContainText('Open tasks (open-tasks)');
+
+    const retained = JSON.parse(row().view);
+    const beforeEdit = host.requests.length;
+    const savedViews = () => ['extensions', 'extension_revisions', 'extension_evidence', 'extension_approvals', 'personal_review_selections']
+      .map(table => host.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+    const before = savedViews();
+     await expect(page.getByText('Talking about Proposal.', { exact: false })).toBeVisible();
+    await send(page, mismatch);
+    await expect(page.getByLabel('Studio conversation')).toContainText('The results didn’t match the examples. No draft was saved by this request.');
+    await expect(recovery).toBeVisible();
+    expect(host.requests).toHaveLength(beforeEdit + 1);
+    const attempted = host.requests.at(-1);
+    expect(attempted.currentContext.editSource).toMatchObject({ kind: 'proposal', id: digest(json(original)),
+      programs: original.source.programs, cases: original.source.cases, params: original.source.params });
+    const failedEdit = row();
+    const latest = host.db.prepare(`SELECT payload FROM authoring_messages WHERE conversation_id=? AND owner_id='maya' AND message_id=?`);
+    const { failedRequestId, rejection } = JSON.parse(latest.get(failedEdit.id, `${failedEdit.run_id}-assistant`).payload);
+    expect(rejection).toMatchObject({ runId: failedEdit.run_id, version: failedEdit.version, requestId: failedRequestId, preparationCode: 'EXAMPLES_FAILED' });
+    expect(JSON.parse(latest.get(failedEdit.id, failedRequestId).payload).text).toBe(mismatch);
+    const { contextToken } = await (await page.request.get(`${host.origin}/api/session`)).json();
+    const publicRead = await page.request.get(`${host.origin}/api/shared-studio/${encodeURIComponent(original.target)}`, {
+      headers: { 'x-session-context': contextToken },
+    });
+    expect(publicRead.ok()).toBe(true);
+    expect(await publicRead.text()).not.toMatch(/"rejection":|preparationCode|lastPreparationRejection/);
+    expect(JSON.parse(failedEdit.view)).toMatchObject({ offerMessageId: retained.offerMessageId, proposal: original });
+    expect(JSON.parse(failedEdit.view).proposal).toEqual(original);
+    expect(savedViews()).toEqual(before);
+
+    await page.reload();
+    await showRule(page);
+    await expect(proposal.getByText(note, { exact: true })).toBeVisible();
+    await expect(check).toBeEnabled();
+    expect(digest(json(JSON.parse(row().view).proposal))).toBe(digest(json(original)));
+    expect(savedViews()).toEqual(before);
+     const calls = host.requests.length;
+     await check.click();
+     await expect(proposal.getByRole('region', { name: 'Suggestion preview on your tasks' })).toContainText('Still open');
+     await button(proposal, 'Save for later').click();
+    const saved = page.getByRole('region', { name: 'Saved draft' });
+    await expect(button(saved, 'Approve')).toBeEnabled(proposed);
+    const { extension_id: viewId, draft_revision_id: revisionId } = host.db.prepare(`SELECT e.id AS extension_id,e.draft_revision_id FROM extensions e
+      WHERE e.owner_id='maya' AND e.hook_id='PersonalReview'`).get();
+    const confirmed = host.db.prepare('SELECT source,artifact FROM extension_authored WHERE revision_id=?').get(revisionId);
+    expect(Buffer.from(confirmed.source).toString('utf8')).toBe(original.source.programs[0].source);
+    expect(Buffer.from(confirmed.artifact).toString('utf8')).toBe(original.artifacts[entrypoint]);
+    const results = page.getByRole('region', { name: 'Draft preview on your tasks' });
+    await expect(results).toContainText('Still open');
+    const unsent = 'Keep this question while reading the checked preview.';
+    await showConversation(page);
+    await composer.fill(unsent);
+    await showRule(page);
+    const exactPath = `/api/personal-review/${viewId}/revisions/${revisionId}`;
+    let reads = 0;
+    await page.route(url => url.pathname === exactPath, async route => {
+      reads++;
+      if (reads === 1) await route.fulfill({ status: 404, json: { message: 'That version is unavailable.' } });
+      else await route.continue();
+    });
+    await page.reload();
+    await showRule(page);
+    await expect(results).toContainText('Review unavailable.');
+    await results.getByRole('button', { name: 'Retry review' }).press('Enter');
+    await expect(results).toContainText('Still open');
+    await showConversation(page);
+    await expect(composer).toHaveValue(unsent);
+    expect(reads).toBe(2);
+    await expect(saved.getByText('Approval records your decision. It doesn’t turn on this view.', { exact: true })).toBeVisible();
+    await expect(page.getByText('No Task view is in use.', { exact: true })).toBeVisible();
+    await expect(page.getByText('Your current view stays in use.', { exact: false })).toHaveCount(0);
+    expect(host.requests).toHaveLength(calls);
+    expect(host.db.prepare('SELECT revision_id FROM personal_review_selections').get()?.revision_id ?? null).toBeNull();
   } finally { await host.app.close(); host.db.close(); }
 });
 
@@ -2941,7 +3088,7 @@ test('a stale Confirm is a known rejection; a failed check cannot be approved', 
     host.db.prepare("UPDATE extension_selections SET generation=generation+1 WHERE owner_id='maya' AND hook_id='TaskCompleted'").run();
     const stale = await (await page.request.get(host.origin + '/api/shared-studio/' + encodeURIComponent(target), { headers })).json();
     expect(stale.conversation).toMatchObject({ offer: null, canConfirm: false, offerStale: true });
-    await card.getByRole('button', { name: 'Confirm and check' }).click();
+     await clickConfirm(card);
     await expect(page.getByRole('alert')).toHaveText('This offer has changed. Nothing was saved by this confirmation.');
     await expect(card.getByText('This proposal is here for reference and cannot be confirmed.')).toBeVisible();
     await expect(card.getByRole('button', { name: 'Confirm and check' })).toHaveCount(0);
@@ -2955,7 +3102,7 @@ test('a stale Confirm is a known rejection; a failed check cannot be approved', 
     await page.reload();
     await openExactExamples(card);
     await expect(card.getByRole('region', { name: 'Ready' })).toContainText('A different title');
-    await card.getByRole('button', { name: 'Confirm and check' }).click();
+     await clickConfirm(card);
     const saved = page.getByRole('region', { name: 'Saved draft' });
     await openExactExamples(saved);
     await expect(saved.getByRole('region', { name: 'Ready' })).toContainText('Observed');

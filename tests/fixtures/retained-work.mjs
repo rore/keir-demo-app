@@ -32,11 +32,15 @@ const stable = value => JSON.stringify(value, (key, item) => {
   }
   if (key !== 'review' || !item) return item;
   const { turnedOff, revoked, ...saved } = item;
+  // An empty edit menu offers the same actions as the historical response.
+  // Keep any offered revision IDs in the comparison so old work cannot gain an edit target.
+  if (saved.editVersions && Object.getPrototypeOf(saved.editVersions) === Object.prototype
+      && Object.keys(saved.editVersions).length === 0) delete saved.editVersions;
   return saved;
 });
 
-export async function login(app, userId = 'maya') {
-  const headers = { origin, host: new URL(origin).host };
+export async function login(app, userId = 'maya', appOrigin = origin) {
+  const headers = { origin: appOrigin, host: new URL(appOrigin).host };
   headers['x-session-context'] = (await app.inject({ url: '/api/session', headers })).json().contextToken;
   const result = await app.inject({ method: 'POST', url: '/api/session', headers, payload: { userId } });
   Object.assign(headers, { cookie: `keir_demo_session=${result.cookies[0].value}`, 'x-session-context': result.json().contextToken });

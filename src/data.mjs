@@ -12,12 +12,12 @@ import { addSharedCompletion, addSharedPriorityFence, addSharedTaskBundles, addS
 import { BUNDLE_MANIFEST, COMPOSED_MANIFEST, isTaskBundle } from './shared-task-bundle.mjs';
 import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
 
-const lifecycleTables = ['extension_conversation_links', 'extension_approvals', 'extension_evidence', 'extension_history', 'extension_selections',
+const lifecycleTables = ['extension_conversation_links', 'extension_approvals', 'extension_evidence', 'extension_history', 'personal_review_selections', 'extension_selections',
   'legacy_extension_selections', 'extension_authored', 'extension_revision_links', 'extensions', 'extension_revisions'];
 const authoringHistoryTables = ['authoring_dispatches', 'authoring_messages', 'authoring_operations'];
 const taskEffectTables = ['task_create_operations', 'task_effect_receipts', 'task_events'];
 const createdHook = 'TaskCreated';
-export const schemaVersion = 26;
+export const schemaVersion = 27;
 const addAuthoringSettlement = `
   ALTER TABLE authoring_dispatches ADD COLUMN estimated_micros INTEGER
     CHECK(estimated_micros IS NULL OR (kind='provider' AND outcome IS 'SUCCESS'
@@ -311,6 +311,46 @@ const addPersonalReviewSelection = `
   DROP TABLE previous_review_selections;
 `;
 
+const addNamedReviewSelections = `
+  CREATE TABLE personal_review_selections(
+    owner_id TEXT NOT NULL, extension_id TEXT NOT NULL, revision_id TEXT,
+    generation INTEGER NOT NULL CHECK(generation BETWEEN 0 AND 9007199254740991),
+    binding_pins TEXT CHECK(binding_pins IS NULL OR length(CAST(binding_pins AS BLOB))<=32768),
+    PRIMARY KEY(owner_id,extension_id), FOREIGN KEY(extension_id,owner_id) REFERENCES extensions(id,owner_id),
+    FOREIGN KEY(revision_id,owner_id,extension_id) REFERENCES extension_revision_links(revision_id,owner_id,extension_id),
+    CHECK(revision_id IS NOT NULL OR binding_pins IS NULL)) STRICT;
+`;
+
+function migrateReviewSelections(db) {
+  const invalid = db.prepare(`SELECT 1 FROM extension_selections s WHERE s.hook_id='PersonalReview' AND 1<>(
+    SELECT count(*) FROM extensions e WHERE e.owner_id=s.owner_id AND e.hook_id='PersonalReview' AND e.deleted_at IS NULL
+      AND (s.revision_id IS NULL OR EXISTS(
+        SELECT 1 FROM extension_revision_links l JOIN extension_revisions r ON r.id=l.revision_id AND r.owner_id=l.owner_id
+        WHERE l.extension_id=e.id AND l.owner_id=e.owner_id AND l.revision_id=s.revision_id
+          AND json_extract(r.identity,'$.format')=? AND json_extract(r.identity,'$.subject')=e.id
+          AND json_type(r.identity,'$.hooks.PersonalReview')='object'))) LIMIT 1`).get(PREPARED_MINI_APP);
+  if (invalid) throw new Error('Task view migration could not identify an exact saved view.');
+  db.exec(addNamedReviewSelections);
+  db.exec(`INSERT INTO personal_review_selections(owner_id,extension_id,revision_id,generation,binding_pins)
+    SELECT e.owner_id,e.id,s.revision_id,coalesce(s.generation,0),s.binding_pins FROM extensions e
+    LEFT JOIN extension_selections s ON s.owner_id=e.owner_id AND s.hook_id='PersonalReview'
+      AND (s.revision_id IS NULL OR EXISTS(SELECT 1 FROM extension_revision_links l
+        WHERE l.owner_id=e.owner_id AND l.extension_id=e.id AND l.revision_id=s.revision_id))
+    WHERE e.hook_id='PersonalReview' AND e.deleted_at IS NULL`);
+  const check = db.prepare(`SELECT
+    (SELECT count(*) FROM personal_review_selections) =
+      (SELECT count(*) FROM extensions WHERE hook_id='PersonalReview' AND deleted_at IS NULL)
+    AND (SELECT count(*) FROM extension_selections WHERE hook_id='PersonalReview') =
+      (SELECT count(*) FROM extension_selections s JOIN personal_review_selections n ON n.owner_id=s.owner_id
+        AND n.revision_id IS s.revision_id AND n.generation=s.generation
+        AND CAST(n.binding_pins AS BLOB) IS CAST(s.binding_pins AS BLOB)
+        WHERE s.hook_id='PersonalReview'
+          AND (n.revision_id IS NOT NULL OR (SELECT count(*) FROM personal_review_selections WHERE owner_id=s.owner_id)=1))
+    AS copied`).get();
+  if (!check.copied) throw new Error('Task view migration did not preserve the exact saved selection.');
+  db.exec("DELETE FROM extension_selections WHERE hook_id='PersonalReview'");
+}
+
 export const USERS = [
   { id: 'maya', name: 'Maya', description: 'A small design practice', project: 'The spring collection', tasks: ['Gather material references', 'Refine the packaging sketches', 'Send the first concept'] },
   { id: 'leo', name: 'Leo', description: 'Good things, made together', project: 'Neighbourhood workshop', tasks: ['Plan the Saturday session', 'Check the tool cupboard', 'Share the workshop notes'] },
@@ -428,7 +468,8 @@ function assertDatabase(db, allowUpgrade = false) {
          if (version >= 23) expected.exec(addSharedPersonalCompletionPins);
          if (version >= 24) expected.exec(addSharedCreatedUpdates);
           if (version >= 25) expected.exec(addProjectDeletion);
-          if (version >= 26) expected.exec(addPersonalReviewSelection);
+           if (version >= 26) expected.exec(addPersonalReviewSelection);
+           if (version >= 27) expected.exec(addNamedReviewSelections);
       schemaIdentities.set(version, schemaIdentity(expected));
     }
     finally { expected.close(); }
@@ -497,7 +538,8 @@ export function openData(path, { allowUpgrade = true, seed = true } = {}) {
           if (version < 23) db.exec(addSharedPersonalCompletionPins);
           if (version < 24) db.exec(addSharedCreatedUpdates);
            if (version < 25) db.exec(addProjectDeletion);
-           db.exec(addPersonalReviewSelection);
+            if (version < 26) db.exec(addPersonalReviewSelection);
+         if (version < 27) migrateReviewSelections(db);
         db.exec('PRAGMA user_version=' + schemaVersion);
         assertDatabase(db);
       });
@@ -519,7 +561,8 @@ export function openData(path, { allowUpgrade = true, seed = true } = {}) {
          db.exec(addSharedPersonalCompletionPins);
          db.exec(addSharedCreatedUpdates);
           db.exec(addProjectDeletion);
-          db.exec(addPersonalReviewSelection);
+           db.exec(addPersonalReviewSelection);
+       db.exec(addNamedReviewSelections);
       db.exec('INSERT INTO authoring_budget (id,reserved_micros) VALUES (1, 0)');
       if (seed) seedRows(db);
       db.exec('PRAGMA user_version=' + schemaVersion);

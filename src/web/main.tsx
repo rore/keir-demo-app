@@ -3,11 +3,11 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEve
 import { Temporal } from "temporal-polyfill";
 import "./styles.css";
 import Studio, { pendingRequests, sha256, type Collection, type State, type StudioTarget } from "./Studio";
-import SharedCompletionStudio, { offerTime, RuleSummary, Suggestions, TeamActiveRule, type RuleFacts } from "./SharedCompletionStudio";
+import SharedCompletionStudio, { offerTime, prefillNewDiscussion, RuleSummary, Suggestions, TeamActiveRule, type RuleFacts } from "./SharedCompletionStudio";
 import type { ActiveTeam } from "./SharedCompletionStudio";
 import Customizations, { CustomizationsPage } from "./Customizations";
 import TeamCapability from "./TeamCapability";
-import PersonalReview, { type PersonalReviewResult, type PersonalReviewVersion } from "./PersonalReview";
+import PersonalReview, { type PersonalReviewResult } from "./PersonalReview";
 import { normalizeTaskTags } from "../task-workflow-values.mjs";
 
 type User = { id: string; name: string; description?: string };
@@ -73,7 +73,7 @@ type CreateAttempt = { operationId: string; body: CreateBody; draftVersion: numb
 type CreateRecovery = { attempt: CreateAttempt; draft: TaskDraft; version: number };
 // Words a person has not sent yet, kept in this page for that person only. Another person's workspace never receives them.
 type Unsent = { studio: Map<string, string | null>; tasks: Map<string, TaskDraft> };
-const createUncertain = "We couldn't confirm whether this task was added. Your entries are still here.";
+const createUncertain = "We’re not sure this task was added. Your entries are still here.";
 
 function isTask(value: unknown): value is Task {
   const task = value as Task | null;
@@ -350,7 +350,7 @@ function App() {
             <p className="demo-note">
               This is local demo sign-in, not a private account.
               <br />
-              No passwords, AI keys or extensions needed.
+              No password needed. You need an AI key only to use the assistant.
             </p>
           </section>
         </main>
@@ -440,6 +440,7 @@ function Workspace({
   const pendingTaskOpen = useRef<{ task: Task; navigation: number } | null>(null);
   const [draft, setDraft] = useState<TaskDraft>({ title: "", notes: "", tags: "", priority: "normal", dueTime: "", dueZone: "UTC", dueTimeEdited: false });
   const draftVersion = useRef(0);
+  const submittedDetail = useRef<{ instance: number; version: number } | null>(null);
   const routeKey = "daymark-studio-route:" + session.user.id;
   const [entryLink] = useState(studioLink);
   const [savedRoute] = useState<(StudioTarget & { entryId: string }) | null>(() => {
@@ -457,18 +458,19 @@ function Workspace({
     return stored;
   });
   const [destination, setDestination] = useState<"tasks" | "customizations" | "studio">(savedRoute || entryLink.teamStudio ? "studio" : !entryLink.valid || entryLink.teamProject || entryLink.personal ? "customizations" : "tasks");
-  const [reviewPage, setReviewPage] = useState<{ revisionId?: string } | null>(null);
+  const [reviewPage, setReviewPage] = useState(false);
+  const [returnViewId, setReturnViewId] = useState<string>();
   const reviewReturn = useRef<{ invoker: HTMLElement; scroll: { element: HTMLElement; top: number }[] } | null>(null);
   const [studioOrigin, setStudioOrigin] = useState<"detail" | "overview">("overview");
   const [studioTarget, setStudioTarget] = useState(savedRoute ?? { extensionId: null, entryId: crypto.randomUUID() });
   const [teamLegacy, setTeamLegacy] = useState(entryLink.teamStudio === "legacy");
-  const [personalEditor, setPersonalEditor] = useState<{ entryId: string; shared: boolean | null } | null>(null);
+  const [personalEditor, setPersonalEditor] = useState<{ entryId: string; shared: boolean | null; taskView?: boolean } | null>(null);
   const [studioReadRetry, setStudioReadRetry] = useState(0);
   const [customizationNotice, setCustomizationNotice] = useState(entryLink.valid ? "" : "That customization link is invalid. Choose a saved item or start a new one.");
   const studioEntrySerial = useRef(0);
   const currentStudioEntry = useRef<string | null>(studioTarget.entryId);
   const currentStudioHash = useRef(location.hash);
-  const startingShared = useRef<{ operationId: string; running: boolean; personalReview: boolean } | null>(null);
+  const startingShared = useRef<{ operationId: string; running: boolean; reviewName?: string } | null>(null);
   const personalReturn = useRef<(StudioTarget & { entryId: string }) | null>(null);
   const projectsRef = useRef(projects); projectsRef.current = projects;
   const scope = useRef("PERSONAL");
@@ -522,7 +524,7 @@ function Workspace({
   useEffect(() => {
     const changed = () => {
       reviewReturn.current = null;
-      setReviewPage(null);
+      setReviewPage(false);
       studioEntrySerial.current++;
       const link = studioLink();
       if (link.teamProject) {
@@ -550,8 +552,13 @@ function Workspace({
     return () => window.removeEventListener("hashchange", changed);
   }, [routeKey]);
   const tasksVisible = destination === "tasks" && !newProject && !reviewPage;
+  const [reviewTaskOpen, setReviewTaskOpen] = useState(false);
+  const [discardDetail, setDiscardDetail] = useState(false);
+  const discardRef = useRef<HTMLDialogElement>(null), keepEditingRef = useRef<HTMLButtonElement>(null);
+  const editingFocus = useRef<HTMLElement | null>(null);
+  const taskDetailsVisible = tasksVisible || reviewPage && reviewTaskOpen;
   const detailVisible = useRef(false);
-  detailVisible.current = tasksVisible && !!detail;
+  detailVisible.current = taskDetailsVisible && !!detail;
   const createVisible = useRef(false);
   createVisible.current = tasksVisible && createOpen;
   const resumeDetail = useRef(false);
@@ -611,15 +618,24 @@ function Workspace({
       throw error;
     }
   }, [session.contextToken, expired]);
-  const loadReviewVersions = useCallback((signal: AbortSignal) =>
-    requestReview<{ versions: PersonalReviewVersion[]; extensionId: string | null }>("personal-review", signal), [requestReview]);
-  const loadReviewResult = useCallback((revisionId: string, signal: AbortSignal) =>
-    requestReview<PersonalReviewResult>(`personal-review/revisions/${encodeURIComponent(revisionId)}`, signal), [requestReview]);
-  function openReviewPage(invoker: HTMLElement, revisionId?: string) {
+  const loadStudioReviewResult = useCallback((revisionId: string, signal: AbortSignal) =>
+    requestReview<PersonalReviewResult>(`personal-review/${encodeURIComponent(studioTarget.extensionId ?? "")}/revisions/${encodeURIComponent(revisionId)}`, signal), [requestReview, studioTarget.extensionId]);
+  const taskViewRequest = useCallback(async <T,>(path: string, method: "GET" | "POST", body: object | undefined, signal: AbortSignal) => {
+    const route = path ? `personal-review/${path}` : "personal-review";
+    if (method === "GET") return requestReview<T>(route, signal);
+    const current = AbortSignal.any([signal, lifetime.current.signal]);
+    try { return await api<T>(route, session.contextToken, method, body, current); }
+    catch (error) {
+      if (!current.aborted && error instanceof ApiError && error.status === 401) expired();
+      throw error;
+    }
+  }, [requestReview, session.contextToken, expired]);
+  function openReviewPage(invoker: HTMLElement, viewId?: string) {
     const page = invoker.closest("main");
     reviewReturn.current = { invoker, scroll: page ? [page, ...page.querySelectorAll<HTMLElement>(".rs-messages, .studio-rule-body")]
       .map(element => ({ element, top: element.scrollTop })) : [] };
-    setReviewPage({ revisionId });
+    setReturnViewId(viewId);
+    setReviewPage(true);
   }
   useLayoutEffect(() => {
     if (reviewPage || !reviewReturn.current) return;
@@ -702,7 +718,7 @@ function Workspace({
   }, [search, destination]);
   function navigate(next: "tasks" | "customizations") {
     reviewReturn.current = null;
-    setReviewPage(null);
+    setReviewPage(false);
     if (destination === "studio" && scope.current === "PERSONAL") personalReturn.current = studioTarget;
     studioEntrySerial.current++;
     currentStudioEntry.current = null;
@@ -718,7 +734,7 @@ function Workspace({
     const { extensionId, entryId } = studioTarget;
     const abort = new AbortController();
     void studioRequest<State>("extensions/" + encodeURIComponent(extensionId), "GET", undefined, abort.signal).then(saved => {
-      if (!abort.signal.aborted) setPersonalEditor({ entryId, shared: saved.sharedStudio === true });
+      if (!abort.signal.aborted) setPersonalEditor({ entryId, shared: saved.sharedStudio === true, taskView: saved.extension?.hookId === "PersonalReview" });
     }).catch(failure => {
       if (!abort.signal.aborted && currentStudioEntry.current === entryId)
         setPersonalEditor({ entryId, shared: failure instanceof ApiError && [404, 410].includes(failure.status) ? false : null });
@@ -728,40 +744,43 @@ function Workspace({
   const hasPendingCreation = (entryId: string | undefined) => !!entryId && pendingRequests(session.user.id)
     .some(item => item.entryId === entryId && item.turn.target.kind === "create");
   const openingNewStudio = !studioTarget.extensionId && !studioTarget.conversationId && !hasPendingCreation(studioTarget.entryId);
-  async function openStudio(origin: "detail" | "overview", target: StudioTarget = { extensionId: null }, personalReview = false) {
-    if (scope.current !== "PERSONAL") { setDestination("customizations"); return; }
-    if (startingShared.current?.running) return;
+  const editingTaskView = personalEditor?.entryId === studioTarget.entryId && personalEditor.taskView === true;
+  async function openStudio(origin: "detail" | "overview", target: StudioTarget = { extensionId: null }, reviewName?: string, example?: string) {
+    if (scope.current !== "PERSONAL") { setDestination("customizations"); return false; }
+    if (startingShared.current?.running) return false;
     const entry = ++studioEntrySerial.current;
     if (origin === "detail") {
       try {
         const collection = await studioRequest<Collection>("extensions");
-        if (lifetime.current.signal.aborted || studioEntrySerial.current !== entry || !detailVisible.current) return;
+        if (lifetime.current.signal.aborted || studioEntrySerial.current !== entry || !detailVisible.current) return false;
         target = { extensionId: collection.selection.revision?.extensionId ?? collection.selections?.TaskCreated?.revision?.extensionId ?? null };
-      } catch (failure) { handleError(failure); return; }
+      } catch (failure) { handleError(failure); return false; }
     }
     if (!target.extensionId && !target.conversationId && !hasPendingCreation(target.recoveryId)) {
-      const attempt = startingShared.current?.personalReview === personalReview ? startingShared.current
-        : (startingShared.current = { operationId: crypto.randomUUID(), running: false, personalReview });
+      const attempt = startingShared.current && startingShared.current.reviewName === reviewName ? startingShared.current
+        : (startingShared.current = { operationId: crypto.randomUUID(), running: false, reviewName });
       attempt.running = true;
       try {
         const result = await studioRequest<{ extensionId: string }>("shared-studio/new-personal", "POST", {
-          operationId: attempt.operationId, ...(personalReview && { kind: "personal-review" }),
+          operationId: attempt.operationId, ...(reviewName && { kind: "personal-review", name: reviewName }),
         });
         startingShared.current = null;
-        if (studioEntrySerial.current !== entry || (origin === "detail" && !detailVisible.current)) return;
+        if (studioEntrySerial.current !== entry || (origin === "detail" && !detailVisible.current)) return false;
         target = { extensionId: result.extensionId };
+        if (example) prefillNewDiscussion(studioDrafts.current, `PERSONAL:${result.extensionId}`, example);
       } catch (failure) {
         if (studioEntrySerial.current === entry && !lifetime.current.signal.aborted) {
           handleError(failure);
-          setCustomizationNotice("Could not open Studio. Try New customization again to check the same attempt.");
+          if (!reviewName) setCustomizationNotice("Could not open Studio. Try New customization again to check the same attempt.");
         }
-        return;
+        return false;
       } finally { attempt.running = false; }
     }
     setCustomizationNotice("");
     setStudioOrigin(origin);
     rememberStudio({ ...target, entryId: target.recoveryId ?? crypto.randomUUID() });
     setDestination("studio");
+    return true;
   }
   useEffect(() => {
     if (destination === "studio" && projectsReady && scope.current === "PERSONAL" && openingNewStudio)
@@ -777,7 +796,11 @@ function Workspace({
   function returnFromStudio() {
     studioEntrySerial.current++;
     currentStudioEntry.current = null;
-    if (studioOrigin === "detail" && detail && tasks.some(task => task.id === detail.id)) {
+    if (editingTaskView) {
+      setDestination("tasks");
+      const launcher = document.getElementById("task-view-launcher");
+       if (launcher) openReviewPage(launcher, studioTarget.extensionId ?? undefined);
+    } else if (studioOrigin === "detail" && detail && tasks.some(task => task.id === detail.id)) {
       resumeDetail.current = true;
       setDestination("tasks");
     } else {
@@ -886,7 +909,7 @@ function Workspace({
   }, [destination]);
   useLayoutEffect(() => {
     if (tasksVisible && taskScroller.current) taskScroller.current.scrollTop = taskScroll.current;
-    if ((detail || createOpen) && tasksVisible) {
+     if (detail && taskDetailsVisible || createOpen && tasksVisible) {
       detailRef.current?.showModal();
       if (createOpen) document.getElementById("edit-title")?.focus();
       if (resumeDetail.current) {
@@ -896,11 +919,11 @@ function Workspace({
     }
     else {
       detailRef.current?.close();
-      if (tasksVisible && returnFocus.current) {
+       if ((tasksVisible || reviewPage) && returnFocus.current) {
         const opening = returnFocus.current;
         const row = opening.id ? document.getElementById(opening.id) : null;
         const fallback = returnToSearch.current ? searchHeading.current : null;
-        (opening.isConnected ? opening : row ?? fallback ?? document.getElementById("tasks-heading"))?.focus();
+         (opening.isConnected ? opening : row ?? fallback ?? document.getElementById(reviewPage ? "personal-review-heading" : "tasks-heading"))?.focus({ preventScroll: true });
         returnFocus.current = null;
       }
     }
@@ -908,7 +931,17 @@ function Workspace({
       restoreProjectLauncher.current = false;
       document.getElementById("new-project")?.focus({ preventScroll: true });
     }
-  }, [detail?.id, createOpen, tasksVisible]);
+   }, [detail?.id, createOpen, tasksVisible, taskDetailsVisible, reviewPage]);
+   useLayoutEffect(() => {
+     if (discardDetail) {
+       discardRef.current?.showModal();
+       keepEditingRef.current?.focus({ preventScroll: true });
+     } else {
+       discardRef.current?.close();
+       if (detail && editingFocus.current?.isConnected) editingFocus.current.focus({ preventScroll: true });
+       editingFocus.current = null;
+     }
+   }, [discardDetail, detail?.id]);
   useLayoutEffect(() => {
     const previous = removedRecoveryFocus.current;
     removedRecoveryFocus.current = null;
@@ -986,12 +1019,30 @@ function Workspace({
       else if (failure instanceof ApiError && failure.status === 400) setProjectCreateError(failure.message);
       else {
         setProjectCreateUncertain(true);
-        setProjectCreateError("Could not confirm the save. Reload Tasks to check your projects before trying again.");
+        setProjectCreateError("We’re not sure this project was created. Check the project list.");
       }
     } finally {
       projectCreatePending.current = false;
       if (!lifetime.current.signal.aborted && generation.current === current) setBusy(false);
     }
+  }
+  async function checkProjects() {
+    if (busy || !projectCreateUncertain) return;
+    setBusy(true);
+    try {
+      const saved = await request<Project[]>("projects");
+      if (lifetime.current.signal.aborted) return;
+      projectsRef.current = saved;
+      setProjects(saved);
+      setProjectCreateUncertain(false);
+      setProjectCreateError("");
+      setNewProject(false);
+      restoreProjectLauncher.current = true;
+      setCreateNotice("Projects refreshed. Check the list for the project you tried to create.");
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) handleError(failure);
+      else if (!lifetime.current.signal.aborted) setProjectCreateError("Daymark can’t reach your projects. Check again when connected.");
+    } finally { if (!lifetime.current.signal.aborted) setBusy(false); }
   }
   function addTask(event: FormEvent) {
     event.preventDefault();
@@ -1161,9 +1212,13 @@ function Workspace({
           if (lifetime.current.signal.aborted) throw failure;
           // This endpoint's 422 is the native Team gate's rule denial, not an unavailable check.
           if (failure instanceof ApiError && failure.status === 422) return { hold: failure.message };
-          const saved = await request<Task>(`tasks/${task.id}`);
-          if (saved.status === "completed") return { saved };
-          throw failure;
+           try {
+             const saved = await request<Task>(`tasks/${task.id}`);
+             if (saved.status === "completed") return { saved };
+           } catch (readFailure) {
+             if (readFailure instanceof ApiError && readFailure.status === 401) throw readFailure;
+           }
+           throw new Error("Daymark didn’t confirm completion. Refresh Tasks to check before trying again.");
         }
       },
       ({ saved, hold }) => {
@@ -1181,7 +1236,38 @@ function Workspace({
   }
   function closeDetail() {
     detailInstance.current++;
+    discardRef.current?.close();
+    setDiscardDetail(false);
+    setReviewTaskOpen(false);
     setDetail(null);
+  }
+  function requestCloseDetail() {
+    if (!detail) return;
+    const submitted = submittedDetail.current;
+    if (submitted?.instance === detailInstance.current && submitted.version === draftVersion.current) {
+      closeDetail();
+      return;
+    }
+    const saved = taskDraft(detail, draft.dueZone);
+    let dueChanged;
+    try { dueChanged = draft.dueTimeEdited && draftDueAt(draft) !== (detail.dueAt ?? null); }
+    catch { dueChanged = true; }
+    if (draft.title === saved.title && draft.notes === saved.notes && draft.tags === saved.tags
+        && draft.priority === saved.priority && !dueChanged) { closeDetail(); return; }
+    editingFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setDiscardDetail(true);
+  }
+  async function openReviewTask(viewId: string, revisionId: string, taskId: string, invoker: HTMLButtonElement) {
+    const task = await requestReview<Task>(`personal-review/${encodeURIComponent(viewId)}/revisions/${encodeURIComponent(revisionId)}/tasks/${encodeURIComponent(taskId)}`,
+      lifetime.current.signal);
+    if (!invoker.isConnected || lifetime.current.signal.aborted || !isTask(task) || task.id !== taskId)
+      throw new Error("The task view changed.");
+    returnFocus.current = invoker;
+    returnToSearch.current = false;
+    detailInstance.current++;
+    setDraft(taskDraft(task));
+    setReviewTaskOpen(true);
+    setDetail(task);
   }
   function openCreatedTask(task: Task) {
     studioEntrySerial.current++;
@@ -1293,8 +1379,10 @@ function Workspace({
         <header className="workspace-top">
           <Brand />
           <nav className="destinations" aria-label="Main navigation">
-             <button aria-current={destination === "tasks" ? "page" : undefined} disabled={newProject && busy} onClick={() => navigate("tasks")}>Tasks</button>
-             <button aria-current={destination !== "tasks" ? "page" : undefined} disabled={newProject && busy} onClick={() => navigate("customizations")}>Customizations</button>
+             <button aria-current={destination === "tasks" || destination === "studio" && editingTaskView ? "page" : undefined}
+               disabled={newProject && busy} onClick={() => navigate("tasks")}>Tasks</button>
+             <button aria-current={destination !== "tasks" && !(destination === "studio" && editingTaskView) ? "page" : undefined}
+               disabled={newProject && busy} onClick={() => navigate("customizations")}>Customizations</button>
           </nav>
           <details className="user-tools tool-menu" onKeyDown={dismissTool}>
             <summary>{session.user.name}<span aria-hidden="true">⌄</span></summary>
@@ -1323,7 +1411,8 @@ function Workspace({
           <main className="task-main" aria-labelledby="new-project-heading">
             <form className="project-form project-editor new-project-form" onSubmit={createProject}>
               <h1 id="new-project-heading">New project</h1>
-              {projectCreateError && <p className="error" role="alert">{projectCreateError}</p>}
+               {projectCreateError && <p className="error" role="alert">{projectCreateError}</p>}
+               {projectCreateUncertain && <button type="button" className="quiet-button" disabled={busy} onClick={() => void checkProjects()}>Check again</button>}
               <label htmlFor="new-project-name">New project name</label>
               <input autoFocus id="new-project-name" value={projectName} required maxLength={80}
                 onChange={event => setProjectName(event.target.value)} placeholder="Name this project" readOnly={busy} />
@@ -1353,7 +1442,6 @@ function Workspace({
               {project && <span className="project-type">{project.mode === "TEAM" ? "Team project" : "Personal project"}</span>}
               <h1 id="tasks-heading" tabIndex={-1}>{project?.name ?? "Tasks"}</h1>
           </div>
-          <button type="button" className="quiet-button" onClick={event => openReviewPage(event.currentTarget)}>Personal review</button>
           {project?.mode === "TEAM" && project.role !== "ADMIN" ? <button className="quiet-button" onClick={() => setMembersOpen(true)}>View members</button>
             : project && <details className="tool-menu project-tools" onKeyDown={dismissTool}>
             <summary>Project settings <span aria-hidden="true">⌄</span></summary>
@@ -1384,7 +1472,9 @@ function Workspace({
           </div>
           </div>
           <div className="task-layout">
-          <aside className="task-projects" aria-label="Project context">
+           <aside className="task-projects" aria-label="Project context">
+           <button id="task-view-launcher" type="button" className="quiet-button task-view-launcher"
+             onClick={event => openReviewPage(event.currentTarget)}>Task view</button>
           <nav className="project-list" aria-label="Projects">
             {(["PERSONAL", "TEAM"] as const).map(mode => {
               const group = projects.filter(item => (item.mode === "TEAM" ? "TEAM" : "PERSONAL") === mode);
@@ -1579,8 +1669,8 @@ function Workspace({
            <main className="studio-main" hidden={!!reviewPage}><SharedCompletionStudio
               key={studioTarget.extensionId} target={`PERSONAL:${studioTarget.extensionId}`}
               request={studioRequest} drafts={studioDrafts.current} draftScope={session.draftScope ?? null}
-              previewPersonalReview={openReviewPage}
-              back={returnFromStudio} backLabel={studioOrigin === "detail" ? "Back to my task" : "Back to Customizations"} /></main>}
+                loadTaskView={editingTaskView ? loadStudioReviewResult : undefined}
+               back={returnFromStudio} backLabel={editingTaskView ? "Back to Task view" : studioOrigin === "detail" ? "Back to my task" : "Back to Customizations"} /></main>}
           {destination === "studio" && projectsReady && project?.mode === "TEAM" && !unavailableTeam &&
             <TeamStudioAccess key={session.contextToken + project.id} project={project} request={studioRequest} backToTasks={() => navigate("tasks")}>
               {request => <main className="studio-main">{teamLegacy ? <TeamCapability
@@ -1616,16 +1706,19 @@ function Workspace({
            openCustomization={next => { if (isCurrentStudioEntry(studioTarget.entryId)) void openStudio("overview", next); }}
            unavailable={() => { if (!isCurrentStudioEntry(studioTarget.entryId)) return; currentStudioEntry.current = null; setCustomizationNotice("That customization or conversation is unavailable. Choose a saved item or start a new one."); setDestination("customizations"); }} task={studioOrigin === "detail" && detail ? { title: detail.title, status: detail.status } : undefined}
            back={returnFromStudio} createNew={() => void openStudio("overview")} backLabel={studioOrigin === "detail" ? "Back to my task" : "Back to Customizations"} /></main>}
-          {reviewPage && <PersonalReview initialId={reviewPage.revisionId} loadVersions={loadReviewVersions} loadResult={loadReviewResult}
-            back={() => setReviewPage(null)} backLabel={destination === "studio" ? "Back to Studio" : "Back to Tasks"}
-            edit={destination === "tasks" ? extensionId => {
-              const personal = projects.find(item => item.mode !== "TEAM");
-              if (!personal) return;
-               if (scope.current !== "PERSONAL") selectProject(personal.id);
-               void openStudio("overview", { extensionId }, true);
+             {reviewPage && <PersonalReview key={session.contextToken} ownerId={session.user.id} returnViewId={returnViewId} request={taskViewRequest} openTask={openReviewTask}
+             back={() => { if (startingShared.current?.running) studioEntrySerial.current++; setReviewPage(false); }}
+               edit={async (extensionId, name, example) => {
+               if (scope.current !== "PERSONAL") {
+                 const personal = projects.find(item => item.mode !== "TEAM");
+                 if (!personal) return false;
+                 selectProject(personal.id);
+               }
+                 if (!await openStudio("overview", { extensionId }, name, example)) return false;
                reviewReturn.current = null;
-               setReviewPage(null);
-            } : undefined} />}
+               setReviewPage(false);
+               return true;
+             }} />}
        </div>
       <dialog
         ref={detailRef}
@@ -1633,7 +1726,7 @@ function Workspace({
         aria-labelledby="detail-title"
         onCancel={(event) => {
           event.preventDefault();
-          if (createOpen) closeCreate(); else closeDetail();
+           if (createVisible.current) closeCreate(); else requestCloseDetail();
         }}
         onClose={() => {
           if (detailVisible.current && !detailRef.current?.open) closeDetail();
@@ -1651,8 +1744,8 @@ function Workspace({
                 <button type="button" className="quiet-button" disabled={busy || !projects.some(project => project.id === createAttempt.body.projectId)}
                   onClick={() => selectProject(createAttempt.body.projectId)}>Return to that project</button></>
               : <><p>Original task title: {createAttempt.body.title}</p>
-                <p>{createAttempt.suspended ? "Checking is suspended until access is available." : "Checking or retrying uses the original submitted details. Your current edits stay here."}</p>
-                <div><button type="button" className="quiet-button" aria-disabled={busy} onClick={() => void checkCreate()}>Check result</button>
+                {createAttempt.suspended && <p>Checking is paused until access is available.</p>}
+                <div><button type="button" className="quiet-button" aria-disabled={busy} onClick={() => void checkCreate()}>Check again</button>
                   {createAttempt.checked && !createAttempt.suspended && <button type="button" className="quiet-button" aria-disabled={busy}
                     onClick={() => void sendCreate(createAttempt)}>Retry same attempt</button>}</div></>}
           </div>}</>}
@@ -1670,12 +1763,13 @@ function Workspace({
              completionReason={completionReason(detail) ?? undefined}
              error={error}
              hold={detail.status === "open" && completionHold?.taskId === detail.id ? completionHold.message : undefined}
-            close={closeDetail}
+             close={requestCloseDetail}
             reactionRequest={studioRequest}
-             visible={tasksVisible}
+              visible={taskDetailsVisible}
             reactionConfirmed={refreshCreatedTasks}
             openCreated={openCreatedTask}
-            save={(dueAt) => {
+             save={(dueAt) => {
+               if (busy || submittedDetail.current) return;
               const instance = detailInstance.current;
               const version = draftVersion.current;
               const previous = taskDraft(detail, draft.dueZone);
@@ -1689,7 +1783,9 @@ function Workspace({
                 ...(priorityChanged ? { priority: draft.priority } : {}),
                 ...(dueAtChanged ? { dueAt } : {}),
               };
-              action(
+               const submitted = { instance, version };
+               submittedDetail.current = submitted;
+               void action(
                 () =>
                   request<Task>(`tasks/${detail.id}`, "PATCH", body),
                 (saved) => {
@@ -1715,10 +1811,21 @@ function Workspace({
                   }
                   setNotice("Task saved.");
                 },
-              );
+               ).finally(() => {
+                 if (submittedDetail.current === submitted) submittedDetail.current = null;
+               });
             }}
           />
         )}
+       </dialog>
+      <dialog ref={discardRef} className="detail project-delete" aria-labelledby="discard-detail-title"
+        onCancel={event => { event.preventDefault(); setDiscardDetail(false); }}>
+        <div className="detail-heading"><h2 id="discard-detail-title">Discard your changes?</h2></div>
+        <div className="member-content"><p>Your unsaved task edits will be lost.</p></div>
+        <div className="detail-actions">
+          <button ref={keepEditingRef} type="button" className="quiet-button" onClick={() => setDiscardDetail(false)}>Keep editing</button>
+          <button type="button" className="primary destructive" onClick={closeDetail}>Discard changes</button>
+        </div>
       </dialog>
       {membersOpen && project?.mode === "TEAM" && <TeamMembers key={session.contextToken + project.id}
         project={project} users={users} request={studioRequest} close={() => setMembersOpen(false)} />}
@@ -1871,8 +1978,10 @@ function DeleteProject({ project, tasks, last, request, expired, gone, close }: 
           <p>You can’t undo this.</p></>}</div>
       {error && <p className="error" role="alert">{error}</p>}
     </div>
-    <div className="detail-actions">{!last && <button type="button" className="primary" disabled={busy} onClick={() => void confirm()}>{busy ? "Deleting…" : "Delete project"}</button>}
-      <button ref={cancel} type="button" className="quiet-button" disabled={busy} onClick={close}>{last ? "Close" : "Cancel"}</button></div>
+     <div className="detail-actions">
+       <button ref={cancel} type="button" className="quiet-button" disabled={busy} onClick={close}>{last ? "Close" : "Cancel"}</button>
+       {!last && <button type="button" className="primary destructive" disabled={busy} onClick={() => void confirm()}>{busy ? "Deleting…" : "Delete project"}</button>}
+     </div>
   </dialog>;
 }
 function TeamMembers({ project, users, request, close }: {
@@ -1939,7 +2048,7 @@ function TeamMembers({ project, users, request, close }: {
           {users.filter(user => !state.members.some(member => member.id === user.id)).map(user => <option key={user.id} value={user.id}>{user.name}</option>)}
         </select><button className="primary" disabled={busy || !userId}>Add member</button>
       </form>}
-      {state.project.role === "MEMBER" && <p className="muted">Only a project admin can add members or manage Team capabilities.</p>}
+      {state.project.role === "MEMBER" && <p className="muted">Only a project admin can add members or change this project’s rules.</p>}
     </>}</div>
     <div className="detail-actions">{error && <button type="button" className="quiet-button" disabled={busy} onClick={() => void refresh()}>Check access again</button>}
       <button type="button" className="quiet-button" onClick={close}>Done</button></div>
@@ -2257,12 +2366,12 @@ function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, c
         <option value="normal">Normal</option>
         <option value="high">High</option>
       </select>
-      <label htmlFor="edit-due-time">Due time</label>
+       <label htmlFor="edit-due-time">Due date and time</label>
       <input id="edit-due-time" ref={dueTimeInput} type="datetime-local" min="0001-01-01T00:00" max="9999-12-31T23:59:59.999" step="any"
         value={draft.dueTimeEdited ? draft.dueTime : draft.dueTime.slice(0, 16)} aria-invalid={dueTimeError ? true : undefined}
         aria-describedby={dueTimeError ? "edit-due-zone edit-due-error" : "edit-due-zone"}
         onChange={event => editDueTime(event.target.value)} />
-      <p id="edit-due-zone" className="muted tag-hint">Enter a local time.
+       <p id="edit-due-zone" className="muted tag-hint">Uses your local time zone. Leave blank for no due date.
         {task?.dueAt && !draft.dueTimeEdited && <> Saved time: {formatDueTime(task.dueAt, draft.dueZone)}.</>}
       </p>
       {task?.dueAt && !draft.dueTime && !draft.dueTimeEdited &&

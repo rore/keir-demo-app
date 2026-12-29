@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openData, taskService } from '../src/data.mjs';
+import { openData, schemaVersion, taskService } from '../src/data.mjs';
 import { createApp } from '../src/app.mjs';
 import { createCompiler } from '../src/compiler.mjs';
 import { readAuthoringConfig } from '../src/authoring-config.mjs';
@@ -90,8 +90,8 @@ test('a database from the previous version gains deletion without changing saved
   db.exec('ALTER TABLE projects DROP COLUMN deleted_at; PRAGMA user_version=24');
   const before = tables(db), projects = db.prepare('SELECT * FROM projects').all();
   db.close(); db = openData(path);
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 26);
-  assert.deepEqual(tables(db), before);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, schemaVersion);
+  assert.deepEqual(tables(db), { ...before, personal_review_selections: [] });
   assert.deepEqual(db.prepare('SELECT * FROM projects').all().map(row => ({ ...row })), projects.map(row => ({ ...row, deleted_at: null })));
 });
 

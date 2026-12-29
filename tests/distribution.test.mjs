@@ -29,8 +29,12 @@ test('runtime archive, lock integrity and installed bytes match staged provenanc
   assert.equal(provenance.revision, '41472f5554b4f9de43dba1e45c9d722b56f7c087');
   assert.equal(provenance.archive, 'keir-runtime-node-0.6.0.tgz');
   assert.equal(provenance.sha256, 'sha256:ee519725c5ffda9cd65c197e128c95aa796223e0e92859553e584b2e801f7805');
-  checkPackageArchive('@keir/runtime-node', '0.6.0', provenance);
-  assert.deepEqual(provenance.files.map(file => file.path).sort(),
+  assert.equal('sha256:' + hash('sha256', readFileSync(`vendor/${provenance.archive}`), 'hex'), provenance.sha256);
+  const configured = JSON.parse(readFileSync('vendor/keir-0.6.0-configured-provenance.json'));
+  assert.equal(configured.revision, '1092c49b441f68877cf6bb2e558e2c08d208ed3b');
+  assert.equal(configured.sha256, 'sha256:efc4079947ec62b35c995bb4dd54785956a7f9d8dbd2b5d1ca57f6f46372ef52');
+  checkPackageArchive('@keir/runtime-node', '0.6.0', configured);
+  assert.deepEqual(configured.files.map(file => file.path).sort(),
     ['LICENSE', 'README.md', 'package.json', 'src/canonical.js', 'src/cel.js', 'src/index.js', 'src/mini-app.js', 'src/model.js', 'src/numeric.js', 'src/validation.js']);
 });
 
@@ -55,12 +59,26 @@ test('authoring SDK archive, lock integrity and installed bytes match release pr
   assert.equal(candidate.revision, '4c18758c1c217c739075d39c598d8aea450e48b3');
   assert.equal(candidate.sha256, 'sha256:70740f5c1719ee0315ae09220c99a02853d326306552b5b64838f4154433cd15');
   assert.equal('sha256:' + hash('sha256', readFileSync('vendor/' + candidate.archive), 'hex'), candidate.sha256);
-  const next = JSON.parse(readFileSync('vendor/keir-authoring-0.1.3-intent-provenance.json'));
-  assert.equal(next.status, 'local-candidate');
-  assert.equal(next.release, null);
-  assert.equal(next.revision, '0b0011a38e2dd5e4bda336340ef7afbf6c645d84');
-  assert.equal(next.sha256, 'sha256:93816fe63293a347cc63f8ce7539d5cba79f1798169f7317f62b359e080a9648');
-  checkPackageArchive('@keir/authoring', '0.1.3', next);
+  const configured = JSON.parse(readFileSync('vendor/keir-authoring-0.1.3-configured-provenance.json'));
+  assert.equal(configured.compilerAndRuntimeRevision, '25fbe95d6cb52577dd0fca2c4bb6a02f4d649ccf');
+   assert.equal(configured.sha256, 'sha256:29e6ae4795c0dd399bd792694a1adf10f4ac7ebf3dca6f31046a5ca2814f6d84');
+   assert.equal(configured.evaluationPacket, 'sha256:c89685ff44644860e9dabdbca61c42c1ee1c03ee3d501eaf81d6b36f40173e20');
+   assert.equal(configured.settingsPacket, 'sha256:3badbbf3940ee1820fd2e955f01f1782044a71eb16b74d792fe16356ef49cf44');
+   assert.equal(configured.conversationGuide, 'sha256:f52b451cf625c6c46fc074e4f090d739daaddd685f224769c4ad52ceab07f2e8');
+  assert.ok(configured.files.some(({ path }) => path === 'dist/compiler-notices/THIRD-PARTY.txt'));
+  assert.equal('sha256:' + hash('sha256', readFileSync(`vendor/${configured.archive}`), 'hex'), configured.sha256);
+  const shared = JSON.parse(readFileSync('vendor/keir-authoring-0.1.3-shared-loop-provenance.json'));
+   assert.equal(shared.sourceTree, 'e6f0d9612d527f23c21b1b6aede99e90c06ec5ab');
+   assert.equal(shared.sha256, 'sha256:a357b9672d0de03f38d5fefe5b3460a5f2010b6115d973b075276e6284145ab4');
+  assert.equal(shared.preparationPacket, 'sha256:ab35f8471058993f48457862100b2bc73130334f89a44cdf61ff96b2cde7f5b6');
+  assert.equal(shared.retainedPreparationPacket, 'sha256:e1f6e73f179ddc4f98334a6479b6d7d226150a2dd0444a6f3b724ac9dc28da39');
+  const runtime = JSON.parse(readFileSync('vendor/keir-0.6.0-configured-provenance.json'));
+  assert.equal(shared.revision, runtime.revision);
+  assert.equal(shared.compilerAndRuntimeRevision, runtime.revision);
+  assert.equal(shared.sourceTree, runtime.sourceTree);
+  for (const key of ['evaluationPacket', 'settingsPacket', 'conversationGuide']) assert.equal(shared[key], configured[key]);
+  assert.equal(shared.files.length, 77);
+  checkPackageArchive('@keir/authoring', '0.1.3', shared);
 });
 
 test('the retained 0.5.1 runtime archive still matches its original release provenance', () => {

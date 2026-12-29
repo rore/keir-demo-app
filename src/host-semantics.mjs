@@ -8,6 +8,8 @@ import { PERSONAL_REVIEW } from './personal-review.mjs';
 // and say whether programs written for each earlier version still get what they rely on.
 // Version 0 is work saved before versions were recorded. Its guarantees are the ones described here.
 const VERSION = 1, COMPATIBLE = [0], INCOMPATIBLE = [];
+// The original label remains part of the authenticated semantics on saved offers.
+const reviewLabel = 'Show tasks in Weekly review';
 
 const writeOutcomes = (confirmed, none, unknown) => ({ CONFIRMED: confirmed, NONE: none, UNKNOWN: unknown });
 const relationship = (kind, from, to, fact, sameObject, condition, holds, otherwise, scope) => ({ kind, from, to, fact, sameObject, condition, holds, ...(otherwise && { otherwise }), ...scope });
@@ -50,12 +52,12 @@ function domainsFor(target) {
   return publishedDomains.get(scope);
 }
 
-export function daymarkSemantics({ target, personalReview }) {
+export function daymarkSemantics({ target, personalReview, retainedReview }) {
   if (personalReview) return {
     format: 'keir-host-semantics/1', version: VERSION, compatibleWith: [], incompatibleWith: [],
-    domains: daymarkFeasibilityCatalog({ target, personalReview }).entries.map(({ domain }) => domain),
+    domains: daymarkFeasibilityCatalog({ target, personalReview, retainedReview }).entries.map(({ domain }) => domain),
     events: { [PERSONAL_REVIEW]: {
-      label: 'Show tasks in Weekly review', when: 'Evaluates each available Personal task when the person opens the review.',
+       label: reviewLabel, when: 'Evaluates each available Personal task when the person opens the review.',
       startedBy: 'A person reading their Personal review.', failure: 'The task is counted as failed.',
       input: 'Only the task’s project ID, status, tags, due-date presence and priority, across authorized Personal projects.',
       result: 'Visible tasks have an exact section ID and a reason. Hidden tasks have empty strings for both.',
@@ -64,7 +66,10 @@ export function daymarkSemantics({ target, personalReview }) {
     fields: {
       'PersonalReview.projectId': { label: 'the task’s project' },
       'PersonalReview.status': { label: 'the task’s status', values: { OPEN: 'open', COMPLETED: 'completed' } },
-      'PersonalReview.tags': tags, 'PersonalReview.hasDueDate': presence.hasDueDate,
+      'PersonalReview.tags': { ...tags, means: `An empty tags list means the task has no tags. ${tags.means}` },
+      'PersonalReview.hasDueDate': presence.hasDueDate,
+      ...(!retainedReview && { 'PersonalReview.params.excludedProjects': { label: 'excluded Personal projects',
+        means: 'Use the editable exclusion list for the projects the person wants hidden. An empty list excludes no projects.' } }),
       'PersonalReview.priority': { label: 'the task’s priority', ...priorities },
       'PersonalReview.visible': { label: 'shown', values: { true: 'shown', false: 'hidden' } },
       'PersonalReview.sectionId': { label: 'section' }, 'PersonalReview.reason': { label: 'reason' },
@@ -73,6 +78,7 @@ export function daymarkSemantics({ target, personalReview }) {
       'The view never changes tasks. The saved view defines section labels and order. Tasks within each section are always sorted by title.',
       'An open task’s deadline is its due date. The view can tell whether a due date is set, but cannot see the date itself or sort by priority or due date within a section.',
       'For named projects, projectReferences contains only authorized matches to the current request. Ambiguous names have no resolved ID; tooMany means the request exceeded the named-project lookup limit.',
+      ...(!retainedReview ? ['A retainedTaskView in prior is an older saved view. To make its exclusions editable, use the current configured model and retain its behavior and examples except where the person asks for changes.'] : []),
     ],
   };
   const team = target.startsWith('TEAM:'), domains = domainsFor(target);
@@ -147,6 +153,12 @@ export function daymarkSemantics({ target, personalReview }) {
 
 export { semanticsIdentity } from '@keir/authoring/identity';
 
+export function taskViewDisplaySemantics(semantics) {
+  const event = semantics?.events?.[PERSONAL_REVIEW];
+  if (event?.label !== reviewLabel) return semantics;
+  return { ...semantics, events: { ...semantics.events, [PERSONAL_REVIEW]: { ...event, label: 'Show tasks in a Task view' } } };
+}
+
 // The same rule as compareSemantics in the Core packet. Turning a customization on must work without that packet.
 export function semanticsStatus(source, document) {
   const version = source.semantics?.version ?? 0;
@@ -171,11 +183,14 @@ export function semanticsInUse(db, semantics = daymarkSemantics, host) {
       OR EXISTS(SELECT 1 FROM shared_completion_events c JOIN team_admissions a ON a.event_id=c.root_id
         WHERE a.project_id=r.project_id AND a.revision_id=r.revision_id AND c.state<>'FINISHED'))`).all(PREPARED_MINI_APP)
     .map(row => ({ scope: 'TEAM', ...row }));
-  const personal = db.prepare(`SELECT l.extension_id AS subject,r.id AS revisionId,a.suite AS source,
-      EXISTS(SELECT 1 FROM extension_selections s WHERE s.owner_id=r.owner_id AND s.revision_id=r.id) AS selected
+  const personal = db.prepare(`WITH selected_revisions AS (
+      SELECT owner_id,revision_id FROM extension_selections WHERE revision_id IS NOT NULL
+      UNION ALL SELECT owner_id,revision_id FROM personal_review_selections WHERE revision_id IS NOT NULL
+    ) SELECT l.extension_id AS subject,r.id AS revisionId,a.suite AS source,
+      EXISTS(SELECT 1 FROM selected_revisions s WHERE s.owner_id=r.owner_id AND s.revision_id=r.id) AS selected
     FROM extension_revisions r JOIN extension_revision_links l ON l.revision_id=r.id JOIN extension_authored a ON a.revision_id=r.id
     WHERE json_extract(r.identity,'$.format')=? AND (
-      EXISTS(SELECT 1 FROM extension_selections s WHERE s.owner_id=r.owner_id AND s.revision_id=r.id)
+      EXISTS(SELECT 1 FROM selected_revisions s WHERE s.owner_id=r.owner_id AND s.revision_id=r.id)
       OR EXISTS(SELECT 1 FROM task_events e LEFT JOIN shared_personal_completion_pins p ON p.event_id=e.event_id JOIN tasks t ON t.id=e.source_task_id
         JOIN projects live ON live.id=t.project_id AND live.deleted_at IS NULL
         WHERE e.owner_id=r.owner_id AND e.revision_id=r.id AND e.revoked_at IS NULL

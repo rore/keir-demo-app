@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openData, taskService } from '../src/data.mjs';
+import { openData, schemaVersion, taskService } from '../src/data.mjs';
 import { createCompiler } from '../src/compiler.mjs';
 import { definitionForPins, sharedBeforeCreateDefinition, sharedCompletionDefinition, loadHost, authoringDefinition, digest } from '../src/extension-catalog.mjs';
 import { checkSharedCompletion, createSharedCompletion } from '../src/shared-completion.mjs';
@@ -560,7 +560,9 @@ test('retained shared check/2 evidence stays exact and cannot certify new creati
 for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: source priority proof and durable completion edit fence`, async t => {
   const team = scope === 'TEAM', actor = team ? 'leo' : 'maya';
   let beforeWrite, lost = false;
-  const f = setup(t, undefined, { beforeWrite: () => beforeWrite?.(), writeReply(result) {
+  // Exercise the edit and authority fences independently of worker scheduling.
+  const clock = () => 0;
+  const f = setup(t, undefined, { clock, beforeWrite: () => beforeWrite?.(), writeReply(result) {
     if (lost) throw new Error('Lost priority reply');
     return result;
   } });
@@ -592,7 +594,7 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: source priority proof 
   const complete = async (priority = 'normal', tags = ['for customer']) => {
     const task = await f.tasks.createTask(actor, { projectId, title: 'Review\0brief', notes: 'Preserve\0this', priority, tags, dueAt: occurredAt },
       { operationId: randomUUID() });
-    return f.tasks.completeTask(actor, task.id);
+    return f.tasks.completeTask(actor, task.id, { deadline: { clock: { nowMs: clock }, expiresAtMs: 1000 } });
   };
   assert.equal(f.event(await complete()), undefined);
   const approval = await approve(exact);
@@ -855,7 +857,8 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: source due date sets o
 
 for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: scoped open-title lookup observes and rechecks the exact match before writing`, async t => {
   let beforeWrite, injected;
-  const f = setup(t, undefined, { beforeWrite: () => beforeWrite?.(), faultBinding: () => injected });
+  // Exercise the write-time authority checks without racing the wall-clock budget.
+  const f = setup(t, undefined, { clock: () => 0, beforeWrite: () => beforeWrite?.(), faultBinding: () => injected });
   const team = scope === 'TEAM', projectId = f.project('Dispatch', scope), otherId = f.project('Other', scope);
   const actor = team ? 'leo' : 'maya', title = 'Dispatch audit';
   if (team) f.projects.addMember('maya', projectId, { userId: actor });
@@ -1292,7 +1295,7 @@ test('populated schema 19 upgrades additively; saved Personal proofs and Team PI
   assert.throws(() => openData(path, { allowUpgrade: false }), /Unsupported database/);
   const bytes = readFileSync(path), exec = DatabaseSync.prototype.exec;
   DatabaseSync.prototype.exec = function (sql) {
-    if (sql === 'PRAGMA user_version=26') throw new Error('Shared completion migration interrupted');
+     if (sql === `PRAGMA user_version=${schemaVersion}`) throw new Error('Shared completion migration interrupted');
     return exec.call(this, sql);
   };
   try { assert.throws(() => openData(path), /Shared completion migration interrupted/); }
@@ -1303,7 +1306,7 @@ test('populated schema 19 upgrades additively; saved Personal proofs and Team PI
   managed = true;
   const event = task => db.prepare('SELECT 1 FROM shared_completion_events WHERE source_id=?').get(task.id);
   const create = (actor, projectId, title) => tasks.createTask(actor, { projectId, title, tags: ['for customer'] }, { operationId: randomUUID() });
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 26);
+   assert.equal(db.prepare('PRAGMA user_version').get().user_version, schemaVersion);
   assert.deepEqual(snapshot(db), before);
   const proposed = await activate('maya', artifacts.team, projectId, [example(false), noMatch], { confirmOnly: true, keepSlot: true });
   const approved = await capability.approve('maya', projectId, proposed.input);
@@ -1344,7 +1347,7 @@ test('populated schema 19 upgrades additively; saved Personal proofs and Team PI
     DROP TRIGGER shared_priority_fence_edit; DROP TABLE shared_priority_fences; ALTER TABLE projects DROP COLUMN deleted_at; PRAGMA user_version=20`);
   const reopened = openData(path);
   try {
-    assert.equal(reopened.prepare('PRAGMA user_version').get().user_version, 26);
+     assert.equal(reopened.prepare('PRAGMA user_version').get().user_version, schemaVersion);
     assert.deepEqual(reopened.prepare('SELECT * FROM shared_completion_events WHERE id=?').get(saved.id), saved);
     assert.deepEqual(reopened.prepare('SELECT * FROM team_admissions WHERE event_id=?').get(root.event_id), root);
     assert.equal(reopened.prepare('SELECT count(*) n FROM shared_priority_fences').get().n, 0);

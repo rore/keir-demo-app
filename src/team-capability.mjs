@@ -139,6 +139,12 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
     if (!row) throw notFound();
     return { revisionId: row.revision_id, revokedAt: row.revoked_at };
   }
+  function namedStopTarget(projectId, target) {
+    const row = db.prepare(`SELECT substr(coalesce(json_extract(source_bundle,'$.agreement.summary'),
+      json_extract(source_bundle,'$.agreement.outcomes[0]'),json_extract(source_bundle,'$.parameters.title')),1,160) AS label
+      FROM team_revisions WHERE project_id=? AND revision_id=?`).get(projectId, target.revisionId);
+    return { ...target, label: row?.label ?? null };
+  }
   // The activation that this version's own Turn off ended, while nothing else has changed the project's selection since.
   function stoppedActivation(projectId, revisionId, selected = selectionView(projectId)) {
     if (!selected.available || selected.revisionId !== null) return null;
@@ -243,13 +249,13 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
     if (!(base.fresh === true && base.selectionRevisionId === null)) requirePriorModels(projectId, base.revisionId, programs);
     if (base.selectionRevisionId !== base.revisionId) requirePriorModels(projectId, base.selectionRevisionId, programs);
   }
-  function qualify(projectId, row, proof, submitted, exact) {
+  function qualify(projectId, row, proof, submitted, exact, isolation) {
     if (!proof || proof.revision_id !== row.revision_id || proof.project_id !== projectId || row.revoked_at !== null) throw conflict();
     const { source, manifest, binding, bundle, miniApp } = exact ?? executable(projectId, row);
     if (miniApp) {
       if (proof.passed !== 1 || proof.harness !== PREPARED_MINI_APP || proof.executable_identity !== miniApp.executableIdentity
           || proof.case_digest !== manifest.caseDigest || proof.cases !== json(source.cases)
-           || submitted && json(submitted) !== proof.cases || !miniAppEligible(miniApp, JSON.parse(proof.report))) throw conflict();
+           || submitted && json(submitted) !== proof.cases || !miniAppEligible(miniApp, JSON.parse(proof.report), isolation)) throw conflict();
       return proof;
     }
     if (bundle) {
@@ -306,7 +312,7 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
     }
     return proof;
   }
-  function qualifiedSharedSelection(projectId, revisionId, activationId, manifest) {
+  function qualifiedSharedSelection(projectId, revisionId, activationId, manifest, authorityFor) {
     const row = revision(projectId, revisionId);
     if (row.manifest !== manifest || row.revoked_at !== null) throw conflict();
     const activated = db.prepare(`SELECT p.evidence_id FROM team_activations a JOIN team_approvals p
@@ -314,7 +320,7 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
       WHERE a.id=? AND a.project_id=? AND a.revision_id=?`).get(activationId, projectId, revisionId);
     const proof = activated && db.prepare('SELECT * FROM team_evidence WHERE id=?').get(activated.evidence_id);
     const exact = executable(projectId, row);
-    qualify(projectId, row, proof, undefined, exact);
+    qualify(projectId, row, proof, undefined, exact, authorityFor?.(exact.source)?.isolation);
     return { ...exact, approvalEvidenceId: proof.id };
   }
   function state(actor, projectId, authorize) {
@@ -330,11 +336,13 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
     let eligibility = { eligible: false, reason: 'Prepare and check this draft before approving it.' };
     if (rev) {
       try {
+        let authority;
         if (JSON.parse(rev.manifest).format === PREPARED_MINI_APP) {
-          currentMiniAppAuthority(actor, projectId, authorize, JSON.parse(rev.source_bundle));
-          currentSemantics(actor, projectId, authorize, JSON.parse(rev.source_bundle));
+          const source = JSON.parse(rev.source_bundle);
+          authority = currentMiniAppAuthority(actor, projectId, authorize, source);
+          currentSemantics(actor, projectId, authorize, source);
         }
-        qualify(projectId, rev, latestEvidence(projectId, rev.revision_id));
+        qualify(projectId, rev, latestEvidence(projectId, rev.revision_id), undefined, undefined, authority?.isolation);
         eligibility = { eligible: true, reason: '' };
       }
       catch (error) { eligibility = { eligible: false, ...(error.code === 'SEMANTICS_CHANGED' && { semanticsChanged: true }), reason: ['TEAM_UNVERIFIED', 'SEMANTICS_CHANGED'].includes(error.code) ? error.message
@@ -376,7 +384,7 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
     bounded(input, 16384, 'Proposal');
     return { kind: 'scripted-review/1', reviewerId: input.reviewerId, title: input.title.trim(), intent: input.intent };
   }
-  async function choose(kind, actor, projectId, input, authorize, { signal } = {}) {
+  function choose(kind, actor, projectId, input, authorize, { signal, inTransaction = false } = {}) {
     access(actor, projectId, authorize);
     id(input?.revisionId);
     const chosen = revision(projectId, input.revisionId), isShared = shared(chosen), manifest = JSON.parse(chosen.manifest);
@@ -395,7 +403,7 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
     const normalized = { kind, ...input, cases: isBundle || manifest.format === PREPARED_MINI_APP ? input.cases : isShared ? completionCases(input.cases, completionHarness(manifest))
       : normalizeTeamCases(input.cases, { authored: authored(chosen) }) };
     const encoded = bounded(normalized, TEAM_ACTION_BYTES, 'Action');
-    return operation(2000, signal, lease => {
+    const perform = lease => {
       const historical = () => {
         lease.check(); access(actor, projectId, authorize);
         const saved = savedOperation(actor, projectId, normalized.operationId);
@@ -408,15 +416,17 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
         lease.check(); access(actor, projectId, authorize);
         const row = revision(projectId, normalized.revisionId);
         current(projectId, normalized.expectedDraftVersion, normalized.revisionId);
+        let authority;
         if (prepared) {
-          currentMiniAppAuthority(actor, projectId, authorize, JSON.parse(row.source_bundle));
-          currentSemantics(actor, projectId, authorize, JSON.parse(row.source_bundle));
+          const source = JSON.parse(row.source_bundle);
+          authority = currentMiniAppAuthority(actor, projectId, authorize, source);
+          currentSemantics(actor, projectId, authorize, source);
         }
         const proof = db.prepare('SELECT * FROM team_evidence WHERE project_id=? AND revision_id=? AND id=?')
           .get(projectId, row.revision_id, normalized.evidenceId);
         if (!proof) throw notFound();
         if (latestEvidence(projectId, row.revision_id)?.id !== proof.id) throw conflict();
-        qualify(projectId, row, proof, normalized.cases);
+        qualify(projectId, row, proof, normalized.cases, undefined, authority?.isolation);
         const cases = isBundle ? Object.values(normalized.cases).flat() : normalized.cases;
         if (isShared && cases.some(c => c.expect?.assigneeId &&
             !db.prepare('SELECT 1 FROM project_members WHERE project_id=? AND user_id=?').get(projectId, c.expect.assigneeId))) throw conflict();
@@ -430,7 +440,7 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
       const selectionBase = prepared && JSON.parse(chosen.source_bundle).selectionBase;
       const matchesSelectionBase = action => action.expectedSelectionRevisionId === selectionBase?.revisionId
         && action.expectedSelectionGeneration === selectionBase?.generation;
-      return transaction(db, () => {
+      const write = () => {
         const duplicate = historical();
         if (duplicate) return { receipt: receipt(duplicate), replayed: true, current: selectionView(projectId) };
         check();
@@ -464,8 +474,10 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
         if (kind === 'activations' && selectionView(projectId).activation?.id !== recordId) throw conflict();
         lease.check();
         return { receipt: receipt(saved), replayed: false, current: selectionView(projectId) };
-      });
-    });
+      };
+      return inTransaction ? write() : transaction(db, write);
+    };
+    return inTransaction ? perform({ check() { signal?.throwIfAborted(); } }) : operation(2000, signal, perform);
   }
   async function control(kind, actor, projectId, input, authorize, { signal } = {}) {
     access(actor, projectId, authorize);
@@ -480,8 +492,11 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
       authority();
       const prior = savedOperation(actor, projectId, input.operationId);
       if (prior && prior.input !== encoded) throw new AppError(409, 'That operation ID belongs to different action details.');
-      if (prior) return { receipt: receipt(prior), replayed: true, current: selectionView(projectId),
-        target: controlTarget(projectId, input.targetRevisionId) };
+       if (prior) {
+         const target = controlTarget(projectId, input.targetRevisionId);
+         return { receipt: receipt(prior), replayed: true, current: selectionView(projectId),
+           target: kind === 'deactivations' ? namedStopTarget(projectId, target) : target };
+       }
       const before = selectionView(projectId), target = controlTarget(projectId, input.targetRevisionId);
       if (!before.available || before.revisionId !== input.expectedSelectionRevisionId
           || before.generation !== input.expectedSelectionGeneration
@@ -510,7 +525,8 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
       const saved = savedOperation(actor, projectId, input.operationId);
       if (saved?.id !== recordId || saved.input !== encoded || saved.result !== result) throw conflict();
       authority();
-      return { receipt: receipt(saved), replayed: false, current: after, target: resultingTarget };
+       return { receipt: receipt(saved), replayed: false, current: after,
+         target: kind === 'deactivations' ? namedStopTarget(projectId, resultingTarget) : resultingTarget };
     }));
   }
   async function compileSources(actor, projectId, params, sources, expected, authorize, { signal } = {}) {
@@ -625,23 +641,25 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
        return exact.miniApp ?? exact.bundle ?? exact.binding;
      },
      verifyAlternateSelection(actor, projectId, revisionId, activationId, manifest, authorize) {
-       const exact = qualifiedSharedSelection(projectId, revisionId, activationId, manifest);
+       const exact = qualifiedSharedSelection(projectId, revisionId, activationId, manifest,
+         source => currentMiniAppAuthority(actor, projectId, authorize, source));
        if (!exact.miniApp || !miniAppHost || exact.manifest.hostId !== miniAppHost.id
            || latestEvidence(projectId, revisionId)?.id !== exact.approvalEvidenceId) throw conflict();
-       currentMiniAppAuthority(actor, projectId, authorize, exact.source);
        return exact;
      },
-    preparedPrior(actor, projectId, authorize) {
-      access(actor, projectId, authorize);
-      const { revision_id: revisionId, draft_version: draftVersion } = draft(projectId);
+     preparedPrior(actor, projectId, authorize, editRevisionId) {
+       access(actor, projectId, authorize);
+       const { revision_id: draftRevisionId, draft_version: draftVersion } = draft(projectId);
+       const revisionId = editRevisionId ?? draftRevisionId;
       if (!revisionId) return null;
       try {
         const row = revision(projectId, revisionId), manifest = JSON.parse(row.manifest);
         const programs = priorPrograms(projectId, row, miniAppHost?.id);
         if (!programs) return { unavailable: true };
-        const { agreement, cases, orderedSequence, membersDigest } = JSON.parse(row.source_bundle);
+         const { agreement, cases, orderedSequence, membersDigest, view, params } = JSON.parse(row.source_bundle);
         if (membersDigest && membersDigest !== digest(json(daymarkTeamMembers(db, projectId)))) return { unavailable: true };
-        if (manifest.format === PREPARED_MINI_APP) return { draftVersion, agreement, programs, cases };
+         if (manifest.format === PREPARED_MINI_APP) return { draftVersion, agreement, programs, cases,
+           ...(view && { view }), ...(params !== undefined && { params }) };
         // Older ordered evidence can name people; do not export a withdrawn actor or assignee.
         const members = new Map(db.prepare('SELECT user_id,role FROM project_members WHERE project_id=?').all(projectId)
           .map(({ user_id, role }) => [user_id, role]));
@@ -656,7 +674,8 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
       } catch { return { unavailable: true }; }
     },
     validatePreparedPlan,
-    async confirmPreparedMiniApp(actor, projectId, { base, source, artifacts, bundleDigest, hostId, isolationDigest }, authorize, { signal, saved, checked, recheck = false } = {}) {
+     prepareMiniApp(actor, projectId, { base, source, artifacts, bundleDigest, hostId, isolationDigest }, authorize,
+       { signal, saved, checked, recheck = false } = {}) {
       access(actor, projectId, authorize);
       version(base.draftVersion);
       version(base.generation);
@@ -668,10 +687,9 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
         ...(hostId && { isolationDigest }),
         ...(members && { membersDigest: digest(json(members)) }), proofVersion: 2,
          selectionBase: { revisionId: base.selectionRevisionId, generation: base.generation } };
-      return operation(15000, signal, async lease => {
-        const revisionId = randomUUID();
-        const check = (draftVersion, expectedRevision, allowRevoked = false) => {
-          lease.check(); access(actor, projectId, authorize);
+         const revisionId = randomUUID();
+         const check = (draftVersion, expectedRevision, allowRevoked = false) => {
+           signal?.throwIfAborted(); access(actor, projectId, authorize);
           const authority = currentMiniAppAuthority(actor, projectId, authorize, source);
           currentSemantics(actor, projectId, authorize, source);
           current(projectId, draftVersion, expectedRevision, allowRevoked);
@@ -697,29 +715,51 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
         const sourceText = bounded(source, 262144, 'Mini-app source');
         const artifactText = bounded(Object.fromEntries(Object.entries(bundle.bindings)
           .map(([hook, { artifact }]) => [hook, artifact.toString('utf8')])), 2097152, 'Mini-app artifacts');
-        transaction(db, () => {
+         const save = () => {
           before();
           db.prepare('INSERT INTO team_revisions(project_id,revision_id,manifest,artifacts,source_bundle) VALUES (?,?,?,?,?)')
             .run(projectId, revisionId, manifest, artifactText, sourceText);
           if (db.prepare('UPDATE team_drafts SET revision_id=?,draft_version=draft_version+1 WHERE project_id=? AND draft_version=?')
             .run(revisionId, projectId, base.draftVersion).changes !== 1) throw conflict();
-          after();
-          saved?.({ revisionId, draftVersion: base.draftVersion + 1 });
-        });
-        const report = await checkMiniApp(bundle, actor, after, lease.signal, miniAppHost,
-          authority?.isolation ?? (members && { ...teamEventIsolation, members }));
-        if (!miniAppReportMatches(bundle, report)) throw conflict();
-        const result = checkReceipt(revisionId, base.draftVersion + 1, report, miniAppEligible(bundle, report));
-        transaction(db, () => {
-          after();
+           after();
+           saved?.({ revisionId, draftVersion: base.draftVersion + 1 });
+           return revisionId;
+         };
+         async function checkExamples(fence, checkSignal) {
+           const report = await checkMiniApp(bundle, actor, fence, checkSignal, miniAppHost,
+             authority?.isolation ?? (members && { ...teamEventIsolation, members }));
+           if (!miniAppReportMatches(bundle, report)) throw conflict();
+           return report;
+         }
+         const eligible = report => miniAppEligible(bundle, report, authority?.isolation);
+         function record(id, report) {
+           after();
+           if (id !== revisionId) throw conflict();
+           const result = checkReceipt(id, base.draftVersion + 1, report, eligible(report));
           db.prepare(`INSERT INTO team_evidence(id,project_id,revision_id,executable_identity,case_digest,harness,cases,report,passed,created_at)
             VALUES (?,?,?,?,?,?,?,?,?,?)`).run(result.evidenceId, projectId, revisionId, bundle.executableIdentity, bundle.manifest.caseDigest,
             PREPARED_MINI_APP, json(bundle.cases), bounded(report, 262144, 'Mini-app report'), Number(report.passed), new Date().toISOString());
-          checked?.(result);
-          after();
-        });
-        return result;
-      });
+           checked?.(result);
+           after();
+           return result;
+         }
+         const activate = result => {
+           const input = { revisionId, evidenceId: result.evidenceId, expectedDraftVersion: result.draftVersion, cases: bundle.cases,
+             expectedSelectionGeneration: base.generation, expectedSelectionRevisionId: base.selectionRevisionId };
+           const approval = choose('approvals', actor, projectId, { ...input, operationId: randomUUID() }, authorize, { signal, inTransaction: true });
+           const activation = choose('activations', actor, projectId, { ...input, operationId: randomUUID(),
+             approvalId: approval.receipt.id }, authorize, { signal, inTransaction: true });
+           return { approvalId: approval.receipt.id, activationId: activation.receipt.id, generation: activation.current.generation };
+         };
+         return { bundle, before, after, save, check: checkExamples, eligible, record, activate };
+     },
+     async confirmPreparedMiniApp(actor, projectId, proposal, authorize, controls = {}) {
+       return operation(15000, controls.signal, async lease => {
+         const prepared = this.prepareMiniApp(actor, projectId, proposal, authorize, { ...controls, signal: lease.signal });
+         const id = transaction(db, prepared.save);
+         const report = await prepared.check(() => { lease.check(); prepared.after(); }, lease.signal);
+         return transaction(db, () => { lease.check(); return prepared.record(id, report); });
+       });
     },
     stoppedActivation(projectId, revisionId) { return stoppedActivation(projectId, revisionId); },
     wasActivated, sourceRevoked,
@@ -727,8 +767,9 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
     examplesFallShort(actor, projectId, revisionId) {
       access(actor, projectId);
       try {
-        const { miniApp } = executable(projectId, revision(projectId, revisionId)), report = JSON.parse(latestEvidence(projectId, revisionId).report);
-        return miniAppReportMatches(miniApp, report) && !miniAppEligible(miniApp, report);
+        const { miniApp, source } = executable(projectId, revision(projectId, revisionId)), report = JSON.parse(latestEvidence(projectId, revisionId).report);
+        const authority = currentMiniAppAuthority(actor, projectId, undefined, source);
+        return miniAppReportMatches(miniApp, report) && !miniAppEligible(miniApp, report, authority?.isolation);
       } catch { return false; }
     },
     // Checks the exact saved source again after the selection or members changed. No assistant is involved; the result needs its own approval.
@@ -830,8 +871,8 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
       }
       return compileSources(actor, projectId, { kind: 'authored-team/1', qualificationPolicy: TEAM_QUALIFICATION, agreement }, sources, input.expectedDraftVersion, authorize, context);
     },
-    approve(actor, projectId, input, authorize, context) { return choose('approvals', actor, projectId, input, authorize, context); },
-    activate(actor, projectId, input, authorize, context) { return choose('activations', actor, projectId, input, authorize, context); },
+     async approve(actor, projectId, input, authorize, context) { return choose('approvals', actor, projectId, input, authorize, context); },
+     async activate(actor, projectId, input, authorize, context) { return choose('activations', actor, projectId, input, authorize, context); },
     deactivate(actor, projectId, input, authorize, context) { return control('deactivations', actor, projectId, input, authorize, context); },
     revoke(actor, projectId, input, authorize, context) { return control('revocations', actor, projectId, input, authorize, context); },
     revisions(actor, projectId, query, authorize) {
@@ -859,8 +900,9 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
       const saved = savedOperation(actor, projectId, operationId(op));
       const current = selectionView(projectId);
       access(actor, projectId, authorize);
-      return { receipt: saved ? receipt(saved) : null, current,
-        ...(saved && ['deactivations', 'revocations'].includes(saved.kind) ? { target: controlTarget(projectId, saved.revision_id) } : {}) };
+       const target = saved && ['deactivations', 'revocations'].includes(saved.kind) && controlTarget(projectId, saved.revision_id);
+       return { receipt: saved ? receipt(saved) : null, current,
+         ...(target && { target: saved.kind === 'deactivations' ? namedStopTarget(projectId, target) : target }) };
     },
     // What any member may know: when the rule in use acts and what it does. Its source, examples and discussions stay with admins.
     rulesInUse(actor, projectId) {

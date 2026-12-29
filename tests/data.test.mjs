@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AppError, USERS, acquireDataLock, openData, resetData, taskService } from '../src/data.mjs';
+import { AppError, USERS, acquireDataLock, openData, resetData, schemaVersion, taskService } from '../src/data.mjs';
 import { DatabaseSync, backup } from 'node:sqlite';
 import { restoreEventSelectionSchema, seedTaskEffectBinding } from './fixtures/task-effect-schema.mjs';
 
@@ -68,7 +68,7 @@ test('services validate CRUD, bounds, ownership and completion without partial w
 test('initial seed is idempotent and all three users persist through reopen', t => {
   const dir = sandbox(), path = join(dir, 'app.sqlite');
   let db = openData(path);
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 26);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, schemaVersion);
   assert.deepEqual(db.prepare('SELECT owner_id,hook_id,revision_id,generation,binding_pins FROM extension_selections ORDER BY owner_id,hook_id').all()
     .map(row => Object.values(row)), ['leo', 'maya', 'sam'].flatMap(id => ['TaskBeforeCreate', 'TaskCompleted', 'TaskCreated'].map(hook => [id, hook, null, 0, null])));
   assert.equal(db.prepare('SELECT count(*) n FROM extension_revisions').get().n, 0);
@@ -139,21 +139,74 @@ test('adding the Personal review slot to a v25 copy preserves task selections an
   const exec = DatabaseSync.prototype.exec;
   DatabaseSync.prototype.exec = function (sql) {
     const result = exec.call(this, sql);
-    if (sql === 'PRAGMA user_version=26') throw new Error('Review migration interrupted');
+    if (sql === `PRAGMA user_version=${schemaVersion}`) throw new Error('Review migration interrupted');
     return result;
   };
   try { assert.throws(() => openData(path), /Review migration interrupted/); }
   finally { DatabaseSync.prototype.exec = exec; }
   assert.deepEqual(readFileSync(path), original);
   db = openData(path);
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 26);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, schemaVersion);
   assert.deepEqual(saved(), before);
-  const insert = db.prepare('INSERT INTO extension_selections(owner_id,hook_id,generation) VALUES (?,?,0)');
-  insert.run('maya', 'PersonalReview');
-  insert.run('leo', 'PersonalReview');
-  assert.throws(() => insert.run('maya', 'PersonalReview'), /UNIQUE/);
-  assert.throws(() => insert.run('maya', 'UnsupportedReview'), /CHECK/);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM personal_review_selections').get().count, 0);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('v26 moves exact Task view pins, including Off, without changing draft heads or native selections', t => {
+  const dir = sandbox(), path = join(dir, 'app.sqlite');
+  cleanup(t, dir);
+  const v26 = openData(path);
+  const pins = ' { "approvedEvidenceId": "évidence" } ';
+  try {
+    v26.exec('DROP TABLE personal_review_selections; PRAGMA user_version=26');
+    const view = v26.prepare("INSERT INTO extensions(id,owner_id,hook_id,name,created_at,draft_version) VALUES (?,?,'PersonalReview',?,0,0)");
+    view.run('weekly', 'maya', 'Weekly review');
+    view.run('off', 'leo', 'Off review');
+    view.run('draft', 'sam', 'Draft review');
+    for (const id of ['old-live', 'new-draft']) {
+      v26.prepare("INSERT INTO extension_revisions VALUES (?,'maya','authored',?,'customer')").run(id,
+        JSON.stringify({ format: 'daymark.prepared-mini-app/1', subject: 'weekly', hooks: { PersonalReview: {} } }));
+      v26.prepare("INSERT INTO extension_revision_links VALUES (?,'maya','weekly')").run(id);
+    }
+    v26.exec("UPDATE extensions SET draft_revision_id='new-draft',draft_version=2 WHERE id='weekly'");
+    v26.prepare("INSERT INTO extension_selections VALUES ('maya','PersonalReview','old-live',7,?)").run(pins);
+    v26.exec("INSERT INTO extension_selections VALUES ('leo','PersonalReview',NULL,4,NULL)");
+  } finally { v26.close(); }
+  const original = readFileSync(path);
+  const exec = DatabaseSync.prototype.exec;
+  DatabaseSync.prototype.exec = function (sql) {
+    const result = exec.call(this, sql);
+    if (sql === `PRAGMA user_version=${schemaVersion}`) throw new Error('Named view migration interrupted');
+    return result;
+  };
+  try { assert.throws(() => openData(path), /Named view migration interrupted/); }
+  finally { DatabaseSync.prototype.exec = exec; }
+  assert.deepEqual(readFileSync(path), original);
+  const legacy = new DatabaseSync(path);
+  try {
+    legacy.exec("UPDATE extension_revisions SET identity=json_set(identity,'$.hooks',json('{\"TaskCompleted\":{}}')) WHERE id='old-live'");
+    const wrongHook = readFileSync(path);
+    assert.throws(() => openData(path), /could not identify an exact saved view/);
+    assert.deepEqual(readFileSync(path), wrongHook);
+    legacy.exec("UPDATE extension_revisions SET identity=json_set(identity,'$.hooks',json('{\"PersonalReview\":{}}')) WHERE id='old-live'");
+    legacy.exec("INSERT INTO extensions(id,owner_id,hook_id,name,created_at,draft_version) VALUES ('ambiguous','leo','PersonalReview','Ambiguous',0,0)");
+    const ambiguous = readFileSync(path);
+    assert.throws(() => openData(path), /could not identify an exact saved view/);
+    assert.deepEqual(readFileSync(path), ambiguous);
+    legacy.exec("DELETE FROM extensions WHERE id='ambiguous'");
+  } finally { legacy.close(); }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const upgrade = openData(path);
+    try {
+      assert.deepEqual(upgrade.prepare(`SELECT owner_id,extension_id,revision_id,generation,binding_pins
+        FROM personal_review_selections ORDER BY owner_id`).all().map(Object.values),
+      [['leo', 'off', null, 4, null], ['maya', 'weekly', 'old-live', 7, pins], ['sam', 'draft', null, 0, null]]);
+      assert.equal(upgrade.prepare("SELECT draft_revision_id FROM extensions WHERE id='weekly'").get().draft_revision_id, 'new-draft');
+      assert.deepEqual(upgrade.prepare('SELECT DISTINCT hook_id FROM extension_selections ORDER BY hook_id').all().map(row => row.hook_id),
+        ['TaskBeforeCreate', 'TaskCompleted', 'TaskCreated']);
+      assert.throws(() => upgrade.exec("UPDATE personal_review_selections SET revision_id='old-live' WHERE extension_id='off'"), /FOREIGN KEY/);
+    } finally { upgrade.close(); }
+  }
 });
 
 test('exact open-task lookup covers the full authorized project and fails explicitly on incomplete reads', async t => {
@@ -186,7 +239,7 @@ test('fresh schema, seed and current marker roll back together on initialization
   const exec = DatabaseSync.prototype.exec;
   DatabaseSync.prototype.exec = function (sql) {
     const result = exec.call(this, sql);
-    if (sql === 'PRAGMA user_version=26') throw new Error('initialization blocked');
+    if (sql === `PRAGMA user_version=${schemaVersion}`) throw new Error('initialization blocked');
     return result;
   };
   try { assert.throws(() => openData(path), /initialization blocked/); }

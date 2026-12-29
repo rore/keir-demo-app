@@ -1,6 +1,6 @@
 import { digest, json, personalReviewDefinition, sharedBeforeCompleteDefinition, sharedBeforeCreateDefinition,
   sharedCompletionDefinition, sharedCreatedDefinition } from './extension-catalog.mjs';
-import { PERSONAL_REVIEW_SAMPLE_PROJECT, reviewProjectNameKey } from './personal-review.mjs';
+import { PERSONAL_REVIEW, PERSONAL_REVIEW_SAMPLE_PROJECT, reviewProjectNameKey } from './personal-review.mjs';
 
 function definitionsFor(target, legacyPrepared) {
   const scope = target.split(':', 1)[0];
@@ -18,19 +18,19 @@ function definitionsFor(target, legacyPrepared) {
 
 // Publish a bounded subset of the native definitions. The scoped turn authorizes
 // the target before every read; the catalog contains declarations, not task data.
-export function daymarkFeasibilityCatalog({ target, legacyPrepared, personalReview }) {
-  const definitions = personalReview ? [personalReviewDefinition()] : definitionsFor(target, legacyPrepared);
+export function daymarkFeasibilityCatalog({ target, legacyPrepared, personalReview, retainedReview = false }) {
+  const definitions = personalReview ? [personalReviewDefinition(!retainedReview)] : definitionsFor(target, legacyPrepared);
   const entries = definitions.map(({ dcmBytes, pins }) => {
-    const { format, domain, types, entrypoints, capabilities } = JSON.parse(dcmBytes);
-    return { model: pins.modelRef, format, domain, types, entrypoints, capabilities };
+    const { format, domain, types, entrypoints, capabilities, params } = JSON.parse(dcmBytes);
+    return { model: pins.modelRef, format, domain, types, entrypoints, capabilities, ...(params !== undefined && { params }) };
   });
   return { snapshot: digest(json(entries)).slice(7), status: 'PARTIAL', entries };
 }
 
 export function daymarkPublishedDefinition(target, model, entrypoint) {
   if (target.startsWith('PERSONAL:')) {
-    const review = personalReviewDefinition();
-    if (review.pins.hook === entrypoint && review.pins.modelRef.digest === model) return review;
+    if (entrypoint === PERSONAL_REVIEW) return [personalReviewDefinition(), personalReviewDefinition(true)]
+      .find(({ pins }) => pins.modelRef.digest === model);
   }
   return definitionsFor(target).find(({ pins }) => pins.modelRef.digest === model && pins.hook === entrypoint);
 }

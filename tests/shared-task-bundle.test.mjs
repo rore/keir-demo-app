@@ -13,7 +13,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { openData, taskEffectService, taskService } from '../src/data.mjs';
+import { openData, schemaVersion, taskEffectService, taskService } from '../src/data.mjs';
 import { createLifecycle } from '../src/extension-lifecycle.mjs';
 import { createTeamCapability } from '../src/team-capability.mjs';
 import { createSharedCompletion } from '../src/shared-completion.mjs';
@@ -1366,7 +1366,7 @@ for (const version of [21, 22, 23]) test(`populated v${version} keeps event and 
   assert.deepEqual(readFileSync(path), bytes);
   const exec = DatabaseSync.prototype.exec;
   DatabaseSync.prototype.exec = function (sql) {
-    if (sql === 'PRAGMA user_version=26') throw new Error('Bundle migration interrupted');
+     if (sql === `PRAGMA user_version=${schemaVersion}`) throw new Error('Bundle migration interrupted');
     return exec.call(this, sql);
   };
   try { assert.throws(() => openData(path), /Bundle migration interrupted/); }
@@ -1374,7 +1374,7 @@ for (const version of [21, 22, 23]) test(`populated v${version} keeps event and 
   assert.deepEqual(readFileSync(path), bytes);
   db = openData(path);
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 26);
+     assert.equal(db.prepare('PRAGMA user_version').get().user_version, schemaVersion);
     assert.deepEqual(snapshot(db), before);
     assert.equal(db.prepare(`SELECT count(*) n FROM ${sharedPersonalAdmissionTable}`).get().n, 0);
     assert.equal(db.prepare('SELECT count(*) n FROM shared_created_updates').get().n, 0);

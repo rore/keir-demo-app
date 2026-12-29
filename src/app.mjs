@@ -10,20 +10,21 @@ import { createTaskCreateGuard } from './task-create-guard.mjs';
 import { createTeamRuntime } from './team-runtime.mjs';
 import { taskAccess, teamProjectService } from './team-native.mjs';
 import { createTeamCapability } from './team-capability.mjs';
-import { TASK_HOOK, TASK_EVENT_HOOKS } from './extension-catalog.mjs';
+import { TASK_HOOK, TASK_EVENT_HOOKS, personalReviewDefinition } from './extension-catalog.mjs';
 import { createLifecycle, sharedStudioCreationHash, UNNAMED } from './extension-lifecycle.mjs';
 import { createAuthoringService, AUTHORING_CODES } from './authoring-service.mjs';
 import { authoringChoices } from './authoring-config.mjs';
 import { assertAuthoringSettingsLocation, createAuthoringSettings } from './authoring-settings.mjs';
 import { createSharedCompletion } from './shared-completion.mjs';
 import { BUNDLE_MANIFEST, COMPOSED_MANIFEST } from './shared-task-bundle.mjs';
-import { loadPersonalReviewPacket, loadPreparationPacket } from './preparation-packet.mjs';
+import { loadDaymarkPreparationPacket, loadPersonalReviewPacket } from './preparation-packet.mjs';
 import { daymarkCaseFacts, daymarkFeasibilityCatalog, daymarkExampleWords, daymarkNames, daymarkPublishedDefinition, daymarkTeamMembers,
   mentionedPersonalReviewProjects } from './feasibility-catalog.mjs';
 import { personalGuardIsolation, personalMiniAppIsolation, personalReviewIsolation, teamEventIsolation, teamMiniAppIsolation, validateTeamMiniAppSize } from './mini-app-native-check.mjs';
 import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
 import { daymarkSemantics, semanticsInUse } from './host-semantics.mjs';
-import { PERSONAL_REVIEW, evaluatePersonalReview, preparePersonalReview } from './personal-review.mjs';
+import { compareReviewRows } from '@keir/authoring/review-comparison';
+import { PERSONAL_REVIEW, evaluatePersonalReview, evaluatePersonalReviewPair, preparePersonalReview } from './personal-review.mjs';
 
 const nonce = () => randomBytes(32).toString('hex');
 const COOKIE = 'keir_demo_session';
@@ -62,29 +63,32 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
   const effects = createTaskDispatcher({ db, lifecycle, guard });
   app.decorate('semanticsInUse', () => semanticsInUse(db, scopedSemantics, miniAppHost));
   const settings = createAuthoringSettings({ file: authoringSettingsFile, config: authoring.config });
-  const preparationPacket = await loadPreparationPacket(authoring.preparation ?? {}, { current: true });
+  const preparationPacket = await loadDaymarkPreparationPacket(authoring.preparation);
   const reviewPacket = await loadPersonalReviewPacket();
   const preparationFor = scope => reviewScope(scope).personalReview ? reviewPacket : preparationPacket;
   const confirmMiniApp = ({ actor, target, proposal, authorize, controls }) => target.startsWith('TEAM:')
     ? capability.confirmPreparedMiniApp(actor, target.slice('TEAM:'.length), proposal, authorize, controls)
     : lifecycle.confirmPreparedMiniApp(actor, target.slice('PERSONAL:'.length), proposal, authorize, controls);
-  const readPrior = ({ actor, target, authorize }) => {
+  const readPrior = ({ actor, target, authorize }, revisionId) => {
     if (target.startsWith('PERSONAL:')) {
       const id = target.slice('PERSONAL:'.length), state = lifecycle.state(actor, id);
-      if (!state.draft) return null;
-      if (state.draft.pins.format !== PREPARED_MINI_APP) return { unavailable: true };
-      const { agreement, programs, cases, view } = lifecycle.source(actor, state.draft.id, id).sourceBundle;
-      return { draftVersion: state.draftVersion, agreement, programs, cases, ...(view && { view }) };
+      if (!revisionId && !state.draft) return null;
+      const selected = revisionId ? lifecycle.source(actor, revisionId, id) : null;
+      if ((selected?.pins ?? state.draft?.pins)?.format !== PREPARED_MINI_APP) return { unavailable: true };
+      const { agreement, programs, cases, view, params } = (selected ?? lifecycle.source(actor, state.draft.id, id)).sourceBundle;
+      const retainedTaskView = view?.entrypoint === PERSONAL_REVIEW && programs.length === 1
+        && programs[0].model === personalReviewDefinition().pins.modelDigest;
+      return { draftVersion: state.draftVersion, agreement, programs, cases, ...(view && { view }),
+        ...(params !== undefined && { params }), ...(retainedTaskView && { retainedTaskView: true }) };
     }
-    return capability.preparedPrior(actor, target.slice('TEAM:'.length), authorize);
+    return capability.preparedPrior(actor, target.slice('TEAM:'.length), authorize, revisionId);
   };
   const preparationAdapter = alternate === undefined ? {
     tasks: true, // This app's own tasks, so pages may suggest task rules and describe tasks.
     discover: scope => daymarkFeasibilityCatalog(reviewScope(scope)),
     semantics: scopedSemantics,
     caseFacts: scope => daymarkCaseFacts(reviewScope(scope)),
-    projectReferences: (scope, text) => reviewScope(scope).personalReview
-      ? mentionedPersonalReviewProjects(db, scope.actor, text) : undefined,
+    projectReferences: (scope, text) => reviewScope(scope).personalReview ? mentionedPersonalReviewProjects(db, scope.actor, text) : undefined,
     names: scope => daymarkNames(db, scope),
     exampleWords: scope => daymarkExampleWords(db, reviewScope(scope)),
     isolation: scope => reviewScope(scope).personalReview ? personalReviewIsolation
@@ -100,6 +104,7 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
        : lifecycle.validatePreparedPlan(actor, target.slice('PERSONAL:'.length), programs, cases, view),
     readPrior,
     confirm: confirmMiniApp,
+    allowCombinedDecisions: true, // The native Personal owner and Team admin can make both decisions.
   } : alternate && {
     ...alternate,
     ...(typeof alternate.isolation === 'function' && {
@@ -316,9 +321,13 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
   }
   app.get('/api/personal-review', request => {
     noQuery(request);
+    return { views: lifecycle.reviewViews(authorize(request).userId) };
+  });
+  app.get('/api/personal-review/:extensionId', request => {
+    noQuery(request);
     const owner = authorize(request).userId;
-    const result = lifecycle.reviewVersions(owner);
-    if (result.extensionId && ai.sharedCompletion) {
+    const result = lifecycle.reviewVersions(owner, request.params.extensionId);
+    if (ai.sharedCompletion) {
       const conversation = ai.sharedCompletion.read(owner, `PERSONAL:${result.extensionId}`, authoringLease(request)).conversation;
       const offer = conversation?.offer, proposal = offer?.miniApp;
       if (proposal?.view) {
@@ -330,23 +339,140 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     }
     return result;
   });
-  app.get('/api/personal-review/revisions/:revisionId', async (request, reply) => {
+  app.get('/api/personal-review/:extensionId/settings', request => {
+    const { revisionId, ...extra } = request.query;
+    if (Object.keys(extra).length || revisionId !== undefined && (typeof revisionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(revisionId)))
+      throw new AppError(400, 'Choose an exact saved view.');
+    const settings = lifecycle.reviewSettings(authorize(request).userId, request.params.extensionId, revisionId);
+    return settings && { ...settings, canUseSaved: settings.canActivate && ai.sharedCompletion?.allowsCombinedDecisions() === true };
+  });
+  if (ai.sharedCompletion) {
+    const studio = ai.sharedCompletion;
+    const reviewContext = request => {
+      noQuery(request);
+      const actor = authorize(request).userId;
+      return { actor, key: `PERSONAL:${request.params.extensionId}`, lease: authoringLease(request) };
+    };
+    const settingsToken = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+    app.post('/api/personal-review/:extensionId/settings-preview', { bodyLimit: 65536 }, (request, reply) => {
+      const context = reviewContext(request);
+      return withSignal(request, reply, signal => studio.settingsPreview({ ...context, input: request.body,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) }));
+    });
+    for (const command of ['apply', 'save']) app.post(`/api/personal-review/:extensionId/settings-${command}`, { bodyLimit: 2048 }, (request, reply) => {
+      const context = reviewContext(request), { operationId, token } = request.body ?? {};
+      if (!request.body || Object.keys(request.body).length !== 2 || !settingsToken(operationId) || !settingsToken(token))
+        throw new AppError(400, 'Use the exact checked settings.');
+      return withSignal(request, reply, signal => studio.applySettings({ ...context, input: { operationId, token },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) }, command === 'apply'));
+    });
+    app.post('/api/personal-review/:extensionId/settings-use', { bodyLimit: 2048 }, (request, reply) => {
+      const context = reviewContext(request), { operationId, revisionId, evidenceId, draftVersion, generation } = request.body ?? {};
+      if (!request.body || Object.keys(request.body).length !== 5 || ![operationId, revisionId, evidenceId].every(settingsToken)
+          || !Number.isSafeInteger(draftVersion) || !Number.isSafeInteger(generation))
+        throw new AppError(400, 'Use the exact saved and checked view.');
+      return withSignal(request, reply, signal => studio.useSavedSettings({
+        ...context, input: { operationId, revisionId, evidenceId, draftVersion, generation }, signal,
+      }));
+    });
+    app.get('/api/personal-review/:extensionId/settings-operations/:operationId', request => {
+      const context = reviewContext(request);
+      if (!settingsToken(request.params.operationId)) throw new AppError(400, 'Use the original decision.');
+      const receipt = studio.settingsReceipt(context, request.params.operationId);
+      if (!receipt) throw new AppError(404, 'That settings decision is unavailable.');
+      return receipt;
+    });
+  }
+  app.post('/api/personal-review/:extensionId/settings', async (request, reply) => {
     noQuery(request);
-    const owner = authorize(request).userId, { revisionId } = request.params;
-    const { artifactBytes, sections } = lifecycle.personalReviewRevision(owner, revisionId);
+    const owner = authorize(request).userId;
+    return withSignal(request, reply, signal => lifecycle.editReviewSettings(owner, request.params.extensionId, request.body, () => authorize(request),
+      AbortSignal.any([signal, AbortSignal.timeout(15000)])));
+  });
+  app.post('/api/personal-review/:extensionId/restore', request => {
+    noQuery(request);
+    const owner = authorize(request).userId;
+    const { revisionId, draftVersion, generation } = request.body ?? {};
+    if (!request.body || Object.keys(request.body).length !== 3 || typeof revisionId !== 'string'
+        || !Number.isSafeInteger(draftVersion) || !Number.isSafeInteger(generation)) throw new AppError(400, 'Use the exact saved view and version.');
+    return lifecycle.restoreReview(owner, request.params.extensionId, { revisionId, draftVersion, generation }, () => authorize(request));
+  });
+  app.get('/api/personal-review/:extensionId/revisions/:revisionId', async (request, reply) => {
+    noQuery(request);
+    const owner = authorize(request).userId, { extensionId, revisionId } = request.params;
+    const { artifactBytes, sections, readPin, ...options } = lifecycle.personalReviewRevision(owner, extensionId, revisionId);
     let evaluate;
-    try { evaluate = preparePersonalReview(artifactBytes); }
+    try { evaluate = preparePersonalReview(artifactBytes, options); }
     catch { throw new AppError(503, 'The exact review is unavailable.'); }
     const clock = { nowMs: () => Math.floor(performance.now()) };
     return withSignal(request, reply, async signal => {
       const snapshot = service.personalReviewSnapshot(owner);
       const result = await evaluatePersonalReview({ snapshot, sections, evaluate,
         authorize: () => authorize(request), signal, deadline: { clock, expiresAtMs: clock.nowMs() + 1000 } });
-      lifecycle.personalReviewRevision(owner, revisionId);
+      if (lifecycle.personalReviewRevision(owner, extensionId, revisionId).readPin !== readPin)
+        throw new AppError(409, 'The exact task view changed. Retry the review.');
       const authorized = db.prepare("SELECT 1 FROM projects WHERE id=? AND owner_id=? AND mode='PERSONAL' AND deleted_at IS NULL");
       if ([...new Set(snapshot.tasks.map(task => task.projectId))].some(id => !authorized.get(id, owner)))
         throw new AppError(409, 'Your Personal projects changed. Retry the review.');
       return result;
+    });
+  });
+  app.get('/api/personal-review/:extensionId/revisions/:revisionId/tasks/:taskId', async (request, reply) => {
+    noQuery(request);
+    const owner = authorize(request).userId, { extensionId, revisionId, taskId } = request.params;
+    const exact = () => {
+      authorize(request);
+      if (!lifecycle.reviewVersions(owner, extensionId).versions.some(item => item.kind === 'live' && item.id === revisionId))
+        throw new AppError(409, 'The task view changed. Refresh it before opening the task.');
+      return lifecycle.personalReviewRevision(owner, extensionId, revisionId);
+    };
+    const { artifactBytes, sections, readPin, ...options } = exact();
+    const snapshot = service.personalReviewSnapshot(owner);
+    const task = snapshot.tasks.find(row => row.id === taskId);
+    if (!task) throw new AppError(404, 'That task is unavailable in this view.');
+    const evaluate = preparePersonalReview(artifactBytes, options), clock = { nowMs: () => Math.floor(performance.now()) };
+    return withSignal(request, reply, async signal => {
+      const result = await evaluatePersonalReview({ snapshot: { tasks: [task], truncated: false }, sections, evaluate,
+        authorize: () => authorize(request), signal, deadline: { clock, expiresAtMs: clock.nowMs() + 1000 } });
+      if (result.shown !== 1 || exact().readPin !== readPin
+          || JSON.stringify(service.personalReviewSnapshot(owner).tasks.find(row => row.id === taskId)) !== JSON.stringify(task))
+        throw new AppError(409, 'The task or view changed. Refresh before opening the task.');
+      return service.getTask(owner, taskId);
+    });
+  });
+  app.get('/api/personal-review/:extensionId/compare/:liveId/:draftId', async (request, reply) => {
+    noQuery(request);
+    const owner = authorize(request).userId, { extensionId, liveId, draftId } = request.params;
+    const pinned = lifecycle.personalReviewPair(owner, extensionId, liveId, draftId);
+    const prepare = ({ artifactBytes, sections, readPin, ...options }) =>
+      ({ sections, evaluate: preparePersonalReview(artifactBytes, options) });
+    let live, draft;
+    try { live = prepare(pinned.live); draft = prepare(pinned.draft); }
+    catch { throw new AppError(503, 'The exact task views are unavailable.'); }
+    const clock = { nowMs: () => Math.floor(performance.now()) };
+    return withSignal(request, reply, async signal => {
+      const snapshot = service.personalReviewSnapshot(owner);
+      const { pairs, truncated } = await evaluatePersonalReviewPair({ snapshot, live, draft,
+        authorize: () => authorize(request), signal, deadline: { clock, expiresAtMs: clock.nowMs() + 1000 } });
+      const current = lifecycle.personalReviewPair(owner, extensionId, liveId, draftId);
+      if (current.generation !== pinned.generation || current.selectionPins !== pinned.selectionPins
+          || current.draftVersion !== pinned.draftVersion
+          || current.draft.readPin !== pinned.draft.readPin
+          || JSON.stringify(service.personalReviewSnapshot(owner)) !== JSON.stringify(snapshot))
+        throw new AppError(409, 'Your tasks or saved task views changed. Retry the comparison.');
+      signal.throwIfAborted();
+      authorize(request);
+      const { counts, rows } = compareReviewRows(pairs);
+      const labels = side => new Map(side.sections.map(({ id, label }) => [id, label]));
+      const liveLabels = labels(live), draftLabels = labels(draft);
+      const label = (side, names) => side.state === 'SHOWN' ? { ...side, sectionLabel: names.get(side.sectionId) } : side;
+      return { liveId, draftId, counts, truncated, rows: rows.map((row, index) => {
+        const { title, projectName } = snapshot.tasks[index];
+        const left = label(row.live, liveLabels), right = label(row.draft, draftLabels);
+        const sectionLabelChanged = left.state === 'SHOWN' && right.state === 'SHOWN'
+          && left.sectionId === right.sectionId && left.sectionLabel !== right.sectionLabel;
+        return { ...row, live: left, draft: right, sectionLabelChanged, title, projectName };
+      }) };
     });
   });
   for (const [operation, fields] of Object.entries(operations)) app.post(`/api/extensions/:extensionId/${operation}`, async (request, reply) => {
@@ -444,15 +570,18 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     };
     app.post('/api/shared-studio/new-personal', request => {
       noQuery(request);
-      const { operationId, kind } = request.body ?? {};
+      const { operationId, kind, name } = request.body ?? {};
       const personalReview = kind === 'personal-review';
+      const named = Object.hasOwn(request.body ?? {}, 'name');
       if (typeof operationId !== 'string' || !/^[a-zA-Z0-9-]{1,128}$/.test(operationId)
-          || kind !== undefined && !personalReview || Object.keys(request.body).length !== (personalReview ? 2 : 1))
+          || kind !== undefined && !personalReview || Object.keys(request.body).length !== (personalReview ? 2 + Number(named) : 1)
+          || named && (!personalReview || typeof name !== 'string' || !name.isWellFormed() || name.includes('\0')
+            || !name.trim() || Array.from(name.trim()).length > 80))
         throw new AppError(400, 'Use an exact creation operation.');
       const actor = authorize(request).userId;
       const state = transaction(db, () => lifecycle.admit(actor, { extensionId: randomUUID(), operationId, personalReview,
-        hash: sharedStudioCreationHash(personalReview ? `review:${operationId}` : operationId),
-        name: personalReview ? 'Weekly review' : UNNAMED }, () => authorize(request)));
+        hash: sharedStudioCreationHash(named ? JSON.stringify([kind, name.trim()]) : personalReview ? `review:${operationId}` : operationId),
+        name: personalReview ? name?.trim() ?? 'Weekly review' : UNNAMED }, () => authorize(request)));
       return { extensionId: state.extension.id };
     });
     app.get('/api/shared-studio/:target', request => {
@@ -489,6 +618,27 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
       const args = context(request), [actor, key, lease] = args, id = discussion(request);
       const result = await withSignal(request, reply, signal => studio.prepareAgain(actor, key, request.body, lease, signal, id));
       return studioResponse(args, result);
+    });
+    app.post('/api/shared-studio/:target/undo-suggestion', { bodyLimit: 2048 }, request => {
+      const args = context(request), [actor, key, lease] = args;
+      return studioResponse(args, studio.undoSuggestion(actor, key, request.body, lease, discussion(request)));
+    });
+    app.get('/api/shared-studio/:target/suggestion-preview', async (request, reply) => {
+      const [actor, key, lease] = context(request);
+      const { discussion: id, runId, version, offerDigest, ...extra } = request.query;
+      if (Object.keys(extra).length || typeof version !== 'string' || !/^[1-9]\d*$/.test(version))
+        throw new AppError(400, 'Open the exact suggestion to check.');
+      return lifecycleResponse(await withSignal(request, reply, signal =>
+        studio.suggestionPreview(actor, key, { runId, expectedVersion: Number(version), offerDigest }, lease, signal, id)));
+    });
+    for (const command of ['apply-suggestion', 'save-suggestion']) app.post(`/api/shared-studio/:target/${command}`, { bodyLimit: 2048 }, async (request, reply) => {
+      const args = context(request), [actor, key, lease] = args, id = discussion(request);
+      return studioResponse(args, await withSignal(request, reply, signal =>
+        studio.applySuggestion(actor, key, request.body, lease, signal, id, command === 'apply-suggestion')));
+    });
+    app.get('/api/shared-studio/:target/suggestion-operations/:operationId', request => {
+      const args = context(request), [actor, key, lease] = args;
+      return studioResponse(args, studio.suggestionReceipt(actor, key, request.params.operationId, lease, discussion(request)));
     });
     for (const command of ['turn', 'confirm', 'cancel', 'approve', 'activate', 'disable', 'recheck']) app.post(`/api/shared-studio/:target/${command}`, async (request, reply) => {
       const args = context(request), [actor, key, lease] = args, id = discussion(request);

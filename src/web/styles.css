@@ -136,7 +136,7 @@ p {
   font-weight:600;
   white-space:nowrap;
 }
-.primary:hover:not(:disabled) {
+.primary:hover:not(:disabled, .destructive) {
   background:#35533e;
 }
 .secondary {
@@ -442,6 +442,7 @@ p {
 .project-form .form-line select { flex:1; min-width:0; }
 .team-members, .project-delete { overflow-wrap:anywhere; }
 .detail.project-delete { width:min(480px,calc(100vw - 32px)); }
+.detail-actions .destructive { background:var(--rust); border-color:var(--rust); color:white; }
 .project-delete .member-content { display:grid; gap:12px; padding:16px 20px; }
 .team-members .member-content { display:grid; gap:12px; padding:20px 28px; }
 .team-members form { gap:10px; }
@@ -517,7 +518,7 @@ p {
 .task-applied-filters { flex-basis:100%; font-size:13px; color:var(--muted); overflow-wrap:anywhere; }
 .task-filter { flex:none; position:static; }
 .task-filter .tool-menu-content { right:20px; left:auto; top:100%; }
-.task-filter .tool-menu-content label { display:block; }
+.task-filter .tool-menu-content label { display:block; margin-bottom:4px; }
 .task-search-status {
   color:var(--muted);
   font-size:13px;
@@ -1023,10 +1024,22 @@ p {
   .task-search-form label { flex:1 1 120px; }
 }
 .task-main[hidden], .studio-main[hidden] { display:none; }
+.task-projects .task-view-launcher { align-self:flex-start; margin-bottom:12px; }
+.task-view-intro { padding:16px; border:1px solid var(--line); border-radius:8px; }
+.task-view-intro h2 { font-size:16px; }
+.task-view-setup { display:grid; gap:12px; justify-items:start; }
+.task-view-preview { padding:12px 0; border-bottom:1px solid var(--line); margin-bottom:12px; }
+@media (max-width:900px) {
+  .task-projects .task-view-launcher { order:-1; align-self:center; margin-bottom:0; white-space:nowrap; }
+}
 .personal-review-content { width:100%; max-width:780px; margin-inline:auto; padding:16px var(--edge, 16px); overflow-wrap:anywhere; }
 .personal-review-content > * + * { margin-top:12px; }
 .personal-review-actions,.personal-review-version { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; }
 .personal-review-version select { max-width:100%; }
+.task-view-settings { background:white; border:1px solid var(--line); border-radius:8px; padding:12px; }
+.personal-review:has(.task-view-settings) { scroll-padding-block:16px 106px; }
+.task-view-settings fieldset { margin:12px 0; border:1px solid var(--line); border-radius:8px; }
+.task-view-settings-actions { position:sticky; bottom:0; display:flex; flex-wrap:wrap; gap:8px; padding:8px 0; background:white; }
 .personal-review-section .task-list > li { padding:10px 0; border-bottom:1px solid var(--line); }
 .collection-heading { min-height:57px; margin:0 calc(-1 * var(--edge)) 16px; padding:6px var(--edge); display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--line); }
 .customizations-main h1 { font-size:18px; letter-spacing:-.01em; }
@@ -1042,7 +1055,7 @@ p {
 .customization-scope label { margin:0; }
 .customization-scope .muted { margin:0; }
 .customization-actions { flex-direction:row; align-items:center; }
-@media (max-width:900px) { .customization-scope { display:block; } }
+@media (max-width:900px) { .customization-scope { display:block; } .customization-scope label { margin-bottom:4px; } }
 .customizations-main > :not(.collection-heading) { max-width:none; }
 .customization-card { grid-template-columns:minmax(0,1fr) auto; gap:4px 24px; padding:14px 0; }
 .customization-title { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; }

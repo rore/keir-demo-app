@@ -73,8 +73,7 @@ export default function Customizations({ request, changed, beforeSelectionChange
       if (lifetime.current !== turn) return;
       if (next.owner.id !== ownerId) throw new Error("Customization owner mismatch");
       setState(old => old ? { ...old, items: [...old.items, ...next.items.filter(item => !old.items.some(row => row.extension?.id === item.extension?.id))],
-        ...(next.items.some(item => item.extension?.hookId === "PersonalReview") &&
-          { selections: { ...old.selections, PersonalReview: next.selections?.PersonalReview } }), next: next.next } : old);
+        next: next.next } : old);
       setLoadedItems(true);
     } catch {
       if (lifetime.current === turn) setMoreError("Earlier saved work could not be loaded. Your current list is kept; try Load more again.");
@@ -172,7 +171,7 @@ export default function Customizations({ request, changed, beforeSelectionChange
       : !state ? <p className="customization-empty" role="status">Loading your customizations…</p> : !visible.length ? !state.next && <div className="customization-empty"><p>No Personal customizations yet.</p>
         <p>A customization is a rule Daymark follows{state.executionAvailability?.tasks && " when you add or complete a task"}. Describe it in your own words. You review it and its examples before anything is on.</p>
         {state.executionAvailability?.tasks && <Suggestions />}</div> : visible.map(item => {
-        const selection = state.selections ? state.selections[item.extension!.hookId ?? ""] : state.selection;
+        const selection = item.reviewSelection ?? (state.selections ? state.selections[item.extension!.hookId ?? ""] : state.selection);
         const selected = selection?.revision;
         const selectedItem = selected?.extensionId === item.extension!.id;
         const inUse = selectedItem && selection?.eligible && !item.retired;
@@ -187,7 +186,7 @@ export default function Customizations({ request, changed, beforeSelectionChange
            : draftBlocked && !selectedItem ? "Draft unavailable · Off"
            : selectedItem ? inUse ? changes ? item.approved ? "In use · Approved changes ready to turn on" : "In use · Changes in progress" : "In use" : "Couldn’t check what’s in use"
           : item.turnedOff ? "Turned off" : item.approved ? "Approved · Off" : item.draft ? "Draft · Off" : item.extension!.hookId ? "Off" : item.unused ? "Not sent yet" : "In discussion";
-        const name = item.displayName ?? item.extension!.name;
+         const name = item.displayName ?? item.extension!.name;
         const waiting = !item.retired && (item.waiting === "proposal" ? "A new proposal is waiting for your review." : item.waiting === "expired" ? "The last proposal can no longer be confirmed. Open it to ask again." : item.waiting === "reply" ? "The assistant replied. It is waiting for you." : "");
         return <article key={item.extension!.id} className="customization-card" aria-label={name}>
           <div className="customization-copy"><div className="customization-title"><h2>{name}</h2><span className={`state-badge ${inUse ? "in-use" : ""}`}>{status}</span></div>

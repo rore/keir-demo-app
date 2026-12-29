@@ -5,16 +5,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { backup } from 'node:sqlite';
-import { setImmediate } from 'node:timers/promises';
+import { setImmediate, setTimeout } from 'node:timers/promises';
 import { compareMiniApp } from '@keir/runtime-node/mini-app';
 import { createCompiler } from '../src/compiler.mjs';
 import { daymarkSemantics } from '../src/host-semantics.mjs';
 import { describeCatalog } from './fixtures/host-semantics.mjs';
 import { daymarkCaseFacts, daymarkFeasibilityCatalog, daymarkPublishedDefinition } from '../src/feasibility-catalog.mjs';
 import { PREPARED_MINI_APP, PreparationError, preparePublishedMiniApp, validateScopedOperations } from '../src/mini-app-preparation.mjs';
-import { checkMiniApp, miniAppEligible, observeTeamMiniAppCase, personalMiniAppIsolation, readPersonalMiniApp, teamMiniAppIsolation,
+import { checkMiniApp, miniAppEligible, observeTeamMiniAppCase, personalMiniAppIsolation, readPersonalMiniApp, readTeamMiniApp, teamEventIsolation, teamMiniAppIsolation,
   validatePersonalMiniAppPlan, validateTeamMiniAppPlan } from '../src/mini-app-native-check.mjs';
-import { DAYMARK_PACKET_PIN, loadPreparationPacket, readDaymarkPreparationPacket, readPackagedPreparationPacket } from '../src/preparation-packet.mjs';
+import { DAYMARK_PACKET_PIN, loadDaymarkPreparationPacket, loadPreparationPacket, readDaymarkPreparationPacket,
+  readPackagedPreparationPacket, SHARED_PACKET_PIN } from '../src/preparation-packet.mjs';
 import { beforeCreateOffer, correction } from './fixtures/shared-before-create.mjs';
 import { createApp } from '../src/app.mjs';
 import { createAuthoringService } from '../src/authoring-service.mjs';
@@ -109,8 +110,8 @@ async function preparationInput() {
 }
 
 test('Daymark defaults to the installed packet and honors a pinned explicit override without fallback', async t => {
-  const installed = await preparationInput();
-  assert.deepEqual(await readDaymarkPreparationPacket(), installed);
+  const installed = await readDaymarkPreparationPacket();
+  assert.equal((await loadDaymarkPreparationPacket(installed)).manifestDigest, SHARED_PACKET_PIN);
   assert.equal(installed.manifestDigest, DAYMARK_PACKET_PIN);
   assert.equal(DAYMARK_PACKET_PIN, 'sha256:31eb1773c3aeda291d7c7fa06eccb13336886fafc8edda3f3425b5c1ed831d7d');
 
@@ -123,13 +124,33 @@ test('Daymark defaults to the installed packet and honors a pinned explicit over
     [join(directory, 'docs/agents/keir-authoring-conversation-v1.md'), installed.conversationInstructions],
     [join(directory, 'docs/agents/keir-authoring-skill-v3.json'), installed.manifestBytes],
     [join(directory, 'docs/specs/language.md'), installed.referenceBytes],
-    [join(directory, 'authoring/prepare-candidate-v3.mjs'), installed.toolBytes],
-    [join(directory, 'authoring/host-semantics.mjs'), installed.semanticsBytes],
-    [join(directory, 'authoring/review.mjs'), installed.reviewBytes],
+     [join(directory, 'authoring/prepare-candidate-v3.mjs'), installed.toolBytes],
+     [join(directory, 'authoring/host-semantics.mjs'), installed.semanticsBytes],
+     [join(directory, 'authoring/review.mjs'), installed.reviewBytes],
+    [join(directory, 'docs/agents/keir-authoring-skill-v4.json'), installed.evaluationManifest],
+    [join(directory, 'docs/agents/keir-evaluation.md'), installed.evaluationInstructions],
+    [join(directory, 'authoring/evaluation-packet.mjs'), installed.evaluationTools],
+    [join(directory, 'authoring/review-evaluation.mjs'), installed.evaluationReview],
+    [join(directory, 'docs/agents/keir-authoring-skill-v5-current.json'), installed.settingsManifest],
+    [join(directory, 'docs/agents/keir-settings.md'), installed.settingsInstructions],
+    [join(directory, 'authoring/configured-packet.mjs'), installed.settingsTools],
+    [join(directory, 'authoring/review-configured.mjs'), installed.settingsReview],
+    [join(directory, 'docs/agents/keir-authoring-skill-v6.json'), installed.currentEvaluationManifest],
+    [join(directory, 'docs/agents/keir-evaluation-v6.md'), installed.currentEvaluationInstructions],
+    [join(directory, 'authoring/review-evaluation-v6.mjs'), installed.currentEvaluationReview],
+    [join(directory, 'docs/agents/keir-authoring-skill-v7.json'), installed.evaluationV7Manifest],
+    [join(directory, 'docs/agents/keir-evaluation-v7.md'), installed.evaluationV7Instructions],
+    [join(directory, 'authoring/review-evaluation-v7.mjs'), installed.evaluationV7Review],
+    [join(directory, 'docs/agents/keir-authoring-loop-v8.json'), installed.sharedManifest],
+    [join(directory, 'docs/agents/keir-authoring-loop-v8.md'), installed.sharedInstructions],
+     [join(directory, 'authoring/shared-loop-v8.mjs'), installed.sharedTools],
+     [join(directory, 'docs/agents/keir-authoring-loop-v9.json'), installed.sharedV9Manifest],
+     [join(directory, 'authoring/review-configured-v9.mjs'), installed.sharedV9Review],
   ]) writeFileSync(path, bytes);
-  assert.ok(await loadPreparationPacket(await readDaymarkPreparationPacket(directory), { current: true }));
+  assert.deepEqual(await readDaymarkPreparationPacket(directory), installed);
+  assert.equal((await loadDaymarkPreparationPacket(await readDaymarkPreparationPacket(directory))).manifestDigest, SHARED_PACKET_PIN);
   writeFileSync(skill, 'corrupt skill');
-  assert.equal(await loadPreparationPacket(await readDaymarkPreparationPacket(directory)), null);
+  assert.equal(await loadDaymarkPreparationPacket(await readDaymarkPreparationPacket(directory)), null);
   assert.equal(await readDaymarkPreparationPacket(''), null);
   assert.equal(await readDaymarkPreparationPacket(join(directory, 'missing')), null);
 });
@@ -244,14 +265,14 @@ test('Personal proof readers keep the scalar and per-hook formats distinct', asy
 });
 
 test('prepared Personal lifecycle events settle exact V1 and V2 admissions through Shared Studio and native Tasks', async t => {
-  const preparation = await preparationInput();
+  const preparation = await readDaymarkPreparationPacket();
   const db = openData(':memory:'), actor = 'maya', origin = 'http://127.0.0.1:32089';
   const projectId = taskService(db).listProjects(actor).find(item => item.mode === 'PERSONAL').id;
   const hooks = ['TaskCreated', 'TaskCompleted'], candidates = [];
   const config = readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
     KEIR_AI_MAX_USD: '2', OPENAI_API_KEY: 'offline-fixture' });
   const open = packet => createApp({ db, origin, authoring: {
-    config, preparation: packet,
+    config, preparation: packet, exampleClock: () => 0,
     async fetchImpl(_, { body }) {
       const { input, tools } = JSON.parse(body);
       assert.deepEqual(tools.map(tool => tool.name), ['ask_clarification', 'prepare_candidate']);
@@ -282,7 +303,8 @@ test('prepared Personal lifecycle events settle exact V1 and V2 admissions throu
           { step: 'Complete', facts: { ...facts, status: 'COMPLETED',
             tags: match ? [...tags, `saved-${label}`, `completed-${label}`] : tags } }] };
       });
-      const candidate = { snapshot, base, programs, cases, agreement: { outcomes: ['Tag intake tasks at save and completion.'], exclusions: ['Other tasks stay unchanged.'] } };
+       const candidate = { snapshot, base, programs, cases, agreement: { outcomes: ['Tag intake tasks at save and completion.'], exclusions: ['Other tasks stay unchanged.'],
+         dependencies: [{ outcome: 1, hooks, mode: 'independent', links: [] }] } };
       candidates.push(candidate);
       return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
         output: [{ type: 'function_call', name: 'prepare_candidate', call_id: label, arguments: JSON.stringify(candidateArgs(candidate, requestTool(JSON.parse(body)))) }] });
@@ -312,7 +334,7 @@ test('prepared Personal lifecycle events settle exact V1 and V2 admissions throu
     do {
       const found = await read();
       if (ready(found)) return found;
-      await setImmediate();
+      await setTimeout(10);
     } while (performance.now() < limit);
     assert.fail('Native settlement did not finish.');
   }
@@ -471,8 +493,8 @@ test('loads the exact Core preparation tool only with the independently pinned e
   });
 });
 
-test('edition-3 rejects malformed and unknown calls without another dispatch', async t => {
-  const preparation = await preparationInput();
+test('the shared packet rejects malformed and unknown calls without another dispatch', async t => {
+  const preparation = await readDaymarkPreparationPacket();
   const db = openData(':memory:');
   const { id } = taskService(db).createProject('maya', { name: 'Preparation Team', mode: 'TEAM' });
   const origin = 'http://127.0.0.1:32089', base = `/api/shared-studio/${encodeURIComponent(`TEAM:${id}`)}`;
@@ -518,7 +540,7 @@ test('edition-3 rejects malformed and unknown calls without another dispatch', a
       if (conversation.status !== 'RUNNING') return conversation;
       await setImmediate();
     }
-    assert.fail('Edition-3 Send did not settle.');
+    assert.fail('Shared authoring Send did not settle.');
   };
   let discussion = 'new', version = 0;
   for (const text of ['Missing candidate', 'Wrong type', 'Extra authority', 'Invalid candidate', 'Unknown tool']) {
@@ -532,7 +554,8 @@ test('edition-3 rejects malformed and unknown calls without another dispatch', a
     assert.deepEqual(requests[version].tools.map(tool => tool.name), ['ask_clarification', 'prepare_candidate']);
     assert.deepEqual(db.prepare('SELECT kind,outcome,reserved_micros FROM authoring_dispatches WHERE run_id=? ORDER BY ordinal')
       .all(blocked.runId).map(row => Object.values(row)), [
-      ['provider', 'SUCCESS', config.reserveMicros], ['tool', 'REJECTED', 0],
+      ['provider', 'SUCCESS', config.reserveMicros],
+      ...(text === 'Unknown tool' ? [] : [['tool', 'REJECTED', 0]]),
     ]);
     discussion = blocked.id;
     version = blocked.version;
@@ -579,8 +602,11 @@ test('a diagnosed literal annotation cannot be used to change the candidate', as
     const handler = miniAppAuthoringHandler(packet, { described: describedBy(packet, target), examine: async () => ({ status: 'PASSED', gaps: [] }), base, target, isolation: teamMiniAppIsolation, check() {}, resolveDefinition: () => definition,
       validatePlan: (programs, cases) => validateTeamMiniAppPlan(programs, cases, base),
       compiler: { async compile() { assert.equal(++compiles, 1); return compiled; } } });
-    await assert.rejects(run(handler, candidate), {
-      stopRepair: false, diagnostics: [{ code: 'NOMINAL_MISMATCH', path: '/programs/0/source/return/record/message' }],
+    await assert.rejects(run(handler, candidate), error => {
+      assert.equal(error.stopRepair, false);
+      assert.deepEqual(error.diagnostics, [{ code: 'NOMINAL_MISMATCH', path: '/programs/0/source/return/record' }]);
+      assert.match(error.repairHint, /\/return\/record\/message requires String\. Remove the type annotation\./);
+      return true;
     });
     const revised = structuredClone(candidate);
     const corrected = JSON.parse(revised.programs[0].source);
@@ -628,7 +654,7 @@ test('one correction may change only the place that was rejected', async () => {
   assert.deepEqual(unavailable.diagnostics, [{ code: 'OPERATION_NOT_AVAILABLE', path: '/cases/2/actions/0/operation' }]);
   assert.equal(unavailable.stopRepair, true);
   for (const [first, path, hint, other] of [
-    [badProgram, '/programs/0/source/return/record', /compiler rejected .*only that place and keep the agreed behavior/, value => value.cases[0].actions[0].facts.effect = 'NONE'],
+    [badProgram, '/programs/0/source/return/record', /\/return\/record\/status\/cel: TYPE_MISMATCH.*Change only that CEL expression; keep all other fields, cases and expected results unchanged/, value => value.cases[0].actions[0].facts.effect = 'NONE'],
     [badProgram, '/programs/0/source/return/record', /./, value => Object.assign(value.programs[0], { entrypoint: 'TaskCompleted' })],
     [badProgram, '/programs/0/source/return/record', /./, value => value.programs[0].steps[1].let.cel = "task.priority != 'low' && !has(task.dueAt)"],
     [badCase, '/candidate/cases/1/id', /needs a letter.*only that place and keep every expected result/, value => value.programs[0].name = 'renamed'],
@@ -837,11 +863,23 @@ test('prepared Team linked work checks native ordering and recovers only confirm
     ...['Child', 'Done'].map(step => ({ step, facts: { ...fact, status: 'COMPLETED', statusCode: 200 } })),
   ] }];
   const candidate = { snapshot, base: 'fixture', programs, cases, agreement: { outcomes: ['Finish linked work first.'], exclusions: [] } };
-  const { artifacts, bundleDigest } = await preparePublishedMiniApp(candidate, { compiler, check() {}, resolveDefinition: resolve,
-    validatePlan: (programs, cases) => capability.validatePreparedPlan(actor, projectId, programs, cases, base) });
+  const packet = await loadDaymarkPreparationPacket(await readDaymarkPreparationPacket());
+  const { artifacts, bundleDigest } = await preparePublishedMiniApp(candidate, { compiler, packet, check() {}, resolveDefinition: resolve,
+     validatePlan: (programs, cases) => capability.validatePreparedPlan(actor, projectId, programs, cases, base) });
+  const described = describedBy(packet, target)();
+  const relationships = described.semantics.relationships;
+  const relationship = relationships.findIndex(({ to }) => to === 'tasks.linkedTask.status');
+  assert.ok(relationship >= 0);
+  const from = { hook: 'TaskCreated', step: 'make' }, to = { hook: 'TaskBeforeComplete', step: 'linked' };
+  candidate.agreement.dependencies = [{ outcome: 1, mode: 'linked', hooks: [from.hook, to.hook],
+    links: [{ relationship, from, to, example: 'Order' }] }];
+  const resolveLinks = semantics => packet.reviewDependencies(candidate, described.entries, semantics, teamEventIsolation);
+  const { dependencies } = resolveLinks(described.semantics);
+  assert.deepEqual(dependencies?.[0]?.links?.[0]?.declaration, relationships[relationship]);
+  assert.ok(resolveLinks({ ...described.semantics, relationships: relationships.filter((_, index) => index !== relationship) }).problem);
   const authorize = () => actor;
   const { evidenceId, eligible, draftVersion, revisionId } = await capability.confirmPreparedMiniApp(actor, projectId,
-    { base, source: { programs, cases, agreement: candidate.agreement }, artifacts, bundleDigest }, authorize);
+    { base, source: { programs, cases, agreement: candidate.agreement, preparation: SHARED_PACKET_PIN, review: { dependencies } }, artifacts, bundleDigest }, authorize);
   const { report } = capability.evidence(actor, projectId, evidenceId, authorize);
   assert.equal(eligible, true, JSON.stringify(report));
   assert.deepEqual(report.cases[0].invocations, [
@@ -849,6 +887,11 @@ test('prepared Team linked work checks native ordering and recovers only confirm
     { step: 'Done', entrypoint: 'TaskBeforeComplete' },
   ]);
   assert.match(report.cases[0].nativeEvents[0].receiptDigest, /^sha256:/);
+  const savedSource = capability.source(actor, projectId, revisionId, authorize).sourceBundle;
+  const savedBundle = readTeamMiniApp(projectId, savedSource, artifacts);
+  assert.equal(miniAppEligible(savedBundle, report), true);
+  const reversed = [{ ...dependencies[0], links: [{ ...dependencies[0].links[0], from: to, to: from }] }];
+  assert.equal(miniAppEligible({ ...savedBundle, dependencies: reversed }, report), false);
 
   const decision = { revisionId, evidenceId, cases, expectedDraftVersion: draftVersion,
     expectedSelectionGeneration: 0, expectedSelectionRevisionId: null };

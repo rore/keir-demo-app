@@ -32,7 +32,7 @@ const fields = page => ({
   notes: page.getByLabel('Notes', { exact: true }),
   tags: page.getByLabel('Tags', { exact: true }),
   priority: page.getByLabel('Priority', { exact: true }),
-  dueTime: page.getByLabel('Due time', { exact: true }),
+  dueTime: page.getByLabel('Due date and time', { exact: true }),
 });
 const first = { title: 'Prepare the brief', notes: '  Bring the reference notes.  ', tags: ' Client, review, CLIENT ', priority: 'high', dueTime: '2028-02-29T12:42:37.123' };
 const newer = { title: 'Review the brief', notes: 'Keep these newer notes.', tags: 'next, review', priority: 'low', dueTime: '2028-03-01T09:10:11.456' };
@@ -52,7 +52,7 @@ async function fillDraft(page, values) {
 }
 async function expectDraft(page, values) {
   for (const [name, value] of Object.entries(values)) await expect(fields(page)[name]).toHaveValue(value);
-  await expect(page.locator('#edit-due-zone')).toContainText('Enter a local time.');
+  await expect(page.locator('#edit-due-zone')).toContainText('Uses your local time zone.');
 }
 async function holdCreateResponse(page, rejection) {
   let release, observed, delivered;
@@ -245,18 +245,18 @@ for (const [layout, viewport] of Object.entries({ desktop: { width: 1440, height
     await button(page, 'Details').click();
     await fillDraft(page, first);
     await createDialog(page).getByRole('button', { name: 'Add task', exact: true }).click();
-    await expect(createDialog(page).getByRole('alert')).toContainText("We couldn't confirm whether this task was added.");
+    await expect(createDialog(page).getByRole('alert')).toContainText('We’re not sure this task was added.');
     await expect(button(page, 'Retry same attempt')).toHaveCount(0);
     await fillDraft(page, newer);
     await expect(createDialog(page).getByRole('button', { name: 'Add task', exact: true })).toBeDisabled();
-    await button(page, 'Check result').click();
+    await button(page, 'Check again').click();
     await expect(button(page, 'Retry same attempt')).toBeEnabled();
     expect(requests).toHaveLength(1);
     expect(demo.db.prepare('SELECT count(*) AS n FROM task_create_operations').get().n).toBe(0);
     await expectDraft(page, newer);
     await page.screenshot({ path: test.info().outputPath('unresolved-create-recovery.png') });
     await button(page, 'Retry same attempt').click();
-    await expect(button(page, 'Check result')).toHaveCount(0);
+    await expect(button(page, 'Check again')).toHaveCount(0);
     await expectDraft(page, newer);
     expect(requests).toHaveLength(2);
     expect(requests[1]).toEqual(requests[0]);
@@ -324,14 +324,14 @@ for (const [layout, viewport] of Object.entries({ desktop: { width: 1440, height
     await button(page, 'Details').click();
     await fillDraft(page, first);
     await createDialog(page).getByRole('button', { name: 'Add task', exact: true }).click();
-    await expect(button(page, 'Check result')).toBeVisible();
+    await expect(button(page, 'Check again')).toBeVisible();
     await expect(createDialog(page).getByRole('button', { name: 'Close', exact: true })).toBeEnabled();
     await expect(createDialog(page).getByRole('status')).toHaveText("Closing this form won't stop the original save if it is still running.");
     await fillDraft(page, newer);
     let readbacks = 0;
     page.on('request', request => { if (request.method() === 'GET' && request.url().includes('/api/task-create-operations/')) readbacks++; });
     const held = await holdReadbackResponse(page);
-    await button(page, 'Check result').click();
+    await button(page, 'Check again').click();
     await held.started;
     await page.keyboard.press('Enter');
     expect(readbacks).toBe(1);
@@ -341,7 +341,7 @@ for (const [layout, viewport] of Object.entries({ desktop: { width: 1440, height
     await expect(confirmation).toBeFocused();
     await expect(confirmation).toBeInViewport();
     await expectDraft(page, newer);
-    await expect(button(page, 'Check result')).toHaveCount(0);
+    await expect(button(page, 'Check again')).toHaveCount(0);
     await expect(createDialog(page).getByRole('button', { name: 'Cancel', exact: true })).toBeEnabled();
     await page.screenshot({ path: test.info().outputPath('confirmed-recovery-focus.png') });
   });
@@ -353,10 +353,10 @@ for (const [layout, viewport] of Object.entries({ desktop: { width: 1440, height
     await button(page, 'Details').click();
     await fillDraft(page, first);
     await createDialog(page).getByRole('button', { name: 'Add task', exact: true }).click();
-    await expect(button(page, 'Check result')).toBeVisible();
+    await expect(button(page, 'Check again')).toBeVisible();
     await fillDraft(page, newer);
     const held = await holdReadbackResponse(page);
-    await button(page, 'Check result').click();
+    await button(page, 'Check again').click();
     await held.started;
     try { await fields(page).notes.fill('Keep typing these newer notes.'); }
     finally { await held.deliver(); }
@@ -372,19 +372,19 @@ test('lost create response survives native restart and reauthentication without 
   await button(page, 'Details').click();
   await fillDraft(page, first);
   await createDialog(page).getByRole('button', { name: 'Add task', exact: true }).click();
-  await expect(button(page, 'Check result')).toBeVisible();
+  await expect(button(page, 'Check again')).toBeVisible();
   await fillDraft(page, newer);
   expect(saved().title).toBe(first.title);
   demo.db.prepare('UPDATE tasks SET title=?,notes=? WHERE id=?').run('A later saved title', 'Later saved notes', saved().id);
   const operation = demo.db.prepare('SELECT operation_id FROM task_create_operations').get().operation_id;
   await demo.restart();
-  await button(page, 'Check result').click();
+  await button(page, 'Check again').click();
   await expect(page.getByRole('button', { name: 'Continue as Maya' })).toBeVisible();
   await page.getByRole('button', { name: 'Continue as Maya' }).click();
   await expect(createDialog(page)).toBeVisible();
   await expectDraft(page, newer);
-  await button(page, 'Check result').click();
-  await expect(button(page, 'Check result')).toHaveCount(0);
+  await button(page, 'Check again').click();
+  await expect(button(page, 'Check again')).toHaveCount(0);
   await expectDraft(page, newer);
   await button(page, 'Cancel').click();
   await expect(page.locator('.task-open').filter({ hasText: 'A later saved title' })).toBeVisible();
@@ -398,10 +398,10 @@ test('recovered creation snapshot cannot restore a task that was deleted', async
   const saved = await loseCommittedResponse(page);
   await page.getByLabel('New task title', { exact: true }).fill(first.title);
   await page.locator('.quick-add').getByRole('button', { name: /^Add task/ }).click();
-  await expect(button(page, 'Check result')).toBeVisible();
+  await expect(button(page, 'Check again')).toBeVisible();
   demo.db.prepare('DELETE FROM task_events WHERE source_task_id=?').run(saved().id);
   demo.db.prepare('DELETE FROM tasks WHERE id=?').run(saved().id);
-  await button(page, 'Check result').click();
+  await button(page, 'Check again').click();
   await expect(createDialog(page)).not.toBeVisible();
   await expect(page.getByRole('status').filter({ hasText: 'The original save was confirmed. This task is no longer available in this project.' })).toBeVisible();
   await expect(page.locator('.task-open').filter({ hasText: first.title })).toHaveCount(0);
@@ -416,10 +416,10 @@ test('real exclusive reset invalidates the retained project binding after reauth
   await button(page, 'Details').click();
   await fillDraft(page, first);
   await createDialog(page).getByRole('button', { name: 'Add task', exact: true }).click();
-  await expect(button(page, 'Check result')).toBeVisible();
+  await expect(button(page, 'Check again')).toBeVisible();
   await demo.reset();
   expect(demo.db.prepare('SELECT count(*) AS n FROM projects WHERE id=?').get(originalProject).n).toBe(0);
-  await button(page, 'Check result').click();
+  await button(page, 'Check again').click();
   await expect(page.getByRole('button', { name: 'Continue as Maya' })).toBeVisible();
   await page.getByRole('button', { name: 'Continue as Maya' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'The project for the previous task addition is no longer available.' })).toBeVisible();
@@ -428,7 +428,7 @@ test('real exclusive reset invalidates the retained project binding after reauth
   await button(page, 'Details').click();
   await expect(fields(page).title).toHaveValue('');
   await expect(button(page, 'Retry same attempt')).toHaveCount(0);
-  await expect(button(page, 'Check result')).toHaveCount(0);
+  await expect(button(page, 'Check again')).toHaveCount(0);
   expect(demo.db.prepare('SELECT count(*) AS n FROM task_create_operations').get().n).toBe(0);
   expect(demo.db.prepare('SELECT count(*) AS n FROM tasks WHERE title=?').get(first.title).n).toBe(0);
 });
@@ -439,7 +439,7 @@ test('a mismatched terminal envelope cannot authorize a new attempt', async ({ p
     json: { operationId: '00000000-0000-4000-8000-000000000000', state: 'NOT_CREATED', code: 'RULE_DENIED', message: 'Do not attach this message to another attempt.' } }), { times: 1 });
   await page.getByLabel('New task title', { exact: true }).fill(first.title);
   await page.locator('.quick-add').getByRole('button', { name: /^Add task/ }).click();
-  await expect(createDialog(page).getByRole('alert')).toHaveText("We couldn't confirm whether this task was added. Your entries are still here.");
+  await expect(createDialog(page).getByRole('alert')).toHaveText('We’re not sure this task was added. Your entries are still here.');
   await expect(createDialog(page).getByRole('button', { name: 'Add task', exact: true })).toBeDisabled();
   await expect(button(page, 'Retry same attempt')).toHaveCount(0);
 });
@@ -449,9 +449,9 @@ test('access rejection suspends unresolved recovery without authorizing another 
   await page.route('**/api/tasks', route => route.abort('failed'), { times: 1 });
   await page.getByLabel('New task title', { exact: true }).fill(first.title);
   await page.locator('.quick-add').getByRole('button', { name: /^Add task/ }).click();
-  await expect(button(page, 'Check result')).toBeVisible();
+  await expect(button(page, 'Check again')).toBeVisible();
   await page.route('**/api/task-create-operations/*', route => route.fulfill({ status: 404, json: { message: 'That item is not available.' } }), { times: 1 });
-  await button(page, 'Check result').click();
+  await button(page, 'Check again').click();
   await expect(createDialog(page).getByRole('alert')).toContainText('could not be checked with your current access');
   await expect(createDialog(page).getByRole('button', { name: 'Add task', exact: true })).toBeDisabled();
   await expect(button(page, 'Retry same attempt')).toHaveCount(0);

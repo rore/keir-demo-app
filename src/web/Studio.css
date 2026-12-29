@@ -413,6 +413,7 @@
 .studio-panes.alone { grid-template-columns: minmax(0, 820px); justify-content: center; }
 .studio-talk { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .studio-talk > :is(.shared-studio-tools, .shared-request-progress, .rs-setup-notice, p) { padding-inline: var(--studio-gutter); }
+.studio-request-options { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-inline: var(--studio-gutter); }
 .studio-talk > .shared-studio-tools:not(:has(*)) { display: none; }
 .studio-talk .rs-message { margin-bottom: 14px; }
 .studio-talk .rs-message > strong { margin-bottom: 4px; font: 600 12px/1.5 Inter, "Segoe UI", Arial, sans-serif; text-transform: none; letter-spacing: 0; }
@@ -429,9 +430,11 @@
 .studio-rule .shared-proposal { margin: 0; padding: 0; border: 0; }
 .studio-rule .shared-decision { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0 0 14px; padding: 12px 0; background: #f8f7f3; box-shadow: -24px 0 #f8f7f3, 24px 0 #f8f7f3; position: sticky; top: 0; z-index: 2; border-bottom: 1px solid var(--line); }
 .studio-rule .shared-decision > :is(h3, p) { margin: 0; }
+.studio-rule .shared-decision > p:empty { display:none; }
 .studio-rule .shared-decision > div:empty { display: none; }
 .studio-rule .shared-decision > h3 { font-size: 18px; }
 .studio-rule .shared-decision > :is(button, div:has(button)) { margin: 0 0 0 auto; }
+.checked-suggestion-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
 .studio-rule .shared-decision > .shared-action-note { flex-basis: 100%; font-size: 13px; order: 9; }
 .studio-rule section[aria-label="What changes"] { background: white; border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; }
 .studio-rule section[aria-label="What changes"] h4 { margin-top: 0; }
@@ -469,6 +472,7 @@
   .shared-completion-studio .rs-chat-head .shared-studio-tools { gap: 14px; }
   .studio-rule .shared-decision { row-gap: 10px; }
   .studio-rule .shared-decision > button.rs-primary { flex-basis: 100%; }
+  .checked-suggestion-actions { flex-basis:100%; }
 }
 .read-studio .studio-link { min-height: 0; padding: 2px 0; margin: 0; border: 0; background: none; color: var(--green); text-decoration: underline; text-underline-offset: 3px; font-size: inherit; }
 .studio-rule .shared-proposal > .studio-link { margin-top: 12px; font-size: 14px; }
@@ -483,6 +487,7 @@
 .studio-rule .rule-parts > section, .studio-rule section[aria-label="What changes"] > section { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 0 16px; }
 .studio-rule :is(.rule-parts, section[aria-label="What changes"]) > section > * { grid-column: 2; }
 .studio-rule :is(.rule-parts, section[aria-label="What changes"]) > section > h5 { grid-column: 1; grid-row: 1 / span 3; margin: 0; font-size: 13px; line-height: 1.6; font-weight: 600; color: var(--muted); }
+.studio-rule .rule-parts > section:not(:has(> h5)) { display:block; }
 .studio-rule section[aria-label="What changes"] > section { padding: 8px 0; }
 .studio-rule section[aria-label="What changes"] > section + section { border-top: 1px solid var(--line); }
 .studio-rule section[aria-label="What changes"] > section > p { margin: 0; color: var(--ink); font-weight: 600; }

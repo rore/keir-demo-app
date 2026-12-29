@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createAuthoring, sqliteStore } from '@keir/authoring';
+import { loadPreparationPacket, readPackagedPreparationPacket } from '@keir/authoring/preparation-packet';
 
 const host = {
   id: 'sample',
@@ -9,11 +10,8 @@ const host = {
   isolation: () => ({ operations: [] }),
   semantics: () => null,
 };
-const packet = {
-  instructions: 'Test',
-  readHostSemantics: () => ({ entries: [] }),
-  prepareCandidateTool: () => ({ name: 'prepare_candidate' }),
-};
+const packet = await loadPreparationPacket(await readPackagedPreparationPacket({ current: true }), { current: true });
+assert.ok(packet);
 const session = { actor: 'owner', sessionId: 'browser', authorize() {} };
 const input = { version: 0, operationId: 'op', action: 'send', text: 'What can I do?' };
 const reply = { calls: [], text: 'No actions available.', usage: { inputTokens: 1, outputTokens: 1 } };

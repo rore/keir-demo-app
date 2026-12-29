@@ -8,7 +8,7 @@ import { daymarkSemantics, requireCompatibleSemantics, semanticsStatus } from '.
 import { createCompiler } from '../src/compiler.mjs';
 import { readTeamMiniApp } from '../src/mini-app-native-check.mjs';
 import { PREPARED_MINI_APP, preparePublishedMiniApp } from '../src/mini-app-preparation.mjs';
-import { loadPreparationPacket, readPackagedPreparationPacket } from '../src/preparation-packet.mjs';
+import { loadDaymarkPreparationPacket, loadPreparationPacket, readDaymarkPreparationPacket, readPackagedPreparationPacket } from '../src/preparation-packet.mjs';
 import { candidateArgs, requestTool } from './fixtures/candidate-wire.mjs';
 import { jvmLotHost } from './fixtures/jvm-lot-host.mjs';
 import { openStudio, preparingPacket, settled, studioInput, studioPath, until } from './fixtures/scoped-studio.mjs';
@@ -303,8 +303,8 @@ for (const mode of ['TEAM', 'PERSONAL']) test(`${mode}: a changed guarantee is r
 });
 
 test('an operation Daymark has not described is not offered to the assistant and cannot be used', async t => {
-  const packet = await readPackagedPreparationPacket();
-  assert.ok(await loadPreparationPacket(packet));
+  const packet = await readDaymarkPreparationPacket();
+  assert.ok(await loadDaymarkPreparationPacket(packet));
   const db = openData(':memory:'), requests = [], projectId = taskService(db).createProject('maya', { name: 'Partial', mode: 'TEAM' }).id;
   const uses = [['TaskCreated', [source, { id: 'open', call: 'tasks.openMatch', args: { projectId: cel('task.projectId'), title: quote('Shared') } }],
     { status: cel("open.matches ? 'NO_OP' : 'NO_OP'") }]];
@@ -332,7 +332,7 @@ test('an operation Daymark has not described is not offered to the assistant and
   assert.equal(JSON.stringify(requests[0].entries).includes('tasks.openMatch'), false);
   assert.ok(requests[0].entries.length > 0);
   assert.equal(requests.length, 1, 'A forbidden operation is not a repairable mistake.');
-  const { readHostSemantics, undescribedUse } = await loadPreparationPacket(packet), scope = { target: `TEAM:${projectId}` }, { entries } = daymarkFeasibilityCatalog(scope);
+  const { readHostSemantics, undescribedUse } = await loadDaymarkPreparationPacket(packet), scope = { target: `TEAM:${projectId}` }, { entries } = daymarkFeasibilityCatalog(scope);
   const visible = readHostSemantics(undescribed(scope), entries).entries, all = readHostSemantics(daymarkSemantics(scope), entries).entries;
   const { programs } = candidate({ entries, isolation: {} }, uses);
   assert.equal(undescribedUse(programs, visible), '/programs/0/source/steps');

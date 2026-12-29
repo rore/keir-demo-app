@@ -66,20 +66,30 @@ test('focused New project does not resubmit after the save reply is lost', async
     await page.route('**/api/projects', async route => {
       if (route.request().method() !== 'POST') return route.continue();
       writes++;
+      if (writes > 1) return route.continue();
       const saved = await route.fetch();
       expect(saved.status()).toBe(201);
       await route.abort();
     });
     await name.fill('Saved without a reply');
     await form.getByRole('button', { name: 'Create project', exact: true }).click();
-    await expect(form.getByRole('alert')).toContainText('Reload Tasks to check your projects');
+    await expect(form.getByRole('alert')).toContainText('We’re not sure this project was created.');
     await expect(form.getByRole('button', { name: 'Create project', exact: true })).toBeDisabled();
     await name.evaluate(node => node.form.requestSubmit());
     await form.getByRole('button', { name: 'Cancel', exact: true }).click();
     await page.getByRole('button', { name: 'New project', exact: true }).click();
     await expect(form.getByRole('button', { name: 'Create project', exact: true })).toBeDisabled();
+    await form.getByRole('button', { name: 'Check again', exact: true }).click();
+    const projects = page.getByRole('navigation', { name: 'Projects', exact: true });
+    await expect(projects.getByRole('button', { name: 'Saved without a reply', exact: true })).toBeVisible();
     expect(writes).toBe(1);
     expect(taskService(fixture.db).listProjects('maya').filter(project => project.name === 'Saved without a reply')).toHaveLength(1);
+    await page.getByRole('button', { name: 'New project', exact: true }).click();
+    await expect(form.getByRole('alert')).toHaveCount(0);
+    await name.fill('Another project');
+    await form.getByRole('button', { name: 'Create project', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Another project', exact: true })).toBeVisible();
+    expect(writes).toBe(2);
     expect(fixture.requests).toEqual([]);
   } finally { await page.close(); await fixture.close(); }
 });

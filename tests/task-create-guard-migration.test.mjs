@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { openData, resetData } from '../src/data.mjs';
+import { openData, resetData, schemaVersion } from '../src/data.mjs';
 import { seedTaskEffectBinding } from './fixtures/task-effect-schema.mjs';
 
 const source = readFileSync(new URL('../src/data.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -108,7 +108,7 @@ test('v13 upgrade retains selected /2 rules, pending events and exact saved byte
   for (let attempt = 0; attempt < 2; attempt++) {
     const db = openData(path);
     try {
-          assert.equal(db.prepare('PRAGMA user_version').get().user_version, 26);
+           assert.equal(db.prepare('PRAGMA user_version').get().user_version, schemaVersion);
       assert.deepEqual(queries.map(query => query(db)), before);
       assert.deepEqual(db.prepare("SELECT owner_id,revision_id,generation,binding_pins FROM extension_selections WHERE hook_id='TaskBeforeCreate' ORDER BY owner_id").all().map(Object.values),
         ['leo', 'maya', 'sam'].map(owner => [owner, null, 0, null]));
@@ -142,7 +142,7 @@ test('every v13 guard-migration statement and final version write rolls back ato
         throw new Error('Guard migration interrupted');
       }
       const result = exec.call(this, sql);
-        if (boundary === statements.length && sql === 'PRAGMA user_version=26') {
+         if (boundary === statements.length && sql === `PRAGMA user_version=${schemaVersion}`) {
         interrupted = true;
         throw new Error('Guard migration interrupted');
       }

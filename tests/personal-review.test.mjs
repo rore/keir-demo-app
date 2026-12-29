@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import model from '../extensions/personal-review/dcm.json' with { type: 'json' };
-import { evaluatePersonalReview, unavailableReviewProject } from '../src/personal-review.mjs';
+import { evaluatePersonalReview, evaluatePersonalReviewPair, personalReviewReader, unavailableReviewProject } from '../src/personal-review.mjs';
 import { personalReviewIsolation, validatePersonalMiniAppPlan } from '../src/mini-app-native-check.mjs';
 import { createApp } from '../src/app.mjs';
 import { openData, taskService } from '../src/data.mjs';
@@ -58,6 +58,43 @@ test('an expired authorization or cancelled request cannot disclose even a parti
       },
     }), noLongerAllowed);
   }
+});
+
+test('each comparison side uses its own outcome and an ordering key independent of row position', async () => {
+  let time = 1;
+  const deadline = { clock: { nowMs: () => time }, expiresAtMs: 10 };
+  const item = task('a', 'Send proposal');
+  const shown = { visible: true, sectionId: 'tags', reason: 'No tags' };
+  const live = personalReviewReader(sections, async () => shown);
+  const draft = personalReviewReader(sections, async () => { time = 10; return shown; });
+  assert.deepEqual(await live(item, deadline), { state: 'SHOWN', sectionId: 'tags', reason: 'No tags', sortKey: ['Send proposal', 'a'] });
+  assert.deepEqual(await draft(item, deadline), { state: 'FAILED' });
+  let invoked = false;
+  const notReached = personalReviewReader(sections, () => { invoked = true; });
+  assert.deepEqual(await notReached(item, deadline), { state: 'UNPROCESSED' });
+  assert.equal(invoked, false);
+});
+
+test('a paired read uses one snapshot and marks each side it could not evaluate', async () => {
+  let time = 1;
+  const calls = [];
+  const deadline = { clock: { nowMs: () => time }, expiresAtMs: 10 };
+  const evaluate = side => async (id, input) => {
+    calls.push({ side, id, input });
+    if (side === 'draft') time = 10;
+    return { visible: true, sectionId: 'tags', reason: 'No tags' };
+  };
+  const result = await evaluatePersonalReviewPair({
+    snapshot: { tasks: [task('first', 'First'), task('second', 'Second')], truncated: false },
+    live: { sections, evaluate: evaluate('live') }, draft: { sections, evaluate: evaluate('draft') },
+    authorize() {}, deadline,
+  });
+  assert.deepEqual(calls.map(({ side, id }) => [side, id]), [['live', 'first'], ['draft', 'first']]);
+  assert.deepEqual(calls[0].input, calls[1].input);
+  assert.deepEqual(result, { truncated: true, pairs: [
+    { id: 'first', live: { state: 'SHOWN', sectionId: 'tags', reason: 'No tags', sortKey: ['First', 'first'] }, draft: { state: 'FAILED' } },
+    { id: 'second', live: { state: 'UNPROCESSED' }, draft: { state: 'UNPROCESSED' } },
+  ] });
 });
 
 test('unavailable reviewed sections fail before any item evaluation', async () => {
@@ -155,22 +192,47 @@ test('review routes only admit the signed-in person’s own review and never cre
   };
   const list = '/api/personal-review';
   const own = await signIn('maya'), other = await signIn('leo');
-  const existing = () => db.prepare('SELECT * FROM extension_selections ORDER BY rowid').all();
+   const existing = () => db.prepare('SELECT * FROM extension_selections ORDER BY rowid').all();
   const selections = existing();
   assert.equal((await call(list)).statusCode, 401);
-  assert.equal((await call(`${list}/revisions/absent`)).statusCode, 401);
+   assert.equal((await call(`${list}/absent/revisions/absent`)).statusCode, 401);
   assert.equal((await call(list + '?owner=maya', other)).statusCode, 400);
-  assert.deepEqual((await call(list, own)).json(), { extensionId: null, versions: [] });
-  const creation = await call('/api/shared-studio/new-personal', own, { operationId: 'maya-review', kind: 'personal-review' });
+   assert.deepEqual((await call(list, own)).json(), { views: [] });
+   const create = (operationId, name) => call('/api/shared-studio/new-personal', own, { operationId, kind: 'personal-review', name });
+   const creation = await create('maya-review', 'Weekly review');
   assert.equal(creation.statusCode, 200);
   const { extensionId } = creation.json();
-  const repeated = await call('/api/shared-studio/new-personal', own, { operationId: 'another-review', kind: 'personal-review' });
-  assert.deepEqual(repeated.json(), { extensionId });
-  const listed = await call(list, own);
-  assert.equal(listed.headers['cache-control'], 'no-store');
-  assert.deepEqual(listed.json(), { extensionId, versions: [] });
-  assert.deepEqual((await call(list, other)).json(), { extensionId: null, versions: [] });
-  assert.equal((await call(`${list}/revisions/${extensionId}`, other)).statusCode, 404);
-  assert.equal((await call(`${list}/revisions/${extensionId}`, own)).statusCode, 404);
+   const repeated = await create('maya-review', ' Weekly review ');
+   assert.deepEqual(repeated.json(), { extensionId });
+   assert.equal((await create('maya-review', 'High priority')).statusCode, 409);
+   const second = (await create('another-review', 'High priority')).json().extensionId;
+   assert.notEqual(second, extensionId);
+   const listed = await call(list, own);
+   assert.equal(listed.headers['cache-control'], 'no-store');
+   assert.deepEqual(listed.json().views.sort((a, b) => a.name.localeCompare(b.name)), [
+     { id: second, name: 'High priority', live: false }, { id: extensionId, name: 'Weekly review', live: false },
+   ]);
+   assert.deepEqual((await call(list, other)).json(), { views: [] });
+   assert.deepEqual((await call(`${list}/${extensionId}`, own)).json(), { extensionId, versions: [] });
+   assert.equal((await call(`${list}/${extensionId}`, other)).statusCode, 404);
+   assert.equal((await call(`${list}/${extensionId}/revisions/${second}`, own)).statusCode, 404);
+   assert.equal(db.prepare('SELECT count(*) AS count FROM personal_review_selections WHERE revision_id IS NULL AND binding_pins IS NULL AND generation=0').get().count, 2);
+  const duplicate = (await create('weekly-copy', 'Weekly review')).json().extensionId;
+  const exact = (await create('explicit-title', 'Untitled customization')).json().extensionId;
+  const numbered = (await create('numbered-title', 'Weekly review (1)')).json().extensionId;
+  const { views } = (await call(list, own)).json();
+  const names = new Map(views.map(view => [view.id, view.name]));
+  assert.deepEqual(new Set([names.get(extensionId), names.get(duplicate)]), new Set(['Weekly review (2)', 'Weekly review (3)']));
+  assert.equal(names.get(exact), 'Untitled customization');
+  assert.equal(names.get(numbered), 'Weekly review (1)');
+  for (const id of [extensionId, duplicate, exact, numbered]) {
+    const { review } = (await call(`/api/shared-studio/PERSONAL:${id}`, own)).json();
+    assert.equal(review.name, names.get(id));
+    assert.equal(review.unnamed, undefined);
+  }
+  const { items } = (await call('/api/extensions', own)).json();
+  assert.deepEqual(new Map(items.map(item => [item.extension.id, item.displayName])), names);
+  assert.equal(items.find(item => item.extension.id === exact).unused, undefined);
+  assert.equal(db.prepare('SELECT name FROM extensions WHERE id=?').get(duplicate).name, 'Weekly review');
   assert.deepEqual(existing(), selections);
 });

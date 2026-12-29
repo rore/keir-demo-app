@@ -1,14 +1,12 @@
 # Package versions
 
-Daymark’s Personal review candidate installs these independently packaged Keir builds:
+The local Daymark Task view and shared Studio candidate installs these independently packaged Keir builds:
 
-| Package | Source revision | Checksums and file hashes |
-| --- | --- | --- |
-| `keir-runtime-node-0.6.0.tgz` | [Core `41472f5`](https://github.com/rore/keir-core/commit/41472f5554b4f9de43dba1e45c9d722b56f7c087) | [Runtime provenance](../vendor/keir-0.6.0-provenance.json) |
-| `keir-authoring-0.1.3-intent.tgz` | [Authoring SDK `0b0011a`](https://github.com/rore/keir-core/commit/0b0011a38e2dd5e4bda336340ef7afbf6c645d84) | [SDK provenance](../vendor/keir-authoring-0.1.3-intent-provenance.json) |
+| Installed package | Provenance and checksums |
+| --- | --- |
+| `keir-runtime-node-0.6.0-configured.tgz` | [Runtime](../vendor/keir-0.6.0-configured-provenance.json) |
+| `keir-authoring-0.1.3-shared-loop.tgz` | [Shared authoring SDK, compiler and assistant instructions](../vendor/keir-authoring-0.1.3-shared-loop-provenance.json) |
 
-The SDK includes the compiler and instructions for the assistant. New Personal reviews use producer `keir-compiler-java/0.6.0` and preparation edition 6. Saved edition-4 reviews retain their original evidence. Existing task rules keep producer `keir-compiler-java/0.5.0` and edition 3.
+Daymark loads the verified instructions from the installed SDK. New proposals use the shared edition-9 preparation packet, including for Task views with editable settings, with producer `keir-compiler-java/0.7.0`. Saved revisions retain their original preparation and configuration pins.
 
-The [tests](../tests/README.md) check archive and installed-file hashes, then use the packages to compile, check and run rules.
-
-`vendor/` also holds older packages. A saved rule keeps running with the version it was approved on, and tests check that. Don't change or remove those files, their notices or their `*-provenance.json` records.
+See [Run Daymark](running.md) for setup and the [test guide](../tests/README.md) to verify the installed packages.

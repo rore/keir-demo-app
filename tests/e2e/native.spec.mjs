@@ -55,14 +55,15 @@ for (const [width, height] of [[390, 844], [683, 384], [1440, 900]]) {
     await signIn(page, 'Maya');
     await search(page, 'Gather');
     await expect(searchHeading(page)).toBeVisible();
-    const launcher = taskButton(page, 'Personal review');
+    const launcher = taskButton(page, 'Task view');
     const read = Promise.withResolvers(), release = Promise.withResolvers(), refresh = Promise.withResolvers();
     const calls = [], writes = [];
     page.on('request', request => {
       const url = new URL(request.url());
       if (request.method() !== 'GET' && url.pathname.startsWith('/api/')) writes.push(url.pathname);
     });
-    await page.route('**/api/personal-review', route => route.fulfill({ json: {
+    await page.route('**/api/personal-review', route => route.fulfill({ json: { views: [{ id: 'review', name: 'Weekly review', live: true }] } }));
+    await page.route('**/api/personal-review/review', route => route.fulfill({ json: {
       extensionId: 'review', versions: [
         { id: 'live', kind: 'live', version: 1 },
         { id: 'draft', kind: 'draft', version: 2, approved: true },
@@ -70,7 +71,7 @@ for (const [width, height] of [[390, 844], [683, 384], [1440, 900]]) {
       ],
     } }));
     let draftFailed = false;
-    await page.route('**/api/personal-review/revisions/*', async route => {
+    await page.route('**/api/personal-review/review/revisions/*', async route => {
       const id = new URL(route.request().url()).pathname.split('/').at(-1);
       calls.push(id);
       if (id === 'live') { read.resolve(); await release.promise; }
@@ -89,12 +90,12 @@ for (const [width, height] of [[390, 844], [683, 384], [1440, 900]]) {
     try {
       await launcher.press('Enter');
       await read.promise;
-      await expect(page.getByRole('heading', { name: 'Weekly review', exact: true })).toBeFocused();
+       await expect(page.getByRole('heading', { name: 'Task view', exact: true })).toBeFocused();
       const versions = page.getByLabel('Review version');
       await expect(versions).toHaveValue('live');
       await versions.press('ArrowDown');
       await expect(versions).toHaveValue('draft');
-      const review = page.getByRole('main', { name: 'Weekly review', exact: true });
+       const review = page.getByRole('main', { name: 'Task view', exact: true });
       await expect(review.getByRole('status')).toHaveText('Review unavailable.');
       const retry = review.getByRole('button', { name: 'Retry review' });
       await retry.press('Enter');
@@ -122,6 +123,32 @@ for (const [width, height] of [[390, 844], [683, 384], [1440, 900]]) {
   });
 }
 
+test('Task view retries the same setup and guides the user when the assistant is unavailable', async ({ page, demo }) => {
+  await page.goto(demo.origin);
+  await signIn(page, 'Maya');
+  const operations = [];
+  await page.route('**/api/shared-studio/new-personal', async route => {
+    operations.push(route.request().postDataJSON());
+    if (operations.length === 1) await route.fulfill({ status: 503, json: { message: 'Unavailable' } });
+    else await route.continue();
+  });
+  await taskButton(page, 'Task view').press('Enter');
+  const setup = taskButton(page, 'Set up task view');
+  await setup.click();
+  await expect(page.getByRole('alert')).toContainText('Task view couldn’t open');
+  await setup.click();
+  await expect(page.getByText('Set up the assistant to create or edit your Task view.')).toBeVisible();
+  await expect(taskButton(page, 'Configure')).toBeEnabled();
+  await expect(taskButton(page, 'Send')).toBeDisabled();
+  expect(operations).toHaveLength(2);
+  expect(operations[1]).toEqual(operations[0]);
+  expect(operations[1].kind).toBe('personal-review');
+  await taskButton(page, 'Back to Task view').click();
+  await expect(taskButton(page, 'Resume setup')).toBeVisible();
+  await taskButton(page, 'Back to Tasks').press('Enter');
+  await expect(taskButton(page, 'Task view')).toBeFocused();
+});
+
 for (const [layout, viewport] of Object.entries({ desktop: { width: 1440, height: 1000 }, phone: { width: 390, height: 844 } })) {
   test(`native task fields persist across restart and search restores focus when a match is removed on ${layout}`, async ({ page, demo }) => {
     await page.setViewportSize(viewport);
@@ -137,7 +164,7 @@ for (const [layout, viewport] of Object.entries({ desktop: { width: 1440, height
     const task = taskButton(page, 'Gather material references');
     const tags = page.getByLabel('Tags', { exact: true });
     const priority = page.getByLabel('Priority', { exact: true });
-    const dueTime = page.getByLabel('Due time', { exact: true });
+    const dueTime = page.getByLabel('Due date and time', { exact: true });
     const detail = page.getByRole('dialog', { name: 'Task details' });
     async function openWithoutRule() {
       const selection = page.waitForResponse(r => r.url() === `${demo.origin}/api/extensions` && r.request().method() === 'GET');
@@ -192,6 +219,40 @@ for (const [layout, viewport] of Object.entries({ desktop: { width: 1440, height
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 }
+
+test('Task details protects unsaved changes on Escape, Cancel and Close', async ({ page, demo }) => {
+  await page.goto(demo.origin);
+  await signIn(page, 'Maya');
+  const task = taskButton(page, 'Gather material references');
+  const editor = page.getByRole('dialog', { name: 'Task details' });
+  const discard = page.getByRole('dialog', { name: 'Discard your changes?' });
+  const notes = editor.getByLabel('Notes', { exact: true });
+  await task.click();
+  await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(discard).toHaveCount(0);
+  await expect(task).toBeFocused();
+  await task.click();
+  const before = await notes.inputValue();
+  await notes.fill('Keep this draft.');
+  await page.keyboard.press('Escape');
+  await expect(discard.getByRole('button', { name: 'Keep editing' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(notes).toBeFocused();
+  await expect(notes).toHaveValue('Keep this draft.');
+  await editor.getByRole('button', { name: 'Close task details' }).click();
+  await discard.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(notes).toHaveValue('Keep this draft.');
+  await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await discard.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(editor).toHaveCount(0);
+  await expect(task).toBeFocused();
+  await task.click();
+  await expect(notes).toHaveValue(before);
+  await notes.fill('Save this change.');
+  await editor.getByRole('button', { name: 'Save changes' }).click();
+  await expect(editor).toHaveCount(0);
+  await expect(discard).toHaveCount(0);
+});
 
 test('an unavailable Personal selection is not shown as verified absence', async ({ page, demo }) => {
   await page.goto(demo.origin);
@@ -438,6 +499,7 @@ test('native search refresh after a delayed save keeps newer search and detail d
   await expect(title).toHaveValue('New unsaved task title');
   await expect(searchText).toHaveValue('New unsent filter');
   await taskButton(page, 'Cancel').click();
+  await taskButton(page, 'Discard changes').click();
   await taskButton(page, 'Clear').click();
   await expect(taskButton(page, 'Alpha')).toBeVisible();
 });
@@ -449,7 +511,7 @@ test('a delayed metadata save merges normalized tags without overwriting newer e
   const title = page.getByLabel('Task title', { exact: true });
   const tags = page.getByLabel('Tags', { exact: true });
   const priority = page.getByLabel('Priority', { exact: true });
-  const dueTime = page.getByLabel('Due time', { exact: true });
+  const dueTime = page.getByLabel('Due date and time', { exact: true });
   await tags.fill(' New Tag, new tag ');
   await priority.selectOption('high');
   await dueTime.fill('2027-06-01T13:42');
@@ -468,6 +530,7 @@ test('a delayed metadata save merges normalized tags without overwriting newer e
   await expect(priority).toHaveValue('low');
   await expect(dueTime).toHaveValue('2027-06-15T13:42:37.125');
   await taskButton(page, 'Cancel').click();
+  await taskButton(page, 'Discard changes').click();
   await taskButton(page, 'Gather material references').click();
   await expect(title).toHaveValue('Gather material references');
   await expect(tags).toHaveValue('new tag');
@@ -492,7 +555,7 @@ for (const fallback of [false, true]) test(`local due time rejects gaps and repe
   await signIn(page, 'Maya');
   const open = taskButton(page, 'Gather material references');
   const save = taskButton(page, 'Save changes');
-  const dueTime = page.getByLabel('Due time', { exact: true });
+  const dueTime = page.getByLabel('Due date and time', { exact: true });
   const detail = page.getByRole('dialog', { name: 'Task details' });
   await expect(page.locator(`time[datetime="${saved}"]`)).toHaveText(/Due .*1:30 AM GMT-5$/);
   await open.click();
@@ -535,7 +598,7 @@ test('a saved due instant outside the local editor range survives unrelated edit
   await signIn(page, 'Maya');
   const open = taskButton(page, 'Gather material references');
   const detail = page.getByRole('dialog', { name: 'Task details' });
-  const dueTime = page.getByLabel('Due time', { exact: true });
+  const dueTime = page.getByLabel('Due date and time', { exact: true });
   await open.click();
   await expect(dueTime).toHaveValue('');
   await expect(dueTime).toHaveAccessibleDescription(/Saved time:.*BC.*GMT-/);
@@ -721,11 +784,13 @@ test('mobile, keyboard/detail focus, empty, validation and API error states', as
   await expect(page.locator('dialog [role=alert]')).toContainText('Task title must be 1');
   await screenshot(page, 'task-validation-mobile');
   await page.keyboard.press('Escape');
+  await page.getByRole('dialog', { name: 'Discard your changes?' })
+    .getByRole('button', { name: 'Discard changes', exact: true }).click();
   await newProject(page, 'A blank page', true); await screenshot(page, 'empty-mobile');
   await page.route('**/api/tasks', route => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: 'The local database could not be reached. Please try again.' }) }));
   await page.getByLabel('New task title').fill('Keep my draft'); await page.getByRole('button', { name: 'Add task', exact: false }).click();
-  await expect(page.getByRole('alert')).toContainText("We couldn't confirm whether this task was added.");
-  await expect(page.getByRole('button', { name: 'Check result', exact: true })).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText("We’re not sure this task was added.");
+  await expect(page.getByRole('button', { name: 'Check again', exact: true })).toBeVisible();
   await expect(page.getByRole('dialog').getByRole('button', { name: 'Add task', exact: true })).toBeDisabled();
   await expect(page.getByLabel('New task title')).toHaveValue('Keep my draft');
   await screenshot(page, 'api-error-mobile');
@@ -807,6 +872,7 @@ for (const nextTask of ['Refine the packaging sketches', 'Gather material refere
     await expect(page.getByRole('dialog')).toBeVisible();
     await expect(page.getByLabel('Task title', { exact: true })).toHaveValue('Newer unsaved draft');
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByRole('button', { name: 'Discard changes', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Saved first task', exact: true })).toBeVisible();
   });
 }

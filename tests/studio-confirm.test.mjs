@@ -159,6 +159,10 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: a later message carrie
   const { app, login } = await openStudio(db, { authoring: { ...authoring, async fetchImpl(_, { body }) {
     const user = context(body);
     requests.push(user.currentContext);
+    if (user.currentUserMessage === 'What does this proposal do?') {
+      assert.ok(!JSON.parse(body).tools.some(tool => tool.name === 'prepare_candidate'));
+      return prepare(user, 'Unsolicited replacement');
+    }
     if (user.currentUserMessage === 'A reply gets interrupted') throw new Error('Synthetic provider disconnect');
     if (user.currentUserMessage === 'Propose a broken change') return prepare(user, 'Broken change', candidate => {
       candidate.cases[0].expected.at(-1).facts.createdTitle = 'This is not what the rule creates';
@@ -171,8 +175,8 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: a later message carrie
   const path = studioPath(scope === 'TEAM' ? `TEAM:${taskService(db).createProject('maya', { name: 'Unsaved team', mode: 'TEAM' }).id}`
     : `PERSONAL:${(await call('/api/shared-studio/new-personal', { operationId: randomUUID() })).json().extensionId}`);
   let version = 0;
-  const turn = async (text, status, expectedDraftVersion = 0) => {
-    const response = await call(path + '/turn', studioInput({ text, expectedVersion: version++, expectedDraftVersion }));
+  const turn = async (text, status, expectedDraftVersion = 0, edit) => {
+    const response = await call(path + '/turn', studioInput({ text, expectedVersion: version++, expectedDraftVersion, ...(edit && { edit }) }));
     assert.equal(response.statusCode, 200, response.body);
     return settled(call, path, status);
   };
@@ -183,6 +187,15 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: a later message carrie
   assert.equal(interrupted.canConfirm, true);
   assert.equal(interrupted.offer.digest, pending.offer.digest);
   assert.equal(interrupted.offer.messageId, pending.offer.messageId);
+  const requestCount = requests.length;
+  const unsolicited = await turn('What does this proposal do?', 'AWAITING_USER');
+  assert.equal(unsolicited.canConfirm, true);
+  assert.equal(unsolicited.offer.digest, pending.offer.digest);
+  assert.equal(unsolicited.offer.messageId, pending.offer.messageId);
+  assert.equal(requests.length, requestCount + 1);
+  assert.deepEqual(db.prepare('SELECT kind FROM authoring_dispatches WHERE run_id=? ORDER BY ordinal').all(unsolicited.runId).map(row => row.kind),
+    ['provider'], 'A plain Send must refuse an unsolicited prepare before tool dispatch.');
+   assert.deepEqual({ ...saved(db, scope === 'TEAM') }, { revisions: 0, checks: 0 });
   assert.equal(Object.hasOwn(requests[0], 'unsavedProposal'), false);
   for (const later of requests.slice(1)) {
     assert.equal(later.prior, null, 'An unsaved proposal is not a revision base.');
@@ -190,12 +203,14 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: a later message carrie
     assert.deepEqual(later.unsavedProposal.agreement.outcomes, ['Create “First title” after a ready task is completed.']);
     assert.equal(later.unsavedProposal.cases.length, 2);
   }
-  const withdrawn = await turn('Propose a broken change', 'BLOCKED');
-  assert.equal(withdrawn.canConfirm, false);
-  const explained = await turn('Just explain the error', 'IDLE');
-  assert.equal(explained.unsavedHistoryOffer?.recoveryDigest, undefined);
-  assert.equal(requests.at(-1).unsavedProposal, undefined);
-  const { runId, offer } = await turn('Propose Second title', 'AWAITING_USER');
+  const failed = await turn('Propose a broken change', 'AWAITING_USER', 0, { kind: 'proposal', id: pending.offer.digest });
+  assert.equal(failed.code, 'SHARED_OFFER_INVALID');
+  assert.equal(failed.canConfirm, true);
+  assert.equal(failed.offer.digest, pending.offer.digest);
+  const explained = await turn('Just explain the error', 'AWAITING_USER');
+  assert.equal(explained.offer.digest, pending.offer.digest);
+  assert.deepEqual(requests.at(-1).unsavedProposal.agreement, requests[1].unsavedProposal.agreement);
+  const { runId, offer } = await turn('Propose Second title', 'AWAITING_USER', 0, { kind: 'proposal', id: pending.offer.digest });
   const confirmed = await call(path + '/confirm', { runId, expectedVersion: version, offerDigest: offer.digest });
   assert.equal(confirmed.json().conversation.confirmation.status, 'CHECKED', confirmed.body);
   await turn('What does it do now?', 'IDLE', 1);
@@ -203,8 +218,8 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: a later message carrie
   assert.match(requests.at(-1).prior.agreement.outcomes[0], /Second title/);
   assert.deepEqual(requests.at(-1).selection, { status: 'OFF' });
   assert.equal(requests.at(-1).draft.checked, true);
-  const saved = (await call(path)).json().review;
-  const approved = (await call(path + '/approve', { token: saved.token })).json().review;
+   const savedReview = (await call(path)).json().review;
+   const approved = (await call(path + '/approve', { token: savedReview.token })).json().review;
   assert.equal((await call(path + '/activate', { token: approved.token })).json().review.on, true);
   await turn('What is in use?', 'IDLE', 1);
   assert.deepEqual(requests.at(-1).selection, { status: 'LIVE', version: 1 });
@@ -247,7 +262,8 @@ test('a proposal too large to repeat never blocks a later message', async t => {
   await call(path + '/confirm', { runId, expectedVersion: version, offerDigest: offer.digest });
   draft = 1;
   await turn('Propose again', 'AWAITING_USER');
-  for (let index = 0; index < 6; index++) await turn(`${index} ${'More detail. '.repeat(600)}`, 'AWAITING_USER');
+  await turn('Explain the current proposal.', 'AWAITING_USER');
+  for (let index = 0; index < 5; index++) await turn(`${index} ${'More detail. '.repeat(600)}`, 'AWAITING_USER');
   const later = requests.slice(2);
   assert.equal(later.length, 6);
   assert.ok(later.every(request => request.prior.cases.length === 16), 'The saved draft is always sent.');

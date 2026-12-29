@@ -370,6 +370,16 @@ test('scrolling while a turn-off response is held leaves conversation focus in p
     const approved = await write('approve', { ...input, evidenceId: checked.evidence.id });
     await write('activate', { ...input, generation: approved.selection.generation, evidenceId: checked.evidence.id });
 
+    // Hold the real turn-off reply over a conversation long enough to scroll.
+    await page.route(url => url.pathname === '/api/authoring', async route => {
+      const response = await route.fetch();
+      const authoring = await response.json();
+      const messages = Array.from({ length: 12 }, (_, index) => ({
+        id: `turn-off-history-${index}`, conversationId: 'turn-off-history', role: 'assistant', kind: 'text',
+        text: `Earlier explanation ${index + 1}. Tasks admitted before turning this rule off keep their original history.`,
+      }));
+      await route.fulfill({ response, json: { ...authoring, transcript: { messages, next: null } } });
+    });
     await openItem(page, extensionId);
     await page.setViewportSize({ width: 390, height: 420 });
     await openSummary(page);
@@ -383,9 +393,13 @@ test('scrolling while a turn-off response is held leaves conversation focus in p
     await hold.started;
     await openConversation(page);
     await expect(log).toHaveCSS('overflow-y', 'auto');
-    await log.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    await expect(log.getByText(/^Earlier explanation 12\./)).toBeAttached();
     await composer(page).focus();
-    const top = await log.evaluate(element => element.scrollTop);
+    const top = await log.evaluate(element => {
+      element.scrollTop = element.scrollHeight;
+      return element.scrollTop;
+    });
+    expect(top).toBeGreaterThan(0);
     await log.hover({ position: { x: 5, y: 5 } });
     await page.mouse.wheel(0, -320);
     await expect.poll(() => log.evaluate(element => element.scrollTop)).toBeLessThan(top);

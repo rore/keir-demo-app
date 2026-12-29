@@ -9,6 +9,7 @@ const artifact = readFileSync(new URL('./current-task-workflow-artifact.json', i
 const reports = JSON.parse(readFileSync(new URL('./current-task-workflow-reports.json', import.meta.url), 'utf8'));
 const original = JSON.parse(artifact), priorPackage = JSON.parse(readFileSync(new URL('../../vendor/keir-0.2.0-provenance.json', import.meta.url)));
 export function restoreEventSelectionSchema(db) {
+  db.exec('DROP TABLE personal_review_selections');
   const { sql } = db.prepare("SELECT sql FROM sqlite_schema WHERE name='extension_selections'").get();
   db.exec(`ALTER TABLE extension_selections RENAME TO current_selections;
     ${sql.replace(",'PersonalReview'", '')};

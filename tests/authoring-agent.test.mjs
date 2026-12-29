@@ -11,20 +11,27 @@ import { readAuthoringConfig } from '@keir/authoring/authoring-config';
 const suite = 'sha256:' + '1'.repeat(64);
 const call = (name, args = {}, id) => ({ name, arguments: { ...(name === 'compile_draft' && { hookId: 'TaskCompleted' }), ...args }, ...(id && { id }) });
 
+function assertUnavailableTool(result, requestId = 'input1') {
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.code, 'INVALID_TOOL_ARGUMENTS');
+  assert.deepEqual(result.rejection, { runId: 'run', version: 1, requestId, code: 'INVALID_TOOL_ARGUMENTS' });
+  assert.match(result.message, /No draft was saved/);
+}
+
 test('project discovery pages are read-only tool results and task compilation rejects unsupported hooks', async () => {
   const f = fixture([call('discover_projects', { before: '' }), call('discover_projects', { before: 'next-page' }),
     call('compile_draft', { hookId: 'ClassifyTask', sourceJson: '{}', expectedDraftVersion: 0 })]);
   const cursors = [];
   f.host.projects = before => { cursors.push(before); return { projects: [{ id: before ? 'project-b' : 'project-a', name: 'Repeated name' }], next: before ? null : 'next-page' }; };
   const result = await f.run();
-  assert.equal(result.status, 'IDLE');
+  assertUnavailableTool(result);
   assert.deepEqual(cursors, ['', 'next-page']);
   assert.deepEqual(f.events, []);
   assert.equal(f.state.handles.revisionId, null);
   const first = JSON.parse(f.requests[1].toolResult.output), second = JSON.parse(f.requests[2].toolResult.output);
   assert.equal(first.result.next, 'next-page');
   assert.equal(second.result.projects[0].id, 'project-b');
-  assert.deepEqual(JSON.parse(f.requests[3].toolResult.output), { ok: false, code: 'INVALID_TOOL_ARGUMENTS' });
+  assert.equal(f.requests.length, 3);
   const names = AUTHORING_TOOLS.map(tool => tool.name);
   assert.equal(names.some(name => /approve|activate|event|create_task|write_task/.test(name)), false);
 });
@@ -200,10 +207,10 @@ test('discussion dispatch rejects unsolicited draft mutation calls, not just the
     call('propose_scenarios', { revisionId: 'saved', cases: ['{}'], expectedDraftVersion: 1 }),
     call('simulate_draft', { revisionId: 'saved', expectedDraftVersion: 1 })]) {
     const f = fixture([item], { revisionId: 'saved', draftVersion: 1, suiteDigest: suite });
-    assert.equal((await f.run({ input: { id: 'ask-only', text: 'Suggest something useful.', expectedVersion: 0, intent: 'discuss' } })).status, 'IDLE');
+    assertUnavailableTool(await f.run({ input: { id: 'ask-only', text: 'Suggest something useful.', expectedVersion: 0, intent: 'discuss' } }), 'ask-only');
     assert.deepEqual(f.events, []);
     assert.deepEqual(f.state.handles, { revisionId: 'saved', draftVersion: 1, suiteDigest: suite });
-    assert.deepEqual(JSON.parse(f.requests[1].toolResult.output), { ok: false, code: 'INVALID_TOOL_ARGUMENTS' });
+    assert.equal(f.requests.length, 1);
   }
 });
 
@@ -286,11 +293,9 @@ test('forbidden tools, extra authority and fake evidence arguments never reach h
     call('offer_review', { summary: 'Approved!', evidenceId: 'forged' }),
     call('propose_scenarios', { revisionId: 'other', cases: [], expectedDraftVersion: 0 })]) {
     const f = fixture([item]);
-    assert.equal((await f.run()).status, 'IDLE');
+    assertUnavailableTool(await f.run());
     assert.deepEqual(f.events, []);
-    const rejected = JSON.parse(f.requests[1].toolResult.output);
-    assert.equal(rejected.ok, false); assert.equal(rejected.code, 'INVALID_TOOL_ARGUMENTS');
-    assert.deepEqual(rejected, { ok: false, code: 'INVALID_TOOL_ARGUMENTS' });
+    assert.equal(f.requests.length, 1);
   }
 });
 
@@ -311,14 +316,15 @@ for (const [name, invalid] of [
    assert.equal(f.state.usage.inputTokens, 20);
 });
 
-test('old source ID after suite replacement is rejected; absent suite cannot simulate', async () => {
-  const f = fixture([call('compile_draft', { sourceJson: '{}', expectedDraftVersion: 0 }),
-    call('propose_scenarios', { revisionId: 'revision1', cases: ['{"id":"case"}'], expectedDraftVersion: 1 }),
-    call('simulate_draft', { revisionId: 'revision1', expectedDraftVersion: 1 })]);
-  assert.equal((await f.run()).status, 'IDLE');
-  assert.equal(f.events.filter(item => item[0] === 'simulate').length, 0);
-  const absent = fixture([call('simulate_draft', { revisionId: 'compiled', expectedDraftVersion: 1 })], { revisionId: 'compiled', draftVersion: 1 });
-  assert.equal((await absent.run()).status, 'IDLE'); assert.deepEqual(absent.events, []);
+test('retired simulation cannot use a stale or current revision, with or without a suite', async () => {
+  for (const [revisionId, suiteDigest] of [['previous', suite], ['compiled', suite], ['compiled', null]]) {
+    const draft = { revisionId: 'compiled', draftVersion: 1, suiteDigest };
+    const f = fixture([call('simulate_draft', { revisionId, expectedDraftVersion: 1 })], draft);
+    assertUnavailableTool(await f.run());
+    assert.equal(f.requests.length, 1);
+    assert.deepEqual(f.events, []);
+    assert.deepEqual(f.state.handles, draft);
+  }
 });
 
 test('owner/run fence after provider await prevents a late mutation and leaves the dispatch unresolved', async () => {
@@ -521,8 +527,9 @@ test('renewed discussion never gains preparation authority from provider calls o
   const f = fixture([call('discover_catalog'), call('compile_draft', { sourceJson: '{}', expectedDraftVersion: 0 })]);
   const transcript = { messages: [{ role: 'assistant', text: 'Keep the exact independent example: λ😀' }], truncated: false };
   f.provider.preflight = request => { if (request.toolResult) throw new AuthoringError('CONTEXT_LIMIT'); };
-  assert.equal((await f.run({ input: { id: 'discussion-renewal', text: 'Explain only.', expectedVersion: 0, intent: 'discuss' },
-    transcript })).status, 'IDLE');
+  const outcome = await f.run({ input: { id: 'discussion-renewal', text: 'Explain only.', expectedVersion: 0, intent: 'discuss' }, transcript });
+  assertUnavailableTool(outcome, 'discussion-renewal');
+  assert.equal(f.requests.length, 2);
   for (const request of f.requests) {
     assert.deepEqual(JSON.parse(request.input).transcript, transcript);
     assert.equal(JSON.parse(request.input).currentUserMessage, 'Explain only.');
@@ -662,13 +669,18 @@ test('external cancellation stops a pending host operation without subsequent pa
 });
 
 test('source/case byte limits and malformed Unicode reject before host mutation', async () => {
-  const items = [call('compile_draft', { sourceJson: 'x'.repeat(16385), expectedDraftVersion: 0 }),
-    call('compile_draft', { sourceJson: '\ud800', expectedDraftVersion: 0 }),
-    ...[Array(9).fill('{}'), ['x'.repeat(65537)], ['x'.repeat(49152)], ['\ud800'], [' '], [{}], []].map(cases =>
-      call('propose_scenarios', { revisionId: 'compiled', cases, expectedDraftVersion: 1 }))];
-  for (const item of items) {
-    const f = fixture([item], { revisionId: 'compiled', draftVersion: item.arguments.expectedDraftVersion, suiteDigest: null });
-    assert.equal((await f.run()).status, 'IDLE'); assert.deepEqual(f.events, []);
+  const invalid = [{ sourceJson: 'x'.repeat(16385) }, { sourceJson: '\ud800' },
+    ...[Array(9).fill('{}'), ['x'.repeat(65537)], ['x'.repeat(49152)], ['\ud800'], [' '], [{}], []].map(cases => ({ cases }))];
+  for (const args of invalid) {
+    const item = call('offer_proposal', { hookId: 'TaskCompleted', sourceJson: '{}', cases: ['{}'], expectedDraftVersion: 1,
+      summary: 'A draft offer.', ...args });
+    const draft = { revisionId: 'compiled', draftVersion: 1, suiteDigest: null };
+    const f = fixture([item, item], draft);
+    f.host.offerPins = () => assert.fail('Invalid offer cannot acquire host pins.');
+    assert.deepEqual(await f.run(), { status: 'BLOCKED', code: 'PERSONAL_OFFER_INVALID' });
+    assert.deepEqual(f.events, []);
+    assert.deepEqual(f.state.handles, draft);
+    assert.equal(f.requests.length, 2);
     assert.equal(JSON.parse(f.requests[1].toolResult.output).code, 'INVALID_TOOL_ARGUMENTS');
   }
 });

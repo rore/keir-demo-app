@@ -2,20 +2,40 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openData } from '../src/data.mjs';
 import { createLifecycle } from '../src/extension-lifecycle.mjs';
-import { digest, TASK_HOOK } from '../src/extension-catalog.mjs';
+import { authoringDefinition, digest, TASK_HOOK } from '../src/extension-catalog.mjs';
 import { createCompiler } from '../src/compiler.mjs';
 import { taskCustomizationFixture } from './fixtures/task-customization.mjs';
 import { admitTaskDraft } from './fixtures/task-authoring.mjs';
 
 const authorize = () => {};
-function setup(t) {
+const installedCompiler = () => createCompiler({ javaExecutable: process.env.KEIR_JAVA_BIN });
+function setup(t, compiler = installedCompiler()) {
   const db = openData(':memory:');
   t.after(() => db.close());
-  return { db, lifecycle: createLifecycle(db, { compiler: createCompiler({ javaExecutable: process.env.KEIR_JAVA_BIN }) }) };
+  return { db, lifecycle: createLifecycle(db, { compiler }) };
 }
 function sourceFor(name) {
   const source = JSON.parse(taskCustomizationFixture().source); source.name = name;
   return JSON.stringify(source);
+}
+async function batchCompiler(t, names) {
+  const definition = authoringDefinition(TASK_HOOK);
+  const jobs = names.map(name => ({ source: Buffer.from(sourceFor(name)), definition }));
+  const results = await installedCompiler().compileBatch(jobs);
+  assert.equal(results.length, jobs.length);
+  for (const result of results) {
+    assert.deepEqual(result.diagnostics, []);
+    assert.ok(result.artifact instanceof Uint8Array);
+  }
+  let next = 0;
+  t.after(() => assert.equal(next, jobs.length, 'Every compiled source must be used.'));
+  return { async compile(source, options) {
+    const job = jobs[next];
+    assert.ok(job, 'Unexpected compilation request.');
+    assert.deepEqual(source, job.source);
+    assert.deepEqual(options.definition, job.definition);
+    return results[next++];
+  } };
 }
 async function create(db, api, id, owner = 'maya') {
   const admitted = admitTaskDraft(db, api, { owner, operationId: id, name: id });
@@ -35,7 +55,8 @@ function allPages(read, first) {
 }
 
 test('collection pages lightweight summaries, retains off-page selection and finds exact creation with no writes', async t => {
-  const { db, lifecycle } = setup(t);
+  const names = Array.from({ length: 26 }, (_, index) => `collection-${index}`);
+  const { db, lifecycle } = setup(t, await batchCompiler(t, ['off-page-selected', ...names, 'created-after-first-page']));
   assert.equal(lifecycle.collection('maya').selection.revision, null);
   let active = await create(db, lifecycle, 'off-page-selected');
   active = await lifecycle.proposeScenarios('maya', { ...current(active), cases: taskCustomizationFixture().cases }, authorize);
@@ -44,7 +65,7 @@ test('collection pages lightweight summaries, retains off-page selection and fin
   active = lifecycle.approve('maya', { ...current(active), evidenceId: active.evidence.id }, authorize);
   const selected = lifecycle.activate('maya', { ...current(active), generation: active.selection.generation, evidenceId: active.approvedEvidenceId }, authorize).selection;
   const created = [];
-  for (let index = 0; index < 26; index++) created.push(await create(db, lifecycle, `collection-${index}`));
+  for (const name of names) created.push(await create(db, lifecycle, name));
   const first = lifecycle.collection('maya');
   checkPage(first, 'items');
   assert.equal(first.items.length, 20);
@@ -68,7 +89,8 @@ test('collection pages lightweight summaries, retains off-page selection and fin
 });
 
 test('all revision, proof, restore and displaced-draft history stays reachable through scoped stable pages', async t => {
-  const { db, lifecycle } = setup(t);
+  const names = Array.from({ length: 23 }, (_, index) => `unchecked-${index}`);
+  const { db, lifecycle } = setup(t, await batchCompiler(t, ['paged-item', ...names, 'new-while-paging', 'different-item']));
   let state = await create(db, lifecycle, 'paged-item');
   const extensionId = state.extension.id, proofs = [], activated = [], displaced = [];
   for (let index = 0; index < 23; index++) {
@@ -80,8 +102,8 @@ test('all revision, proof, restore and displaced-draft history stays reachable t
     activated.push(state.draft.id);
   }
   const selected = state.selection;
-  for (let index = 0; index < 23; index++) {
-    state = await lifecycle.compile('maya', { extensionId, hookId: TASK_HOOK, source: sourceFor(`unchecked-${index}`), draftVersion: state.draftVersion }, authorize);
+  for (const name of names) {
+    state = await lifecycle.compile('maya', { extensionId, hookId: TASK_HOOK, source: sourceFor(name), draftVersion: state.draftVersion }, authorize);
     displaced.push(lifecycle.source('maya', state.draft.id, extensionId));
     state = lifecycle.restart('maya', { extensionId, revisionId: selected.revision.id, draftVersion: state.draftVersion, generation: selected.generation }, authorize);
   }

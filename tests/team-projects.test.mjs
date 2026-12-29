@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openData, taskService } from '../src/data.mjs';
+import { openData, schemaVersion, taskService } from '../src/data.mjs';
 import { createApp } from '../src/app.mjs';
 import { createTeamRuntime, installTeamRevision } from '../src/team-runtime.mjs';
 import { teamProjectService } from '../src/team-native.mjs';
@@ -46,7 +46,7 @@ test('project mode defaults Personal; Team creation, membership and empty select
   try {
     assert.equal(teamProjectService(reopened).members('leo', team.id).project.role, 'MEMBER');
     assert.deepEqual(reopened.prepare("SELECT * FROM extension_selections ORDER BY rowid").all(), before.extension_selections);
-     assert.equal(reopened.prepare('PRAGMA user_version').get().user_version, 26);
+      assert.equal(reopened.prepare('PRAGMA user_version').get().user_version, schemaVersion);
     assert.deepEqual(reopened.prepare('PRAGMA foreign_key_check').all(), []);
   } finally { reopened.close(); }
 });

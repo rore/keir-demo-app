@@ -30,7 +30,7 @@ export type State = {
   evidenceHistory: { id: string; revisionId: string }[];
 };
 export type Collection = { items: (Pick<State, "extension" | "draftVersion" | "draft" | "approved" | "requestExcerpt" | "retired">
-  & { displayName?: string; waiting?: "proposal" | "expired" | "reply"; unused?: boolean; turnedOff?: boolean; reviewBlocked?: "project" | "description" })[]; owner: State["owner"]; selection: State["selection"]; selections?: Partial<Record<string, State["selection"]>>; catalog: State["catalog"]; executionAvailability?: State["executionAvailability"]; next: string | null };
+  & { displayName?: string; waiting?: "proposal" | "expired" | "reply"; unused?: boolean; turnedOff?: boolean; reviewSelection?: State["selection"]; reviewBlocked?: "project" | "description" })[]; owner: State["owner"]; selection: State["selection"]; selections?: Partial<Record<string, State["selection"]>>; catalog: State["catalog"]; executionAvailability?: State["executionAvailability"]; next: string | null };
 export type StudioTarget = { extensionId: string | null; conversationId?: string | null; recoveryId?: string; history?: boolean };
 type HostCatalog = {
   hooks: { id: string; label: string; description: string; effect: string; trigger: string }[];

@@ -9,6 +9,7 @@ import { createAuthoringSettings } from '../src/authoring-settings.mjs';
 import { createAuthoringProvider } from '../src/authoring-provider.mjs';
 import { openData, resetData, taskService } from '../src/data.mjs';
 import { teamProjectService } from '../src/team-native.mjs';
+import { candidateArgs, requestTool } from './fixtures/candidate-wire.mjs';
 import { openStudio, settled, studioInput, studioPath, textReply, until } from './fixtures/scoped-studio.mjs';
 
 const config = (maxUsd = '2', key = 'synthetic-key') => readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
@@ -170,6 +171,155 @@ test('provider failures stay private and belong to the exact failed request', as
     }
   }
   assert.equal(calls, 3);
+});
+
+test('Studio sends explain-only without preparation and binds its options to replay', async t => {
+  const db = openData(':memory:'), base = studioPath(`TEAM:${createTeam(db, 'Inspection')}`);
+  const requests = [];
+  const { app, login } = await openStudio(db, { authoring: { config: config(), async fetchImpl(_url, { body }) {
+    requests.push(JSON.parse(body));
+    return textReply('This discussion has no proposal in use.');
+  } } });
+  t.after(async () => { await app.close(); db.close(); });
+
+  const maya = await login('maya'), path = `${base}/turn`;
+  const input = studioInput({ explainOnly: true });
+  assert.equal((await maya(path, { ...input, edit: { kind: 'draft', id: randomUUID() } })).statusCode, 400);
+  assert.equal((await maya(path, { ...input, explainOnly: false, edit: { kind: 'live', id: randomUUID() } })).statusCode, 409);
+  assert.equal((await login('leo').then(leo => leo(path, input))).statusCode, 404);
+  assert.equal(requests.length, 0);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM authoring_operations').get().n, 0);
+
+  assert.equal((await maya(path, input)).statusCode, 200);
+  const inspected = await settled(maya, base, 'IDLE');
+  assert.equal(inspected.offer, null);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].tools.some(tool => tool.name === 'prepare_candidate'), false);
+  const payload = JSON.parse(requests[0].input.find(message => message.role === 'user').content);
+  assert.equal(payload.currentContext.explainOnly, true);
+  assert.equal((await maya(path, input)).json().conversation.runId, inspected.runId);
+  assert.equal((await maya(path, { ...input, explainOnly: false })).statusCode, 409);
+  const ordinary = studioInput({ expectedVersion: inspected.version });
+  assert.equal((await maya(path, ordinary)).statusCode, 200);
+  const next = await settled(maya, base, 'IDLE');
+  assert.equal((await maya(path, { ...ordinary, explainOnly: false })).json().conversation.runId, next.runId);
+  assert.equal(requests.length, 2);
+});
+
+test('Personal Task view inspection names the authorized view and keeps the exact proposal', async t => {
+  const db = openData(':memory:'), requests = [];
+  const name = 'Due date check', sibling = 'Weekly review', foreign = 'Another account’s view';
+  const proposalText = 'Show open tasks with no due date in Needs a date, with reason No due date.';
+  const explanation = `${name} would show open tasks without a due date. It has not changed any Tasks.`;
+  const legacyText = 'It would create a Weekly review section called **Needs a date**. No Tasks have changed.';
+  const providerText = 'This view would get a section called **Needs a date**. No Tasks have changed.';
+  const inspect = studioInput({ text: 'What will this do, and has it changed my Tasks yet?', explainOnly: true });
+  const { app, login } = await openStudio(db, { authoring: { config: config(), async fetchImpl(_url, { body }) {
+    const request = JSON.parse(body);
+    requests.push(request);
+    const { currentContext, currentUserMessage } = JSON.parse(request.input.find(message => message.role === 'user').content);
+    const prepare = requestTool(request);
+    if (!prepare) return textReply(currentUserMessage === inspect.text ? legacyText : explanation);
+    const { entries: [{ domain, model, params }], base, snapshot } = currentContext;
+    const entrypoint = 'PersonalReview';
+    const source = JSON.stringify({ language: 'keir/4', domain: { ...domain, fingerprint: model.digest },
+      entrypoint, name: 'needs-date', steps: [{ id: 'show', let: { cel: 'input.status == "OPEN" && !input.hasDueDate' } }],
+      return: { record: { visible: { cel: 'show' }, sectionId: { cel: 'show ? "needs-date" : ""' }, reason: { cel: 'show ? "No due date" : ""' } } },
+      params: { type: params, defaults: { excludedProjects: [] } } });
+    const cases = [['Undated', 'OPEN', false, true], ['Dated', 'OPEN', true, false], ['Completed', 'COMPLETED', false, false]]
+      .map(([id, status, hasDueDate, visible]) => ({ id, initial: {}, actions: [{ id: 'Review', operation: 'tasks.review',
+        args: { projectId: 'example-personal-project', status, hasDueDate, tags: [], priority: 'normal' } }],
+        expected: [{ step: 'Review', facts: { visible, sectionId: visible ? 'needs-date' : '', reason: visible ? 'No due date' : '' } }] }));
+    const candidate = { base, snapshot, programs: [{ model: model.digest, entrypoint, source }], cases,
+      view: { entrypoint, sectionField: 'sectionId', sections: [{ id: 'needs-date', label: 'Needs a date' }] },
+      agreement: { outcomes: [proposalText], exclusions: ['Dated and completed tasks are hidden.'] } };
+    return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [{ type: 'function_call',
+      name: 'prepare_candidate', call_id: randomUUID(), arguments: JSON.stringify(candidateArgs(candidate, prepare)) }] });
+  } } });
+  t.after(async () => { await app.close(); db.close(); });
+  const maya = await login('maya'), leo = await login('leo');
+  const create = async (call, name) => {
+    const response = await call('/api/shared-studio/new-personal', { operationId: randomUUID(), kind: 'personal-review', name });
+    assert.equal(response.statusCode, 200, response.body);
+    return studioPath(`PERSONAL:${response.json().extensionId}`);
+  };
+  const base = await create(maya, name);
+  const weekly = await create(maya, sibling);
+  await create(leo, foreign);
+  assert.equal((await leo(`${base}/turn`, inspect)).statusCode, 404);
+  const readDomain = () => ['tasks', 'task_events', 'extensions', 'extension_revisions', 'extension_revision_links',
+    'extension_evidence', 'extension_approvals', 'personal_review_selections'].map(table => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+  const domainBefore = readDomain();
+  assert.equal((await maya(`${base}/turn`, studioInput({ text: proposalText }))).statusCode, 200);
+  const prepared = await settled(maya, base, 'AWAITING_USER');
+  assert.ok(prepared.offer?.digest);
+  const savedOffer = () => db.prepare("SELECT payload FROM authoring_messages WHERE json_type(payload, '$.offer')='object'").all();
+  const [original] = savedOffer();
+  assert.ok(original);
+  // The original authenticated meaning and stored rule wording stay readable under the display change.
+  const { source } = JSON.parse(original.payload).offer;
+  assert.equal(source.semantics.digest, 'sha256:87399346b08385d4e8d3f2267b1a6b4ed2d8efd83e016026df196a6b6c98b919');
+  assert.equal(source.review.rules[0].event, 'Show tasks in Weekly review');
+  assert.deepEqual((await maya(base)).json().conversation.offer, prepared.offer);
+  assert.equal((await maya(base)).json().conversation.canConfirm, true);
+  assert.equal((await maya(`${base}/turn`, { ...inspect, expectedVersion: prepared.version })).statusCode, 200);
+  const inspected = await settled(maya, base, 'AWAITING_USER');
+  assert.equal(inspected.messages.at(-1).text, legacyText);
+  assert.equal(inspected.canConfirm, true);
+  assert.deepEqual(inspected.offer, { ...prepared.offer, retained: true });
+  assert.deepEqual(savedOffer(), [original]);
+  assert.deepEqual(readDomain(), domainBefore);
+  assert.equal(requests.length, 2);
+  assert.equal(requestTool(requests[1]), undefined);
+  assert.deepEqual(db.prepare('SELECT kind FROM authoring_dispatches WHERE run_id=? ORDER BY ordinal').all(inspected.runId)
+    .map(({ kind }) => kind), ['provider']);
+  for (const request of requests) {
+    const { currentContext } = JSON.parse(request.input.find(message => message.role === 'user').content);
+    assert.deepEqual(currentContext.taskView, { name });
+    assert.equal(currentContext.semantics.events.PersonalReview.label, 'Show tasks in a Task view');
+    assert.ok(!request.instructions.includes(name));
+    assert.ok(!JSON.stringify(request).includes(sibling) && !JSON.stringify(request).includes(foreign));
+  }
+  assert.equal((await maya(base)).json().review.name, name);
+  assert.equal(inspected.offer.miniApp.review.rules[0].event, 'Show tasks in a Task view');
+
+  const followUp = studioInput({ text: 'Does this change Weekly review?', explainOnly: true, expectedVersion: inspected.version });
+  assert.equal((await maya(`${base}/turn`, followUp)).statusCode, 200);
+  const followed = await settled(maya, base, 'AWAITING_USER');
+  const requestData = request => JSON.parse(request.input.find(message => message.role === 'user').content);
+  const { transcript, currentContext, currentUserMessage } = requestData(requests[2]);
+  assert.equal(currentUserMessage, followUp.text);
+  assert.deepEqual(currentContext.taskView, { name });
+  assert.deepEqual(transcript.messages.slice(-3), [
+    { role: 'user', text: inspect.text }, { role: 'assistant', text: providerText }, { role: 'user', text: followUp.text },
+  ]);
+  assert.ok(!requestTool(requests[2]));
+  assert.equal(followed.messages.at(-1).text, explanation);
+  assert.ok(followed.messages.some(({ text }) => text === legacyText), 'Studio still shows the captured reply verbatim.');
+  assert.deepEqual(followed.offer, inspected.offer);
+  assert.deepEqual(savedOffer(), [original]);
+  assert.deepEqual(readDomain(), domainBefore);
+
+  assert.equal((await maya(`${weekly}/turn`, { ...inspect, operationId: randomUUID() })).statusCode, 200);
+  const weeklyInspected = await settled(maya, weekly, 'IDLE');
+  assert.equal((await maya(`${weekly}/turn`, { ...followUp, operationId: randomUUID(), expectedVersion: weeklyInspected.version })).statusCode, 200);
+  await settled(maya, weekly, 'IDLE');
+  const weeklyRequest = requestData(requests[4]);
+  assert.deepEqual(weeklyRequest.currentContext.taskView, { name: sibling });
+  assert.deepEqual(weeklyRequest.transcript.messages, [
+    { role: 'user', text: inspect.text }, { role: 'assistant', text: legacyText }, { role: 'user', text: followUp.text },
+  ]);
+
+  const fresh = await login('maya');
+  const reopened = (await fresh(base)).json().conversation;
+  assert.equal(reopened.canConfirm, false);
+  assert.equal(reopened.unsavedHistoryOffer.id, followed.offer.messageId);
+  assert.ok(reopened.messages.some(({ text }) => text === legacyText));
+  const confirm = { runId: followed.runId, expectedVersion: followed.version, offerDigest: followed.offer.digest };
+  assert.equal((await fresh(`${base}/confirm`, confirm)).statusCode, 409);
+  assert.deepEqual(savedOffer(), [original]);
+  assert.deepEqual(readDomain(), domainBefore);
+  assert.equal(requests.length, 5);
 });
 
 test('a late reply cannot survive Stop, a new session or lost Team access', async t => {

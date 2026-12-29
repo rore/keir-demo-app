@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
-import { readPackagedPreparationPacket } from '../../src/preparation-packet.mjs';
+import { readDaymarkPreparationPacket } from '../../src/preparation-packet.mjs';
 import { teamProjectService } from '../../src/team-native.mjs';
-import { openTechnicalDetails, showConversation, showRule } from '../fixtures/studio-review.mjs';
+import { clickConfirm, openTechnicalDetails, showConversation, showRule } from '../fixtures/studio-review.mjs';
 import { followUpCandidate, followUpRequest, linkedReviewCandidate, sharedStudioHost, tagged } from '../fixtures/shared-studio-host.mjs';
 
 // A person who has never seen Daymark's customizations: what they read, and what each action leaves behind.
@@ -11,7 +11,7 @@ const linked = 'Add a linked intake check and keep the task open until it is don
 async function open(page, width) {
   test.setTimeout(120_000);
   await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
-  const host = await sharedStudioHost({ preparation: await readPackagedPreparationPacket(),
+  const host = await sharedStudioHost({ preparation: await readDaymarkPreparationPacket(),
     proposals: { [either]: tagged('||'), [both]: tagged('&&'), [linked]: linkedReviewCandidate, [toLeo]: context => linkedReviewCandidate(context, { assignee: 'leo' }) } });
   await page.goto(host.origin);
   await page.getByRole('button', { name: /Continue as Maya/ }).click();
@@ -49,19 +49,21 @@ async function person(page, name) {
 test('Team due-date comparison names the field and the missing prior value in both panes', async ({ page }, info) => {
   test.setTimeout(120_000);
   const addDue = 'Set the intake check due on February 2, 2027.';
-  const dueAt = '2027-02-02T10:00:00.000Z';
-  const host = await sharedStudioHost({ preparation: await readPackagedPreparationPacket(),
-    proposals: { [linked]: linkedReviewCandidate, [addDue]: context => {
-      const next = linkedReviewCandidate(context);
-      const creation = next.programs.find(program => program.entrypoint === 'TaskCreated');
-      const source = JSON.parse(creation.source);
-      source.steps.at(-1).args.dueAt = { cel: `timestamp("${dueAt}")` };
-      creation.source = JSON.stringify(source);
-      const expected = next.cases[0].expected;
-      expected.find(result => result.step === 'Save').facts.createdDetails.dueAt = dueAt;
-      expected.find(result => result.step === 'Child').facts.dueAt = dueAt;
-      return next;
-    } } });
+  const changeDue = 'Move the intake check due date to February 3, 2027.';
+  const dueCandidate = dueAt => context => {
+    const next = linkedReviewCandidate(context);
+    const creation = next.programs.find(program => program.entrypoint === 'TaskCreated');
+    const source = JSON.parse(creation.source);
+    source.steps.at(-1).args.dueAt = { cel: `timestamp("${dueAt}")` };
+    creation.source = JSON.stringify(source);
+    const expected = next.cases[0].expected;
+    expected.find(result => result.step === 'Save').facts.createdDetails.dueAt = dueAt;
+    expected.find(result => result.step === 'Child').facts.dueAt = dueAt;
+    return next;
+  };
+  const host = await sharedStudioHost({ preparation: await readDaymarkPreparationPacket(),
+    proposals: { [linked]: linkedReviewCandidate, [addDue]: dueCandidate('2027-02-02T10:00:00.000Z'),
+      [changeDue]: dueCandidate('2027-02-03T10:00:00.000Z') } });
   try {
     await page.goto(host.origin);
     await page.getByRole('button', { name: /Continue as Maya/ }).click();
@@ -69,9 +71,21 @@ test('Team due-date comparison names the field and the missing prior value in bo
     await page.getByLabel('Personal or Team project').selectOption(host.team.id);
     await button(page, 'New customization').click();
     await ask(page, linked);
-    await button(page, 'Confirm and check').click({ timeout: 45_000 });
+    const proposal = page.getByRole('region', { name: 'Current proposal' });
+    const checkRelationship = async pane => {
+      const relationship = pane.getByRole('region', { name: 'How the rules work together' });
+      await expect(relationship).toContainText('When someone tries to finish the original task', { timeout: 45_000 });
+      await expect(relationship).toContainText('Daymark successfully created the linked task.');
+      await expect(relationship).toContainText('the original task stays open.');
+      await expect(relationship).toContainText('Shown in Example 1.');
+      await expect(relationship).not.toContainText(/parentTaskId|TaskCreated|tasks\.linkedTask/);
+    };
+    await checkRelationship(proposal);
+    await button(proposal, 'Check and preview').click();
+    await button(proposal, 'Turn on').click({ timeout: 45_000 });
     const saved = page.getByRole('region', { name: 'Saved draft' });
-    await expect(button(saved, 'Approve this draft')).toBeEnabled();
+    await checkRelationship(saved);
+    await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
     await ask(page, addDue);
     const card = page.locator('.studio-card').filter({ hasText: 'Proposed change to version 1' });
     await expect(card).toContainText('Due date', { timeout: 45_000 });
@@ -81,6 +95,64 @@ test('Team due-date comparison names the field and the missing prior value in bo
     await expect(comparison).toContainText('No due date');
     await expect(comparison).toContainText('2027');
     await page.screenshot({ path: info.outputPath('team-due-date-comparison.png') });
+
+    const row = () => host.db.prepare('SELECT view FROM authoring_conversations WHERE owner_id=?').get('maya');
+    const original = JSON.parse(row().view).proposal;
+    const savedRows = () => ['team_revisions', 'team_evidence', 'team_approvals', 'team_selections'].map(table =>
+      host.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+    const before = savedRows();
+    const target = page.getByText('Talking about Proposal.', { exact: false });
+    await showConversation(page);
+    await expect(target).toBeVisible();
+    const compilations = host.compilations();
+    await ask(page, 'Is the proposal already running?');
+    await expect(page.getByText('Reply to Is the proposal already running?', { exact: true })).toBeInViewport();
+    expect(host.compilations()).toBe(compilations);
+    expect(host.requests.at(-1).currentContext.editSource.kind).toBe('proposal');
+    expect(JSON.parse(row().view).proposal).toEqual(original);
+    expect(savedRows()).toEqual(before);
+
+    const calls = host.requests.length;
+    await box(page).fill(changeDue);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+      await showConversation(page);
+      await expect(target).toBeInViewport();
+      await expect(box(page)).toHaveValue(changeDue);
+      expect(host.requests).toHaveLength(calls);
+      expect(savedRows()).toEqual(before);
+    }
+    await button(page, 'Send').click();
+    await showRule(page);
+    const settled = host.db.prepare("SELECT version,status,state FROM authoring_conversations WHERE owner_id='maya'");
+    await expect.poll(() => settled.get(), { timeout: 45_000 }).toMatchObject({ version: 5, status: 'AWAITING_USER' });
+    expect(JSON.parse(settled.get().state).edit?.kind, 'The exact shown proposal is the edit base').toBe('proposal');
+    await expect(proposal).toContainText('Based on the earlier proposal.');
+    const liveComparison = proposal.getByRole('region', { name: 'Comparison with Live', exact: true });
+    await expect(liveComparison).toContainText('Compare with Live v1');
+    await expect(liveComparison).toContainText('No due date');
+    await expect(liveComparison).toContainText('2027');
+    expect(host.requests).toHaveLength(calls + 1);
+    expect(host.requests.at(-1).currentContext.editSource).toMatchObject({
+      kind: 'proposal', programs: original.source.programs, cases: original.source.cases,
+    });
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+      await expect(liveComparison).toBeVisible();
+      expect(await fits(page)).toBe(true);
+      await button(liveComparison, 'Read the Live version').click();
+      await checkRelationship(saved);
+      await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
+      await button(page.getByRole('group', { name: 'Rule version' }), 'Proposal').click();
+    }
+    await showConversation(page);
+    await box(page).fill('Keep this unsent');
+    await button(page, 'Undo').click();
+    await expect(button(page, 'Undo')).toHaveCount(0);
+    await expect(box(page)).toHaveValue('Keep this unsent');
+    expect(JSON.parse(row().view).proposal).toEqual(original);
+    expect(host.requests).toHaveLength(calls + 1);
+    expect(savedRows()).toEqual(before);
   } finally { await page.close(); await host.app.close(); host.db.close(); }
 });
 
@@ -93,7 +165,7 @@ test(`an interrupted ${scope} recheck stays truthful and recoverable after reope
     await button(page, 'New customization').click();
     await ask(page, team ? linked : either);
     await showRule(page);
-    await button(page, 'Confirm and check').click({ timeout: 45_000 });
+    await clickConfirm(page);
     await button(saved, 'Approve this draft').click();
     await button(saved, 'Turn on').click();
     await button(saved, 'Turn off').click();
@@ -131,7 +203,7 @@ test('a proposal from an earlier session can be prepared again without the assis
     await button(page, 'New customization').click();
     await ask(page, either);
     await showRule(page);
-    await expect(button(proposal, 'Confirm and check')).toBeEnabled({ timeout: 45_000 });
+    await expect(button(proposal, 'Check and preview')).toBeEnabled({ timeout: 45_000 });
     const requests = host.requests.length;
     await person(page, 'Leo'); await person(page, 'Maya');
     await personal();
@@ -140,16 +212,16 @@ test('a proposal from an earlier session can be prepared again without the assis
     await page.screenshot({ path: info.outputPath('list.png'), fullPage: true });
     await button(card, 'Open and ask again').click();
     await showRule(page);
-    await expect(button(proposal, 'Confirm and check')).toHaveCount(0);
+    await expect(button(proposal, 'Check and preview')).toHaveCount(0);
     await page.screenshot({ path: info.outputPath('studio.png'), fullPage: true });
     await button(proposal, 'Prepare again').click();
-    await expect(button(proposal, 'Confirm and check')).toBeEnabled({ timeout: 45_000 });
+    await expect(button(proposal, 'Check and preview')).toBeEnabled({ timeout: 45_000 });
     await page.route('**/current-discussion', route => route.fulfill({ status: 503, json: { message: 'Temporarily unavailable' } }), { times: 1 });
     await page.reload();
     await showRule(page);
-    await expect(button(proposal, 'Confirm and check')).toBeDisabled();
+    await expect(button(proposal, 'Check and preview')).toBeDisabled();
     await button(proposal, 'Check current discussion').click();
-    await expect(button(proposal, 'Confirm and check')).toBeEnabled();
+    await expect(button(proposal, 'Check and preview')).toBeEnabled();
     expect(host.requests).toHaveLength(requests);
   } finally { await page.close(); await host.app.close(); host.db.close(); }
 });
@@ -172,7 +244,7 @@ test('short examples show a mismatch or an unknown result up front', async ({ pa
     await page.reload();
     await showRule(page);
     await expect(proposal.getByRole('region', { name: 'Examples in short' })).toContainText('created a task “A different title”');
-    await button(proposal, 'Confirm and check').click();
+    await clickConfirm(proposal);
     await expect(short).toContainText('Did not match', { timeout: 20_000 });
     await expect(short).toContainText('did not match. Expected new task: “A different title”. Observed new task: “Initial check”', { ignoreCase: true });
     await page.screenshot({ path: info.outputPath('mismatch.png'), fullPage: true });
@@ -207,13 +279,13 @@ test(`a later step names the ${kind} that was really created, not the expected o
     await button(page, 'New customization').click();
     await ask(page, linked);
     await showRule(page);
-    await expect(button(page, 'Confirm and check')).toBeEnabled({ timeout: 45_000 });
+    await expect(button(page, 'Check and preview')).toBeEnabled({ timeout: 45_000 });
     await expect(page.getByRole('region', { name: 'Examples in short' })).toContainText('Complete a task “Check intake”');
     for (const [table, column] of [['authoring_conversations', 'view'], ['authoring_messages', 'payload']])
       host.db.prepare(`UPDATE ${table} SET ${column}=replace(${column},'"createdTitle":"Check intake"','"createdTitle":"Expected child"')`).run();
     await page.reload();
     await showRule(page);
-    await button(page, 'Confirm and check').click();
+    await clickConfirm(page);
     await expect(short).toContainText('Did not match', { timeout: 20_000 });
     await expect(short).toContainText('Expected new task: “Expected child”. Observed new task: “Check intake”');
     await expect(short).toContainText('Complete a task “Check intake”');
@@ -248,7 +320,7 @@ for (const width of [1440, 390]) {
       await ask(page, either);
       const proposal = page.getByRole('region', { name: 'Current proposal' }), saved = page.getByRole('region', { name: 'Saved draft' });
       await showRule(page);
-      await expect(button(proposal, 'Confirm and check')).toBeEnabled({ timeout: 45_000 });
+      await expect(button(proposal, 'Check and preview')).toBeEnabled({ timeout: 45_000 });
       await expect(proposal.getByRole('heading', { level: 3 })).toHaveText('Proposed rule');
       const rule = proposal.getByRole('region', { name: /completed/i }).first();
       await expect(rule).toContainText('this task is tagged “client” or this task is tagged “due-soon”');
@@ -263,7 +335,7 @@ for (const width of [1440, 390]) {
       await shot('4-waiting');
       await button(card, 'Review proposal').click();
       await showRule(page);
-      await button(proposal, 'Confirm and check').click();
+      await clickConfirm(proposal);
       await button(saved, 'Approve this draft').press('Enter');
       await button(saved, 'Turn on').press('Enter');
       await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
@@ -308,7 +380,7 @@ for (const width of [1440, 390]) {
       }
       await ask(page, both);
       await showRule(page);
-      await expect(button(proposal, 'Confirm and check')).toBeEnabled({ timeout: 45_000 });
+      await expect(button(proposal, 'Check and preview')).toBeEnabled({ timeout: 45_000 });
       await expect(proposal.getByRole('region', { name: 'Examples in short' })).toBeVisible();
       const changed = proposal.getByRole('region', { name: 'Changed examples' });
       const difference = proposal.getByRole('region', { name: 'What changes' });
@@ -316,7 +388,7 @@ for (const width of [1440, 390]) {
        await expect(difference.locator('dd')).toHaveText([/^When /, /^When /]);
       await expect(difference.locator('strong')).toHaveText(['or', 'and']);
       const gap = proposal.getByRole('region', { name: 'Not tested by the examples' });
-      const confirm = button(proposal, 'Confirm and check');
+      const confirm = button(proposal, 'Check and preview');
       const switcher = page.getByRole('group', { name: 'Rule version' });
       const openBase = width === 390 ? button(proposal, 'View saved version 1') : button(switcher, 'Live (version 1)');
       const backToProposal = width === 390 ? button(saved, '← Back to proposal') : button(switcher, 'Proposal');
@@ -334,8 +406,8 @@ for (const width of [1440, 390]) {
       await expect(proposal).toContainText(width === 390 ? 'Turned off' : 'In use now');
       await showConversation(page);
       const liveCard = page.locator('.studio-card').filter({ hasText: 'Proposed change to version 1' });
-      await expect(liveCard.locator('del')).toHaveText('or');
-      await expect(liveCard.locator('li strong')).toHaveText('and');
+      await expect(liveCard.locator('del')).toHaveText('When this task is tagged “client” or this task is tagged “due-soon”');
+      await expect(liveCard.locator('li strong')).toHaveText('When this task is tagged “client” and this task is tagged “due-soon”');
       const past = page.getByText('View original proposal', { exact: true }).first().locator('..');
       await past.locator(':scope > summary').click();
       await expect(past.getByRole('region', { name: 'What it does' })).toContainText('this task is tagged “client” or this task is tagged “due-soon”');
@@ -391,7 +463,7 @@ for (const width of [1440, 390]) {
       await expect(proposal.getByRole('heading', { level: 3 })).toHaveText('Proposed rule');
       await expect(proposal.getByText('Comparison unavailable.', { exact: false })).toHaveCount(0);
       await expect(openBase).toBeEnabled();
-      await confirm.click();
+      await clickConfirm(proposal);
       await expect(button(saved, 'Approve this draft')).toBeEnabled();
       if (width === 1440) {
         await ask(page, either);
@@ -453,17 +525,19 @@ for (const width of [1440, 390]) {
       await ask(page, linked);
       const proposal = page.getByRole('region', { name: 'Current proposal' }), saved = page.getByRole('region', { name: 'Saved draft' });
       await showRule(page);
-      await expect(button(proposal, 'Confirm and check')).toBeEnabled({ timeout: 45_000 });
+      await expect(button(proposal, 'Check and preview')).toBeEnabled({ timeout: 45_000 });
+      await expect(proposal.getByRole('region', { name: 'How the rules work together' }))
+        .toContainText('It checks the task linked to this one.');
       await shot('2-team-proposal');
       // A short label stays whole beside a long value.
       expect(await proposal.locator('dt').evaluateAll(items => items.filter(item => item.getClientRects().length && item.firstChild.textContent.length < 12
         && item.getBoundingClientRect().height > 1.6 * parseFloat(getComputedStyle(item).lineHeight)).map(item => item.textContent))).toEqual([]);
-      await button(proposal, 'Confirm and check').click();
+      await clickConfirm(proposal);
       await button(saved, 'Approve this draft').click(); await button(saved, 'Turn on').click();
       await expect(saved.getByText('In use now', { exact: true })).toBeVisible();
       await ask(page, toLeo);
       await showRule(page);
-      await expect(button(proposal, 'Confirm and check')).toBeEnabled({ timeout: 45_000 });
+      await expect(button(proposal, 'Check and preview')).toBeEnabled({ timeout: 45_000 });
       const changed = proposal.getByRole('region', { name: 'Changed examples' });
       await openTechnicalDetails(proposal);
       await expect(changed).toContainText('Example 1 changed. It now has 5 steps instead of 4.');

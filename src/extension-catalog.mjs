@@ -49,10 +49,10 @@ export const combinedSourceUpdate = definitionId => createdSourceUpdate(definiti
 
 // Persisted definitions retain the original runtime identity.
 const packageIntegrity = 'sha512-tntrT/85XmNV0wmTyW0qG+4BREvsKaBGQt+CF16KssvhhD1sa9TM5I2dzm3TZjJXQ01sdYiPZgnHKFWt4PQ/hA==';
-const installedArchive = 'keir-runtime-node-0.6.0.tgz';
+const installedArchive = 'keir-runtime-node-0.6.0-configured.tgz';
 const core060Integrity = 'sha512-m1S/wrcyvceS7vINTIXp+Dpo7yVIr08Dx9WBy7/i42EvkxvDJSApvO1oNbQMRhDD5sWgNfZbKCNl/eVnFZgVsw==';
-const installedIntegrity = core060Integrity;
-const installedFilesDigest = 'sha256:e1bf8e43f2cf318cadfbac1a616ab8c723309271890d80202f84d82bdfa6355f';
+const installedIntegrity = 'sha512-f+eSUAXAAjn1zz3wu9MaWh8IfsXxw14Cb32EqPpqTRanwN+xX6I11KUdjnuwBZRj2teVMyf2x0KUlyNLRET30A==';
+const installedFilesDigest = 'sha256:24871084da454ae7241bd513668f6076b626f37cca5d4216662cdcb9cf2f80cb';
 const core040Integrity = 'sha512-BmA7SC7gIYHFmqVlDPcG4Cv51OYRsGRNAImh3AraBZQ2BVhE7YpKIQbkTTSz/wTiZDpIrl1EV9aYxdZ2anDmTw==';
 const core031Integrity = 'sha512-LZZjmNa3zeKE+BDqOzFPPXlQcIzeN/Ah8wohvaRjIc1rGh46hPFriL4E4z8sVNvHlYaAlVMd2yffjLR2qTs90g==';
 const previousIntegrity = 'sha512-9MJu5RronOfAW78xZ/uj7Y28/1ZkKEz8pNUgqn7O+AsqL/Z3q9tGfbF00q8OUEiD78Ot/HiMhPPhpVuRtAR84w==';
@@ -61,14 +61,23 @@ const earlierIntegrity = 'sha512-4Rxkk3sbguL7B8e438xEAZiQhmIYul2wvn3ZAAPaKtZsm/6
 const environment = Object.freeze({ celJava: '0.14.0', celNode: '0.6.1', protobufJava: '4.35.1', protobufNode: '2.6.2' });
 const load = path => readFileSync(new URL('../' + path, import.meta.url));
 const reviewDefinitionId = 'daymark.personal-review/1';
-export function personalReviewDefinition() {
+const configuredReviewDefinitionId = 'daymark.personal-review/2';
+export function personalReviewDefinition(configured = false) {
   const model = JSON.parse(load('extensions/personal-review/dcm.json'));
+  const definitionId = configured ? configuredReviewDefinitionId : reviewDefinitionId;
+  if (configured) {
+    model.format = 'keir-dcm/5';
+    model.domain.version = '2';
+    model.params = 'TaskViewSettings';
+    model.types.ProjectIds = { kind: 'list', element: 'ProjectId', maxItems: 8 };
+    model.types.TaskViewSettings = { kind: 'record', fields: { excludedProjects: 'ProjectIds' } };
+  }
   const dcmBytes = Buffer.from(json(model)), modelDigest = digest(dcmBytes);
   const modelRef = { domainId: model.domain.id, domainVersion: model.domain.version, format: model.format,
     digest: modelDigest, descriptorRecipe: 'keir-record-descriptors/3' };
-  return { definitionId: reviewDefinitionId, dcmBytes,
-    pins: { modelDigest, modelRef, definitionId: reviewDefinitionId, compiler: 'keir-compiler-java/0.6.0', environment,
-      packageIntegrity: core060Integrity,
+  return { definitionId, dcmBytes,
+    pins: { modelDigest, modelRef, definitionId, compiler: configured ? 'keir-compiler-java/0.7.0' : 'keir-compiler-java/0.6.0', environment,
+      packageIntegrity: configured ? installedIntegrity : core060Integrity,
       hook: PERSONAL_REVIEW, consumer: model.entrypoints[PERSONAL_REVIEW].consumer, adapter: 'native-personal-review/1' } };
 }
 const sharedDigests = { 1: {
@@ -264,7 +273,7 @@ export function definitionFormats(pins) {
 }
 
 function verifyRuntimePackage() {
-  const runtime = JSON.parse(load('vendor/keir-0.6.0-provenance.json'));
+  const runtime = JSON.parse(load('vendor/keir-0.6.0-configured-provenance.json'));
   const installedRoot = new URL('../', import.meta.resolve('@keir/runtime-node'));
   const installed = JSON.parse(readFileSync(new URL('package.json', installedRoot)));
   if (runtime.archive !== installedArchive || runtime.integrity !== installedIntegrity
@@ -279,8 +288,8 @@ function verifyRuntimePackage() {
 }
 
 export function readDefinitionForPins(pins) {
-  if (pins?.definitionId === reviewDefinitionId) {
-    const trusted = personalReviewDefinition();
+  if ([reviewDefinitionId, configuredReviewDefinitionId].includes(pins?.definitionId)) {
+    const trusted = personalReviewDefinition(pins.definitionId === configuredReviewDefinitionId);
     if (definitionKey(trusted.pins) !== definitionKey(pins) || Object.hasOwn(pins, 'profile')) throw new Error('Host definition mismatch');
     return trusted;
   }

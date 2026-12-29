@@ -5,15 +5,172 @@ import { readAuthoringConfig } from '../src/authoring-config.mjs';
 import { createCompiler } from '../src/compiler.mjs';
 import { openData, taskService } from '../src/data.mjs';
 import { digest, json } from '../src/extension-catalog.mjs';
-import { readPackagedPreparationPacket } from '../src/preparation-packet.mjs';
+import { readDaymarkPreparationPacket } from '../src/preparation-packet.mjs';
 import { candidateArgs, requestTool } from './fixtures/candidate-wire.mjs';
 import { followUpCandidate } from './fixtures/shared-studio-host.mjs';
-import { openStudio, settled, studioInput, studioPath } from './fixtures/scoped-studio.mjs';
+import { openStudio, settled, studioInput, studioPath, textReply } from './fixtures/scoped-studio.mjs';
 
 const config = readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra', KEIR_AI_MAX_USD: '2', OPENAI_API_KEY: 'synthetic' });
 
+test('Shown Send and single-use Undo preserve the original Live base through recovery and replay', async t => {
+  const db = openData(':memory:'), compiler = createCompiler(), preparation = await readDaymarkPreparationPacket();
+  const key = `TEAM:${taskService(db).createProject('maya', { name: 'Shown Team', mode: 'TEAM' }).id}`;
+  const path = studioPath(key);
+  let app, actor, discussion, providerCalls = 0, correctionCalls = 0, offline = false;
+  t.after(async () => { await app?.close(); db.close(); });
+  async function boot() {
+    const studio = await openStudio(db, { compiler, authoring: { config, preparation, async fetchImpl(_, { body }) {
+      assert.equal(offline, false, 'Recovery and Undo cannot call the provider');
+      providerCalls++;
+      const request = JSON.parse(body);
+      const { currentContext, currentUserMessage } = JSON.parse(request.input.find(item => item.role === 'user').content);
+      const correction = request.input.findLast(item => item.type === 'function_call_output');
+      if (correction) {
+        assert.equal(JSON.parse(correction.output).diagnostics[0].code, 'EXAMPLES_INCOMPLETE');
+        correctionCalls++;
+        if (currentUserMessage.endsWith('Unavailable')) throw new Error('Scripted correction unavailable');
+        return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
+          output: [{ type: 'function_call', name: 'prepare_candidate', call_id: randomUUID(), arguments: '{}' }] });
+      }
+      if (currentUserMessage === 'When does this run?') return textReply('After a ready task is completed.');
+      const tool = requestTool(request), title = currentUserMessage.split(' to ').at(-1);
+      const candidate = followUpCandidate(currentContext, title);
+      if (currentUserMessage.startsWith('Add alternative')) {
+        const program = JSON.parse(candidate.programs[0].source);
+        program.steps[1].let.cel += ' || "also" in source.tags';
+        candidate.programs[0].source = JSON.stringify(program);
+      }
+      const args = candidateArgs(candidate, tool);
+      if (currentContext.editSource) {
+        assert.ok(tool.parameters.required.includes('change'));
+        const { kind, id } = currentContext.editSource;
+        args.change = { kind, id, quote: currentUserMessage, change: `Use the title ${title}.`,
+          includeProjects: [], excludeProjects: [], changeDefaults: false };
+      } else assert.ok(!tool.parameters.required.includes('change'));
+      return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
+        output: [{ type: 'function_call', name: 'prepare_candidate', call_id: randomUUID(), arguments: JSON.stringify(args) }] });
+    } } });
+    app = studio.app;
+    actor = await studio.login('maya');
+  }
+  const route = command => `${path}${command ? `/${command}` : ''}${discussion ? `?discussion=${discussion}` : ''}`;
+  const post = async (command, body, code = 200) => {
+    const response = await actor(route(command), body);
+    assert.equal(response.statusCode, code, response.body);
+    return response.json();
+  };
+  const read = async () => {
+    const response = await actor(route());
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json();
+  };
+  const send = async fields => {
+    const { conversation, review } = await read();
+    await post('turn', studioInput({ expectedVersion: conversation?.version ?? 0, expectedDraftVersion: review.draftVersion, ...fields }));
+    return settled(actor, route(), 'AWAITING_USER');
+  };
+  const native = () => ['tasks', 'team_revisions', 'team_evidence', 'team_approvals', 'team_activations', 'team_selections']
+    .map(table => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+  await boot();
+  const original = await send({ text: 'Set title to Original' });
+  discussion = original.id;
+  const checked = await post('confirm', { runId: original.runId, expectedVersion: original.version, offerDigest: original.offer.digest });
+  const approved = await post('approve', { token: checked.review.token });
+  const live = await post('activate', { token: approved.review.token });
+  const liveId = live.review.editVersions.live;
+  assert.ok(liveId);
+  const before = native();
+  const a = await send({ text: 'Change the title to Alpha', shown: { kind: 'live', id: liveId } });
+  assert.equal(a.offer.editId, liveId);
+  const shown = { kind: 'proposal', id: a.offer.digest, offerDigest: a.offer.digest };
+  const op = studioInput({ expectedVersion: a.version, expectedDraftVersion: live.review.draftVersion, shown,
+    text: 'Change the title to Beta' });
+  await post('turn', { ...op, explainOnly: false }, 400);
+  await post('turn', { ...op, shown: { ...shown, id: `sha256:${'0'.repeat(64)}` } }, 400);
+  await post('turn', op);
+  const b = await settled(actor, route(), 'AWAITING_USER');
+  assert.notEqual(b.offer.digest, a.offer.digest);
+  assert.equal(b.canUndoSuggestion, true);
+  await post('turn', { ...op, text: 'Change a different request' }, 409);
+  assert.equal((await post('turn', op)).conversation.runId, b.runId);
+  const answered = await send({ text: 'When does this run?', shown: { kind: 'proposal', id: b.offer.digest, offerDigest: b.offer.digest } });
+  assert.equal(answered.offer.digest, b.offer.digest);
+  assert.equal(answered.canUndoSuggestion, true);
+  assert.equal(providerCalls, 4);
+  for (const end of ['Invalid', 'Unavailable']) {
+    const kept = await send({ text: `Add alternative branch and change title to ${end}`,
+      shown: { kind: 'proposal', id: b.offer.digest, offerDigest: b.offer.digest } });
+    assert.equal(kept.offer.digest, b.offer.digest);
+    assert.equal(kept.canUndoSuggestion, true);
+  }
+  assert.equal(correctionCalls, 2);
+  const dispatched = providerCalls;
+
+  offline = true;
+  await app.close();
+  await boot();
+  const { conversation: history } = await read();
+  assert.equal(history.unsavedHistoryOffer.recoveryDigest, b.offer.digest);
+  const binding = await post('current-discussion', {});
+  const { conversation: recovered } = await post('prepare-again', { token: binding.token, discussionId: discussion,
+    expectedVersion: history.version, messageId: history.unsavedHistoryOffer.id, offerDigest: history.unsavedHistoryOffer.recoveryDigest });
+  const undo = { operationId: randomUUID(), runId: recovered.runId, expectedVersion: recovered.version, offerDigest: recovered.offer.digest };
+  const restored = await post('undo-suggestion', undo);
+  assert.equal(restored.conversation.offer.digest, a.offer.digest);
+  assert.equal(restored.conversation.offer.editKind, 'live');
+  assert.equal(restored.conversation.offer.editId, liveId);
+  assert.equal(restored.conversation.canUndoSuggestion, undefined);
+  assert.deepEqual((await post('undo-suggestion', undo)).undoReceipt, restored.undoReceipt);
+  await post('undo-suggestion', { operationId: randomUUID(), runId: restored.conversation.runId,
+    expectedVersion: restored.conversation.version, offerDigest: a.offer.digest }, 409);
+  await app.close();
+  await boot();
+  assert.deepEqual((await post('undo-suggestion', undo)).undoReceipt, restored.undoReceipt);
+  assert.equal((await read()).conversation.unsavedHistoryOffer.recoveryDigest, a.offer.digest);
+  assert.deepEqual(native(), before);
+  assert.equal(providerCalls, dispatched);
+
+  const reopened = await read();
+  const renewedBinding = await post('current-discussion', {});
+  const { conversation: ready } = await post('prepare-again', { token: renewedBinding.token, discussionId: discussion,
+    expectedVersion: reopened.conversation.version, messageId: reopened.conversation.unsavedHistoryOffer.id,
+    offerDigest: reopened.conversation.unsavedHistoryOffer.recoveryDigest });
+  const locator = { runId: ready.runId, expectedVersion: ready.version, offerDigest: ready.offer.digest };
+  const preview = async () => {
+    const response = await actor(`${route('suggestion-preview')}&${new URLSearchParams({
+      runId: locator.runId, version: String(locator.expectedVersion), offerDigest: locator.offerDigest,
+    })}`);
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json();
+  };
+  const proof = await preview();
+  assert.equal(proof.canApply, true);
+  assert.deepEqual(native(), before);
+  const action = { ...locator, token: proof.token, operationId: randomUUID() };
+  db.exec("CREATE TEMP TRIGGER stop_apply BEFORE INSERT ON team_activations BEGIN SELECT RAISE(ABORT, 'activation failed'); END");
+  await post('apply-suggestion', action, 500);
+  assert.deepEqual(native(), before);
+  db.exec('DROP TRIGGER stop_apply');
+  const applied = await post('apply-suggestion', action);
+  const decision = applied.suggestionDecision;
+  assert.equal(decision.applied, true);
+  assert.ok(decision.activationId && decision.approvalId && decision.evidenceId);
+  assert.equal(applied.review.on, true);
+  assert.equal(applied.conversation.offer, null);
+  assert.equal(db.prepare('SELECT count(*) n FROM team_revisions').get().n, before[1].length + 1);
+  await post('confirm', locator, 409);
+  await app.close();
+  await boot();
+  const recoveredReceipt = await actor(route(`suggestion-operations/${action.operationId}`));
+  assert.equal(recoveredReceipt.statusCode, 200, recoveredReceipt.body);
+  assert.deepEqual(recoveredReceipt.json().suggestionDecision, decision);
+  assert.deepEqual((await post('apply-suggestion', action)).suggestionDecision, decision);
+  await post('apply-suggestion', { ...action, token: randomUUID() }, 409);
+  assert.equal(providerCalls, dispatched);
+});
+
 async function fixture(t, personal = false) {
-  const db = openData(':memory:'), compiler = createCompiler(), preparation = await readPackagedPreparationPacket();
+  const db = openData(':memory:'), compiler = createCompiler(), preparation = await readDaymarkPreparationPacket();
   const authoringApp = await openStudio(db, { compiler, authoring: { config, preparation, async fetchImpl(_, { body }) {
     const request = JSON.parse(body), { currentContext } = JSON.parse(request.input.find(item => item.role === 'user').content);
     const args = candidateArgs(followUpCandidate(currentContext, 'Check intake'), requestTool(request));
@@ -67,7 +224,11 @@ async function fixture(t, personal = false) {
 
 test('Prepare again uses only retained inputs; creates a new offer and leaves explicit decisions separate', async t => {
   const f = await fixture(t), budget = f.budget(), { id, version } = f.original;
+  const privateState = { ...JSON.parse(f.state().state),
+    preparationRejections: [{ ordinal: 2, code: 'EXAMPLES_INCOMPLETE', branchHintOffered: false }] };
+  f.db.prepare('UPDATE authoring_conversations SET state=? WHERE id=?').run(JSON.stringify(privateState), id);
   const { conversation, availability } = (await f.reader(f.route())).json();
+  assert.equal(conversation.preparationRejections, undefined);
   assert.equal(availability.available, false);
   assert.equal(conversation.canConfirm, false);
   assert.equal(conversation.unsavedHistoryOffer.recoveryDigest, f.input.offerDigest);
@@ -82,6 +243,7 @@ test('Prepare again uses only retained inputs; creates a new offer and leaves ex
   const { conversation: fresh, review } = responses.find(response => response.statusCode === 200).json();
   assert.equal(fresh.id, id);
   assert.equal(fresh.version, version + 1);
+  assert.equal(JSON.parse(f.state().state).preparationRejections, undefined);
   assert.equal(fresh.canConfirm, true);
   assert.notEqual(fresh.offer.digest, f.input.offerDigest);
   assert.notEqual(fresh.offer.messageId, f.input.messageId);

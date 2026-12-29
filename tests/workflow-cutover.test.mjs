@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { gunzipSync } from 'node:zlib';
-import { openData, taskEffectService } from '../src/data.mjs';
+import { openData, schemaVersion, taskEffectService } from '../src/data.mjs';
 import { createLifecycle } from '../src/extension-lifecycle.mjs';
 import { createTaskDispatcher } from '../src/task-effects.mjs';
 
@@ -39,7 +39,7 @@ test('Stage A cutover preserves old rows, historical proof, and the definitive r
   for (let attempt = 0; attempt < 2; attempt++) {
     const db = openData(path), lifecycle = createLifecycle(db);
     try {
-        assert.equal(db.prepare('PRAGMA user_version').get().user_version, 26);
+         assert.equal(db.prepare('PRAGMA user_version').get().user_version, schemaVersion);
       assert.deepEqual(queries.map(query => query(db, true)), prior);
       assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
       assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
@@ -113,7 +113,7 @@ test('cutover rechecks pending work, preserves revoked rows and rolls back after
   try {
     const before = comparison(reference), schema = db => db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all();
     for (const boundary of ['UPDATE extension_selections', 'ALTER TABLE task_effect_receipts', 'INSERT INTO task_effect_receipts',
-        'DROP TABLE previous_workflow_receipts', 'PRAGMA user_version=26']) {
+         'DROP TABLE previous_workflow_receipts', `PRAGMA user_version=${schemaVersion}`]) {
       writeFileSync(path, stageA);
       DatabaseSync.prototype.exec = function (sql) {
         if (sql === boundary) {
