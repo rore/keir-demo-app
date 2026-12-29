@@ -190,6 +190,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await expect(dialog.getByLabel('Model', { exact: true })).toBeFocused();
     await page.keyboard.press('Tab'); await expect(key).toBeFocused();
     await page.keyboard.press('Tab'); await expect(allowance).toBeFocused();
+    await page.keyboard.press('Tab'); await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
     await page.keyboard.press('Tab'); await expect(save).toBeFocused();
     const outline = await save.evaluate(button => ({ style: getComputedStyle(button).outlineStyle, width: getComputedStyle(button).outlineWidth }));
     expect(outline.style).not.toBe('none'); expect(parseFloat(outline.width)).toBeGreaterThan(0);

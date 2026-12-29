@@ -1039,11 +1039,17 @@ p {
 .personal-review-actions h1 { margin:0; }
 .personal-review-version select { max-width:100%; }
 .task-view-more > summary { cursor:pointer; font-weight:600; }
-.task-view-controls { display:flow-root; }
-.task-view-edit { float:right; margin-left:8px; }
-.task-view-more > summary { min-height:36px; align-content:center; }
-.task-view-more > :nth-child(2) { clear:both; }
+.task-view-controls { position:relative; }
+.task-view-controls > .personal-review-actions { padding-inline-end:68px; min-height:40px; }
+.task-view-edit { margin-inline-start:auto; }
+.task-view-more > summary { position:absolute; inset:0 0 auto auto; min-height:40px; align-content:center; }
 .task-view-more[open] > * + * { margin-top:8px; }
+.task-view-choices { display:flex; align-items:center; flex-wrap:wrap; gap:0 16px; }
+.task-view-choices > p { margin:0; }
+.task-view-new { position:relative; }
+.task-view-new > summary { cursor:pointer; min-height:40px; align-content:center; }
+.task-view-new > div { position:absolute; z-index:2; inset-block-start:100%; inset-inline-start:0;
+  width:max-content; max-width:min(280px, 85vw); padding:12px; background:white; border:1px solid var(--line); border-radius:8px; }
 .task-view-settings { background:white; border:1px solid var(--line); border-radius:8px; padding:12px; }
 .personal-review:has(.task-view-settings) { scroll-padding-block:16px 106px; }
 .task-view-settings fieldset { margin:12px 0; border:1px solid var(--line); border-radius:8px; }
@@ -1051,12 +1057,18 @@ p {
 .task-view-settings-actions { position:sticky; bottom:0; display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; padding:8px 0; background:white; }
 .personal-review-section .task-list > li { padding:10px 0; border-bottom:1px solid var(--line); }
 .personal-review .task-layout { min-height:100%; }
-.personal-review-actions > button:first-of-type { margin-left:auto; }
 .personal-review-actions .task-view-back { color:var(--green); }
 .task-view-settings fieldset > label:not(.personal-review-version) { display:grid; gap:4px; margin-block:8px; }
 @media (max-width:900px) {
   .personal-review .task-projects { display:none; }
-  .task-view-more summary { min-height:44px; align-content:center; }
+  .task-view-controls > .personal-review-actions, .task-view-more > summary, .task-view-new > summary { min-height:44px; }
+  .task-view-new > div { inset-inline: auto 0; }
+}
+@media (max-width:520px) {
+  .task-view-controls .personal-review-actions { gap:0 6px; }
+  .task-view-controls .task-view-back { flex-basis:100%; text-align:left; padding-inline:0; }
+  .task-view-more > summary { inset-block-start:44px; }
+  .task-view-new > div { position:static; }
 }
 .collection-heading { min-height:57px; margin:0 calc(-1 * var(--edge)) 16px; padding:6px var(--edge); display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--line); }
 .customizations-main h1 { font-size:18px; letter-spacing:-.01em; }

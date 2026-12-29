@@ -1238,6 +1238,10 @@ test(`${scope} at ${width}: assistant settings reopen after setup and a real spe
     release();
     await expect(page.getByText('Reply 1', { exact: true })).toBeVisible();
     await expect(settings).toBeEnabled();
+    await settings.focus();
+    await page.keyboard.press('Escape');
+    await expect(settings).toBeHidden();
+    await expect(moreSettings).toBeFocused();
 
     // A limit below the most that one request could cost is saved, then refuses the next Send.
     await openSettings();

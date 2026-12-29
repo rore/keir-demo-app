@@ -1885,15 +1885,6 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   return <section className={`read-studio shared-completion-studio${teamControls ? " shared-team-studio" : ""}`} aria-label="Customization Studio">
     <header className="rs-chat-head">
       <button type="button" className="quiet-button shared-studio-back" onClick={back}>{backLabel}</button>
-       {!archived && canOpenSettings && <details className="studio-more-settings">
-         <summary ref={moreSettings}>More<span className="sr-only"> Studio options</span></summary>
-         <div><button type="button" ref={setupInvoker} className="quiet-button shared-studio-back shared-studio-settings"
-           disabled={!!busy || live || uncertain || !!firstTurn} onClick={event => {
-             event.currentTarget.closest("details")?.removeAttribute("open");
-             moreSettings.current?.focus({ preventScroll: true });
-             setSetupOpen(true);
-           }}>Assistant settings</button></div>
-       </details>}
       <div className="studio-heading">
         <h1 ref={heading} tabIndex={-1}><span className="sr-only">Customization Studio: </span>{loadTaskView ? review?.name ?? "Task view" : teamControls ? teamControls.project.name : review?.name ?? "New customization"}</h1>
         {teamControls ? <p>Team admin</p> : <p className="shared-personal-scope">{loadTaskView ? "Across all your Personal projects" : "Personal"}</p>}
@@ -1902,7 +1893,21 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
         <button type="button" disabled={discussionId === "new" || discussionSwitchBlocked} onClick={() => selectDiscussion?.("new")}>New discussion</button>
         <button ref={historyButton} type="button" disabled={discussionSwitchBlocked} onClick={() => void readDiscussions()}>History</button>
       </div>}
-      {archived && <div className="shared-studio-tools">
+      {!archived && canOpenSettings && <details className="studio-more-settings" onKeyDown={event => {
+        if (event.key !== "Escape" || !event.currentTarget.open) return;
+        event.stopPropagation();
+        event.currentTarget.open = false;
+        moreSettings.current?.focus({ preventScroll: true });
+      }}>
+        <summary ref={moreSettings}>More<span className="sr-only"> Studio options</span></summary>
+        <div><button type="button" ref={setupInvoker} className="quiet-button shared-studio-back shared-studio-settings"
+          disabled={!!busy || live || uncertain || !!firstTurn} onClick={event => {
+            event.currentTarget.closest("details")?.removeAttribute("open");
+            moreSettings.current?.focus({ preventScroll: true });
+            setSetupOpen(true);
+          }}>Assistant settings</button></div>
+      </details>}
+       {archived && <div className="shared-studio-tools">
         <button type="button" onClick={returnToDiscussion}>Back to current discussion</button>
         <button type="button" aria-describedby="resume-effect" onClick={() => discussionId && selectDiscussion?.(discussionId)}>Resume this discussion</button>
       </div>}

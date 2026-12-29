@@ -1203,8 +1203,7 @@ test('two people author Personal views and one keeps two independently approved 
     }
      await button(maya, 'Tasks').click();
      await button(maya, 'Task view').click();
-     await review(maya).locator('.task-view-more > summary').click();
-     await maya.getByText('New task view', { exact: true }).click();
+      await maya.getByText('New task view', { exact: true }).click();
     await maya.getByLabel('View name').fill('High priority');
     await button(maya, 'Create task view').click();
     await expect(studio(maya).getByRole('heading', { name: 'Customization Studio: High priority' })).toBeVisible();

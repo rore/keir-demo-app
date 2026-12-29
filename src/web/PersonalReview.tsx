@@ -338,9 +338,9 @@ export function ReviewResults({ id, load, openTask, completeTask }: { id: string
   </>;
 }
 
-function TaskViewVersions({ view, ownerId, request, openTask, completeTask, management, editAction }: {
+function TaskViewVersions({ view, ownerId, request, openTask, completeTask, management, heading, viewPicker, editAction }: {
   view: SavedTaskView; ownerId: string; request: ReviewRequest; openTask: ReviewPageProps["openTask"];
-  completeTask: ReviewPageProps["completeTask"]; management: ReactNode; editAction: ReactNode;
+  completeTask: ReviewPageProps["completeTask"]; management: ReactNode; heading: ReactNode; viewPicker: ReactNode; editAction: ReactNode;
 }) {
   const [listing, setListing] = useState<{ versions: PersonalReviewVersion[] } | null>();
   const [attempt, setAttempt] = useState(0);
@@ -487,11 +487,8 @@ function TaskViewVersions({ view, ownerId, request, openTask, completeTask, mana
     } finally { actions.current = null; if (!controller.signal.aborted) setRestoreBusy(false); }
   }
   return <>
-      {!listing && <p role="status">{listing === null ? "Review unavailable." : "Checking saved reviews…"}</p>}
-      {draft && !editing && <p className="muted">A saved change is waiting.</p>}
-      {!editing && !restoring && !savedOperation && management}
       <div className="task-view-controls">
-      <div className="task-view-edit">{editAction}</div>
+        <div className="personal-review-actions">{heading}{editAction}</div>
        <details ref={more} className="task-view-more">
       <summary>More</summary>
       {(listing === null || attempt > 0) && <button type="button" className="quiet-button" aria-disabled={listing === undefined} onClick={() => {
@@ -538,6 +535,12 @@ function TaskViewVersions({ view, ownerId, request, openTask, completeTask, mana
          {!editing && live && draft && <CompareTaskViews key={`${live.id}:${draft.id}`} liveId={live.id} draftId={draft.id} request={scoped} />}
          </details>
       </div>
+      <div className="task-view-choices">
+        {viewPicker}
+        {!editing && !restoring && !savedOperation && management}
+        {draft && !editing && <p className="muted">A saved change is waiting.</p>}
+      </div>
+      {!listing && <p role="status">{listing === null ? "Review unavailable." : "Checking saved reviews…"}</p>}
        {editing && preview ? <section aria-label="Unsaved Task view preview"><h2>Unsaved preview</h2>
          <ReviewResults id="settings-preview" load={loadPreview} />
         </section> : version?.kind === "proposal" ? <section aria-label="Proposed review">
@@ -558,6 +561,7 @@ export default function PersonalReview({ ownerId, returnViewId, appliedViewId, r
   const [name, setName] = useState("");
   const [opening, setOpening] = useState<"idle" | "opening" | "failed">("idle");
   const heading = useRef<HTMLHeadingElement>(null);
+  const focusPicker = useRef(false);
   const storageKey = `daymark-task-view:${ownerId}`;
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => {
@@ -580,6 +584,9 @@ export default function PersonalReview({ ownerId, returnViewId, appliedViewId, r
     } catch { /* This browser cannot remember the choice. */ }
   }, [selected, storageKey, views]);
   const active = views?.find(view => view.live && view.id === selected);
+  useLayoutEffect(() => {
+    if (active && document.activeElement === document.body) heading.current?.focus({ preventScroll: true });
+  }, [active?.id]);
   const busy = opening === "opening";
   async function open(id: string | null, title?: string, example?: string) {
     setOpening("opening");
@@ -593,27 +600,24 @@ export default function PersonalReview({ ownerId, returnViewId, appliedViewId, r
     <button className="primary" disabled={busy || views.length > 0 && !name.trim()}>
       {busy ? "Opening Task view…" : views.length ? "Create task view" : "Set up task view"}</button>
   </form>;
-  const management = <>
+  const unfinished = <>
     {views?.filter(view => !view.live).map(view => <p key={view.id}>{view.name}{" "}
       <button type="button" className="quiet-button" disabled={busy} onClick={() => void open(view.id)}>Resume setup</button>
     </p>)}
-    {views?.length ? <details><summary>New task view</summary>{setup}</details> : setup}
+  </>;
+  const management = views?.length ? <details className="task-view-new"><summary>New task view</summary>
+    <div>{setup}{active && unfinished}</div>
+  </details> : setup;
+  const title = <>
+    <button type="button" className="quiet-button task-view-back" onClick={back}><span aria-hidden="true">← </span>Back to Tasks</button>
+    <h1 id="personal-review-heading" tabIndex={-1} ref={heading}>{active?.name ?? "Task view"}</h1>
   </>;
   return <main className="task-main personal-review" aria-label="Task view">
     <div className="task-layout">
     {projects}
     <div className="personal-review-content">
-      <div className="personal-review-actions">
-        <h1 id="personal-review-heading" tabIndex={-1} ref={heading}>{active?.name ?? "Task view"}</h1>
-        <button type="button" className="quiet-button task-view-back" onClick={back}><span aria-hidden="true">← </span>Back to Tasks</button>
-      </div>
-      {active && active.id === appliedViewId && <p role="status">{active.name} is now in use.</p>}
+      {!active && <div className="personal-review-actions">{title}</div>}
       {!active && <p className="muted">Across all your Personal projects</p>}
-      {active && <label className="personal-review-version">Task view
-        <select value={active.id} disabled={busy} onChange={event => select(event.target.value)}>
-          {views?.filter(view => view.live).map(view => <option key={view.id} value={view.id}>{view.name}</option>)}
-        </select>
-      </label>}
       {!views && <p role="status">{views === null ? "Review unavailable." : "Checking saved reviews…"}</p>}
       {views === null && <button type="button" className="quiet-button" onClick={() => { setViews(undefined); setAttempt(value => value + 1); }}>Retry review</button>}
       {views && !active && <p>No Task view is in use yet. Choose which tasks to show and how to group them. Your Task view leaves the original tasks unchanged.</p>}
@@ -623,10 +627,24 @@ export default function PersonalReview({ ownerId, returnViewId, appliedViewId, r
           onClick={() => void open(null, newName, text)}>{text}</button></li>)}</ul>
         <p>Describe your view to the assistant, then check and preview it on your tasks before putting it in use.</p>
       </section>}
-      {!active && management}
+      {!active && <>{unfinished}{management}</>}
       {opening === "failed" && <p role="alert">Task view couldn’t open. Try the same action again to check the previous attempt.</p>}
       {active && <TaskViewVersions key={active.id} view={active} ownerId={ownerId} request={request} openTask={openTask} completeTask={completeTask}
-        management={management} editAction={<button type="button" className="quiet-button" disabled={busy}
+        heading={title} management={management} viewPicker={<>
+          <label className="personal-review-version">Task view
+            <select ref={picker => {
+              if (!picker || !focusPicker.current) return;
+              focusPicker.current = false;
+              picker.focus({ preventScroll: true });
+            }} value={active.id} disabled={busy} onChange={event => {
+              focusPicker.current = document.activeElement === event.currentTarget;
+              select(event.target.value);
+            }}>
+              {views?.filter(view => view.live).map(view => <option key={view.id} value={view.id}>{view.name}</option>)}
+            </select>
+          </label>
+          {active.id === appliedViewId && <p role="status">{active.name} is now in use.</p>}
+        </>} editAction={<button type="button" className="quiet-button task-view-edit" disabled={busy}
           onClick={() => void open(active.id)}>Edit task view</button>} />}
     </div>
     </div>
