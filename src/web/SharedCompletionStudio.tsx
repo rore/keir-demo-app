@@ -1197,6 +1197,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const [readNotice, setReadNotice] = useState(""), [slow, setSlow] = useState(false);
   const decisionReadback = useRef<HTMLButtonElement>(null);
   const decisionResult = useRef<HTMLParagraphElement>(null);
+  const decisionFocus = useRef<"readback" | "result" | null>(null);
   const [setupOpen, setSetupOpen] = useState(false), [stopToken, setStopToken] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(false);
   const [openedEarlierRule, setOpenedEarlierRule] = useState<string | null>(null);
@@ -1376,6 +1377,13 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   useLayoutEffect(() => {
     (submittedHere && !place ? document.getElementById("studio-message") : heading.current)?.focus({ preventScroll: true });
   }, []);
+  useLayoutEffect(() => {
+    const target = decisionFocus.current === "readback" ? decisionReadback.current
+      : decisionFocus.current === "result" ? decisionResult.current : null;
+    if (!target) return;
+    decisionFocus.current = null;
+    target.focus({ preventScroll: true });
+  });
   // History can't take the focus until the discussion has loaded.
   const returnFocus = useRef(!!returned);
   useEffect(() => {
@@ -1639,10 +1647,10 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
       setPreview(undefined);
       accept(next);
       setError("");
+      decisionFocus.current = "result";
       setReadNotice(closed.reason === "SUGGESTION_CHANGED" ? "The suggestion changed. Review the current suggestion before deciding."
         : closed.reason === "CHECK_OUTDATED" ? "This check is out of date. Check again."
         : "That decision wasn’t saved and can no longer go through. Check the suggestion again before deciding.");
-      requestAnimationFrame(() => decisionResult.current?.focus({ preventScroll: true }));
     }
     async function readSuggestionDecision(operation: SuggestionOperation) {
      if (action.current) return;
@@ -1690,8 +1698,8 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
          if (!signal?.aborted) resolveSuggestionDecision(next, operation);
       } catch {
          if (!signal?.aborted) {
+           decisionFocus.current = "readback";
            setError("Daymark can’t tell whether the decision was saved.");
-           requestAnimationFrame(() => decisionReadback.current?.focus({ preventScroll: true }));
          }
      } finally { action.current = false; setBusy(""); }
    }
