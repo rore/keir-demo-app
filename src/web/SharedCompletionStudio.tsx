@@ -1838,7 +1838,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
     live: livePane ? livePane.version === null ? "Live" : `Live (version ${livePane.version})` : undefined,
     draft: hasSavedDraft && (!livePane || !review.on) ? `Draft (version ${review.draftVersion})` : undefined,
   };
-  const savedTaskView = !!loadTaskView && !pendingOffer && !canPrepareAgain && !archived && (hasSavedDraft || !!livePane);
+  // During a follow-up the server exposes the suggestion as read-only history.
+  const savedTaskView = !!loadTaskView && !pendingOffer && !(live && presentedOffer)
+    && !canPrepareAgain && !archived && (hasSavedDraft || !!livePane);
   const defaultPane = savedTaskView && livePane && (review?.on || review?.turnedOff || !hasSavedDraft) ? "live"
     : presentedOffer && !savedTaskView ? "proposal" : "draft";
   const pane = selection?.decision === currentDecision && versions[selection.pane] ? selection.pane : defaultPane;

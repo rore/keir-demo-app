@@ -128,6 +128,10 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
   let dispatches = 0;
   const draftWording = 'Explain Ready tasks as Tagged with a due date.';
   const question = 'Which version am I editing?';
+  const proposalQuestion = 'Is this suggestion in use?';
+  const proposalChange = 'Describe Ready tasks as Tagged and dated.';
+  const stopQuestion = 'Would this change my tasks?';
+  let holdReply = Promise.withResolvers();
   const authoring = {
     config: readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
       KEIR_AI_MAX_USD: '5', OPENAI_API_KEY: 'offline-fixture' }),
@@ -135,6 +139,16 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
       const request = JSON.parse(body);
       const turn = JSON.parse(request.input.find(item => item.role === 'user').content);
       const { editSource, taskView } = turn.currentContext;
+      const editsProposal = [proposalQuestion, proposalChange, stopQuestion].includes(turn.currentUserMessage);
+      if (editsProposal) {
+        assert.equal(editSource.kind, 'proposal');
+        await holdReply.promise;
+        if (turn.currentUserMessage !== proposalChange) {
+          dispatches++;
+          return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
+            output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'This suggestion is not in use.' }] }] });
+        }
+      }
       if (turn.currentUserMessage === question) {
         assert.equal(editSource.kind, 'draft');
         assert.deepEqual(taskView.editing, { kind: 'draft', excludedProjects: [] });
@@ -142,13 +156,13 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
         return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
           output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'You chose Draft v2.' }] }] });
       }
-      const candidate = turn.currentUserMessage === draftWording ? (() => {
-        assert.equal(editSource.kind, 'draft');
+      const candidate = turn.currentUserMessage === draftWording || turn.currentUserMessage === proposalChange ? (() => {
+        assert.equal(editSource.kind, editsProposal ? 'proposal' : 'draft');
         assert.deepEqual(editSource.params, { excludedProjects: [] });
         assert.deepEqual(taskView.inUse, { version: 1, settings: { excludedProjects: ['Someday'] } });
         const { programs, cases, agreement, view } = editSource;
         const oldReason = cases.find(({ id }) => id === 'Ready').expected[0].facts.reason;
-        const reason = 'Tagged with a due date';
+        const reason = editsProposal ? 'Tagged and dated' : 'Tagged with a due date';
         return { snapshot: turn.currentContext.snapshot, base: turn.currentContext.base, agreement, view,
           programs: programs.map(program => ({ ...program, source: program.source.replace(oldReason, reason) })),
           cases: cases.map(scenario => scenario.id === 'Ready' ? { ...scenario, expected: scenario.expected.map(
@@ -462,9 +476,45 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
      await expect(proposal.getByRole('region', { name: 'Tasks that appear or disappear' }))
        .toContainText('Put away the samples · Someday: Hidden → Missing tags');
      await expect(button('Use this change', proposal)).toBeEnabled();
-     assert.equal(dispatches, 4);
-     assert.deepEqual(snapshot(), beforeDraftEdit);
-  } finally { await page.close(); await host.close(); rmSync(directory, { recursive: true, force: true }); }
+      assert.equal(dispatches, 4);
+      assert.deepEqual(snapshot(), beforeDraftEdit);
+
+      const stop = button('Stop this request');
+      async function sendHeld(text) {
+        await showConversation(page);
+        await expect(page.getByText('Editing: this suggestion.', { exact: true })).toBeVisible();
+        await composer.fill(text);
+        await button('Send').click();
+        await expect(stop).toBeEnabled();
+        await expect(page.getByText(/^Editing: (Live|Draft)/)).toHaveCount(0);
+        await showRule(page);
+        await expect(proposal.getByText(/Wait for the current request to finish/)).toBeVisible();
+      }
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await sendHeld(proposalQuestion);
+      holdReply.resolve();
+      await expect(stop).toHaveCount(0);
+      await expect(proposal.getByText('Based on Draft v2.')).toBeVisible();
+
+      await page.setViewportSize({ width: 390, height: 664 });
+      holdReply = Promise.withResolvers();
+      await sendHeld(proposalChange);
+      holdReply.resolve();
+      await expect(proposal.getByText('Based on the earlier proposal.')).toBeVisible({ timeout: 45_000 });
+      await expect(proposal).toContainText('Tagged and dated');
+
+      holdReply = Promise.withResolvers();
+      await sendHeld(stopQuestion);
+      await showConversation(page);
+      await stop.click();
+      await expect(page.getByText(/Stopping this request/)).toBeVisible();
+      await expect(page.getByText(/^Editing: (Live|Draft)/)).toHaveCount(0);
+      holdReply.resolve();
+      await expect(page.getByText(/You stopped this request/)).toBeVisible();
+      await showRule(page);
+      await expect(proposal).toContainText('Tagged and dated');
+      assert.deepEqual(snapshot(), beforeDraftEdit);
+   } finally { holdReply.resolve(); await page.close(); await host.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 
 test('two people author Personal views and one keeps two independently approved views', async ({ browser }, info) => {

@@ -223,6 +223,7 @@ test('one Team Send can correct a declared link and check the three-part task ru
   assert.equal(separate.status, 'AWAITING_USER', JSON.stringify(separate));
   assert.equal(separate.offer.miniApp.review.dependencies[1].links[0].from.step, 'make');
   assert.equal(separate.offer.miniApp.review.dependencies[1].links[0].declaration.during, 'TaskCreated');
+  assert.match(separate.offer.miniApp.review.dependencies[1].links[0].display.sameObject, /If it stops the save, the new task isn’t created/);
   const separatePreview = await f.ok(f.at('suggestion-preview', separate.id) +
     `&${new URLSearchParams({ runId: separate.runId, version: separate.version, offerDigest: separate.offer.digest })}`);
    assert.deepEqual(separatePreview.outcomes.map(({ status }) => status), Array(6).fill('PASS'));

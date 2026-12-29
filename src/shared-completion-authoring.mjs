@@ -415,6 +415,12 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
        review = { ...review, dependencies: review.dependencies.map(dependency => ({
          ...dependency, links: dependency.links.map(link => {
            const { declaration } = link;
+           if (declaration.kind === 'causality' && declaration.from === 'tasks.create' && declaration.to === BEFORE_CREATE
+               && (declaration.during === TASK_CREATED || declaration.during === TASK_HOOK)) return { ...link, display: {
+             ...declaration,
+             fact: 'The before-save rule also checks the task this rule tries to create.',
+             sameObject: 'If it stops the save, the new task isn’t created.',
+           } };
            if (declaration.kind !== 'visibility' || declaration.from !== 'tasks.create.parentTaskId'
                || declaration.to !== 'tasks.linkedTask.status' || declaration.during !== 'TaskCreated') return link;
            return { ...link, display: {
