@@ -3093,7 +3093,8 @@ test('Task view distinguishes failed changes from an earlier proposal and puts r
     const row = () => host.db.prepare("SELECT id,run_id,version,state,view FROM authoring_conversations WHERE owner_id='maya' ORDER BY rowid DESC LIMIT 1").get();
     await send(page, mismatch);
     const notice = page.getByRole('status', { name: 'Why there is no proposal' });
-    await expect(notice).toHaveText('The results didn’t match the examples. No draft was saved by this request.', proposed);
+    await expect(notice.getByText('The results didn’t match the examples. No draft was saved by this request.', { exact: true })).toBeVisible(proposed);
+    await expect(notice).toContainText('Check what should happen in the example before trying again.');
     await expect(page.getByText('No draft was saved by this request.', { exact: false })).toHaveCount(1);
     await expect(button(page, 'Check and preview')).toHaveCount(0);
     await expect(page.getByRole('region', { name: 'Current proposal' })).toHaveCount(0);
