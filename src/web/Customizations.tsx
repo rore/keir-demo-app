@@ -188,7 +188,7 @@ export default function Customizations({ request, changed, beforeSelectionChange
           : item.turnedOff ? "Turned off" : item.approved ? "Approved · Off" : item.draft ? "Draft · Off" : item.extension!.hookId ? "Off" : item.unused ? "Not sent yet" : "In discussion";
          const name = item.displayName ?? item.extension!.name;
         const waiting = !item.retired && (item.waiting === "proposal" ? "A new proposal is waiting for your review." : item.waiting === "expired" ? "The last proposal can no longer be confirmed. Open it to ask again." : item.waiting === "reply" ? "The assistant replied. It is waiting for you." : "");
-        return <article key={item.extension!.id} className="customization-card" aria-label={name}>
+         return <article key={item.extension!.id} className={`customization-card${personalReview ? " task-view-card" : ""}`} aria-label={name}>
           <div className="customization-copy"><div className="customization-title"><h2>{name}</h2><span className={`state-badge ${inUse ? "in-use" : ""}`}>{status}</span></div>
             {waiting && <p className="customization-waiting"><strong>{waiting}</strong></p>}
             {item.retired && <p>This earlier customization cannot run or be resumed. Its saved source, examples and history remain available.</p>}
@@ -197,7 +197,8 @@ export default function Customizations({ request, changed, beforeSelectionChange
                  : personalReview ? <p>Open Studio to inspect the saved Task view.</p>
                    : <RuleSummary rules={selected.rules} title={name} />}</div>}
             {draftBlocked === "project" && <p>A Personal project referenced by this draft is deleted or unavailable. Open Studio to revise it.</p>}
-             {!item.retired && item.draft?.rules && (!inUse || item.draft.id !== selected?.id) && <div className="customization-behavior"><h3>{item.turnedOff ? "What it did" : item.approved && !draftBlocked ? "What it will do when on" : "Saved draft"}</h3>
+              {!item.retired && item.draft?.rules && (!inUse || item.draft.id !== selected?.id) && <div className="customization-behavior"><h3>{item.turnedOff ? "What it did" : item.approved && !draftBlocked ? "What it will do when on" : "Saved draft"}</h3>
+                {personalReview && inUse && <p>A saved change is waiting. Open Studio to compare it with the view in use.</p>}
                {item.draft.reviewView ? <MiniAppRules review={{ rules: item.draft.rules }} view={item.draft.reviewView} bare />
                  : personalReview ? <p>Open Studio to inspect this Task view draft.</p>
                    : <RuleSummary rules={item.draft.rules} title={name} />}</div>}

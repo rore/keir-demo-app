@@ -460,6 +460,7 @@ function Workspace({
   const [destination, setDestination] = useState<"tasks" | "customizations" | "studio">(savedRoute || entryLink.teamStudio ? "studio" : !entryLink.valid || entryLink.teamProject || entryLink.personal ? "customizations" : "tasks");
   const [reviewPage, setReviewPage] = useState(false);
   const [returnViewId, setReturnViewId] = useState<string>();
+  const [appliedViewId, setAppliedViewId] = useState<string>();
   const reviewReturn = useRef<{ invoker: HTMLElement; scroll: { element: HTMLElement; top: number }[] } | null>(null);
   const [studioOrigin, setStudioOrigin] = useState<"detail" | "overview">("overview");
   const [studioTarget, setStudioTarget] = useState(savedRoute ?? { extensionId: null, entryId: crypto.randomUUID() });
@@ -635,6 +636,7 @@ function Workspace({
     reviewReturn.current = { invoker, scroll: page ? [page, ...page.querySelectorAll<HTMLElement>(".rs-messages, .studio-rule-body")]
       .map(element => ({ element, top: element.scrollTop })) : [] };
     setReturnViewId(viewId);
+    setAppliedViewId(undefined);
     setReviewPage(true);
   }
   useLayoutEffect(() => {
@@ -1199,29 +1201,46 @@ function Workspace({
     return canComplete(task) || task.status === "completed" ? null
       : `Only ${task.assigneeName ?? "whoever added it"} or an admin can complete this.`;
   }
+  function projectNavigation() {
+    return <nav className="project-list" aria-label="Projects">
+      {(["PERSONAL", "TEAM"] as const).map(mode => {
+        const group = projects.filter(item => (item.mode === "TEAM" ? "TEAM" : "PERSONAL") === mode);
+        const label = mode === "TEAM" ? "Team projects" : "Personal projects";
+        return group.length > 0 && <div key={mode} role="group" aria-label={label}>
+          <p className="project-group-label" aria-hidden="true">{label}</p>
+          {group.map(item => {
+            const selected = !reviewPage && destination === "tasks" && item.id === projectId;
+            return <button key={item.id} aria-current={selected ? "true" : undefined}
+              className={`project-link${selected ? " selected" : ""}`}
+              onClick={() => { selectProject(item.id); navigate("tasks"); }}>{item.name}</button>;
+          })}
+        </div>;
+      })}
+    </nav>;
+  }
   const parentTitle = (task: Task) => task.parentTaskId ? tasks.find(item => item.id === task.parentTaskId)?.title : undefined;
-  function complete(task: Task) {
+  async function completeRequest(task: Task) {
+    try { return { saved: await request<Task>(`tasks/${task.id}/complete`, "POST", {}) }; }
+    catch (failure) {
+      if (lifetime.current.signal.aborted) throw failure;
+      // This endpoint's 422 is the native Team gate's rule denial, not an unavailable check.
+      if (failure instanceof ApiError && failure.status === 422) return { hold: failure.message };
+      const saved = await request<Task>(`tasks/${task.id}`).catch(readFailure => {
+        if (readFailure instanceof ApiError && readFailure.status === 401) throw readFailure;
+        return null;
+      });
+      if (saved?.status === "completed") return { saved };
+      if (saved && failure instanceof ApiError && failure.status === 503 && failure.code === "CHECK_UNAVAILABLE") throw failure;
+      throw new Error("Daymark didn’t confirm completion. Refresh Tasks to check before trying again.");
+    }
+  }
+  function complete(task: Task, invoker?: HTMLButtonElement) {
     if (busy) return;
     const instance = detailInstance.current;
     setCreateNotice(previous => previous === "Task added." ? "" : previous);
     setCompletionHold(previous => previous?.taskId === task.id ? null : previous);
     action(
-      async () => {
-        try { return { saved: await request<Task>(`tasks/${task.id}/complete`, "POST", {}) }; }
-        catch (failure) {
-          if (lifetime.current.signal.aborted) throw failure;
-          // This endpoint's 422 is the native Team gate's rule denial, not an unavailable check.
-          if (failure instanceof ApiError && failure.status === 422) return { hold: failure.message };
-          const saved = await request<Task>(`tasks/${task.id}`).catch(readFailure => {
-            if (readFailure instanceof ApiError && readFailure.status === 401) throw readFailure;
-            return null;
-          });
-          if (saved?.status === "completed") return { saved };
-          if (saved && failure instanceof ApiError && failure.status === 503 && failure.code === "CHECK_UNAVAILABLE")
-            throw failure;
-          throw new Error("Daymark didn’t confirm completion. Refresh Tasks to check before trying again.");
-        }
-      },
+      () => completeRequest(task),
       ({ saved, hold }) => {
         if (!saved) {
           setCompletionHold({ taskId: task.id, message: hold });
@@ -1231,7 +1250,11 @@ function Workspace({
          updateTask(saved);
          if (detail?.id === saved.id && detailInstance.current === instance) setDetail(saved);
          setNotice(`${saved.title} completed.`);
-        setRecent({ id: saved.id, trigger: "TaskCompleted" });
+         setRecent({ id: saved.id, trigger: "TaskCompleted" });
+         if (invoker) requestAnimationFrame(() => {
+           if (document.activeElement === document.body || document.activeElement === invoker)
+             (document.getElementById(`task-open-${saved.id}`) ?? document.getElementById("tasks-heading"))?.focus();
+         });
       },
     );
   }
@@ -1258,11 +1281,22 @@ function Workspace({
     editingFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setDiscardDetail(true);
   }
-  async function openReviewTask(viewId: string, revisionId: string, taskId: string, invoker: HTMLButtonElement) {
+  async function exactReviewTask(viewId: string, revisionId: string, taskId: string, invoker: HTMLButtonElement) {
     const task = await requestReview<Task>(`personal-review/${encodeURIComponent(viewId)}/revisions/${encodeURIComponent(revisionId)}/tasks/${encodeURIComponent(taskId)}`,
       lifetime.current.signal);
     if (!invoker.isConnected || lifetime.current.signal.aborted || !isTask(task) || task.id !== taskId)
       throw new Error("The task view changed.");
+    return task;
+  }
+  async function completeReviewTask(viewId: string, revisionId: string, taskId: string, invoker: HTMLButtonElement) {
+    const task = await exactReviewTask(viewId, revisionId, taskId, invoker);
+    if (task.status === "completed") return;
+    const { saved, hold } = await completeRequest(task);
+    if (!saved) throw new Error(hold);
+    if (!lifetime.current.signal.aborted) updateTask(saved);
+  }
+  async function openReviewTask(viewId: string, revisionId: string, taskId: string, invoker: HTMLButtonElement) {
+    const task = await exactReviewTask(viewId, revisionId, taskId, invoker);
     returnFocus.current = invoker;
     returnToSearch.current = false;
     detailInstance.current++;
@@ -1306,7 +1340,7 @@ function Workspace({
           disabled={busy || task.status === "completed" || !canComplete(task)}
           title={completionReason(task) ?? undefined}
           aria-describedby={completionReason(task) ? "task-reason-" + task.id : undefined}
-          onClick={() => complete(task)}
+           onClick={event => complete(task, event.currentTarget)}
         >
           <span aria-hidden="true">✓</span>
         </button>
@@ -1483,18 +1517,7 @@ function Workspace({
            <aside className="task-projects" aria-label="Project context">
            <button id="task-view-launcher" type="button" className="quiet-button task-view-launcher"
              onClick={event => openReviewPage(event.currentTarget)}>Task view</button>
-          <nav className="project-list" aria-label="Projects">
-            {(["PERSONAL", "TEAM"] as const).map(mode => {
-              const group = projects.filter(item => (item.mode === "TEAM" ? "TEAM" : "PERSONAL") === mode);
-              const label = mode === "TEAM" ? "Team projects" : "Personal projects";
-              return group.length > 0 && <div key={mode} role="group" aria-label={label}>
-                <p className="project-group-label" aria-hidden="true">{label}</p>
-                {group.map(item => <button key={item.id} aria-current={destination === "tasks" && item.id === projectId ? "true" : undefined}
-                  className={`project-link${destination === "tasks" && item.id === projectId ? " selected" : ""}`}
-                  onClick={() => { selectProject(item.id); navigate("tasks"); }}>{item.name}</button>)}
-              </div>;
-            })}
-          </nav>
+            {projectNavigation()}
           {project && <div className="mobile-projects">
             <label className="sr-only" htmlFor="project-select">Project</label>
             <select id="project-select" value={projectId} onChange={(event) => { selectProject(event.target.value); navigate("tasks"); }}>
@@ -1678,7 +1701,11 @@ function Workspace({
               key={studioTarget.extensionId} target={`PERSONAL:${studioTarget.extensionId}`}
               request={studioRequest} drafts={studioDrafts.current} draftScope={session.draftScope ?? null}
                 loadTaskView={editingTaskView ? loadStudioReviewResult : undefined}
-               back={returnFromStudio} backLabel={editingTaskView ? "Back to Task view" : studioOrigin === "detail" ? "Back to my task" : "Back to Customizations"} /></main>}
+                taskViewApplied={editingTaskView ? () => {
+                  returnFromStudio();
+                  setAppliedViewId(studioTarget.extensionId ?? undefined);
+                } : undefined}
+                back={returnFromStudio} backLabel={editingTaskView ? "Back to Task view" : studioOrigin === "detail" ? "Back to my task" : "Back to Customizations"} /></main>}
           {destination === "studio" && projectsReady && project?.mode === "TEAM" && !unavailableTeam &&
             <TeamStudioAccess key={session.contextToken + project.id} project={project} request={studioRequest} backToTasks={() => navigate("tasks")}>
               {request => <main className="studio-main">{teamLegacy ? <TeamCapability
@@ -1714,7 +1741,8 @@ function Workspace({
            openCustomization={next => { if (isCurrentStudioEntry(studioTarget.entryId)) void openStudio("overview", next); }}
            unavailable={() => { if (!isCurrentStudioEntry(studioTarget.entryId)) return; currentStudioEntry.current = null; setCustomizationNotice("That customization or conversation is unavailable. Choose a saved item or start a new one."); setDestination("customizations"); }} task={studioOrigin === "detail" && detail ? { title: detail.title, status: detail.status } : undefined}
            back={returnFromStudio} createNew={() => void openStudio("overview")} backLabel={studioOrigin === "detail" ? "Back to my task" : "Back to Customizations"} /></main>}
-             {reviewPage && <PersonalReview key={session.contextToken} ownerId={session.user.id} returnViewId={returnViewId} request={taskViewRequest} openTask={openReviewTask}
+              {reviewPage && <PersonalReview key={session.contextToken} ownerId={session.user.id} returnViewId={returnViewId} appliedViewId={appliedViewId} request={taskViewRequest} openTask={openReviewTask}
+              completeTask={completeReviewTask} projects={<aside className="task-projects" aria-label="Project context">{projectNavigation()}</aside>}
              back={() => { if (startingShared.current?.running) studioEntrySerial.current++; setReviewPage(false); }}
                edit={async (extensionId, name, example) => {
                if (scope.current !== "PERSONAL") {
@@ -1794,8 +1822,10 @@ function Workspace({
                const submitted = { instance, version };
                submittedDetail.current = submitted;
                void action(
-                () =>
-                  request<Task>(`tasks/${detail.id}`, "PATCH", body),
+                 () => request<Task>(`tasks/${detail.id}`, "PATCH", body).catch(failure => {
+                   if (!(failure instanceof TypeError)) throw failure;
+                   throw new Error("Daymark couldn’t confirm the save. Your edits are still here. Check the saved task before trying again.");
+                 }),
                 (saved) => {
                   updateTask(saved);
                   if (instance === detailInstance.current) {

@@ -17,7 +17,7 @@ export type PersonalReviewResult = {
   hidden: number;
   failed: number;
   truncated: boolean;
-  sections: { id: string; label: string; tasks: { id: string; title: string; projectName: string; reason: string }[] }[];
+  sections: { id: string; label: string; tasks: { id: string; title: string; projectName: string; reason: string; status?: "open" | "completed" }[] }[];
 };
 
 type ReviewRequest = <T>(path: string, method: "GET" | "POST", body: object | undefined, signal: AbortSignal) => Promise<T>;
@@ -36,7 +36,7 @@ type CheckedSettings = { status: "CHECKED"; token?: string; canApply: boolean; e
   mismatches?: { expected: Facts; observed: Facts }[];
   visibilityChanges: { title: string; projectName: string; before: string | null; after: string | null }[] };
 type SettingsReceipt = { operationId: string; revisionId: string; applied: boolean };
-type ClosedSettingsDecision = { operationId: string; status: "CLOSED" };
+type ClosedSettingsDecision = { operationId: string; status: "CLOSED"; reason?: "VIEW_CHANGED" | "CHECK_OUTDATED" };
 type SettingsOperation = Pick<SettingsReceipt, "operationId" | "applied">;
 const comparisonLabels = { failed: "Failed", unprocessed: "Not checked", newlyVisible: "Newly shown",
   newlyHidden: "Newly hidden", moved: "Changed section", reordered: "Changed order", unchanged: "Unchanged" };
@@ -49,10 +49,13 @@ export type SavedTaskView = { id: string; name: string; live: boolean };
 type ReviewPageProps = {
   ownerId: string;
   returnViewId?: string;
+  appliedViewId?: string;
   request: ReviewRequest;
   back: () => void;
   edit: (extensionId: string | null, name?: string, example?: string) => Promise<boolean>;
   openTask: (viewId: string, revisionId: string, taskId: string, invoker: HTMLButtonElement) => Promise<void>;
+  completeTask: ReviewPageProps["openTask"];
+  projects: ReactNode;
 };
 
 function TaskViewSettings({ settings, liveVersion, request, decisionPending, decide, closed, stale, showPreview }: {
@@ -166,12 +169,13 @@ function TaskViewSettings({ settings, liveVersion, request, decisionPending, dec
          <p ref={resultHeading} tabIndex={-1} role="status">Unsaved preview · Checks passed</p>
           {liveVersion !== undefined && <p>Compared with Live v{liveVersion}, the view you use now.</p>}
           {checked.matchesLive && <p>Same tasks as the view you use now.</p>}
-          {checked.visibilityChanges.length > 0 && <ul aria-label="Tasks that appear or disappear">
+           {checked.visibilityChanges.length > 0 && <><h3>Tasks that appear or disappear</h3><ul aria-label="Tasks that appear or disappear">
             {checked.visibilityChanges.map(({ title, projectName, before, after }, index) => <li key={index}>
               <strong>{title}</strong> · {projectName}: {before ?? "Hidden"} → {after ?? "Hidden"}
             </li>)}
-          </ul>}
-          <ul aria-label="Checked examples">{checked.changed.map(({ project, before, after }, index) => <li key={index}>
+           </ul></>}
+           <h3>Checked examples</h3>
+           <ul aria-label="Checked examples">{checked.changed.map(({ project, before, after }, index) => <li key={index}>
             {project}: {resultText(before)} → {resultText(after)}
           </li>)}</ul>
          <p>{checked.canApply ? "Use this view saves the checked change and puts it in use. " : ""}Save for later keeps your current view in use.</p>
@@ -222,7 +226,8 @@ function CompareTaskViews({ liveId, draftId, request }: { liveId: string; draftI
       setResult(undefined); setAttempt(value => value + 1);
     }}>{attempt === 0 ? "Compare Live and Draft" : result === null ? "Retry comparison" : "Refresh comparison"}</button>
     {!!attempt && <p role="status">{result === undefined ? "Comparing the same tasks…" : result === null ? "The comparison is unavailable."
-      : `${result.truncated || result.counts.failed ? "Comparison incomplete. " : ""}${Object.entries(comparisonLabels)
+        : `${result.truncated || result.counts.failed ? "Comparison incomplete. " : ""}${Object.entries(comparisonLabels)
+          .filter(([key]) => !["failed", "unprocessed"].includes(key) || result.counts[key as Change])
         .map(([key, label]) => `${result.counts[key as Change]} ${label.toLowerCase()}`).join(" · ")}.`}</p>}
     {result && <ul className="task-list">{result.rows.filter(row => row.change !== "unchanged" || row.reasonChanged || row.sectionLabelChanged).map(row => <li key={row.id}>
       <strong>{row.title}</strong> · {row.projectName}
@@ -242,12 +247,27 @@ function versionLabel(version: PersonalReviewVersion) {
   }
 }
 
-export function ReviewResults({ id, load, openTask }: { id: string; load: (revisionId: string, signal: AbortSignal) => Promise<PersonalReviewResult>;
-  openTask?: (taskId: string, invoker: HTMLButtonElement) => Promise<void> }) {
+export function ReviewResults({ id, load, openTask, completeTask }: { id: string; load: (revisionId: string, signal: AbortSignal) => Promise<PersonalReviewResult>;
+  openTask?: (taskId: string, invoker: HTMLButtonElement) => Promise<void>;
+  completeTask?: (taskId: string, invoker: HTMLButtonElement) => Promise<void> }) {
   const [read, setRead] = useState<{ result?: PersonalReviewResult; pending: boolean }>({ pending: true });
   const [attempt, setAttempt] = useState(0);
   const retry = useRef<HTMLButtonElement>(null);
   const [opening, setOpening] = useState(false), [openError, setOpenError] = useState("");
+  const completion = useRef<HTMLButtonElement | null>(null);
+  async function complete(taskId: string, invoker: HTMLButtonElement) {
+    if (!completeTask || completion.current || pending) return;
+    completion.current = invoker;
+    setOpenError("");
+    try {
+      await completeTask(taskId, invoker);
+      setRead({ result, pending: true });
+      setAttempt(value => value + 1);
+    } catch (failure) {
+      completion.current = null;
+      setOpenError(failure instanceof Error ? failure.message : "Daymark didn’t confirm completion. Refresh before trying again.");
+    }
+  }
   async function open(taskId: string, invoker: HTMLButtonElement) {
     if (!openTask || opening) return;
     setOpening(true); setOpenError("");
@@ -268,6 +288,12 @@ export function ReviewResults({ id, load, openTask }: { id: string; load: (revis
   useLayoutEffect(() => {
     if (!pending && retry.current === document.activeElement) {
       retry.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+    if (!pending && completion.current) {
+      const invoker = completion.current;
+      completion.current = null;
+      if (document.activeElement === document.body || document.activeElement === invoker)
+        document.getElementById("personal-review-heading")?.focus({ preventScroll: true });
     }
   }, [pending]);
   const unavailable = !result && !pending;
@@ -294,19 +320,22 @@ export function ReviewResults({ id, load, openTask }: { id: string; load: (revis
       : result.shown === 0 && <p>This review hides all of your Personal tasks.</p>)}
     {result?.sections.filter(section => section.tasks.length).map(section => <section key={section.id} className="personal-review-section">
       <h2>{section.label} <span className="muted">({section.tasks.length})</span></h2>
-      <ul className="task-list">{section.tasks.map(task => <li key={task.id}>
-        {openTask ? <button type="button" className="task-open" aria-disabled={opening || pending}
-          onClick={event => { if (!pending) void open(task.id, event.currentTarget); }}>
-          <span>{task.title}</span><span className="task-chevron" aria-hidden="true">›</span>
-        </button> : <strong>{task.title}</strong>}
-        <p className="muted">{task.projectName} · {task.reason}</p>
+      <ul className="task-list">{section.tasks.map(task => <li key={task.id} className={openTask ? `task-row ${task.status ?? ""}` : undefined}>
+        {completeTask && task.status && <button type="button" className="completion" disabled={task.status === "completed"}
+          aria-label={task.status === "completed" ? `${task.title}, completed` : `Complete ${task.title}`}
+          onClick={event => void complete(task.id, event.currentTarget)}><span aria-hidden="true">✓</span></button>}
+        {openTask ? <div className="task-row-content"><button type="button" className="task-open" aria-label={task.title}
+          aria-disabled={opening || pending} onClick={event => { if (!pending) void open(task.id, event.currentTarget); }}>
+          <span>{task.title}</span><small>{task.projectName} · {task.reason}</small><span className="task-chevron" aria-hidden="true">›</span>
+        </button></div> : <><strong>{task.title}</strong><p className="muted">{task.projectName} · {task.reason}</p></>}
       </li>)}</ul>
     </section>)}
   </>;
 }
 
-function TaskViewVersions({ view, ownerId, request, openTask, management }: {
-  view: SavedTaskView; ownerId: string; request: ReviewRequest; openTask: ReviewPageProps["openTask"]; management: ReactNode;
+function TaskViewVersions({ view, ownerId, request, openTask, completeTask, management }: {
+  view: SavedTaskView; ownerId: string; request: ReviewRequest; openTask: ReviewPageProps["openTask"];
+  completeTask: ReviewPageProps["completeTask"]; management: ReactNode;
 }) {
   const [listing, setListing] = useState<{ versions: PersonalReviewVersion[] } | null>();
   const [attempt, setAttempt] = useState(0);
@@ -416,18 +445,20 @@ function TaskViewVersions({ view, ownerId, request, openTask, management }: {
      };
      try {
        const path = `settings-operations/${encodeURIComponent(operationId)}`;
-       const result = command ? await scoped<SettingsReceipt>(command.path, "POST", { operationId, ...command.body }, controller.signal)
+        const result = command ? await scoped<SettingsReceipt | ClosedSettingsDecision>(command.path, "POST", { operationId, ...command.body }, controller.signal)
          : await scoped<SettingsReceipt | ClosedSettingsDecision>(path, "GET", undefined, controller.signal).catch(failure => {
            if ((failure as { status?: number })?.status !== 404 || controller.signal.aborted) throw failure;
            return scoped<SettingsReceipt | ClosedSettingsDecision>(path, "POST", {}, controller.signal);
          });
        if (controller.signal.aborted) return;
-       if (!command && "status" in result && result.status === "CLOSED" && result.operationId === operationId) {
+        if ("status" in result && result.status === "CLOSED" && result.operationId === operationId) {
          clear();
          resetCheckedSettings.current?.();
          resetCheckedSettings.current = undefined;
          setPreview(null);
-         setStatus("That decision wasn’t saved and can no longer go through. Check the current settings before deciding again.");
+          if (result.reason === "VIEW_CHANGED") refreshStaleSettings();
+          else setStatus(result.reason === "CHECK_OUTDATED" ? "This check is out of date. Check again."
+            : "That decision wasn’t saved and can no longer go through. Check the current settings before deciding again.");
          return;
        }
        if (!("revisionId" in result) || result.operationId !== operationId || typeof result.revisionId !== "string" || !result.revisionId
@@ -435,22 +466,16 @@ function TaskViewVersions({ view, ownerId, request, openTask, management }: {
        clear();
        resetCheckedSettings.current = undefined;
       saved(result.revisionId);
-      setStatus(result.applied ? "Daymark saved the decision to use this view." : "The checked draft was saved for later.");
+       setStatus(result.applied ? "This view is now in use." : "The checked draft was saved for later.");
     } catch (failure) {
       if (controller.signal.aborted) return;
-      if (command && (failure as { status?: number }).status === 409) {
-        clear();
-         resetCheckedSettings.current?.();
-         resetCheckedSettings.current = undefined;
-         refreshStaleSettings();
-      } else setStatus("Daymark could not confirm the decision. Check saved work before trying again.");
+       setStatus("Daymark could not confirm the decision. Check saved work before trying again.");
     } finally { actions.current = null; if (!controller.signal.aborted) setRestoreBusy(false); }
   }
   return <>
       {!listing && <p role="status">{listing === null ? "Review unavailable." : "Checking saved reviews…"}</p>}
       <details ref={more} className="task-view-more">
       <summary>More</summary>
-      {management}
       {(listing === null || attempt > 0) && <button type="button" className="quiet-button" aria-disabled={listing === undefined} onClick={() => {
         if (listing === undefined) return;
         setListing(undefined); setAttempt(value => value + 1);
@@ -490,7 +515,8 @@ function TaskViewVersions({ view, ownerId, request, openTask, management }: {
          </> : <button ref={restoreButton} type="button" className="quiet-button" disabled={!exactSettings.restore.available}
            onClick={() => setRestoring(true)}>Restore previous view · v{exactSettings.restore.version}</button>}
         </section>}
-        {!editing && live && draft && <CompareTaskViews key={`${live.id}:${draft.id}`} liveId={live.id} draftId={draft.id} request={scoped} />}
+         {!editing && live && draft && <CompareTaskViews key={`${live.id}:${draft.id}`} liveId={live.id} draftId={draft.id} request={scoped} />}
+         {!editing && !restoring && !savedOperation && management}
         </details>
        {editing && preview ? <section aria-label="Unsaved Task view preview"><h2>Unsaved preview</h2>
          <ReviewResults id="settings-preview" load={loadPreview} />
@@ -498,13 +524,14 @@ function TaskViewVersions({ view, ownerId, request, openTask, management }: {
         <p>{version.summary}</p>
         <ul>{version.examples.map((example, index) => <li key={index}>{example}</li>)}</ul>
         </section> : version ? <>{version.kind === "draft" && <p>{versionLabel(version)}</p>}
-          <ReviewResults key={`results:${version.id}:${attempt}`} id={version.id} load={loadResult}
-            openTask={!editing && version.kind === "live" ? (taskId, invoker) => openTask(view.id, version.id, taskId, invoker) : undefined} /></>
+           <ReviewResults key={`results:${version.id}:${attempt}`} id={version.id} load={loadResult}
+             completeTask={!editing && version.kind === "live" ? (taskId, invoker) => completeTask(view.id, version.id, taskId, invoker) : undefined}
+             openTask={!editing && version.kind === "live" ? (taskId, invoker) => openTask(view.id, version.id, taskId, invoker) : undefined} /></>
         : listing && chosen && <p role="status">The requested review version is unavailable.</p>}
   </>;
 }
 
-export default function PersonalReview({ ownerId, returnViewId, request, back, edit, openTask }: ReviewPageProps) {
+export default function PersonalReview({ ownerId, returnViewId, appliedViewId, request, back, edit, openTask, completeTask, projects }: ReviewPageProps) {
   const [views, setViews] = useState<SavedTaskView[] | null>();
   const [selected, select] = useState<string>();
   const [attempt, setAttempt] = useState(0);
@@ -553,12 +580,15 @@ export default function PersonalReview({ ownerId, returnViewId, request, back, e
     {views?.length ? <details><summary>New task view</summary>{setup}</details> : setup}
   </>;
   return <main className="task-main personal-review" aria-label="Task view">
+    <div className="task-layout">
+    {projects}
     <div className="personal-review-content">
       <div className="personal-review-actions">
-        <button type="button" className="quiet-button" onClick={back}>Back to Tasks</button>
         <h1 id="personal-review-heading" tabIndex={-1} ref={heading}>{active?.name ?? "Task view"}</h1>
-        {active && <button type="button" className="primary" disabled={busy} onClick={() => void open(active.id)}>Edit task view</button>}
+        <button type="button" className="quiet-button task-view-back" onClick={back}><span aria-hidden="true">← </span>Back to Tasks</button>
+        {active && <button type="button" className="quiet-button" disabled={busy} onClick={() => void open(active.id)}>Edit task view</button>}
       </div>
+      {active && active.id === appliedViewId && <p role="status">{active.name} is now in use.</p>}
       {!active && <p className="muted">Across all your Personal projects</p>}
       {active && <label className="personal-review-version">Task view
         <select value={active.id} disabled={busy} onChange={event => select(event.target.value)}>
@@ -576,7 +606,8 @@ export default function PersonalReview({ ownerId, returnViewId, request, back, e
       </section>}
       {!active && management}
       {opening === "failed" && <p role="alert">Task view couldn’t open. Try the same action again to check the previous attempt.</p>}
-      {active && <TaskViewVersions key={active.id} view={active} ownerId={ownerId} request={request} openTask={openTask} management={management} />}
+      {active && <TaskViewVersions key={active.id} view={active} ownerId={ownerId} request={request} openTask={openTask} completeTask={completeTask} management={management} />}
+    </div>
     </div>
   </main>;
 }

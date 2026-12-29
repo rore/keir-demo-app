@@ -1045,6 +1045,14 @@ p {
 .task-view-settings fieldset > label { min-height:36px; }
 .task-view-settings-actions { position:sticky; bottom:0; display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; padding:8px 0; background:white; }
 .personal-review-section .task-list > li { padding:10px 0; border-bottom:1px solid var(--line); }
+.personal-review .task-layout { min-height:100%; }
+.personal-review-actions > button:first-of-type { margin-left:auto; }
+.personal-review-actions .task-view-back { color:var(--green); }
+.task-view-settings fieldset > label:not(.personal-review-version) { display:grid; gap:4px; margin-block:8px; }
+@media (max-width:900px) {
+  .personal-review .task-projects { display:none; }
+  .task-view-more summary { min-height:44px; align-content:center; }
+}
 .collection-heading { min-height:57px; margin:0 calc(-1 * var(--edge)) 16px; padding:6px var(--edge); display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--line); }
 .customizations-main h1 { font-size:18px; letter-spacing:-.01em; }
 .customization-list, .task-surface { border-radius:0; box-shadow:none; }
@@ -1054,6 +1062,9 @@ p {
 @media (max-width:900px) { .collection-heading { margin-inline:-12px; padding-inline:12px; } }
 .customization-behavior h3 { font-size:14px; font-weight:600; letter-spacing:0; margin:0 0 2px; color:var(--muted); }
 .customization-copy > .customization-behavior { margin-top:4px; }
+.task-view-card .rule-parts > section { display:block; }
+.task-view-card .rule-parts > section > h5 { margin-bottom:2px; }
+.shared-completion-studio > .studio-decision-notice { padding-block:6px; margin:0; }
 .customization-copy :is(p, summary) { font-size:14px; }
 .customization-scope { display:grid; grid-template-columns:auto minmax(0,320px) minmax(0,1fr); align-items:center; gap:4px 12px; }
 .customization-scope label { margin:0; }

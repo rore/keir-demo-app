@@ -638,6 +638,11 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       return { live: api.personalReviewRevision(owner, extensionId, liveId), draft: api.personalReviewRevision(owner, extensionId, draftId),
         generation: selected.generation, selectionPins: selected.binding_pins, draftVersion: state.draft_version };
     },
+    reviewSettingsBase(owner, extensionId) {
+      const state = draft(owner, extensionId);
+      const active = selection(owner, PERSONAL_REVIEW, extensionId);
+      return { draftVersion: state.draft_version, generation: active.generation };
+    },
     reviewSettings(owner, extensionId, requestedRevision) {
       const active = selection(owner, PERSONAL_REVIEW, extensionId);
       const state = draft(owner, extensionId);

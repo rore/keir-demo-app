@@ -139,17 +139,17 @@ async function approve(page) {
 async function inspectActive(page, label) {
   await closeDetails(page);
   const view = studio(page).locator('#studio-view-active');
-  if (await view.isVisible()) {
+  const saved = await savedLifecycle(page, page.url());
+  expect(saved.selection.revision.label).toBe(label);
+  if (saved.selection.revision.id !== saved.revisionId) {
     await view.click();
     const active = studio(page).getByRole('article', { name: 'Version in use' });
     await expect(active).toContainText('This view is read-only.');
     await active.getByText('Saved version details', { exact: true }).click();
     await expect(active.getByText('Label: ' + label, { exact: true })).toBeVisible();
     await expect(active.getByRole('button', { name: /Approve|Turn on/ })).toHaveCount(0);
-    expect((await savedLifecycle(page, page.url())).selection.revision.label).toBe(label);
   } else {
     await expect(studio(page).locator('#studio-customization-status')).toContainText('In use now');
-    expect((await savedLifecycle(page, page.url())).selection.revision.label).toBe(label);
   }
 }
 async function expectOff(page) {

@@ -870,7 +870,8 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
       async applySuggestion(actor, key, input, lease, signal, discussionId, apply) {
         const context = suggestionContext(actor, key, input, lease, signal, discussionId, true);
         const suggestionDecision = await shared.applySuggestion(context, apply);
-        return { ...readRow(actor, key, lease, context.current()), suggestionDecision };
+         return { ...readRow(actor, key, lease, context.current()),
+           ...(suggestionDecision.status === 'CLOSED' ? { closedDecision: suggestionDecision } : { suggestionDecision }) };
       },
        suggestionReceipt(actor, key, operationId, lease, discussionId, settle = false) {
          access(actor, key, lease);

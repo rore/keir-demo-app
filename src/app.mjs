@@ -422,7 +422,10 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
       const authorized = db.prepare("SELECT 1 FROM projects WHERE id=? AND owner_id=? AND mode='PERSONAL' AND deleted_at IS NULL");
       if ([...new Set(snapshot.tasks.map(task => task.projectId))].some(id => !authorized.get(id, owner)))
         throw new AppError(409, 'Your Personal projects changed. Retry the review.');
-      return result;
+      const statuses = new Map(snapshot.tasks.map(({ id, status }) => [id, status]));
+      return { ...result, sections: result.sections.map(section => ({ ...section,
+        tasks: section.tasks.map(task => ({ ...task, status: statuses.get(task.id) })),
+      })) };
     });
   });
   app.get('/api/personal-review/:extensionId/revisions/:revisionId/tasks/:taskId', async (request, reply) => {

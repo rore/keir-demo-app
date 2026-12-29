@@ -178,12 +178,22 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
     assert.deepEqual(snapshot(), before);
      assert.equal(dispatches, 1);
      const applyPath = url => url.pathname.endsWith('/apply-suggestion');
+     await page.route(applyPath, async route => {
+       const response = await route.fetch({ postData: { ...route.request().postDataJSON(), token: randomUUID() } });
+       assert.equal((await response.json()).closedDecision.reason, 'CHECK_OUTDATED');
+       await route.fulfill({ response });
+     }, { times: 1 });
+     await button('Use this view', proposal).click();
+     await expect(page.getByText('This check is out of date. Check again.', { exact: true })).toBeFocused();
+     await expect(button('Check saved work')).toHaveCount(0);
+     assert.deepEqual(snapshot(), before);
+     await button('Check and preview', proposal).click();
      const dropApply = route => route.abort('failed');
      await page.route(applyPath, dropApply, { times: 1 });
      await button('Use this view', proposal).click();
-     await expect(button('Check saved work')).toBeVisible();
+     await expect(button('Check saved work')).toBeFocused();
      await button('Check saved work').click();
-     await expect(page.getByText('That decision wasn’t saved and can no longer go through.', { exact: false })).toBeVisible();
+     await expect(page.getByText('That decision wasn’t saved and can no longer go through.', { exact: false })).toBeFocused();
      await expect(button('Use this view', proposal)).toHaveCount(0);
      assert.deepEqual(snapshot(), before);
      await button('Check and preview', proposal).click();
@@ -195,13 +205,16 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
       expect(result.status()).toBe(200);
       await route.abort('failed');
     });
-    await button('Use this view', proposal).click();
-    await expect(button('Check saved work')).toBeVisible();
+     await button('Use this view', proposal).click();
+     await expect(button('Check saved work')).toBeVisible();
+     await expect(page.getByText('That decision wasn’t saved and can no longer go through.', { exact: false })).toHaveCount(0);
+     await expect(page.locator('.studio-card').getByText('Not saved', { exact: true })).toHaveCount(0);
     await page.reload();
     await button('Check saved work').click({ timeout: 10_000 });
     const review = page.locator('main.personal-review');
-    const task = button('Dated and tagged', review);
-    await expect(task).toBeVisible({ timeout: 45_000 });
+     const task = button('Dated and tagged', review);
+     await expect(task).toBeVisible({ timeout: 45_000 });
+     await expect(review.getByText('Weekly review is now in use.', { exact: true })).toBeVisible();
     assert.equal(applies, 1);
     const reads = host.db.prepare("SELECT count(*) AS n FROM extension_approvals WHERE owner_id='maya'");
     assert.equal(reads.get().n, 1);
@@ -275,9 +288,29 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
     await settings.getByRole('textbox', { name: 'What reason should appear beside it?', exact: true }).fill('No tags');
     await button('Check example', settings).click();
     await expect(settings.getByText('Checks passed', { exact: false })).toBeVisible();
-    await expect(settings.getByRole('list', { name: 'Tasks that appear or disappear' })).toContainText('Put away the samples · Someday: Hidden → Missing tags');
-    assert.deepEqual(snapshot(), unchanged);
-     await page.setViewportSize({ width: 844, height: 390 });
+     await expect(settings.getByRole('list', { name: 'Tasks that appear or disappear' })).toContainText('Put away the samples · Someday: Hidden → Missing tags');
+     assert.deepEqual(snapshot(), unchanged);
+      await page.route(url => url.pathname.endsWith('/settings-apply'), async route => {
+        const now = Date.now;
+        try {
+          Date.now = () => now() + 121_000;
+          const response = await route.fetch();
+          assert.equal((await response.json()).reason, 'CHECK_OUTDATED');
+        } finally { Date.now = now; }
+        await route.abort('failed');
+      }, { times: 1 });
+      await button('Use this view', settings).click();
+      await button('Check saved work', review).click();
+     await expect(review.getByText('This check is out of date. Check again.', { exact: true })).toBeVisible();
+     await expect(settings.getByRole('checkbox', { name: 'Someday', exact: true })).not.toBeChecked();
+     await expect(button('Check saved work', review)).toHaveCount(0);
+     assert.deepEqual(snapshot(), unchanged);
+     await button('Check settings', settings).click();
+     await section.selectOption('section:tags');
+     await settings.getByRole('textbox', { name: 'What reason should appear beside it?', exact: true }).fill('No tags');
+     await button('Check example', settings).click();
+     await expect(button('Use this view', settings)).toBeEnabled();
+      await page.setViewportSize({ width: 844, height: 390 });
      await page.screenshot({ path: info.outputPath('settings-checked-844x390.png') });
      let droppedSettings;
      await page.route(url => url.pathname.endsWith('/settings-apply'), async route => {
@@ -374,6 +407,11 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
      await expect(versions.locator('option:checked')).toHaveText('Live v1');
      await expect(button('Edit view settings', review)).toBeEnabled();
      assert.deepEqual(snapshot(), restoredState);
+     await expect(review.getByRole('heading', { level: 1 })).toBeVisible();
+     await button('Complete Dated and tagged', review).press('Enter');
+     await expect(review.getByRole('heading', { level: 1 })).toBeFocused();
+     assert.equal(host.db.prepare('SELECT status FROM tasks WHERE id=?').get(taskRow.id).status, 'completed');
+     assert.deepEqual(snapshot().slice(1), restoredState.slice(1));
      assert.equal(dispatches, 2);
   } finally { await page.close(); await host.close(); rmSync(directory, { recursive: true, force: true }); }
 });

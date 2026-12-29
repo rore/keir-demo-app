@@ -591,7 +591,10 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
      if (rows.length !== 1 || state.targetKey !== key || (discussionId === undefined
        ? state.definitionId !== 'daymark.review-settings/1' : row.conversation_id !== discussionId)
        || expectedHash && row.body_hash !== expectedHash) throw conflict();
-     if (row.body_hash === closedDecision) return { operationId, status: 'CLOSED' };
+     if (row.body_hash === closedDecision || row.body_hash.startsWith(`${closedDecision}/`)) {
+       const reason = row.body_hash.slice(closedDecision.length + 1);
+       return { operationId, status: 'CLOSED', ...(reason && { reason }) };
+     }
      const saved = db.prepare('SELECT payload FROM authoring_messages WHERE conversation_id=? AND owner_id=? AND message_id=?')
        .get(row.conversation_id, actor, operationId);
      const receipt = saved && JSON.parse(saved.payload).decisionReceipt;
@@ -622,7 +625,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       VALUES (?,?,?,1,?,'REVIEW_AVAILABLE',0,?,?,'[]','{}',?)`).run(id, actor, operationId, runId, now,
       json({ definitionId: 'daymark.review-settings/1', targetKey: key }), now);
     db.prepare('INSERT INTO authoring_operations VALUES (?,?,?,?,?,1)').run(id, actor, operationId, bodyHash, runId);
-     if (bodyHash !== closedDecision) db.prepare('INSERT INTO authoring_messages VALUES (?,?,1,?,?)').run(id, actor, operationId, json({
+     if (receipt.status !== 'CLOSED') db.prepare('INSERT INTO authoring_messages VALUES (?,?,1,?,?)').run(id, actor, operationId, json({
        decisionReceipt: receipt, ...(beforeWitness && { beforeWitness }),
      }));
     return receipt;
@@ -648,29 +651,35 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const { actor, key, input, lease, signal } = context, { operationId, token } = input;
     const bodyHash = hash({ apply, operationId, token });
     const replay = () => settingsReceipt(context, operationId, bodyHash);
-    const prior = transaction(db, replay);
-    if (prior) return prior;
-    const cacheKey = previewKey(context), preview = previews.get(cacheKey);
-    const ready = () => {
-      if (!preview || preview.token !== token || preview.expires <= Date.now() || previews.get(cacheKey) !== preview
-          || apply && !allowsCombinedDecisions()) throw conflict();
-    };
-    ready();
+     const cacheKey = previewKey(context), preview = previews.get(cacheKey);
+     const matching = preview?.token === token ? preview : undefined;
+     const ready = () => matching && preview.expires > Date.now() && previews.get(cacheKey) === preview;
+     const close = () => {
+       signal?.throwIfAborted();
+       const current = matching && lifecycle.reviewSettingsBase(actor, target(key).id);
+       const changed = current && (current.draftVersion !== matching.input.draftVersion
+         || current.generation !== matching.input.generation);
+       const reason = changed ? 'VIEW_CHANGED' : 'CHECK_OUTDATED';
+       return recordSettingsDecision(actor, key, operationId, `${closedDecision}/${reason}`, { operationId, status: 'CLOSED', reason });
+     };
+     const prior = transaction(db, () => replay() ?? (!ready() ? close() : null));
+     if (prior) return prior;
+     if (apply && !allowsCombinedDecisions()) throw conflict();
     let proof;
     try {
       proof = await checkSettings({ ...context, input: preview.input });
     } catch (error) {
-      // A concurrent copy can commit and replace the draft during verification.
-      const existing = transaction(db, replay);
+       // A concurrent copy can commit and replace the draft during verification.
+       const existing = transaction(db, () => replay() ?? ([404, 409].includes(error.status) ? close() : null));
       if (existing) return existing;
       throw error;
     }
-    const result = transaction(db, () => {
-      const existing = replay();
-      if (existing) return existing;
-      ready();
-      if (!proof.eligible || proof.material !== preview.material) throw conflict();
-      proof.assertCurrent();
+     const result = transaction(db, () => {
+       const existing = replay();
+       if (existing) return existing;
+       if (!ready() || !proof.eligible || proof.material !== preview.material) return close();
+       try { proof.assertCurrent(); }
+       catch (error) { if ([404, 409].includes(error.status)) return close(); throw error; }
       const { checked, decision } = commitChecked(proof, apply);
       signal?.throwIfAborted();
       access(actor, key, lease);
@@ -690,14 +699,16 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
      if (!row) throw conflict();
      return decisionReceipt(actor, key, operationId, expectedHash, row.id);
    }
+   function closeSuggestionDecision(context, operationId, reason) {
+     const row = context.current();
+     db.prepare('INSERT INTO authoring_operations VALUES (?,?,?,?,?,?)')
+       .run(row.id, context.actor, operationId, reason ? `${closedDecision}/${reason}` : closedDecision, randomUUID(), row.version);
+     return { operationId, status: 'CLOSED', ...(reason && { reason }) };
+   }
    function settleSuggestionDecision(context, operationId) {
      return transaction(db, () => {
        const existing = suggestionReceipt(context, operationId);
-       if (existing) return existing;
-       const row = context.current();
-       db.prepare('INSERT INTO authoring_operations VALUES (?,?,?,?,?,?)')
-         .run(row.id, context.actor, operationId, closedDecision, randomUUID(), row.version);
-       return { operationId, status: 'CLOSED' };
+       return existing ?? closeSuggestionDecision(context, operationId);
      });
    }
   async function applySuggestion(context, apply) {
@@ -705,28 +716,33 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const { operationId, token, ...locator } = input;
     const bodyHash = hash({ apply, ...input });
     const replay = () => suggestionReceipt(context, operationId, bodyHash);
-    const prior = transaction(db, replay);
-    if (prior) return prior;
-    const cacheKey = previewKey(context), preview = previews.get(cacheKey);
-    const ready = () => {
-      if (!preview || preview.token !== token || preview.expires <= Date.now() || previews.get(cacheKey) !== preview
-          || hash(preview.input) !== hash(locator) || apply && !allowsCombinedDecisions()) throw conflict();
+     const cacheKey = previewKey(context), preview = previews.get(cacheKey);
+     const ready = () => preview?.token === token && preview.expires > Date.now()
+       && previews.get(cacheKey) === preview && hash(preview.input) === hash(locator);
+     const close = () => {
+       signal?.throwIfAborted();
+       const row = current();
+       const changed = row.run_id !== locator.runId || row.version !== locator.expectedVersion
+         || hash(JSON.parse(row.view).proposal ?? null) !== locator.offerDigest;
+       return closeSuggestionDecision(context, operationId, changed ? 'SUGGESTION_CHANGED' : 'CHECK_OUTDATED');
      };
-     ready();
+     const prior = transaction(db, () => replay() ?? (!ready() ? close() : null));
+     if (prior) return prior;
+     if (apply && !allowsCombinedDecisions()) throw conflict();
      let proof;
      try {
        proof = await checkedSuggestion({ ...context, input: locator });
      } catch (error) {
-       const existing = transaction(db, replay);
+        const existing = transaction(db, () => replay() ?? (error.status === 409 ? close() : null));
        if (existing) return existing;
        throw error;
      }
     const receipt = transaction(db, () => {
       const existing = replay();
       if (existing) return existing;
-      ready();
-      if (!proof.eligible || proof.material !== preview.material) throw conflict();
-      proof.assertCurrent();
+       if (!ready() || !proof.eligible || proof.material !== preview.material) return close();
+       try { proof.assertCurrent(); }
+        catch (error) { if (error.status === 409) return close(); throw error; }
       const row = current(), offerMessageId = proof.entry.view.offerMessageId ?? `${row.run_id}-assistant`;
       const { checked, decision } = commitChecked(proof, apply);
       signal?.throwIfAborted();
@@ -744,8 +760,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         WHERE id=? AND owner_id=?`).run(version, runId, JSON.stringify(view), Date.now(), row.id, actor);
       return result;
     });
-    if (previews.get(cacheKey) === preview) previews.delete(cacheKey);
-    fault?.({ stage: 'afterCommit', phase: 'SHARED_APPLY', runId: input.runId });
+     if (previews.get(cacheKey) === preview) previews.delete(cacheKey);
+     if (receipt.status === 'CLOSED') return receipt;
+     fault?.({ stage: 'afterCommit', phase: 'SHARED_APPLY', runId: input.runId });
     return receipt;
   }
   async function confirm({ actor, targetKey, input, lease, signal, row, current, read, append }) {
