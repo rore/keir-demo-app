@@ -145,7 +145,7 @@ jobs:
           FILTER: ${{ matrix.shard == 1 && '--grep' || '--grep-invert' }}
         shell: bash
         run: |
-          files='^\s*(?:.*[ /])?(?:shared-completion-studio|customization-layout|personal-review|lifecycle|native)\.spec\.mjs(?:[ :]|$)'
+          files='^\s*(?:.*[ /])?(?:shared-completion-studio|personal-review|lifecycle|native)\.spec\.mjs(?:[ :]|$)'
           npm run test:e2e -- --workers=2 "$FILTER" "$files"
       - uses: actions/upload-artifact@v4
         if: failure()

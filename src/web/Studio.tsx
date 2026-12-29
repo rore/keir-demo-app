@@ -361,7 +361,10 @@ export function AssistantSetup({ request, close, saved, beginSave, team = false 
     key.current.value = "";
     try {
       const next = await callbacks.current.request<Setup>("authoring/setup", "POST", { provider, model, apiKey, maxUsd }, lifetime.current.signal);
-      if (alive.current) callbacks.current.saved(next);
+       if (alive.current) {
+         dialog.current?.close();
+         callbacks.current.saved(next);
+       }
     } catch (failure) {
       if (!alive.current) return;
       const status = (failure as { status?: number })?.status;
@@ -2139,7 +2142,7 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     setupInvoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setSetupOpen(true);
   }
-  function closeSetup(uncertain = false) {
+  function closeSetup(uncertain = false, focusComposer = false) {
     const generation = ++setupGeneration.current;
     setSetupOpen(false);
     if (uncertain) {
@@ -2152,7 +2155,9 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
     }
     requestAnimationFrame(() => {
       const invoker = setupInvoker.current;
-      (invoker?.isConnected && invoker.getClientRects().length ? invoker : document.getElementById("assistant-configure") ?? document.getElementById("studio-message"))?.focus({ preventScroll: true });
+      const composer = room.current?.querySelector<HTMLElement>("#studio-message");
+      const configure = room.current?.querySelector<HTMLElement>("#assistant-configure");
+      visibleFocus(focusComposer ? composer : null, invoker, configure, composer)?.focus({ preventScroll: true });
     });
   }
   if (deleted) return <section className="read-studio" aria-label="Customization Studio"><header className="rs-header"><h1 id="studio-deleted-title" ref={deletedTitle} tabIndex={-1}>Customization deleted</h1></header>
@@ -2529,8 +2534,7 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
       if (extensionId.current && !historyMode.current) void loadAuthoring();
       if (reviewOpen) closeReview();
       // Configure disappears once setup is saved, so return to the message instead.
-      setupInvoker.current = document.getElementById("studio-message");
-      closeSetup();
+       closeSetup(false, true);
     }} />}
   </section>;
 }
