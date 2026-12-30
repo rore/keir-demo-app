@@ -2,15 +2,28 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { bindModel, invokeProgram, prepareProgram } from '@keir/runtime-node';
+import { evaluateReviewCollection, validCollection } from '@keir/authoring/review-collection';
+import { compareReviewCollections } from '@keir/authoring/review-comparison';
 import { fromBinary } from '@bufbuild/protobuf';
 import { CheckedExprSchema } from '@bufbuild/cel-spec/cel/expr/checked_pb.js';
 
 const reviewModel = readFileSync(new URL('../extensions/personal-review/dcm.json', import.meta.url));
 export const PERSONAL_REVIEW = 'PersonalReview';
 export const PERSONAL_REVIEW_SAMPLE_PROJECT = 'example-personal-project';
+export const PERSONAL_REVIEW_SECOND_SAMPLE_PROJECT = 'another-example-personal-project';
 export const reviewProjectNameKey = name => name.normalize('NFC').toLowerCase();
 const compareText = (left, right) => left < right ? -1 : left > right ? 1 : 0;
 const reviewText = value => typeof value === 'string' && value.trim() && value.isWellFormed() && Buffer.byteLength(value) <= 256;
+const collectionFields = Object.freeze({
+  collation: 'utf16-code-unit',
+  groups: Object.freeze(['project']),
+  sort: Object.freeze({ priority: 'integer', dueAt: 'integer', completedAt: 'integer', title: 'text' }),
+  maxPerGroup: 20,
+});
+const priorityRank = Object.freeze({ high: 0, normal: 1, low: 2 });
+export const personalCollectionDeclaration = Object.freeze({
+  entrypoint: PERSONAL_REVIEW, operation: 'tasks.reviewCollection', visibleField: 'visible', reasonField: 'reason', fields: collectionFields,
+});
 
 export function validPersonalReviewResult(result) {
   if (!result || Object.keys(result).length !== 3) return false;
@@ -27,8 +40,10 @@ function validSections(sections) {
 }
 
 export function validPersonalReviewView(view) {
-  return !!view && Object.keys(view).length === 3 && view.entrypoint === PERSONAL_REVIEW
-    && view.sectionField === 'sectionId' && validSections(view.sections);
+  return !!view && view.entrypoint === PERSONAL_REVIEW && view.sectionField === 'sectionId' && validSections(view.sections)
+    && (Object.hasOwn(view, 'collection')
+      ? Object.keys(view).length === 4 && validCollection(view.collection, collectionFields, view.sections)
+      : Object.keys(view).length === 3);
 }
 
 // Nominal project constants only enter this capability-free model through typed lets.
@@ -54,8 +69,9 @@ function* reviewProjectReferences(programs, cases, params) {
     }
   }
   for (const [index, { actions }] of cases.entries()) {
-    for (const [step, { args: { projectId } }] of actions.entries()) {
-      if (projectId !== PERSONAL_REVIEW_SAMPLE_PROJECT)
+    for (const [step, { operation, args: { projectId } }] of actions.entries()) {
+      if (projectId !== PERSONAL_REVIEW_SAMPLE_PROJECT
+          && !(operation === personalCollectionDeclaration.operation && projectId === PERSONAL_REVIEW_SECOND_SAMPLE_PROJECT))
         yield { id: projectId, path: `/cases/${index}/actions/${step}/args/projectId` };
     }
   }
@@ -173,6 +189,43 @@ export function personalReviewReader(sections, evaluate) {
   };
 }
 
+// Collection metadata is part of the authorized host snapshot, never runtime input.
+export function evaluatePersonalReviewCollection({ snapshot, view, evaluate, authorize, assertCurrent, deadline, signal }) {
+  const read = personalReviewReader(view.sections, evaluate);
+  return evaluateReviewCollection({
+    snapshot: { records: snapshot.tasks, complete: !snapshot.truncated }, maxRecords: 250,
+    sections: view.sections, collection: view.collection, declarations: collectionFields,
+    authorize, assertCurrent, deadline, signal,
+    async evaluate(task, deadline, signal) {
+      const outcome = await read(task, deadline, signal);
+      if (outcome.state !== 'SHOWN') return outcome;
+      return {
+        ...outcome,
+        group: { id: task.projectId, label: task.projectName },
+        keys: {
+          title: task.title,
+          priority: priorityRank[task.priority],
+          dueAt: task.dueAt === null ? null : Date.parse(task.dueAt),
+          completedAt: task.completedAt === null ? null : Date.parse(task.completedAt),
+        },
+      };
+    },
+  });
+}
+
+export async function comparePersonalReviewCollections(options, live, draft) {
+  const evaluate = ({ view, sections, evaluate }) => evaluatePersonalReviewCollection({
+    ...options, evaluate, view: view ?? { sections,
+      collection: { groupBy: null, order: [{ field: 'title', direction: 'asc', missing: 'last' }], limit: null },
+    },
+  });
+  const [left, right] = await Promise.all([evaluate(live), evaluate(draft)]);
+  options.assertCurrent();
+  options.signal?.throwIfAborted();
+  options.authorize();
+  return { left, right, ...compareReviewCollections(left, right) };
+}
+
 // Traverse each task once and give both versions the same overall deadline.
 export async function evaluatePersonalReviewPair({ snapshot, live, draft, authorize, deadline, signal }) {
   const readLive = personalReviewReader(live.sections, live.evaluate);
@@ -218,4 +271,23 @@ export async function evaluatePersonalReview({ snapshot, sections, evaluate, aut
   const scanned = shown + hidden + failed;
   for (const section of byId.values()) section.tasks.sort((a, b) => compareText(a.title, b.title) || compareText(a.id, b.id));
   return { scanned, shown, hidden, failed, truncated: snapshot.truncated || scanned < snapshot.tasks.length, sections: [...byId.values()] };
+}
+
+export async function evaluatePersonalReviewPresentation({ view, ...options }) {
+  if (!view?.collection) return evaluatePersonalReview({ ...options, sections: view?.sections ?? options.sections });
+  const result = await evaluatePersonalReviewCollection({ ...options, view });
+  return personalCollectionPresentation(options.snapshot, result);
+}
+
+export function personalCollectionPresentation(snapshot, result) {
+  const tasks = new Map(snapshot.tasks.map(task => [task.id, task]));
+  return { scanned: result.scanned, shown: result.displayed, hidden: result.hidden, failed: result.failed,
+    truncated: !result.definitive, matched: result.matched, belowCutoff: result.belowCutoff,
+    sections: result.groups.map(({ id, label, matched, shown }) => ({ id, label, matched,
+      tasks: shown.map(id => {
+        const { title, projectName } = tasks.get(id);
+        return { id, title, projectName, reason: result.reasons.get(id) };
+      }),
+    })),
+  };
 }

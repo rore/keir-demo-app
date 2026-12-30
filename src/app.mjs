@@ -20,11 +20,12 @@ import { BUNDLE_MANIFEST, COMPOSED_MANIFEST } from './shared-task-bundle.mjs';
 import { loadDaymarkPreparationPacket, loadPersonalReviewPacket } from './preparation-packet.mjs';
 import { daymarkCaseFacts, daymarkFeasibilityCatalog, daymarkExampleWords, daymarkNames, daymarkPublishedDefinition, daymarkTeamMembers,
   mentionedPersonalReviewProjects } from './feasibility-catalog.mjs';
-import { personalGuardIsolation, personalMiniAppIsolation, personalReviewIsolation, teamNestedIsolation, teamMiniAppIsolation, validateTeamMiniAppSize } from './mini-app-native-check.mjs';
+import { personalCollectionIsolation, personalGuardIsolation, personalMiniAppIsolation, teamNestedIsolation, teamMiniAppIsolation, validateTeamMiniAppSize } from './mini-app-native-check.mjs';
 import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
 import { daymarkSemantics, semanticsInUse } from './host-semantics.mjs';
 import { compareReviewRows } from '@keir/authoring/review-comparison';
-import { PERSONAL_REVIEW, evaluatePersonalReview, evaluatePersonalReviewPair, preparePersonalReview } from './personal-review.mjs';
+import { PERSONAL_REVIEW, comparePersonalReviewCollections, evaluatePersonalReview, evaluatePersonalReviewPair, evaluatePersonalReviewPresentation,
+  preparePersonalReview } from './personal-review.mjs';
 
 const nonce = () => randomBytes(32).toString('hex');
 const COOKIE = 'keir_demo_session';
@@ -91,7 +92,7 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     projectReferences: (scope, text) => reviewScope(scope).personalReview ? mentionedPersonalReviewProjects(db, scope.actor, text) : undefined,
     names: scope => daymarkNames(db, scope),
     exampleWords: scope => daymarkExampleWords(db, reviewScope(scope)),
-    isolation: scope => reviewScope(scope).personalReview ? personalReviewIsolation
+    isolation: scope => reviewScope(scope).personalReview ? personalCollectionIsolation
       : scope.target.startsWith('TEAM:') ? scope.legacyPrepared ? teamMiniAppIsolation
       : { ...teamNestedIsolation, members: daymarkTeamMembers(db, scope.target.slice('TEAM:'.length)) }
       : scope.legacyPrepared ? personalGuardIsolation : personalMiniAppIsolation,
@@ -408,14 +409,18 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
   app.get('/api/personal-review/:extensionId/revisions/:revisionId', async (request, reply) => {
     noQuery(request);
     const owner = authorize(request).userId, { extensionId, revisionId } = request.params;
-    const { artifactBytes, sections, readPin, ...options } = lifecycle.personalReviewRevision(owner, extensionId, revisionId);
+     const { artifactBytes, sections, view, readPin, ...options } = lifecycle.personalReviewRevision(owner, extensionId, revisionId);
     let evaluate;
     try { evaluate = preparePersonalReview(artifactBytes, options); }
     catch { throw new AppError(503, 'The exact review is unavailable.'); }
     const clock = { nowMs: () => Math.floor(performance.now()) };
     return withSignal(request, reply, async signal => {
-      const snapshot = service.personalReviewSnapshot(owner);
-      const result = await evaluatePersonalReview({ snapshot, sections, evaluate,
+       const snapshot = service.personalReviewSnapshot(owner, { collection: !!view });
+       const assertCurrent = () => {
+         if (JSON.stringify(service.personalReviewSnapshot(owner, { collection: true })) !== JSON.stringify(snapshot))
+           throw new AppError(409, 'Your tasks changed. Retry the review.');
+       };
+       const result = await evaluatePersonalReviewPresentation({ snapshot, sections, view, evaluate, assertCurrent,
         authorize: () => authorize(request), signal, deadline: { clock, expiresAtMs: clock.nowMs() + 1000 } });
       if (lifecycle.personalReviewRevision(owner, extensionId, revisionId).readPin !== readPin)
         throw new AppError(409, 'The exact task view changed. Retry the review.');
@@ -437,14 +442,28 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
         throw new AppError(409, 'The task view changed. Refresh it before opening the task.');
       return lifecycle.personalReviewRevision(owner, extensionId, revisionId);
     };
-    const { artifactBytes, sections, readPin, ...options } = exact();
-    const snapshot = service.personalReviewSnapshot(owner);
+     const { artifactBytes, sections, view, readPin, ...options } = exact();
+     const snapshot = service.personalReviewSnapshot(owner, { collection: !!view });
     const task = snapshot.tasks.find(row => row.id === taskId);
     if (!task) throw new AppError(404, 'That task is unavailable in this view.');
-    const evaluate = preparePersonalReview(artifactBytes, options), clock = { nowMs: () => Math.floor(performance.now()) };
-    return withSignal(request, reply, async signal => {
-      const result = await evaluatePersonalReview({ snapshot: { tasks: [task], truncated: false }, sections, evaluate,
-        authorize: () => authorize(request), signal, deadline: { clock, expiresAtMs: clock.nowMs() + 1000 } });
+     const evaluate = preparePersonalReview(artifactBytes, options), clock = { nowMs: () => Math.floor(performance.now()) };
+     return withSignal(request, reply, async signal => {
+       const deadline = { clock, expiresAtMs: clock.nowMs() + 1000 };
+       if (view) {
+         const assertCurrent = () => {
+           if (exact().readPin !== readPin || JSON.stringify(service.personalReviewSnapshot(owner, { collection: true })) !== JSON.stringify(snapshot))
+             throw new AppError(409, 'The tasks or view changed. Refresh before opening the task.');
+         };
+         const result = await evaluatePersonalReviewPresentation({ snapshot, view, evaluate, assertCurrent,
+           authorize: () => authorize(request), signal, deadline });
+         if (result.truncated) throw new AppError(503, 'The complete task view is unavailable.');
+         if (!result.sections.some(section => section.tasks.some(item => item.id === taskId)))
+           throw new AppError(404, 'That task is unavailable in this view.');
+         assertCurrent();
+         return service.getTask(owner, taskId);
+       }
+       const result = await evaluatePersonalReview({ snapshot: { tasks: [task], truncated: false }, sections, evaluate,
+         authorize: () => authorize(request), signal, deadline });
       if (result.shown !== 1 || exact().readPin !== readPin
           || JSON.stringify(service.personalReviewSnapshot(owner).tasks.find(row => row.id === taskId)) !== JSON.stringify(task))
         throw new AppError(409, 'The task or view changed. Refresh before opening the task.');
@@ -455,22 +474,42 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     noQuery(request);
     const owner = authorize(request).userId, { extensionId, liveId, draftId } = request.params;
     const pinned = lifecycle.personalReviewPair(owner, extensionId, liveId, draftId);
-    const prepare = ({ artifactBytes, sections, readPin, ...options }) =>
-      ({ sections, evaluate: preparePersonalReview(artifactBytes, options) });
+     const prepare = ({ artifactBytes, sections, view, readPin, ...options }) =>
+       ({ sections, view, evaluate: preparePersonalReview(artifactBytes, options) });
     let live, draft;
     try { live = prepare(pinned.live); draft = prepare(pinned.draft); }
     catch { throw new AppError(503, 'The exact task views are unavailable.'); }
     const clock = { nowMs: () => Math.floor(performance.now()) };
     return withSignal(request, reply, async signal => {
-      const snapshot = service.personalReviewSnapshot(owner);
-      const { pairs, truncated } = await evaluatePersonalReviewPair({ snapshot, live, draft,
-        authorize: () => authorize(request), signal, deadline: { clock, expiresAtMs: clock.nowMs() + 1000 } });
-      const current = lifecycle.personalReviewPair(owner, extensionId, liveId, draftId);
-      if (current.generation !== pinned.generation || current.selectionPins !== pinned.selectionPins
-          || current.draftVersion !== pinned.draftVersion
-          || current.draft.readPin !== pinned.draft.readPin
-          || JSON.stringify(service.personalReviewSnapshot(owner)) !== JSON.stringify(snapshot))
-        throw new AppError(409, 'Your tasks or saved task views changed. Retry the comparison.');
+       const collection = !!(live.view || draft.view);
+       const snapshot = service.personalReviewSnapshot(owner, { collection });
+       const assertCurrent = () => {
+         const current = lifecycle.personalReviewPair(owner, extensionId, liveId, draftId);
+         if (current.generation !== pinned.generation || current.selectionPins !== pinned.selectionPins
+             || current.draftVersion !== pinned.draftVersion || current.draft.readPin !== pinned.draft.readPin
+             || JSON.stringify(service.personalReviewSnapshot(owner, { collection })) !== JSON.stringify(snapshot))
+           throw new AppError(409, 'Your tasks or saved task views changed. Retry the comparison.');
+       };
+       const context = { snapshot, authorize: () => authorize(request), signal, deadline: { clock, expiresAtMs: clock.nowMs() + 1000 } };
+       if (collection) {
+          const compared = await comparePersonalReviewCollections({ ...context, assertCurrent }, live, draft);
+         if (!compared.definitive) return { liveId, draftId, truncated: true, rows: [], counts: Object.fromEntries(
+           Object.keys(compared.counts).map(key => [key, ['failed', 'unprocessed'].includes(key) ? compared.counts[key] : 0])),
+         };
+         const tasks = new Map(snapshot.tasks.map(task => [task.id, task]));
+         const side = result => {
+           const labels = new Map(result.groups.flatMap(group => group.shown.map(id => [id, group.label])));
+           return (id, state) => ({ state, ...(state === 'SHOWN' && { sectionLabel: labels.get(id), reason: result.reasons.get(id) }) });
+         };
+          const before = side(compared.left), after = side(compared.right);
+         return { liveId, draftId, counts: compared.counts, truncated: false, rows: compared.rows.map(row => {
+           const { title, projectName } = tasks.get(row.id);
+           return { ...row, title, projectName, sectionLabelChanged: row.groupLabelChanged,
+             live: before(row.id, row.live), draft: after(row.id, row.draft) };
+         }) };
+       }
+       const { pairs, truncated } = await evaluatePersonalReviewPair({ ...context, live, draft });
+       assertCurrent();
       signal.throwIfAborted();
       authorize(request);
       const { counts, rows } = compareReviewRows(pairs);

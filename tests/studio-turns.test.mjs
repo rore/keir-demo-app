@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { COLLECTION_PACKET_PIN } from '@keir/authoring/preparation-packet';
 import { readAuthoringConfig, readSetupConfig, LEGACY_OPENAI_RESERVE_MICROS, REPRICED_OPENAI_RESERVE_MICROS } from '../src/authoring-config.mjs';
 import { createAuthoringSettings } from '../src/authoring-settings.mjs';
 import { createAuthoringProvider } from '../src/authoring-provider.mjs';
@@ -206,6 +207,161 @@ test('Studio sends explain-only without preparation and binds its options to rep
   assert.equal(requests.length, 2);
 });
 
+test('Studio checks and applies latest completions, and Tasks only opens displayed members', async t => {
+  const db = openData(':memory:'), tasks = taskService(db);
+  const seeded = db.prepare('SELECT id FROM projects WHERE owner_id=?').get('maya');
+  const work = tasks.createProject('maya', { name: 'Work' }).id;
+  const home = tasks.createProject('maya', { name: 'Home' }).id;
+  tasks.deleteProject('maya', seeded.id);
+  const add = async (projectId, title, day) => {
+    const { id } = await tasks.createTask('maya', { projectId, title }, { operationId: randomUUID() });
+    if (day !== undefined) {
+      await tasks.completeTask('maya', id);
+      db.prepare('UPDATE tasks SET completed_at=? WHERE id=?').run(new Date(Date.UTC(2027, 0, day)).toISOString(), id);
+    }
+    return id;
+  };
+  const workIds = [];
+  for (let day = 1; day <= 12; day++) workIds.push(await add(work, `Work ${day}`, day === 10 ? 11 : day));
+  const homeIds = [];
+  for (let day = 1; day <= 3; day++) homeIds.push(await add(home, `Home ${day}`, day));
+  const openId = await add(home, 'Open task');
+  let dispatches = 0;
+  const { app, login } = await openStudio(db, { authoring: { config: config(), async fetchImpl(_url, { body }) {
+    dispatches++;
+    const request = JSON.parse(body);
+    const { currentUserMessage, currentContext: { entries: [entry], base, snapshot, isolation } } =
+      JSON.parse(request.input.find(message => message.role === 'user').content);
+    const entrypoint = 'PersonalReview';
+    assert.equal(isolation.collection.entrypoint, entrypoint);
+    const next = currentUserMessage.startsWith('Show what');
+    const section = next ? { id: 'next', label: 'Next tasks' } : { id: 'done', label: 'Completed' };
+    const visible = { visible: true, sectionId: section.id, reason: next ? 'Open task' : 'Completed task' };
+    const hidden = { visible: false, sectionId: '', reason: '' };
+    const action = (id, projectId, label, day) => ({ id, operation: 'tasks.reviewCollection', args: {
+      projectId, status: day ? 'COMPLETED' : 'OPEN', tags: [], hasDueDate: false, priority: 'normal',
+      collection: { group: { id: projectId, label }, keys: {
+        priority: 1, title: id, dueAt: null, completedAt: day ? Date.UTC(2027, 0, day) : null,
+      } },
+    } });
+    const dated = (id, priority, dueAt) => {
+      const item = action(id, home, 'Home');
+      item.args.priority = priority;
+      item.args.hasDueDate = dueAt !== null;
+      Object.assign(item.args.collection.keys, { priority: ['high', 'normal', 'low'].indexOf(priority), dueAt });
+      return item;
+    };
+    const actions = next ? [dated('Normal', 'normal', 1), dated('Late', 'high', 3), dated('Undated', 'high', null),
+      dated('B', 'high', 2), dated('A', 'high', 2), dated('Low', 'low', 1), action('Done', home, 'Home', 1)]
+      : [...Array.from({ length: 12 }, (_, i) => action(`Work${i + 1}`, work, 'Work', i === 9 ? 11 : i + 1)),
+      ...[1, 2, 3].map(day => action(`Home${day}`, home, 'Home', day)), action('Open', home, 'Home')];
+    const model = entry.model.digest;
+    const source = JSON.stringify({ language: 'keir/4', domain: { ...entry.domain, fingerprint: model }, entrypoint,
+      name: next ? 'next-tasks' : 'latest-completions', params: { type: entry.params, defaults: { excludedProjects: [] } },
+      steps: [{ id: 'shown', let: { cel: `input.status == "${next ? 'OPEN' : 'COMPLETED'}" && !(input.projectId in params.excludedProjects)` } }],
+      return: { record: { visible: { cel: 'shown' }, sectionId: { cel: `shown ? "${section.id}" : ""` },
+        reason: { cel: `shown ? "${visible.reason}" : ""` } } },
+    });
+    const candidate = { base, snapshot, programs: [{ model, entrypoint, source }],
+      agreement: { outcomes: [currentUserMessage], exclusions: [next ? 'Hide completed tasks.' : 'Hide open tasks.'] },
+      view: { entrypoint, sectionField: 'sectionId', sections: [section],
+        collection: next ? { groupBy: null, limit: null,
+          order: ['priority', 'dueAt'].map(field => ({ field, direction: 'asc', missing: 'last' })),
+        } : { groupBy: 'project', order: [{ field: 'completedAt', direction: 'desc', missing: 'last' },
+          { field: 'title', direction: 'asc', missing: 'last' }], limit: 10 } },
+      cases: [{ id: 'Cutoff', initial: {}, actions,
+        expected: actions.map(({ id }) => ({ step: id, facts: id === (next ? 'Done' : 'Open') ? hidden : visible })),
+        collectionExpected: next ? { hidden: 1, belowCutoff: 0, groups: [
+          { id: 'next', matched: 6, shown: ['A', 'B', 'Late', 'Undated', 'Normal', 'Low'] },
+        ] } : { hidden: 1, belowCutoff: 2, groups: [
+          { id: home, matched: 3, shown: ['Home3', 'Home2', 'Home1'] },
+          { id: work, matched: 12, shown: ['Work12', 'Work10', 'Work11', 'Work9', 'Work8', 'Work7', 'Work6', 'Work5', 'Work4', 'Work3'] },
+        ].sort((left, right) => left.id < right.id ? -1 : 1) } }],
+    };
+    return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [{ type: 'function_call',
+      name: 'prepare_candidate', call_id: randomUUID(), arguments: JSON.stringify(candidateArgs(candidate, requestTool(request))) }] });
+  } } });
+  t.after(async () => { await app.close(); db.close(); });
+  const maya = await login('maya');
+  const get = async (path, payload) => {
+    const response = await maya(path, payload);
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json();
+  };
+  const { extensionId } = await get('/api/shared-studio/new-personal', {
+    operationId: randomUUID(), kind: 'personal-review', name: 'Latest completions',
+  });
+  const path = studioPath(`PERSONAL:${extensionId}`), review = `/api/personal-review/${extensionId}`;
+  const before = db.prepare('SELECT * FROM tasks ORDER BY rowid').all();
+  await get(`${path}/turn`, studioInput({ text: 'Show the latest ten completed tasks per project.' }));
+  const { runId, version, offer } = await settled(maya, path, 'AWAITING_USER');
+  const query = new URLSearchParams({ runId, version, offerDigest: offer.digest });
+  const preview = await get(`${path}/suggestion-preview?${query}`);
+  assert.equal(preview.canApply, true, JSON.stringify(preview));
+  const ids = result => result.sections.map(({ id, matched, tasks }) => [id, matched, tasks.map(task => task.id)]);
+  const workOrder = [11, 9, 10, 8, 7, 6, 5, 4, 3, 2].map(index => workIds[index]);
+  const expected = [[home, 3, homeIds.toReversed()], [work, 12, workOrder]]
+    .sort(([left], [right]) => left < right ? -1 : 1);
+  assert.deepEqual(ids(preview.results), expected);
+  assert.deepEqual([preview.results.shown, preview.results.hidden, preview.results.belowCutoff], [13, 1, 2]);
+  assert.deepEqual(db.prepare('SELECT * FROM tasks ORDER BY rowid').all(), before);
+  await get(`${path}/apply-suggestion`, { token: preview.token, operationId: randomUUID(),
+    runId, expectedVersion: version, offerDigest: offer.digest });
+  const { versions: [{ id, kind }] } = await get(review);
+  assert.equal(kind, 'live');
+  const { sourceBundle, artifacts } = await get(`/api/extensions/${extensionId}/revisions/${id}`);
+  assert.equal(sourceBundle.preparation, COLLECTION_PACKET_PIN);
+  const live = `${review}/revisions/${id}`;
+  assert.deepEqual(ids(await get(live)), expected);
+  assert.equal((await get(`${live}/tasks/${workIds[2]}`)).id, workIds[2]);
+  for (const taskId of [...workIds.slice(0, 2), openId]) {
+    assert.equal((await maya(`${live}/tasks/${taskId}`)).statusCode, 404);
+  }
+  const settings = await get(`${review}/settings`);
+  const changed = await get(`${review}/settings-preview`, { revisionId: id, draftVersion: settings.draftVersion,
+    generation: settings.generation, excludedProjects: [home] });
+  assert.equal(changed.canApply, true, JSON.stringify(changed));
+  assert.deepEqual(ids(changed.results), expected.filter(([project]) => project === work));
+  assert.equal(changed.collectionChanges.newlyHidden, 3);
+  await get(`${review}/settings-save`, { token: changed.token, operationId: randomUUID() });
+  const { versions: saved } = await get(review);
+  const draftId = saved.find(item => item.kind === 'draft').id;
+  const draft = await get(`/api/extensions/${extensionId}/revisions/${draftId}`);
+  assert.deepEqual(draft.artifacts, artifacts);
+  const comparison = await get(`${review}/compare/${id}/${draftId}`);
+  assert.deepEqual([comparison.counts.newlyHidden, comparison.counts.reordered, comparison.counts.unchanged], [3, 0, 13]);
+  const newest = await add(work, 'Late winner', 13);
+  assert.equal((await maya(`${live}/tasks/${workIds[2]}`)).statusCode, 404);
+  assert.equal((await get(`${live}/tasks/${newest}`)).id, newest);
+
+  const addOpen = async (title, priority, dueAt) => (await tasks.createTask('maya', {
+    projectId: work, title, priority, ...(dueAt && { dueAt }),
+  }, { operationId: randomUUID() })).id;
+  const early = '2027-01-01T00:00:00.000Z', later = '2027-01-02T00:00:00.000Z';
+  const low = await addOpen('Low', 'low', early), normal = await addOpen('Normal', 'normal', early);
+  const highLate = await addOpen('High late', 'high', later), highNoDate = await addOpen('High undated', 'high');
+  const highTied = [await addOpen('High A', 'high', early), await addOpen('High B', 'high', early)].sort();
+  const { extensionId: nextId } = await get('/api/shared-studio/new-personal', {
+    operationId: randomUUID(), kind: 'personal-review', name: 'Next tasks',
+  });
+  const nextPath = studioPath(`PERSONAL:${nextId}`);
+  await get(`${nextPath}/turn`, studioInput({ text: 'Show what I need to do next: high, normal, low; earliest due first, undated last.' }));
+  const nextOffer = await settled(maya, nextPath, 'AWAITING_USER');
+  const nextPreview = await get(`${nextPath}/suggestion-preview?${new URLSearchParams({
+    runId: nextOffer.runId, version: nextOffer.version, offerDigest: nextOffer.offer.digest,
+  })}`);
+  assert.equal(nextPreview.canApply, true, JSON.stringify(nextPreview));
+  assert.deepEqual(ids(nextPreview.results), [['next', 7, [...highTied, highLate, highNoDate, normal, openId, low]]]);
+  await get(`${nextPath}/apply-suggestion`, { token: nextPreview.token, operationId: randomUUID(),
+    runId: nextOffer.runId, expectedVersion: nextOffer.version, offerDigest: nextOffer.offer.digest });
+  const nextReview = `/api/personal-review/${nextId}`;
+  const nextLive = (await get(nextReview)).versions.find(item => item.kind === 'live');
+  assert.deepEqual(ids(await get(`${nextReview}/revisions/${nextLive.id}`)), ids(nextPreview.results));
+  assert.deepEqual(ids(await get(live)), expected.map(([project, count, ordered]) =>
+    project === work ? [work, count + 1, [newest, ...ordered.slice(0, 9)]] : [project, count, ordered]));
+  assert.equal(dispatches, 2);
+});
+
 test('Personal Task view inspection names the authorized view and keeps the exact proposal', async t => {
   const db = openData(':memory:'), requests = [];
   const name = 'Due date check', sibling = 'Weekly review', foreign = 'Another account’s view';
@@ -258,7 +414,8 @@ test('Personal Task view inspection names the authorized view and keeps the exac
   assert.ok(original);
   // The original authenticated meaning and stored rule wording stay readable under the display change.
   const { source } = JSON.parse(original.payload).offer;
-  assert.equal(source.semantics.digest, 'sha256:87399346b08385d4e8d3f2267b1a6b4ed2d8efd83e016026df196a6b6c98b919');
+   assert.equal(source.semantics.version, 2);
+   assert.match(source.semantics.digest, /^sha256:[a-f0-9]{64}$/);
   assert.equal(source.review.rules[0].event, 'Show tasks in Weekly review');
   assert.deepEqual((await maya(base)).json().conversation.offer, prepared.offer);
   assert.equal((await maya(base)).json().conversation.canConfirm, true);

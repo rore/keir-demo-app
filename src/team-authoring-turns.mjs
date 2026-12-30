@@ -7,6 +7,7 @@ import { checkEditOffer, clarificationTool, createAuthoringState, describedCatal
 import { authoringTranscript } from './authoring-transcript.mjs';
 import { examineExamples } from './mini-app-examples.mjs';
 import { authorizedSelectionHook, candidateArgs, canPrepareWith, miniAppAuthoringHandler, readAuthoringCatalog, resolvePublishedDefinition } from './mini-app-authoring.mjs';
+import { proposalPreparationMatches } from './preparation-packet.mjs';
 import { PREPARED_MINI_APP, validateScopedOperations } from './mini-app-preparation.mjs';
 import { taskViewDisplaySemantics } from './host-semantics.mjs';
 import { reviewProjectPresentation, unavailableReviewProject } from './personal-review.mjs';
@@ -337,7 +338,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     const hostScope = { actor, target: key, authorize };
     const packet = authoring.preparationFor?.(hostScope) ?? (authoring.preparationFor ? null : authoring.preparationPacket);
      if (!packet || (packet.reviewDependencies || offer.source.view || offer.source.preparation !== undefined)
-         && offer.source.preparation !== packet.manifestDigest) throw unusableSource();
+          && !proposalPreparationMatches(packet, offer.source)) throw unusableSource();
     const environment = () => {
       const catalog = readAuthoringCatalog(adapter, hostScope), { entries, snapshot } = JSON.parse(catalog);
       const isolation = adapter.isolation(hostScope), described = packet.readHostSemantics(adapter.semantics?.(hostScope) ?? null, entries);

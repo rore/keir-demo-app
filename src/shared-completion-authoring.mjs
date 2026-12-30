@@ -18,9 +18,10 @@ import { projectAccess, teamCreateSelection, teamProjectService } from './team-n
 import { taskRuleDescription } from './task-rule-description.mjs';
 import { PREPARED_MINI_APP, validateScopedOperations } from './mini-app-preparation.mjs';
 import { completeNativeExamples } from './mini-app-native-check.mjs';
-import { evaluatePersonalReview, PERSONAL_REVIEW, preparePersonalReview, reviewProjectPresentation, validPersonalReviewResult } from './personal-review.mjs';
+import { comparePersonalReviewCollections, evaluatePersonalReviewPresentation, personalCollectionPresentation, PERSONAL_REVIEW,
+  preparePersonalReview, reviewProjectPresentation, validPersonalReviewResult } from './personal-review.mjs';
 import { taskViewDisplaySemantics } from './host-semantics.mjs';
-import { currentReviewSettings } from './preparation-packet.mjs';
+import { currentReviewSettings, proposalPreparationMatches } from './preparation-packet.mjs';
 import { authorizedSelectionHook, canPrepareWith, readAuthoringCatalog, resolvePublishedDefinition } from './mini-app-authoring.mjs';
 
 import { savedReceipt } from '@keir/authoring/verification';
@@ -326,7 +327,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
      let comparisonRules, liveComparison;
     try {
        const preparationPacket = preparationFor(scope);
-       if (!preparationPacket || preparationPacket.reviewDependencies && proposal.source.preparation !== preparationPacket.manifestDigest) return null;
+       if (!preparationPacket || preparationPacket.reviewDependencies && !proposalPreparationMatches(preparationPacket, proposal.source)) return null;
        let catalog = readAuthoringCatalog(preparationAdapter, scope);
        let isolation = preparationAdapter.isolation(scope);
        if (!proposal.hostId && target(key).scope === 'TEAM' && proposal.isolationDigest !== digest(json(isolation))) {
@@ -492,27 +493,46 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const nativeAuthorize = () => { access(actor, key, context.lease); signal?.throwIfAborted(); return actor; };
     const native = (scope === 'PERSONAL' ? lifecycle : teamCapability).prepareMiniApp(actor, id, proposal, nativeAuthorize, { signal });
     const binding = native.bundle.bindings[PERSONAL_REVIEW];
-    const snapshot = readSnapshot ?? (() => binding ? reviewSnapshot(actor)
+     const liveId = proposal.base.hookSelections?.[PERSONAL_REVIEW]?.revisionId;
+     let currentView;
+     if (binding && liveId) {
+       try { currentView = lifecycle.personalReviewRevision(actor, id, liveId); }
+       catch { /* A current view is needed only to compare results. */ }
+     }
+     const collection = !!(binding && (proposal.source.view.collection || currentView?.view));
+     const snapshot = readSnapshot ?? (() => binding ? reviewSnapshot(actor, collection)
       : scope === 'TEAM' ? { project: projectAccess(db, actor, id, true).name } : null);
     before ??= snapshot();
     const scopeDigest = hash(before);
     const deadline = AbortSignal.timeout(15000), checkSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
     const report = await native.check(authorize, checkSignal);
     let results = null, matchesLive = false, comparisonComplete = true, comparedLive = false;
-    let visibilityChanges = [];
+    let visibilityChanges = [], collectionChanges;
     if (binding) {
       const { artifact, host } = binding, { view, params } = proposal.source;
       const evaluate = preparePersonalReview(artifact, { model: host.dcmBytes, params, configDigest: native.bundle.configDigest });
       const clock = { nowMs: () => Math.floor(performance.now()) };
       const deadline = { clock, expiresAtMs: clock.nowMs() + 1000 };
-      results = await evaluatePersonalReview({ snapshot: before.tasks, sections: view.sections, evaluate, authorize, signal: checkSignal, deadline });
-      const liveId = proposal.base.hookSelections?.[PERSONAL_REVIEW]?.revisionId;
-      if (liveId && !results.truncated && !results.failed) {
-        const live = lifecycle.personalReviewRevision(actor, id, liveId);
+      const assertSnapshot = () => { if (hash(snapshot()) !== scopeDigest) throw conflict(); };
+      const options = { snapshot: before.tasks, authorize, assertCurrent: assertSnapshot, signal: checkSignal, deadline };
+      let actual;
+      if (collection && currentView) {
+        const compared = await comparePersonalReviewCollections(options,
+          { ...currentView, evaluate: preparePersonalReview(currentView.artifactBytes, currentView) },
+          { view: view.collection ? view : undefined, sections: view.sections, evaluate });
+        results = personalCollectionPresentation(before.tasks, compared.right);
+        comparisonComplete = compared.definitive;
+        if (comparisonComplete) {
+          actual = personalCollectionPresentation(before.tasks, compared.left);
+          collectionChanges = compared.counts;
+        }
+      } else results = await evaluatePersonalReviewPresentation({ ...options, view, evaluate });
+      if (liveId && comparisonComplete && !results.truncated && !results.failed) {
+        const live = currentView ?? lifecycle.personalReviewRevision(actor, id, liveId);
         const excluded = settings => [...(settings?.excludedProjects ?? [])].sort();
-        if (context.settings || json(excluded(params)) !== json(excluded(live.params))) {
-          const actual = await evaluatePersonalReview({ snapshot: before.tasks, sections: live.sections,
-            evaluate: preparePersonalReview(live.artifactBytes, live), authorize, signal: checkSignal, deadline });
+        if (actual || context.settings || json(excluded(params)) !== json(excluded(live.params))) {
+          actual ??= await evaluatePersonalReviewPresentation({ ...options, sections: live.sections,
+            evaluate: preparePersonalReview(live.artifactBytes, live) });
           comparisonComplete = !actual.failed && !actual.truncated;
           comparedLive = comparisonComplete;
           matchesLive = comparisonComplete && json(actual.sections) === json(results.sections);
@@ -536,10 +556,10 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       && comparisonComplete && (!results || !results.failed && !results.truncated);
     const examples = report.cases.map(({ caseDigest, rows, invocations }) => ({ caseDigest, rows, invocations }));
     const material = hash({ scopeDigest, results, examples, outcomes: report.outcomes, executable: report.executableIdentity,
-      comparedLive, matchesLive, visibilityChanges, beforeWitness: proposal.beforeWitness });
-    return { native, report, eligible, results, comparedLive, matchesLive, visibilityChanges, material, assertCurrent };
+      comparedLive, matchesLive, visibilityChanges, collectionChanges, beforeWitness: proposal.beforeWitness });
+    return { native, report, eligible, results, comparedLive, matchesLive, visibilityChanges, collectionChanges, material, assertCurrent };
   }
-  const reviewSnapshot = actor => ({ tasks: tasks.personalReviewSnapshot(actor),
+   const reviewSnapshot = (actor, collection = false) => ({ tasks: tasks.personalReviewSnapshot(actor, { collection }),
     projects: db.prepare(`SELECT id,name FROM projects WHERE owner_id=? AND mode='PERSONAL' AND deleted_at IS NULL ORDER BY id`).all(actor) });
   const previewKey = ({ actor, key, lease, settings }) => json([actor, key, lease.sessionId, !!settings]);
   function beginPreview(context) {
@@ -561,7 +581,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     } else previews.delete(key);
     return { ...(token && { token }), eligible: proof.eligible, canApply: proof.eligible && allowsCombinedDecisions(),
       results: proof.results, outcomes: proof.report.outcomes, observations: proof.report.cases.map(({ rows }) => rows),
-      ...(!context.settings && proof.comparedLive && { visibilityChanges: proof.visibilityChanges }) };
+      ...(!context.settings && proof.comparedLive && !proof.collectionChanges && { visibilityChanges: proof.visibilityChanges }),
+      ...(proof.collectionChanges && { collectionChanges: proof.collectionChanges }) };
   }
   async function suggestionPreview(context) {
     const pending = beginPreview(context);
@@ -571,7 +592,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const { actor, key, input, lease, signal } = context, { id } = target(key);
     const authorize = () => { access(actor, key, lease); signal?.throwIfAborted(); return actor; };
     authorize();
-    const snapshot = () => reviewSnapshot(actor), before = snapshot();
+    const snapshot = () => reviewSnapshot(actor, true), before = snapshot();
     let proposal = await lifecycle.prepareReviewSettings(actor, id, input, authorize, signal);
     if (proposal.questions?.length === 0)
       proposal = await lifecycle.prepareReviewSettings(actor, id, { ...input, expectations: [] }, authorize, signal);

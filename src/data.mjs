@@ -955,11 +955,12 @@ export function taskService(db, { guard, team, sharedCompletion, now: timestamp 
       });
     },
     listTasks(owner, id) { const scope = projectAccess(db, owner, id); return db.prepare(`SELECT ${taskColumns} FROM tasks WHERE owner_id = ? AND project_id = ? ORDER BY created_at, id`).all(scope.owner_id, id).map(taskDto); },
-    personalReviewSnapshot(owner) {
+    personalReviewSnapshot(owner, { collection = false } = {}) {
       const limit = 250;
-      // One bounded snapshot. Only task facts used by the rule and labels used by the page are read.
+      // Only collection views need actual timestamps; the evaluator still receives due-date presence.
       const rows = db.prepare(`SELECT tasks.id, project_id AS projectId, ${taskTitleColumn}, projects.name AS projectName,
         tasks.status, tasks.tags, tasks.priority, tasks.due_at IS NOT NULL AS hasDueDate
+        ${collection ? ', tasks.due_at AS dueAt, tasks.completed_at AS completedAt' : ''}
         FROM tasks JOIN projects ON projects.id=tasks.project_id AND projects.owner_id=tasks.owner_id
         WHERE tasks.owner_id=? AND projects.mode='PERSONAL' AND projects.deleted_at IS NULL
         ORDER BY tasks.project_id, tasks.created_at, tasks.id LIMIT ?`).all(owner, limit + 1);

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import Ajv from 'ajv';
 import { compareMiniApp } from '@keir/runtime-node/mini-app';
-import { isSharedPreparationPin } from '@keir/authoring/preparation-packet';
+import { COLLECTION_PACKET_PIN, isSharedPreparationPin } from '@keir/authoring/preparation-packet';
+import { checkCollectionRows } from '@keir/authoring/review-collection';
 import { linkWitness, observeHost, validInvocations, witnessesLink } from '@keir/authoring/verification';
 import { AppError, normalizeCreate, openData, prepareSequenceTaskCreate, taskService, transaction } from './data.mjs';
 import { BEFORE_COMPLETE, BEFORE_CREATE, TASK_CREATED, TASK_HOOK, digest, json } from './extension-catalog.mjs';
@@ -9,7 +10,8 @@ import { daymarkPublishedDefinition, TEAM_SAVE_THEN_CLEAR_DUE } from './feasibil
 import { admitPublishedMiniApp, PREPARED_MINI_APP, PreparationError } from './mini-app-preparation.mjs';
 import { createTaskCreateGuard } from './task-create-guard.mjs';
 import { CHECK_ADDED_AT, CHECK_COMPLETED_AT, createSharedCompletion, observeNativeTeamMiniApp } from './shared-completion.mjs';
-import { PERSONAL_REVIEW, preparePersonalReviewInvocation, validPersonalReviewResult, validPersonalReviewView } from './personal-review.mjs';
+import { PERSONAL_REVIEW, personalCollectionDeclaration, preparePersonalReviewInvocation,
+  validPersonalReviewResult, validPersonalReviewView } from './personal-review.mjs';
 import { normalizeTaskTags } from './task-workflow-values.mjs';
 import { personalReviewPreparationMatches } from './preparation-packet.mjs';
 
@@ -61,6 +63,18 @@ const reviewTask = {
     sectionId: { type: 'string', maxLength: 256 }, reason: { type: 'string', maxLength: 256 } }),
 };
 export const personalReviewIsolation = Object.freeze({ initial: personalGuardIsolation.initial, operations: [reviewTask] });
+const dateKey = { type: ['integer', 'null'] };
+const reviewCollectionTask = {
+  ...reviewTask, id: personalCollectionDeclaration.operation,
+  description: 'Evaluate one synthetic task in the collection. Its collection keys are host metadata, outside the rule. Use integer UTC epoch milliseconds for actual dates or null when missing. Group ID equals projectId. Priority ranks high 0, normal 1, low 2.',
+  input: record({ ...reviewTask.input.properties, collection: record({
+    group: record({ id: reviewTask.input.properties.projectId, label: { type: 'string', minLength: 1, maxLength: 120 } }),
+    keys: record({ priority: { type: 'integer', minimum: 0, maximum: 2 }, title: taskCreate.input.properties.title,
+      dueAt: dateKey, completedAt: dateKey }),
+  }) }),
+};
+export const personalCollectionIsolation = Object.freeze({ ...personalReviewIsolation,
+  operations: [...personalReviewIsolation.operations, reviewCollectionTask], collection: personalCollectionDeclaration });
 const teamEventFacts = record({ ...eventFacts.properties,
   status: { enum: ['OPEN', 'COMPLETED', 'NOT_SAVED'] }, statusCode: { enum: [200, 201, 403, 422] },
   message: taskCreate.observation.properties.message, linked: { type: 'boolean' },
@@ -117,6 +131,7 @@ const validFacts = ajv.compile(taskCreate.observation);
 const validEventFacts = ajv.compile({ ...readable(personalEventFacts), required: eventFacts.required });
 const validTeamEventFacts = ajv.compile(readable(teamEventFacts));
 const validReviewInput = ajv.compile(reviewTask.input);
+const validCollectionReviewInput = ajv.compile(reviewCollectionTask.input);
 const validReviewObservation = ajv.compile(reviewTask.observation);
 
 const hasEventHooks = programs => programs.some(({ entrypoint }) => entrypoint !== BEFORE_CREATE);
@@ -125,7 +140,7 @@ export function validatePersonalMiniAppPlan(programs, cases, view) {
     if (programs.length !== 1) throw new PreparationError('CASE_COVERAGE_UNAVAILABLE', '/programs');
     if (!validPersonalReviewView(view)) throw new PreparationError('TYPE_MISMATCH', '/view');
     const sectionIds = new Set(view.sections.map(({ id }) => id));
-    for (const [index, scenario] of cases.entries()) validatePersonalReviewCase(scenario, index, sectionIds);
+    for (const [index, scenario] of cases.entries()) validatePersonalReviewCase(scenario, index, view, sectionIds);
     return;
   }
   if (view != null) throw new PreparationError('TYPE_MISMATCH', '/view');
@@ -142,17 +157,34 @@ function validReviewArgs(args) {
   catch { return false; }
 }
 
-function validatePersonalReviewCase({ initial, actions, expected }, index, sectionIds) {
+function collectionReviewArgs(args) {
+  if (!validCollectionReviewInput(args)) return false;
+  const { collection: { group, keys }, ...input } = args;
+  return validReviewArgs(input) && group.id === input.projectId && group.label.isWellFormed() && !!group.label.trim()
+    && keys.title.isWellFormed() && keys.priority === ['high', 'normal', 'low'].indexOf(input.priority)
+    && input.hasDueDate === (keys.dueAt !== null) && (input.status === 'COMPLETED' || keys.completedAt === null)
+    && [keys.dueAt, keys.completedAt].every(value => value === null || Number.isSafeInteger(value) && Math.abs(value) <= 8.64e15);
+}
+
+function validatePersonalReviewCase(scenario, index, view, sectionIds) {
+  const { initial, actions, expected } = scenario;
   const path = `/cases/${index}`;
   if (!validInitial(initial)) throw new PreparationError('INITIAL_STATE_UNSUPPORTED', `${path}/initial`);
   if (!actions.length || actions.length !== expected.length) throw new PreparationError('CASE_COVERAGE_UNAVAILABLE', `${path}/actions`);
   for (const [step, { id, operation, args }] of actions.entries()) {
-    if (operation !== reviewTask.id) throw new PreparationError('OPERATION_NOT_AVAILABLE', `${path}/actions/${step}/operation`);
-    if (!validReviewArgs(args)) throw new PreparationError('OPERATION_ARGUMENTS_INVALID', `${path}/actions/${step}/args`);
+    if (operation !== (view.collection ? reviewCollectionTask.id : reviewTask.id))
+      throw new PreparationError('OPERATION_NOT_AVAILABLE', `${path}/actions/${step}/operation`);
+    if (!(view.collection ? collectionReviewArgs(args) : validReviewArgs(args)))
+      throw new PreparationError('OPERATION_ARGUMENTS_INVALID', `${path}/actions/${step}/args`);
     const row = expected[step];
     if (row?.step !== id || Object.keys(row).length !== 2 || !validPersonalReviewResult(row.facts)
         || row.facts.visible && !sectionIds.has(row.facts.sectionId))
       throw new PreparationError('TYPE_MISMATCH', `${path}/expected/${step}/facts`);
+  }
+  if (view.collection) {
+    const rows = expected.map(({ step, facts }) => ({ step, state: 'KNOWN', facts }));
+    if (checkCollectionRows(view, personalCollectionDeclaration, scenario, rows) !== 'PASS')
+      throw new PreparationError('CASE_EXPECTATIONS_INVALID', `${path}/collectionExpected`);
   }
 }
 function validateEventPlan(programs, cases, team, members, nested = team) {
@@ -247,7 +279,8 @@ function readMiniApp(scope, subject, source, artifacts, savedManifest, adapter) 
   const manifest = { format: PREPARED_MINI_APP, harness: PREPARED_MINI_APP, scope, subject,
      ...(hostId && { hostId }),
      ...(configDigest !== undefined && { configDigest }),
-    sourceDigest: digest(json(source)), bundleDigest: miniApp.bundleDigest, caseDigest: digest(json(cases)),
+     sourceDigest: digest(json(source)), bundleDigest: miniApp.bundleDigest, caseDigest: digest(json(cases)),
+     ...(view?.collection && { collectionFieldsDigest: digest(json(personalCollectionDeclaration)) }),
      hooks: Object.fromEntries(Object.entries(miniApp.hooks).map(([hook, artifactDigest]) => [hook, { artifactDigest,
        ...(scope === 'TEAM' && !hostId && versionedProof && { definitionId: miniApp.bindings[hook].host.pins.definitionId }),
      }])) };
@@ -266,7 +299,10 @@ function verdicts(bundle, observations) {
     const identity = { bundleDigest: bundle.bundleDigest, caseDigest: digest(json(scenario)) };
     const observed = observations[index];
     if (observed?.caseDigest !== identity.caseDigest) return { status: 'REJECT' };
-    return compareMiniApp({ ...identity, rows: scenario.expected }, { ...identity, rows: observed.rows });
+     const outcome = compareMiniApp({ ...identity, rows: scenario.expected }, { ...identity, rows: observed.rows });
+     if (!bundle.view?.collection || bundle.altered || outcome.status !== 'PASS') return outcome;
+     const status = checkCollectionRows(bundle.view, personalCollectionDeclaration, scenario, observed.rows);
+     return status === 'PASS' ? outcome : { ...outcome, status };
   });
 }
 
@@ -305,7 +341,8 @@ function validNativeEvents(bundle, item) {
 export function miniAppReportMatches(bundle, report) {
   const personal = usesPersonalEvents(bundle), team = usesTeamEvents(bundle), review = usesPersonalReview(bundle);
   const validObservation = review ? validReviewObservation : personal ? validEventFacts : team ? validTeamEventFacts : validFacts;
-  const isolation = review ? personalReviewIsolation : bundle.manifest.scope === 'PERSONAL' ? personalMiniAppIsolation
+   const isolation = review ? (bundle.view?.collection ? personalCollectionIsolation : personalReviewIsolation)
+     : bundle.manifest.scope === 'PERSONAL' ? personalMiniAppIsolation
     : bundle.manifest.hostId ? undefined : team ? teamProofIsolation(bundle) : teamMiniAppIsolation;
   if (report?.executableIdentity !== bundle.executableIdentity
       || !Array.isArray(report.cases) || report.cases.length !== bundle.cases.length
@@ -343,7 +380,8 @@ function verifiedDependencies(bundle, report, isolation) {
 export function completeNativeExamples(source, manifest) {
   if (manifest.hostId) return true;
   const gaps = source.review?.gaps;
-  return gaps === undefined ? !isSharedPreparationPin(source.preparation) : Array.isArray(gaps) && gaps.length === 0;
+   return gaps === undefined ? !isSharedPreparationPin(source.preparation) && source.preparation !== COLLECTION_PACKET_PIN
+     : Array.isArray(gaps) && gaps.length === 0;
 }
 
 export function miniAppEligible(bundle, report, isolation = usesPersonalEvents(bundle) ? personalMiniAppIsolation
@@ -395,9 +433,12 @@ async function observePersonalReviewCase(bundle, { actions, caseDigest, check, s
   for (const { id: step, operation, args } of actions) {
     signal?.throwIfAborted();
     check();
-    if (operation !== reviewTask.id || !validReviewArgs(args)) throw new PreparationError('OPERATION_ARGUMENTS_INVALID', '/cases');
-    let observed;
-    try { observed = await invoke(randomUUID(), args, deadline, signal); }
+     if (operation !== (bundle.view.collection ? reviewCollectionTask.id : reviewTask.id)
+         || !(bundle.view.collection ? collectionReviewArgs(args) : validReviewArgs(args)))
+       throw new PreparationError('OPERATION_ARGUMENTS_INVALID', '/cases');
+     const { collection: _metadata, ...input } = args;
+     let observed;
+     try { observed = await invoke(randomUUID(), input, deadline, signal); }
     catch { /* A failed or unavailable invocation cannot supply observations. */ }
     signal?.throwIfAborted();
     check();

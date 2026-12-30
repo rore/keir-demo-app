@@ -1,6 +1,6 @@
 import { digest, json, personalReviewDefinition, sharedBeforeCompleteDefinition, sharedBeforeCreateDefinition,
   sharedCompletionDefinition, sharedCreatedDefinition } from './extension-catalog.mjs';
-import { PERSONAL_REVIEW, PERSONAL_REVIEW_SAMPLE_PROJECT, reviewProjectNameKey } from './personal-review.mjs';
+import { PERSONAL_REVIEW, PERSONAL_REVIEW_SAMPLE_PROJECT, PERSONAL_REVIEW_SECOND_SAMPLE_PROJECT, reviewProjectNameKey } from './personal-review.mjs';
 
 function definitionsFor(target, legacyPrepared) {
   const scope = target.split(':', 1)[0];
@@ -72,7 +72,7 @@ export const TEAM_SAVE_THEN_CLEAR_DUE = 'tasks.saveThenClearDue';
 // Readable names for what the examples show. They only change how a page reads: the examples, their check and the assistant keep the exact names.
 export function daymarkExampleWords(db, scope) {
   if (scope.personalReview) return {
-    operations: { 'tasks.review': 'Review a sample task' },
+    operations: { 'tasks.review': 'Review a sample task', 'tasks.reviewCollection': 'Review a sample task' },
     fields: { projectId: 'project', status: 'status', tags: 'tags', hasDueDate: 'has a due date', priority: 'priority',
       visible: 'shown', sectionId: 'section', reason: 'reason' },
     outcome: { visible: { true: 'shown', false: 'hidden' }, sectionId: true, reason: true },
@@ -102,10 +102,11 @@ export function daymarkExampleWords(db, scope) {
 // How the isolated examples run.
 export function daymarkCaseFacts({ target, personalReview }) {
   if (personalReview) return {
-    operations: 'tasks.review evaluates one independently supplied sample task per action. It does not read or change saved tasks.',
+    operations: 'Use tasks.reviewCollection for every action in a collection example and tasks.review otherwise. Each evaluates one supplied sample task without reading or changing saved tasks.',
     facts: 'Expect the exact visible, sectionId and reason. Hidden tasks return false and two empty strings. Visible tasks return a reviewed section ID and a reason.',
     start: 'Use an empty initial state.',
-    sampleProject: `Use ${PERSONAL_REVIEW_SAMPLE_PROJECT} for an ordinary synthetic task whose project does not matter. Never use that ID as a literal in a program.`,
+    sampleProject: `Use ${PERSONAL_REVIEW_SAMPLE_PROJECT} for ordinary sample tasks. Use ${PERSONAL_REVIEW_SECOND_SAMPLE_PROJECT} for a second synthetic collection group. Never use these IDs as program literals or settings.`,
+    collection: 'For grouping, include matches from at least two groups. For a limit, include more matches than the limit in one group. Include values that distinguish each sort key. List expected groups by ID and the exact displayed action IDs in order.',
   };
   const team = target.startsWith('TEAM:');
   return {

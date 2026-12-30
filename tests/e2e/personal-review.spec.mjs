@@ -32,9 +32,9 @@ const requests = {
   hideWithChangedInputs: 'Keep my priority sections, only show open tasks with a due date, and change the examples.',
   show: 'Keep my priority sections and include completed tasks too.',
   reverseSections: 'Show Other open before High priority. Keep which tasks go into each section.',
-  order: 'so me what i need to do next in order of priority + date to complete',
+  order: 'Show what I need to do next in order of priority and the date I plan to start each task.',
 };
-const orderingLimit = 'I can group tasks by priority, but this view can’t sort tasks by due date yet. Would you like a view grouped by priority instead?';
+const orderingLimit = 'Daymark doesn’t have planned start dates. Would you like to sort by priority and due date instead?';
 const waitingQuestion = 'Is this proposal already in use?';
 const showingRuleChange = 'The rule for showing tasks changes.';
 const section = (id, label) => ({ id, label });
@@ -45,7 +45,8 @@ const entrypoint = 'PersonalReview';
 
 function makeCandidate({ currentContext, currentUserMessage }) {
   const { entries, snapshot, base, isolation, prior = currentContext.editSource, projectReferences } = currentContext;
-  assert.deepEqual(isolation.operations.map(op => op.id), ['tasks.review']);
+  assert.deepEqual(isolation.operations.map(op => op.id), entries[0].params
+    ? ['tasks.review', 'tasks.reviewCollection'] : ['tasks.review']);
   assert.equal(entries.length, 1);
   assert.equal(entries[0].entrypoints[entrypoint].consumer.kind, 'EVALUATION');
   if (currentUserMessage === requests.reverseSections) {
@@ -409,7 +410,7 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
      const copyPath = join(directory, 'gapped-settings.sqlite');
      await backup(host.db, copyPath);
      using copy = new DatabaseSync(copyPath);
-     const lifecycle = createLifecycle(copy);
+      const lifecycle = createLifecycle(copy, { semantics: scope => daymarkSemantics({ ...scope, personalReview: true }) });
      const { sourceBundle } = lifecycle.source('maya', saved.revisionId, chosen);
      const { selectionBase: hookSelections, ...source } = sourceBundle;
      source.review = { ...source.review, gaps: [{ kind: 'evaluation', checked: false }] };
@@ -596,8 +597,8 @@ test('two people author Personal views and one keeps two independently approved 
       if (currentUserMessage === requests.order) {
         const limits = currentContext.semantics.limits.join(' ');
         assert.match(limits, /deadline is its due date/);
-        assert.match(limits, /within each section are always sorted by title/);
-        assert.match(limits, /cannot see the date itself or sort by priority or due date/);
+         assert.match(limits, /Without a collection, tasks within each saved section sort by title/);
+         assert.match(limits, /Daymark has no planned start date/);
         assert.match(request.instructions, /Do not silently offer a weaker rule/);
         assert.equal(currentContext.isolation.facts.ordering, undefined);
         return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },

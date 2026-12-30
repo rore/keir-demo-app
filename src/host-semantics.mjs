@@ -54,7 +54,7 @@ function domainsFor(target) {
 
 export function daymarkSemantics({ target, personalReview, retainedReview }) {
   if (personalReview) return {
-    format: 'keir-host-semantics/1', version: VERSION, compatibleWith: [], incompatibleWith: [],
+    format: 'keir-host-semantics/1', version: 2, compatibleWith: [VERSION], incompatibleWith: [],
     domains: daymarkFeasibilityCatalog({ target, personalReview, retainedReview }).entries.map(({ domain }) => domain),
     events: { [PERSONAL_REVIEW]: {
        label: reviewLabel, when: 'Evaluates each available Personal task when the person opens the review.',
@@ -75,8 +75,9 @@ export function daymarkSemantics({ target, personalReview, retainedReview }) {
       'PersonalReview.sectionId': { label: 'section' }, 'PersonalReview.reason': { label: 'reason' },
     },
     limits: [
-      'The view never changes tasks. The saved view defines section labels and order. Tasks within each section are always sorted by title.',
-      'An open task’s deadline is its due date. The view can tell whether a due date is set, but cannot see the date itself or sort by priority or due date within a section.',
+      'The view never changes tasks. Without a collection, tasks within each saved section sort by title then task ID.',
+      'An open task’s deadline is its due date. The evaluator sees only whether it is set. Collection ordering uses the actual due date independently of evaluation. Daymark has no planned start date.',
+      'Collections can sort priority, due date, completion time and title and can group by project. High, normal and low are ranks 0, 1 and 2. Most recent completions sort by completion time descending.',
       'For named projects, projectReferences contains only authorized matches to the current request. Ambiguous names have no resolved ID; tooMany means the request exceeded the named-project lookup limit.',
       ...(!retainedReview ? ['A retainedTaskView in prior is an older saved view. To make its exclusions editable, use the current configured model and retain its behavior and examples except where the person asks for changes.'] : []),
     ],

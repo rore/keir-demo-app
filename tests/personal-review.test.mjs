@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import model from '../extensions/personal-review/dcm.json' with { type: 'json' };
-import { evaluatePersonalReview, evaluatePersonalReviewPair, personalReviewReader, unavailableReviewProject } from '../src/personal-review.mjs';
+import { evaluatePersonalReview, evaluatePersonalReviewCollection, evaluatePersonalReviewPair, personalReviewReader, unavailableReviewProject } from '../src/personal-review.mjs';
 import { personalReviewIsolation, validatePersonalMiniAppPlan } from '../src/mini-app-native-check.mjs';
 import { createApp } from '../src/app.mjs';
 import { openData, taskService } from '../src/data.mjs';
@@ -95,6 +95,30 @@ test('a paired read uses one snapshot and marks each side it could not evaluate'
     { id: 'first', live: { state: 'SHOWN', sectionId: 'tags', reason: 'No tags', sortKey: ['First', 'first'] }, draft: { state: 'FAILED' } },
     { id: 'second', live: { state: 'UNPROCESSED' }, draft: { state: 'UNPROCESSED' } },
   ] });
+});
+
+test('a collection uses actual Daymark date metadata without expanding evaluation inputs', async () => {
+  const sections = [{ id: 'next', label: 'Next tasks' }];
+  const dated = (id, priority, dueAt) => task(id, 'Same title', { priority, dueAt, hasDueDate: dueAt !== null });
+  const tasks = [
+    dated('later', 'high', '2027-01-02T00:00:00.000Z'),
+    dated('normal', 'normal', '2027-01-01T00:00:00.000Z'),
+    dated('undated', 'high', null),
+    dated('b', 'high', '2027-01-01T00:00:00.000Z'),
+    dated('a', 'high', '2027-01-01T00:00:00.000Z'),
+    dated('low', 'low', '2027-01-01T00:00:00.000Z'),
+  ];
+  const result = await evaluatePersonalReviewCollection({
+    snapshot: { tasks, truncated: false }, view: { sections, collection: {
+      groupBy: null, limit: null, order: ['priority', 'dueAt'].map(field => ({ field, direction: 'asc', missing: 'last' })),
+    } }, authorize() {}, assertCurrent() {}, deadline: { clock: { nowMs: () => 0 }, expiresAtMs: 1000 },
+    evaluate(_id, input) {
+      assert.deepEqual(Object.keys(input).sort(), Object.keys(model.types.TaskReviewInput.fields).sort());
+      return { visible: true, sectionId: 'next', reason: 'Open' };
+    },
+  });
+  assert.equal(result.definitive, true);
+  assert.deepEqual(result.groups[0].shown, ['a', 'b', 'later', 'undated', 'normal', 'low']);
 });
 
 test('unavailable reviewed sections fail before any item evaluation', async () => {

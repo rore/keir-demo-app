@@ -109,6 +109,11 @@ test('a Personal review snapshots only that person’s available Personal tasks 
   assert.deepEqual(snapshot.tasks.find(task => task.id === keep.id), {
     id: keep.id, projectId: other.id, projectName: other.name, title, status: 'completed', tags: ['work'], priority: 'high', hasDueDate: true,
   });
+  const collection = tasks.personalReviewSnapshot('maya', { collection: true });
+  assert.deepEqual(collection.tasks.map(({ dueAt, completedAt, ...task }) => task), snapshot.tasks);
+  const collected = collection.tasks.find(task => task.id === keep.id);
+  assert.equal(collected.dueAt, keep.dueAt);
+  assert.equal(collected.completedAt, tasks.getTask('maya', keep.id).completedAt);
   assert.deepEqual(new Set(tasks.personalReviewSnapshot('leo').tasks.map(task => task.projectId)), new Set([foreign.id]));
   assert.deepEqual(counts(), before);
 

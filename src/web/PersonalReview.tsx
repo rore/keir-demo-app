@@ -17,7 +17,9 @@ export type PersonalReviewResult = {
   hidden: number;
   failed: number;
   truncated: boolean;
-  sections: { id: string; label: string; tasks: { id: string; title: string; projectName: string; reason: string; status?: "open" | "completed" }[] }[];
+  matched?: number;
+  belowCutoff?: number;
+  sections: { id: string; label: string; matched?: number; tasks: { id: string; title: string; projectName: string; reason: string; status?: "open" | "completed" }[] }[];
 };
 
 type ReviewRequest = <T>(path: string, method: "GET" | "POST", body: object | undefined, signal: AbortSignal) => Promise<T>;
@@ -39,10 +41,11 @@ type SettingsReceipt = { operationId: string; revisionId: string; applied: boole
 type ClosedSettingsDecision = { operationId: string; status: "CLOSED"; reason?: "VIEW_CHANGED" | "CHECK_OUTDATED" };
 type SettingsOperation = Pick<SettingsReceipt, "operationId" | "applied">;
 const comparisonLabels = { failed: "Failed", unprocessed: "Not checked", newlyVisible: "Newly shown",
-  newlyHidden: "Newly hidden", moved: "Changed section", reordered: "Changed order", unchanged: "Unchanged" };
+  newlyHidden: "Newly hidden", aboveCutoff: "Now within the limit", belowCutoff: "Now below the limit",
+  moved: "Changed section", reordered: "Changed order", unchanged: "Unchanged" };
 type Change = keyof typeof comparisonLabels;
 type Side = { state: string; sectionLabel?: string; reason?: string };
-type Comparison = { truncated: boolean; counts: Record<Change, number>;
+type Comparison = { truncated: boolean; counts: Partial<Record<Change, number>>;
   rows: { id: string; title: string; projectName: string; change: Change; reasonChanged: boolean; sectionLabelChanged: boolean; live: Side; draft: Side }[] };
 
 export type SavedTaskView = { id: string; name: string; live: boolean };
@@ -220,7 +223,7 @@ function CompareTaskViews({ liveId, draftId, request }: { liveId: string; draftI
     return () => controller.abort();
   }, [liveId, draftId, request, attempt]);
   const side = ({ state, sectionLabel, reason }: Side) => state === "SHOWN" ? `${sectionLabel}: ${reason}`
-    : state === "HIDDEN" ? "Hidden" : state === "FAILED" ? "Failed" : "Not checked";
+    : state === "HIDDEN" ? "Hidden" : state === "BELOW_CUTOFF" ? "Below the limit" : state === "FAILED" ? "Failed" : "Not checked";
   return <section aria-label="Live and Draft comparison">
     <button type="button" className="quiet-button" aria-disabled={attempt > 0 && result === undefined} onClick={() => {
       if (attempt > 0 && result === undefined) return;
@@ -228,7 +231,8 @@ function CompareTaskViews({ liveId, draftId, request }: { liveId: string; draftI
     }}>{attempt === 0 ? "Compare Live and Draft" : result === null ? "Retry comparison" : "Refresh comparison"}</button>
     {!!attempt && <p role="status">{result === undefined ? "Comparing the same tasks…" : result === null ? "The comparison is unavailable."
         : `${result.truncated || result.counts.failed ? "Comparison incomplete. " : ""}${Object.entries(comparisonLabels)
-          .filter(([key]) => !["failed", "unprocessed"].includes(key) || result.counts[key as Change])
+           .filter(([key]) => result.counts[key as Change] !== undefined
+             && (!["failed", "unprocessed", "aboveCutoff", "belowCutoff"].includes(key) || result.counts[key as Change]))
         .map(([key, label]) => `${result.counts[key as Change]} ${label.toLowerCase()}`).join(" · ")}.`}</p>}
     {result && <ul className="task-list">{result.rows.filter(row => row.change !== "unchanged" || row.reasonChanged || row.sectionLabelChanged).map(row => <li key={row.id}>
       <strong>{row.title}</strong> · {row.projectName}
@@ -302,13 +306,18 @@ export function ReviewResults({ id, load, openTask, completeTask }: { id: string
   }, [pending]);
   const unavailable = !result && !pending;
   const incomplete = result && (result.truncated || result.failed > 0);
+  const membershipUnverified = incomplete && result.matched !== undefined;
   return <>
     <p role="status">
       {pending ? result ? "Refreshing this review…" : "Checking your Personal tasks…" : unavailable ? "Review unavailable."
-        : result && <>{incomplete ? `Review incomplete. Showing ${result.shown} of ${result.scanned} checked tasks.`
+        : result && <>{result.matched !== undefined
+          ? incomplete ? `Review incomplete. Showing ${result.shown} of ${result.matched} matches found so far. The order and cutoff can change.`
+            : `Showing ${result.shown} of ${result.matched} matching tasks.`
+          : incomplete ? `Review incomplete. Showing ${result.shown} of ${result.scanned} checked tasks.`
           : `Showing ${result.shown} of your ${result.scanned} tasks.`}
+          {!incomplete && !!result.belowCutoff && ` ${result.belowCutoff} fell below the limit.`}
           {result.failed > 0 && ` Daymark could not place ${result.failed} ${result.failed === 1 ? "task" : "tasks"}.`}
-          {result.truncated && " The remaining tasks were not checked."}
+          {result.truncated && result.matched === undefined && " The remaining tasks were not checked."}
         </>}
     </p>
     {completedTitle && <p role="status">{completedTitle} completed.</p>}
@@ -324,13 +333,15 @@ export function ReviewResults({ id, load, openTask, completeTask }: { id: string
     {result && !incomplete && (result.scanned === 0 ? <p>No tasks in your Personal projects yet.</p>
       : result.shown === 0 && <p>This review hides all of your Personal tasks.</p>)}
     {result?.sections.filter(section => section.tasks.length).map(section => <section key={section.id} className="personal-review-section">
-      <h2>{section.label} <span className="muted">({section.tasks.length})</span></h2>
+      <h2>{section.label} <span className="muted">({section.matched === undefined ? section.tasks.length : `${section.tasks.length} of ${section.matched}`})</span></h2>
       <ul className="task-list">{section.tasks.map(task => <li key={task.id} className={openTask ? `task-row ${task.status ?? ""}` : undefined}>
-        {completeTask && task.status && <button type="button" className="completion" disabled={task.status === "completed"}
+        {completeTask && task.status && <button type="button" className="completion" disabled={task.status === "completed" || membershipUnverified}
           aria-label={task.status === "completed" ? `${task.title}, completed` : `Complete ${task.title}`}
           onClick={event => void complete(task.id, task.title, event.currentTarget)}><span aria-hidden="true">✓</span></button>}
         {openTask ? <div className="task-row-content"><button type="button" className="task-open" aria-label={task.title}
-          aria-disabled={opening || pending} onClick={event => { if (!pending) void open(task.id, event.currentTarget); }}>
+          aria-disabled={opening || pending || membershipUnverified} onClick={event => {
+            if (!pending && !membershipUnverified) void open(task.id, event.currentTarget);
+          }}>
           <span>{task.title}</span><small>{task.projectName} · {task.reason}</small><span className="task-chevron" aria-hidden="true">›</span>
         </button></div> : <><strong>{task.title}</strong><p className="muted">{task.projectName} · {task.reason}</p></>}
       </li>)}</ul>

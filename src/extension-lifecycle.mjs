@@ -11,8 +11,9 @@ import { checkMiniApp, completeNativeExamples, miniAppEligible, miniAppReportMat
 import { canForkReviewSettings, currentReviewSettings, SHARED_PACKET_PIN } from './preparation-packet.mjs';
 import { PREPARED_MINI_APP, PreparationError } from './mini-app-preparation.mjs';
 import { checkReceipt } from '@keir/authoring/verification';
+import { collectionExampleFacts } from '@keir/authoring/review-collection';
 import { daymarkSemantics, requireCompatibleSemantics, semanticsStatus } from './host-semantics.mjs';
-import { PERSONAL_REVIEW, PERSONAL_REVIEW_SAMPLE_PROJECT, reviewProjectPresentation, unavailableReviewProject,
+import { PERSONAL_REVIEW, PERSONAL_REVIEW_SAMPLE_PROJECT, personalCollectionDeclaration, reviewProjectPresentation, unavailableReviewProject,
   reviewSettingsProjects, usesReviewSettings, validPersonalReviewResult } from './personal-review.mjs';
 
 const conflict = () => { throw new AppError(409, 'This extension changed. Review the current version before trying again.'); };
@@ -638,8 +639,9 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       const { params, configDigest } = item.miniApp;
       if (params !== undefined && unavailableReviewProject(db, owner, item.sourceBundle.programs, item.sourceBundle.cases, params))
         throw new AppError(503, 'A Personal project used by this task view is unavailable.');
-      return { artifactBytes: item.artifactBytes, sections: item.miniApp.view.sections, model: item.binding.host.dcmBytes,
-        params, configDigest, readPin: isLive ? json({ generation: selected.generation, pins: selected.binding_pins })
+       return { artifactBytes: item.artifactBytes, sections: item.miniApp.view.sections, model: item.binding.host.dcmBytes,
+         ...(item.miniApp.view.collection && { view: item.miniApp.view }),
+         params, configDigest, readPin: isLive ? json({ generation: selected.generation, pins: selected.binding_pins })
           : json({ draftVersion: state.draft_version, evidenceId: proof.id }) };
     },
     personalReviewPair(owner, extensionId, liveId, draftId) {
@@ -715,8 +717,9 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       fence();
       const hidden = { visible: false, sectionId: '', reason: '' };
       const affected = [...added, ...removed];
-      const cases = structuredClone(original.cases), questions = [], changed = [], comparison = original.cases.filter(scenario =>
-        scenario.actions.some(action => affected.includes(action.args.projectId)));
+      const comparison = structuredClone(original.cases.filter(scenario =>
+        scenario.actions.some(action => affected.includes(action.args.projectId))));
+      const cases = structuredClone(original.cases), questions = [], changed = [];
       const remembered = [];
       for (const { id } of db.prepare(`SELECT r.id FROM extension_revisions r JOIN extension_revision_links l ON l.revision_id=r.id
         WHERE l.owner_id=? AND l.extension_id=? ORDER BY r.rowid DESC LIMIT 16`).all(owner, extensionId)) {
@@ -770,7 +773,10 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         if (!sample || cases.length === 16) throw new AppError(422, 'Add an example for this project in Studio before changing its settings.');
         let n = index + 1;
         while (cases.some(scenario => scenario.id === `Settings${n}`)) n++;
-        const actions = [{ id: 'Review', operation: 'tasks.review', args: { ...sample.args, projectId } }];
+        const project = settings.projects.find(candidate => candidate.id === projectId);
+        const args = { ...sample.args, projectId };
+        if (view.collection) args.collection = { ...args.collection, group: { id: projectId, label: project.name } };
+        const actions = [{ id: 'Review', operation: view.collection ? personalCollectionDeclaration.operation : 'tasks.review', args }];
         const example = { id: `Settings${n}`, initial: {}, actions, expected: [{ step: 'Review', facts: excluding ? sample.facts : hidden }] };
         comparison.push(structuredClone(example));
         adapt(example, actions[0], example.expected[0]);
@@ -781,13 +787,25 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         throw new AppError(409, 'Confirm the expected result of each affected example first.');
       const artifacts = { [PERSONAL_REVIEW]: item.artifactBytes };
       const { review, agreement, semantics: pinnedSemantics, parameters } = original;
-      const source = { parameters, programs, view, params, cases, preparation: SHARED_PACKET_PIN, semantics: pinnedSemantics,
+      if (view.collection) {
+        // Project the independently fixed expected rows, before running either configuration.
+        for (const scenario of [...cases, ...comparison]) {
+          const rows = scenario.expected.map(({ step, facts }) => ({ step, facts, state: 'KNOWN' }));
+          scenario.collectionExpected = collectionExampleFacts(view, personalCollectionDeclaration, scenario.actions, rows);
+          if (!scenario.collectionExpected) throw new AppError(422, 'The affected collection example is invalid. Revise it in Studio.');
+        }
+      }
+      const source = { parameters, programs, view, params, cases, preparation: view.collection ? original.preparation : SHARED_PACKET_PIN, semantics: pinnedSemantics,
         agreement, review: { rules: review.rules, gaps: review.gaps } };
       if (Buffer.byteLength(json(cases)) > 32768) throw new AppError(422, 'The checked examples are too large.');
       let beforeWitness;
       if (comparison.length) {
         const before = readPersonalMiniApp(extensionId, { ...original, cases: comparison }, artifacts);
-        const report = await checkMiniApp(before, owner, fence, signal);
+        // Synthetic read-only rows need fresh authority, but the full saved-proof
+        // read belongs at the boundary, outside the per-case runtime deadline.
+        fence();
+        const report = await checkMiniApp(before, owner, authorize, signal);
+        fence();
         if (!miniAppEligible(before, report)) throw new AppError(422, 'An affected example could not be verified against the earlier settings.');
         beforeWitness = { revisionId, configuration: before.configDigest, executableIdentity: report.executableIdentity,
           examples: report.cases.map(({ caseDigest, rows, invocations }) => ({ caseDigest, rows, invocations })) };
@@ -825,6 +843,8 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       authorize();
       const row = currentDraft(owner, identity), item = stored(row);
       if (item?.miniApp?.configDigest === undefined || !passing(row, latestEvidence(row)) || !usesReviewSettings(item.artifactBytes)) conflict();
+      if (item.miniApp.view?.collection)
+        throw new AppError(409, 'Preview settings in Studio before saving changes to this collection.');
        if (!canForkReviewSettings(item.sourceBundle)) throw new AppError(409, 'Check a current draft before editing this earlier view’s settings.');
       const selectionBase = api.preparedSelections(owner, extensionId);
       if (selectionBase[PERSONAL_REVIEW].generation !== generation) conflict();

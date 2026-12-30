@@ -68,7 +68,8 @@ type MiniAppBehavior = {
   view?: EvaluationView;
   settings?: { excludedProjects: string[] };
   cases: { id: string; initial: MiniAppFacts; actions: { id: string; operation: string; args: MiniAppFacts }[];
-    expected: { step: string; facts: MiniAppFacts }[] }[];
+    expected: { step: string; facts: MiniAppFacts }[];
+    collectionExpected?: { groups: { id: string; matched: number; shown: string[] }[]; hidden: number; belowCutoff: number } }[];
   observations?: { step: string; state: "KNOWN" | "UNKNOWN"; facts?: MiniAppFacts }[][];
   outcomes?: { status: string }[];
 };
@@ -87,12 +88,14 @@ type Behavior = CompletionBehavior | { gate: { when: GateCondition; linked: bool
      openProjects?: (ProjectLabel & { titles: string[] })[]; referenceTasks?: ReferenceTask[]; expect: Decision }[];
 } } | { stages: Behavior[]; stageHooks?: string[] } | { miniApp: MiniAppBehavior };
 type ConfirmResult = { status: string; revisionId: string | null; draftVersion: number | null; passed: boolean | null; eligible: boolean | null };
-export type EvaluationView = { entrypoint: string; sectionField: string; sections: { id: string; label: string }[] };
+export type EvaluationView = { entrypoint: string; sectionField: string; sections: { id: string; label: string }[];
+  collection?: { groupBy: string | null; order: { field: string; direction: "asc" | "desc"; missing: "first" | "last" }[]; limit: number | null } };
 type ConfirmInput = { runId: string; expectedVersion: number; offerDigest: string };
 type PendingConfirm = ConfirmInput & { target: string; rejected?: true };
 const exampleLimit = 16; // The native mini-app case limit.
 type SuggestionPreview = { token?: string; eligible: boolean; canApply: boolean; results: PersonalReviewResult | null;
   visibilityChanges?: { title: string; projectName: string; before: string | null; after: string | null }[];
+  collectionChanges?: Record<string, number>;
   outcomes: NonNullable<MiniAppBehavior["outcomes"]>; observations: NonNullable<MiniAppBehavior["observations"]> };
 type SuggestionReceipt = { operationId: string; offerDigest: string; revisionId: string; evidenceId: string; applied: boolean };
 type SuggestionOperation = { operationId: string; offerDigest: string; apply: boolean };
@@ -342,6 +345,11 @@ function sectionNames(text: string, view: MiniAppBehavior["view"]) {
 function taskViewOrderChange(value: MiniAppBehavior, earlier?: Earlier | null) {
   const before = earlier?.behavior.view?.sections, after = value.view?.sections;
   if (!before || !after || value.comparison?.version !== earlier?.version) return;
+  const priorCollection = earlier?.behavior.view?.collection, collection = value.view?.collection;
+  if ((priorCollection || collection) && !sameValue(priorCollection, collection)) {
+    const summary = (view: EvaluationView["collection"]) => view ? collectionSummary(view) : "Within each section, sort by title";
+    return `Before: ${summary(priorCollection)}. Now: ${summary(collection)}.`;
+  }
   const shared = before.filter(section => after.some(item => item.id === section.id));
   const reordered = after.filter(section => shared.some(item => item.id === section.id));
   if (shared.every((section, index) => section.id === reordered[index].id)) return;
@@ -416,7 +424,8 @@ function ProposalCard({ offer, earlier, proposalEdit, retained, decisionPending,
           : <><del>{comparisonText(change.before, change.field)}</del> → <strong>{comparisonText(change.after, change.field)}</strong></>}
       </li>
     )}{changes.length > 1 && <li className="muted">Also changes: {changes.slice(1, 3).map(change => change.part === "Stops the action" && change.field === "message" ? "the message people see when it stops them" : `${changeName(change, false).toLowerCase()} (${change.event.toLowerCase()})`).join("; ")}{changes.length > 3 && `; and ${changes.length - 3} more`}.</li>}{!changes.length && <li>The rule reads the same as before.</li>}</ul>
-        : <>{next?.view ? <p>Sections: {next.view.sections.map(section => section.label).join(", ")}.</p>
+        : <>{next?.view ? <p>{next.view.collection ? collectionSummary(next.view.collection)
+          : `Sections: ${next.view.sections.map(section => section.label).join(", ")}`}.</p>
             : <ul>{rules.map(rule => <li key={rule.entrypoint}>{rule.event}</li>)}</ul>}
          {changes === null && <p>Comparison unavailable. Read both versions before confirming.</p>}</>}
     {retained && <p>{retainedProposalNote}</p>}
@@ -475,10 +484,27 @@ function RuleLimits({ rules }: { rules: MiniAppReview["rules"] }) {
     </ul>
   </>;
 }
+function collectionSummary({ groupBy, order, limit }: NonNullable<EvaluationView["collection"]>) {
+  const names: Record<string, [string, string]> = {
+    priority: ["high priority first", "low priority first"],
+    dueAt: ["earliest due date first", "latest due date first"],
+    completedAt: ["oldest completion first", "newest completion first"],
+    title: ["title A–Z", "title Z–A"],
+  };
+  const keys = order.map(({ field, direction, missing }) => {
+    const label = names[field]?.[direction === "asc" ? 0 : 1] ?? field;
+    return field === "dueAt" || field === "completedAt" ? `${label} (missing dates ${missing})` : label;
+  });
+  return [groupBy ? "Group by project" : "Use fixed sections",
+    keys.length ? `order by ${keys.join(", then ")}` : "order by task ID",
+    ...(limit === null ? [] : [`show up to ${limit} per ${groupBy ? "project" : "section"}`]),
+  ].join("; ");
+}
 function ReviewSections({ view, exact = false }: { view: NonNullable<MiniAppBehavior["view"]>; exact?: boolean }) {
   return <section aria-label="Review sections">
-    <h4>Sections in display order</h4>
-    <ol>{view.sections.map(({ id, label }) => <li key={id}>{label}{exact && <> (<code>{id}</code>)</>}</li>)}</ol>
+    <h4>{view.collection ? "Grouping and order" : "Sections in display order"}</h4>
+    {view.collection && <p>{collectionSummary(view.collection)}.</p>}
+    {!view.collection?.groupBy && <ol>{view.sections.map(({ id, label }) => <li key={id}>{label}{exact && <> (<code>{id}</code>)</>}</li>)}</ol>}
   </section>;
 }
 function showTasksSummary(rule: RuleFacts) {
@@ -668,6 +694,14 @@ function ExampleDetails({ value: { cases, observations, outcomes, words, view },
     {cases.map((example, index) => <section key={example.id} aria-label={example.id}>
       <h4>{words?.outcome ? `Example ${index + 1}${outcomes?.[index] ? ` · ${outcomeLabel[outcomes[index].status] ?? outcomes[index].status}` : ""}`
         : `${example.id}${outcomes?.[index] ? ` · ${outcomes[index].status}` : ""}`}</h4>
+      {example.collectionExpected && <div>
+        <p>Expected display: {example.collectionExpected.hidden} hidden, {example.collectionExpected.belowCutoff} below the limit.</p>
+        <ul>{example.collectionExpected.groups.map(({ id, matched, shown }, position) => <li key={id}>
+          {view?.sections.find(section => section.id === id)?.label ?? own(words?.values.projectId, id) ?? `Example group ${position + 1}`}
+          {`: ${shown.length} of ${matched} matches`}
+          {shown.length > 0 && `, steps ${shown.map(step => example.actions.findIndex(action => action.id === step) + 1).join(", ")} in that order`}.
+        </li>)}</ul>
+      </div>}
       {Object.keys(example.initial).length > 0 && <MiniAppRows facts={example.initial} words={words} all={all} />}
       <ol>{example.actions.map((action, step) => {
         const observed = observations?.[index]?.[step], expected = example.expected[step].facts;
@@ -2169,12 +2203,20 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
                      })}>{busy === "suggestion-preview" ? "Checking…" : "Check and preview"}</DecisionButton>}
                     {changedExclusions && <p>Excluded projects if you use this suggestion: {proposedExclusions!.join(", ") || "None"}.
                       {" "}In use now: {liveExclusions!.join(", ") || "None"}.</p>}
-                    {exactPreview?.result.visibilityChanges && <section aria-label="Tasks that appear or disappear">
+                     {exactPreview?.result.visibilityChanges && <section aria-label="Tasks that appear or disappear">
                       <h4>Tasks that appear or disappear</h4>
                       {exactPreview.result.visibilityChanges.length ? <ul>{exactPreview.result.visibilityChanges.map(({ title, projectName, before, after }, index) =>
                         <li key={index}>{title} · {projectName}: {before ?? "Hidden"} → {after ?? "Hidden"}</li>)}</ul>
                         : <p>The same tasks are shown as in the view in use.</p>}
-                    </section>}
+                     </section>}
+                     {exactPreview?.result.collectionChanges && <section aria-label="Changes from the view in use">
+                       <h4>Changes from the view in use</h4>
+                       <ul>{Object.entries({
+                         newlyVisible: "Newly shown", newlyHidden: "Newly hidden", aboveCutoff: "Now within the limit",
+                         belowCutoff: "Now below the limit", moved: "Changed group", reordered: "Changed order", unchanged: "Unchanged placement",
+                       }).filter(([key]) => exactPreview.result.collectionChanges![key] > 0)
+                         .map(([key, label]) => <li key={key}>{label}: {exactPreview.result.collectionChanges![key]}</li>)}</ul>
+                     </section>}
                     {exactPreview?.result.token && !suggestionOperation && <>
                       <p role="status">Examples matched</p>
                       <div className="checked-suggestion-actions">
