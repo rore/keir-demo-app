@@ -102,7 +102,7 @@ export function daymarkExampleWords(db, scope) {
 // How the isolated examples run.
 export function daymarkCaseFacts({ target, personalReview }) {
   if (personalReview) return {
-    operations: 'Use tasks.reviewCollection for every action in a collection example and tasks.review otherwise. Each evaluates one supplied sample task without reading or changing saved tasks.',
+    operations: 'With view.collection, every case must include collectionExpected and every action must use tasks.reviewCollection, even for a case that only shows visibility. Without view.collection, use tasks.review and omit collectionExpected. Each action evaluates one supplied sample task without reading or changing saved tasks.',
     facts: 'Expect the exact visible, sectionId and reason. Hidden tasks return false and two empty strings. Visible tasks return a reviewed section ID and a reason.',
     start: 'Use an empty initial state.',
     sampleProject: `Use ${PERSONAL_REVIEW_SAMPLE_PROJECT} for ordinary sample tasks. Use ${PERSONAL_REVIEW_SECOND_SAMPLE_PROJECT} for a second synthetic collection group. Never use these IDs as program literals or settings.`,

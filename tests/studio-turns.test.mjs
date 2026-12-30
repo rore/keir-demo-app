@@ -235,8 +235,12 @@ test('Studio checks and applies latest completions, and Tasks only opens display
       JSON.parse(request.input.find(message => message.role === 'user').content);
     const entrypoint = 'PersonalReview';
     assert.equal(isolation.collection.entrypoint, entrypoint);
+    assert.match(isolation.facts.operations, /With view\.collection, every case must include collectionExpected and every action must use tasks\.reviewCollection/);
+    assert.match(isolation.facts.operations, /Without view\.collection, use tasks\.review and omit collectionExpected/);
     const next = currentUserMessage === nextRequest;
     assert.match(semantics.limits.join(' '), /all requested collection sort keys tie, Daymark automatically uses ascending task ID/);
+    assert.match(semantics.fields['PersonalReview.params.excludedProjects'].means,
+      /!\(input\.projectId in params\.excludedProjects\) directly as a conjunct/);
     const section = next ? { id: 'next', label: 'Next tasks' } : { id: 'done', label: 'Completed' };
     const visible = { visible: true, sectionId: section.id, reason: next ? 'Open task' : 'Completed task' };
     const hidden = { visible: false, sectionId: '', reason: '' };
