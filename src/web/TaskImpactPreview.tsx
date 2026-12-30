@@ -14,36 +14,48 @@ type Preview = {
 };
 
 export function TaskImpactPreview({ tasks, request }: {
-  tasks: readonly { id: string; title: string }[];
+  tasks: readonly { id: string; title: string; status: string; tags: string[]; priority: string; dueAt: string | null }[];
   request: (body: object, signal: AbortSignal) => Promise<Preview>;
 }) {
   const [selected, select] = useState<string[]>([]);
   const [tag, setTag] = useState("");
   const [term, setTerm] = useState("");
   const [mode, setMode] = useState("WHOLE_WORD");
-  const [preview, setPreview] = useState<Preview>();
+  const [checked, setChecked] = useState<{ snapshot: string; preview: Preview }>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const pending = useRef<AbortController | null>(null);
-  useEffect(() => () => pending.current?.abort(), []);
-  const available = new Map(tasks.map(({ id, title }) => [id, title]));
+  const pending = useRef<{ controller: AbortController; snapshot: string } | null>(null);
+  useEffect(() => () => pending.current?.controller.abort(), []);
+  const available = new Map(tasks.map(task => [task.id, task]));
   const ids = selected.filter(id => available.has(id));
-  const reset = () => { setPreview(undefined); setError(""); };
+  const snapshot = JSON.stringify(ids.map(id => {
+    const { title, status, tags, priority, dueAt } = available.get(id)!;
+    return [id, title, status, tags, priority, dueAt];
+  }));
+  const preview = checked?.snapshot === snapshot ? checked.preview : undefined;
+  useEffect(() => {
+    if (pending.current && pending.current.snapshot !== snapshot) {
+      pending.current.controller.abort();
+      pending.current = null;
+      setBusy(false);
+    }
+  }, [snapshot]);
+  const reset = () => { setChecked(undefined); setError(""); };
   async function check() {
     if (pending.current) return;
     const operation = new AbortController();
-    pending.current = operation;
+    pending.current = { controller: operation, snapshot };
     setBusy(true);
     reset();
     try {
       const result = await request({ kind: "MANUAL", taskIds: ids, criteria: {
         tag, terms: term === "" ? [] : [term], mode, ignoreCase: true,
       } }, operation.signal);
-      if (!operation.signal.aborted) setPreview(result);
+      if (!operation.signal.aborted) setChecked({ snapshot, preview: result });
     } catch (failure) {
       if (!operation.signal.aborted) setError(failure instanceof Error ? failure.message : "The preview is unavailable.");
     } finally {
-      if (pending.current === operation) { pending.current = null; setBusy(false); }
+      if (pending.current?.controller === operation) { pending.current = null; setBusy(false); }
     }
   }
   return <details className="more-row">
@@ -64,17 +76,18 @@ export function TaskImpactPreview({ tasks, request }: {
       </fieldset>
       <button type="submit" className="primary" disabled={busy || !ids.length || !tag.trim()}>Preview tag changes</button>
       {busy && <button className="quiet-button" type="button" onClick={() => {
-        pending.current?.abort(); pending.current = null; setBusy(false); setError("Preview cancelled. No tasks changed.");
+        pending.current?.controller.abort(); pending.current = null; setBusy(false); setError("Preview cancelled. No tasks changed.");
       }}>Cancel preview</button>}
     </form>
     {error && <p role="alert">{error}</p>}
     {preview && <section aria-label="Tag impact preview">
-      <p role="status">{preview.definitive ? "Preview complete." : "Preview incomplete."} No tasks changed.</p>
+      <p role="status">{preview.stopped === "EXPIRED" ? "Preview expired." : preview.definitive ? "Preview complete." : "Preview incomplete."} No tasks changed.</p>
       <ul>{Object.entries(preview.counts).map(([state, count]) => <li key={state}>{titles[state as State]}: {count}</li>)}</ul>
       <ul>{preview.rows.map(({ id, title, state, before, after }) => <li key={id}>
-        <strong>{title ?? available.get(id)}</strong> · {titles[state]}
+        <strong>{title ?? available.get(id)?.title}</strong> · {titles[state]}
         {state === "CHANGE" && <p>{before?.join(", ") || "No tags"} → {after?.join(", ")}</p>}
       </li>)}</ul>
     </section>}
+    {checked && !preview && <p role="status">The selected tasks changed. Preview them again.</p>}
   </details>;
 }

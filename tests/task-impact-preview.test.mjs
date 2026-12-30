@@ -5,6 +5,7 @@ import { openData, taskService } from '../src/data.mjs';
 import { openStudio } from './fixtures/scoped-studio.mjs';
 
 test('selected Personal tasks preview exact native tag changes without writes or provider work', async t => {
+  const outbound = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected outbound request'); });
   const db = openData(':memory:');
   const { app, login } = await openStudio(db, { authoring: {
     fetchImpl() { assert.fail('Preview contacted the provider'); },
@@ -45,4 +46,5 @@ test('selected Personal tasks preview exact native tag changes without writes or
   assert.equal((await maya(url, { kind: 'HYPOTHETICAL_IMPORT' })).statusCode, 422);
   assert.deepEqual(read(), before);
   assert.equal(writes.get().count, count);
+  assert.equal(outbound.mock.callCount(), 0);
 });

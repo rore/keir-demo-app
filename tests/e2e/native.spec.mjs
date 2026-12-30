@@ -69,6 +69,23 @@ test('Personal Tasks shows exact tag impact without changing the selected tasks'
   await expect(result.getByText('No tags → evidence', { exact: true })).toBeVisible();
   await expect(result.getByText('Doesn’t match: 1', { exact: true })).toBeVisible();
   expect(rows.all(projectId)).toEqual(before);
+  await taskButton(page, 'Complete Send proposal').click();
+  await expect(result).toHaveCount(0);
+  await expect(page.getByText('The selected tasks changed. Preview them again.', { exact: true })).toBeVisible();
+  const release = Promise.withResolvers(), arrived = Promise.withResolvers();
+  await page.route('**/api/task-impact/preview', async route => {
+    const response = await route.fetch();
+    arrived.resolve();
+    await release.promise;
+    await route.fulfill({ response }).catch(() => {});
+  });
+  await taskButton(page, 'Preview tag changes').click();
+  try {
+    await arrived.promise;
+    await taskButton(page, 'Complete Review proposals').click();
+    await expect(taskButton(page, 'Cancel preview')).toHaveCount(0);
+  } finally { release.resolve(); }
+  await expect(result).toHaveCount(0);
 });
 async function search(page, text, tag = '') {
   await page.getByLabel('Search tasks', { exact: true }).fill(text);

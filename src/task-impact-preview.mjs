@@ -93,14 +93,15 @@ export function createTaskImpactPreview({ db, compiler }) {
     appendTaskTag([], params.tag);
     const ids = [...new Set(input.taskIds)];
     const read = id => readCustomizationTask(db, owner, id);
-    const records = ids.map(read);
     let bytes;
     try { verifyRuntimePackage(); bytes = await artifact(); }
     catch { throw new AppError(503, 'The exact tag rule is unavailable.'); }
-    const program = prepareProgram(bytes, binding.boundModel, params);
-    if (!program.prepared) throw new AppError(503, 'The exact tag rule is unavailable.');
+    authorize();
     const clock = { nowMs: () => Math.floor(performance.now()) };
     const deadline = { clock, expiresAtMs: clock.nowMs() + 1000 };
+    const records = ids.map(read);
+    const program = prepareProgram(bytes, binding.boundModel, params);
+    if (!program.prepared) throw new AppError(503, 'The exact tag rule is unavailable.');
     const report = await previewEffects({
       snapshot: { records, total: records.length, sampled: false, complete: true },
       kind: input.kind, maxRecords: limit, signal, deadline, authorize,
