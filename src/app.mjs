@@ -24,6 +24,7 @@ import { rankedCollectionIsolation, personalGuardIsolation, personalMiniAppIsola
 import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
 import { daymarkSemantics, semanticsInUse } from './host-semantics.mjs';
 import { createTaskImpactPreview } from './task-impact-preview.mjs';
+import { createTaskImpactRuns } from './task-impact-run.mjs';
 import { compareReviewRows } from '@keir/authoring/review-comparison';
 import { PERSONAL_REVIEW, comparePersonalReviewCollections, evaluatePersonalReview, evaluatePersonalReviewPair, evaluatePersonalReviewPresentation,
   preparePersonalReview } from './personal-review.mjs';
@@ -34,7 +35,7 @@ const COOKIE = 'keir_demo_session';
 const routePath = request => request.routeOptions.url ?? request.url.split('?')[0];
 
 export async function createApp({ db, origin, staticRoot = resolve('dist'), compiler, guard, authoring = {}, authoringSettingsFile,
-  sharedCompletionWriteReply, semantics = daymarkSemantics }) {
+  sharedCompletionWriteReply, semantics = daymarkSemantics, taskImpactDispatch = false, taskImpactWriteReply }) {
   assertAuthoringSettingsLocation(authoringSettingsFile, staticRoot);
   const url = new URL(origin);
   const app = Fastify({ logger: false, bodyLimit: 24 * 1024, requestTimeout: 10_000, connectionTimeout: 10_000, ajv: { customOptions: { removeAdditional: false } } });
@@ -61,7 +62,8 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
   const shared = createSharedCompletion({ db, lifecycle, teamCapability: capability, guard, writeReply: sharedCompletionWriteReply });
   const team = createTeamRuntime({ db, sharedCompletion: shared });
   const service = taskService(db, { guard, team, sharedCompletion: shared });
-  const previewTaskImpact = createTaskImpactPreview({ db });
+  const taskImpact = createTaskImpactRuns({ db, dispatchEnabled: taskImpactDispatch, writeReply: taskImpactWriteReply });
+  const previewTaskImpact = createTaskImpactPreview({ db, remember: taskImpact.remember });
   const teamProjects = teamProjectService(db);
   const effects = createTaskDispatcher({ db, lifecycle, guard });
   app.decorate('semanticsInUse', () => semanticsInUse(db, scopedSemantics, miniAppHost));
@@ -413,6 +415,23 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     const owner = authorize(request).userId;
     return withSignal(request, reply, signal => previewTaskImpact(owner, request.body, () => authorize(request), signal));
   });
+  app.get('/api/task-impact/runs', request => {
+    noQuery(request);
+    return { runs: taskImpact.list(authorize(request).userId, () => authorize(request)) };
+  });
+  app.get('/api/task-impact/runs/:id', request => {
+    noQuery(request);
+    return taskImpact.read(authorize(request).userId, request.params.id, () => authorize(request));
+  });
+  for (const action of ['confirm', 'resume', 'cancel', 'reconcile']) {
+    app.post(`/api/task-impact/runs/:id/${action}`, (request, reply) => {
+      noQuery(request);
+      if (!request.body || Array.isArray(request.body) || typeof request.body !== 'object' || Object.keys(request.body).length)
+        throw new AppError(400, 'Use the exact reviewed run.');
+      const { userId } = authorize(request);
+      return withSignal(request, reply, signal => taskImpact[action](userId, request.params.id, () => authorize(request), signal));
+    });
+  }
   app.get('/api/personal-review/:extensionId/revisions/:revisionId', async (request, reply) => {
     noQuery(request);
     const owner = authorize(request).userId, { extensionId, revisionId } = request.params;

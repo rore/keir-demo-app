@@ -11,13 +11,14 @@ import { addTeamProjects, addTeamCapabilities, addTeamLifecycle, addProjectDelet
 import { addSharedCompletion, addSharedPriorityFence, addSharedTaskBundles, addSharedPersonalCompletionPins, addSharedCreatedUpdates, armOwnedCreatedUpdate, sharedCompletionTables } from './shared-completion-schema.mjs';
 import { BUNDLE_MANIFEST, COMPOSED_MANIFEST, isTaskBundle } from './shared-task-bundle.mjs';
 import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
+import { addTaskImpactRuns, taskImpactTables } from './task-impact-schema.mjs';
 
 const lifecycleTables = ['extension_conversation_links', 'extension_approvals', 'extension_evidence', 'extension_history', 'personal_review_selections', 'extension_selections',
   'legacy_extension_selections', 'extension_authored', 'extension_revision_links', 'extensions', 'extension_revisions'];
 const authoringHistoryTables = ['authoring_dispatches', 'authoring_messages', 'authoring_operations'];
 const taskEffectTables = ['task_create_operations', 'task_effect_receipts', 'task_events'];
 const createdHook = 'TaskCreated';
-export const schemaVersion = 27;
+export const schemaVersion = 28;
 const addAuthoringSettlement = `
   ALTER TABLE authoring_dispatches ADD COLUMN estimated_micros INTEGER
     CHECK(estimated_micros IS NULL OR (kind='provider' AND outcome IS 'SUCCESS'
@@ -469,7 +470,8 @@ function assertDatabase(db, allowUpgrade = false) {
          if (version >= 24) expected.exec(addSharedCreatedUpdates);
           if (version >= 25) expected.exec(addProjectDeletion);
            if (version >= 26) expected.exec(addPersonalReviewSelection);
-           if (version >= 27) expected.exec(addNamedReviewSelections);
+            if (version >= 27) expected.exec(addNamedReviewSelections);
+            if (version >= 28) expected.exec(addTaskImpactRuns);
       schemaIdentities.set(version, schemaIdentity(expected));
     }
     finally { expected.close(); }
@@ -539,7 +541,8 @@ export function openData(path, { allowUpgrade = true, seed = true } = {}) {
           if (version < 24) db.exec(addSharedCreatedUpdates);
            if (version < 25) db.exec(addProjectDeletion);
             if (version < 26) db.exec(addPersonalReviewSelection);
-         if (version < 27) migrateReviewSelections(db);
+          if (version < 27) migrateReviewSelections(db);
+          if (version < 28) db.exec(addTaskImpactRuns);
         db.exec('PRAGMA user_version=' + schemaVersion);
         assertDatabase(db);
       });
@@ -562,7 +565,8 @@ export function openData(path, { allowUpgrade = true, seed = true } = {}) {
          db.exec(addSharedCreatedUpdates);
           db.exec(addProjectDeletion);
            db.exec(addPersonalReviewSelection);
-       db.exec(addNamedReviewSelections);
+        db.exec(addNamedReviewSelections);
+        db.exec(addTaskImpactRuns);
       db.exec('INSERT INTO authoring_budget (id,reserved_micros) VALUES (1, 0)');
       if (seed) seedRows(db);
       db.exec('PRAGMA user_version=' + schemaVersion);
@@ -592,7 +596,7 @@ export async function resetData(directory, confirmed, backupDatabase = backup) {
       throw new Error('Backup verification failed; original data retained.', { cause: error });
     }
     try {
-      for (const table of ['users', 'projects', 'tasks', ...teamTables, ...sharedCompletionTables, ...taskEffectTables, ...lifecycleTables, ...authoringHistoryTables, 'authoring_conversations', 'authoring_budget']) {
+      for (const table of ['users', 'projects', 'tasks', ...taskImpactTables, ...teamTables, ...sharedCompletionTables, ...taskEffectTables, ...lifecycleTables, ...authoringHistoryTables, 'authoring_conversations', 'authoring_budget']) {
         // Read text as bytes because SQLite's Node text reader can stop at embedded NUL.
         const columns = db.prepare(`PRAGMA table_info(${table})`).all().map(({ name, type }) => type === 'TEXT' ? `CAST(${name} AS BLOB) AS ${name}` : name);
         const sql = `SELECT ${columns.join(',')} FROM ${table} ORDER BY rowid`;
@@ -602,6 +606,7 @@ export async function resetData(directory, confirmed, backupDatabase = backup) {
     transaction(db, () => {
       // Task origins and admission receipts reference each other; reset deletes both atomically.
       db.exec('PRAGMA defer_foreign_keys=ON');
+      for (const table of taskImpactTables) db.exec(`DELETE FROM ${table}`);
       for (const table of sharedCompletionTables) db.exec(`DELETE FROM ${table}`);
       for (const table of teamTables) db.exec(`DELETE FROM ${table}`);
       for (const table of taskEffectTables) db.exec(`DELETE FROM ${table}`);

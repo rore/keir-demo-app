@@ -1658,8 +1658,15 @@ function Workspace({
             </div>
           ) : project ? (
             <>
-              {project.mode !== "TEAM" && tasks.length > 0 && <TaskImpactPreview key={session.contextToken + project.id} tasks={tasks}
-                request={(body, signal) => request("task-impact/preview", "POST", body, AbortSignal.any([signal, lifetime.current.signal]))} />}
+              {project.mode !== "TEAM" && <TaskImpactPreview key={session.contextToken + project.id} tasks={tasks}
+                request={(path, method, body, signal) => request(`task-impact/${path}`, method, body,
+                  signal ? AbortSignal.any([signal, lifetime.current.signal]) : lifetime.current.signal)}
+                refresh={() => {
+                  const latest = generation.current;
+                  void request<Task[]>(`projects/${project.id}/tasks`).then(data => {
+                    if (latest === generation.current && !lifetime.current.signal.aborted) setTasks(data);
+                  }).catch(error => { if (latest === generation.current) handleError(error); });
+                }} />}
               <div className="list-heading">
                 <h2>
                    Open tasks <span>{open.length}</span>

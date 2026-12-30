@@ -6,7 +6,7 @@ import { assertAuthoringSettingsLocation } from './authoring-settings.mjs';
 import { readDaymarkPreparationPacket } from './preparation-packet.mjs';
 
 export async function start({ directory = resolve('.data'), port = 3000, staticRoot = resolve('dist'),
-  preparationDirectory = process.env.KEIR_PREPARATION_PACKET, authoring = {} } = {}) {
+  preparationDirectory = process.env.KEIR_PREPARATION_PACKET, authoring = {}, taskImpactDispatch = false } = {}) {
   const authoringSettingsFile = join(resolve(directory), 'ai-authoring.json');
   assertAuthoringSettingsLocation(authoringSettingsFile, staticRoot);
   const release = acquireDataLock(directory);
@@ -17,7 +17,7 @@ export async function start({ directory = resolve('.data'), port = 3000, staticR
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Choose a port between 1 and 65535.');
     const origin = `http://127.0.0.1:${port}`;
     const preparation = await readDaymarkPreparationPacket(preparationDirectory);
-    app = await createApp({ db, origin, staticRoot, authoringSettingsFile,
+    app = await createApp({ db, origin, staticRoot, authoringSettingsFile, taskImpactDispatch,
       authoring: { config: authoring.config, fetchImpl: authoring.fetchImpl, preparation } });
     await app.listen({ host: '127.0.0.1', port });
     // Reported, not enforced: the person releasing a change decides what happens to customizations already in use.
@@ -37,7 +37,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const args = process.argv.slice(2);
   const value = name => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
   try {
-    const server = await start({ directory: resolve(value('--data-dir') ?? '.data'), port: Number(value('--port') ?? 3000) });
+    const taskImpactDispatch = args.includes('--task-impact-apply');
+    if (taskImpactDispatch && !value('--data-dir')) throw new Error('Choose an explicit disposable data directory for Apply once.');
+    const server = await start({ directory: resolve(value('--data-dir') ?? '.data'), port: Number(value('--port') ?? 3000), taskImpactDispatch });
     console.log(`Keir is ready at ${server.origin}`);
     for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { server.close().then(() => process.exit(0)).catch(error => { console.error(error.message); process.exit(1); }); });
   } catch (error) { console.error(error.message); process.exitCode = 1; }

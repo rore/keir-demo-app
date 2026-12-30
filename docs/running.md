@@ -75,6 +75,20 @@ If the upgrade refuses to start because events are still waiting, use the old ap
 
 To go back, open the backup with the old app in a separate folder. Anything saved after the backup isn't in it, so review that before you replace a newer database.
 
+### Preview and apply tag changes on disposable data
+
+In a Personal project's **Tasks**, open **Preview adding a tag**. Select the tasks, enter a tag and, optionally, a title filter. The preview shows the exact tag additions and tasks that already have the tag, don't match, or couldn't be checked. It leaves tasks unchanged.
+
+To exercise Apply once, start this build with a new disposable directory:
+
+```sh
+node src/server.mjs --port 3004 --data-dir ./disposable-tag-demo --task-impact-apply
+```
+
+After a complete preview, choose **Apply once**, then **Confirm tag changes**. To stop new changes, choose **Cancel remaining changes**. On restart, open **Preview adding a tag** to read the saved run. Use **Reconcile interrupted change** to check its original receipt. A reconciled absent receipt closes that target. **Resume remaining changes** starts only targets the run hasn't attempted. Changed tasks need a new preview.
+
+For recovery, use this schema-28 build with the same directory and omit `--task-impact-apply`. It can reconcile receipts with dispatch disabled. Earlier builds reject schema 28. Preserve the current database and any journal; a pre-upgrade backup doesn't include later changes or receipts.
+
 ### Upgrade when a rule's meaning changed
 
 Customizations rely on what Daymark's events and operations do. When a release changes one of those guarantees, `src/host-semantics.mjs` gets a new version and says which earlier versions still hold.

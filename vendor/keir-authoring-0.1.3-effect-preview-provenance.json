@@ -1,14 +1,14 @@
 {
     "repository":  "https://github.com/rore/keir-core",
-    "revision":  "a00133fc28df7c325196397a726f856c5840e0d8",
-    "sourceTree":  "7dd85b974c4f0c9516c6cd5d7a8e19e30de3806a",
+    "revision":  "49e14f0e646fc3b8158d3fa835a2096c57f27d1c",
+    "sourceTree":  "6bfdf64e5293b2085ccac34992b7d251d0578a5b",
     "status":  "candidate",
     "release":  null,
     "package":  "@keir/authoring",
     "version":  "0.1.3-effect-preview",
     "archive":  "keir-authoring-0.1.3-effect-preview.tgz",
-    "sha256":  "sha256:9f50d43cfd25c68bd1fb9fe4bd23794c26aafc53bb9ec035fa0e334e03bd62e2",
-    "integrity":  "sha512-q6BRklURko0siWBmipPNfM2Wwtrw1/XrIeYPhOjNkpE8xLTVJj6DJFZhFll7HDjpS86uzbj1a1f5WmpYskyZxA==",
+    "sha256":  "sha256:b227c17243ae30c265725b54d6c0d8ede4e922f41f32daa2e9b1bf0390bac359",
+    "integrity":  "sha512-s0lmOVyxDPXIsaFVTvwX36RD6XQcxb0T9nUtzeeO/wHSuqNoNUkAmStMV8xMfVOLXcoAncuMfq47ubl2IUEKxA==",
     "files":  [
                   {
                       "path":  "authoring-config.d.mts",
@@ -284,7 +284,7 @@
                   },
                   {
                       "path":  "effect-preview.mjs",
-                      "sha256":  "sha256:93bb692bea0697138f59b7ec2d4c2628cf150cf3d4acac576999d5e7f2eb98d1"
+                      "sha256":  "sha256:aed04f4a806d59321babadc680ae719c9eb44c44253cd0a5eaa2c224b83c8f80"
                   },
                   {
                       "path":  "fixed-host.mjs",

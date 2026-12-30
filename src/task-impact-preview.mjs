@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { bindModel, invokeProgram, prepareProgram, validTextMatchSettings } from '@keir/runtime-node';
 import { previewEffects } from '@keir/authoring/effect-preview';
@@ -39,45 +40,69 @@ const source = Buffer.from(json({
   ],
   return: { record: { changed: { cel: 'selected ? applied.changed : false' } } },
 }));
+export const manualTaskTagSource = () => ({ modelBytes: Buffer.from(model), sourceBytes: Buffer.from(source) });
+
+export const manualTaskTagApproval = Object.freeze({
+  revision: 'daymark.manualTaskTag/1', artifactDigest: 'sha256:68f4f0cf580a569062de2d4999700b1cc17ac0ee18616f104c8d7a593ce11d51',
+  modelDigest: 'sha256:edfb718e1145babdccfd22657db488869ae7849b9415dd5dfdcf7ef4b4917d6a',
+  consumer: 'daymark.manualTaskTag/1', capability, version, semantics: 'daymark.selected-task-native-tags/1',
+});
 
 const limit = 100;
 const validTaskId = value => typeof value === 'string' && value.length > 0 && value.length <= 128 && value.isWellFormed();
 const exact = (value, keys) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 
-export function createTaskImpactPreview({ db, compiler }) {
+export function readTaskImpactTarget(db, owner, id) {
+  const task = readCustomizationTask(db, owner, id);
+  const row = db.prepare('SELECT version FROM task_impact_versions WHERE task_id=?').get(id);
+  if (!row) throw new AppError(503, 'Task version is unavailable.');
+  return { ...task, version: row.version };
+}
+
+export function bindTaskImpact(mode, invoke) {
+  const { boundModel } = bindModel(model, { [capability]: { version, mode, keyType, invoke } });
+  if (!boundModel) throw new AppError(503, 'The exact tag rule is unavailable.');
+  return boundModel;
+}
+
+export function prepareTaskImpact(binding, params) {
+  try {
+    verifyRuntimePackage();
+    const bytes = readFileSync(new URL('../extensions/task-impact/artifact.json', import.meta.url));
+    if (digest(bytes) !== manualTaskTagApproval.artifactDigest || digest(model) !== manualTaskTagApproval.modelDigest)
+      throw new Error('Unapproved manual rule');
+    const program = prepareProgram(bytes, binding, params);
+    if (program.prepared) return program;
+  } catch { /* Missing or changed packages cannot authorize execution. */ }
+  throw new AppError(503, 'The exact tag rule is unavailable.');
+}
+
+export function invokeTaskImpact(program, target, params, { requestKey, eventId, deadline }) {
+  return invokeProgram(program.prepared, { open: target.status === 'open', title: params.terms.length ? target.title : '' }, {
+    bindings: {}, requestKey, event: { id: eventId, source: target.id }, deadline,
+  });
+}
+
+export function createTaskImpactPreview({ db, remember }) {
   const keys = new WeakMap();
-  const binding = bindModel(model, { [capability]: { version, mode: 'simulation', keyType,
-    async invoke({ tag }, _protected, remaining, { requestKey, event }) {
-      const intent = keys.get(requestKey);
-      if (!intent || intent.target.id !== event.source || intent.eventId !== event.id || remaining <= 0)
-        return { kind: 'TRANSIENT_FAILURE', effect: 'NONE' };
-      const { target } = intent;
-      let next;
-      try { next = appendTaskTag(target.tags, tag); }
-      catch (error) {
-        if (error instanceof AppError && error.status === 400)
-          return { kind: 'BUSINESS_REJECTION', code: 'TAG_INVALID', effect: 'NONE' };
-        throw error;
-      }
-      intent.operation = { capability, version, tag };
-      const changed = json(target.tags) !== json(next);
-      target.tags = next;
-      return { kind: 'SUCCESS', value: { changed }, effect: 'CONFIRMED' };
-    },
-  } });
-  if (!binding.boundModel || binding.diagnostic) throw new Error('Invalid manual task impact model');
-  let compiled;
-  let compile;
-  async function artifact() {
-    if (!compile) compile = compiler ?? (await import('@keir/authoring/compiler')).createCompiler({ modelBytes: model,
-      javaExecutable: process.env.KEIR_JAVA_BIN });
-    compiled ??= compile.compile(source).then(result => {
-      if (!result.artifact) throw new Error('Manual task impact compilation failed');
-      return result.artifact;
-    }).catch(error => { compiled = undefined; throw error; });
-    return compiled;
-  }
+  const binding = bindTaskImpact('simulation', async ({ tag }, _protected, remaining, { requestKey, event }) => {
+    const intent = keys.get(requestKey);
+    if (!intent || intent.target.id !== event.source || intent.eventId !== event.id || remaining <= 0)
+      return { kind: 'TRANSIENT_FAILURE', effect: 'NONE' };
+    const { target } = intent;
+    let next;
+    try { next = appendTaskTag(target.tags, tag); }
+    catch (error) {
+      if (error instanceof AppError && error.status === 400)
+        return { kind: 'BUSINESS_REJECTION', code: 'TAG_INVALID', effect: 'NONE' };
+      throw error;
+    }
+    intent.operation = { capability, version, tag };
+    const changed = json(target.tags) !== json(next);
+    target.tags = next;
+    return { kind: 'SUCCESS', value: { changed }, effect: 'CONFIRMED' };
+  });
 
   return async function preview(owner, input, authorize, signal) {
     authorize();
@@ -92,15 +117,13 @@ export function createTaskImpactPreview({ db, compiler }) {
     const params = structuredClone(input.criteria);
     appendTaskTag([], params.tag);
     const ids = [...new Set(input.taskIds)];
-    const read = id => readCustomizationTask(db, owner, id);
-    const records = ids.map(read);
-    let bytes;
-    try { verifyRuntimePackage(); bytes = await artifact(); }
-    catch { throw new AppError(503, 'The exact tag rule is unavailable.'); }
-    const program = prepareProgram(bytes, binding.boundModel, params);
-    if (!program.prepared) throw new AppError(503, 'The exact tag rule is unavailable.');
+    const read = id => readTaskImpactTarget(db, owner, id);
+    const program = prepareTaskImpact(binding, params);
+    authorize();
+    const logicalTime = Date.now();
     const clock = { nowMs: () => Math.floor(performance.now()) };
     const deadline = { clock, expiresAtMs: clock.nowMs() + 1000 };
+    const records = ids.map(read);
     const report = await previewEffects({
       snapshot: { records, total: records.length, sampled: false, complete: true },
       kind: input.kind, maxRecords: limit, signal, deadline, authorize,
@@ -116,9 +139,7 @@ export function createTaskImpactPreview({ db, compiler }) {
         keys.set(requestKey, intent);
         let outcome;
         try {
-          outcome = await invokeProgram(program.prepared, { open: target.status === 'open', title: params.terms.length ? title : '' }, {
-            bindings: {}, requestKey, event: { id: eventId, source: id }, deadline,
-          });
+          outcome = await invokeTaskImpact(program, target, params, { requestKey, eventId, deadline });
         } finally { keys.delete(requestKey); }
         const facts = { title, before, after: target.tags, effects: outcome.effects };
         if (outcome.configDigest !== program.configDigest) return { ...facts, state: 'FAILED' };
@@ -129,6 +150,9 @@ export function createTaskImpactPreview({ db, compiler }) {
         return { ...facts, state: 'CHANGE', operation: intent.operation };
       },
     });
-    return { ...report, artifactDigest: digest(bytes), configDigest: program.configDigest };
+    const configDigest = program.configDigest;
+    const planId = report.confirmable && remember?.({ owner, logicalTime, params, configDigest,
+      approval: manualTaskTagApproval, records, rows: report.rows });
+    return { ...report, ...(planId && { planId }), artifactDigest: manualTaskTagApproval.artifactDigest, configDigest };
   };
 }

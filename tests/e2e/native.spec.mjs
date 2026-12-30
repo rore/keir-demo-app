@@ -20,7 +20,10 @@ const test = base.extend({
     const directory = mkdtempSync(join(tmpdir(), 'keir-browser-'));
     const port = await freePort();
     let server = await start({ directory, port });
-    try { await use({ origin: server.origin, get db() { return server.db; }, restart: async () => { await server.close(); server = await start({ directory, port }); } }); }
+    try { await use({ origin: server.origin, get db() { return server.db; }, restart: async (options = {}) => {
+      await server.close();
+      server = await start({ ...options, directory, port });
+    } }); }
     finally { await server.close(); rmSync(directory, { recursive: true, force: true }); }
   },
 });
@@ -69,6 +72,48 @@ test('Personal Tasks shows exact tag impact without changing the selected tasks'
   await expect(result.getByText('No tags → evidence', { exact: true })).toBeVisible();
   await expect(result.getByText('Doesn’t match: 1', { exact: true })).toBeVisible();
   expect(rows.all(projectId)).toEqual(before);
+  await taskButton(page, 'Complete Send proposal').click();
+  await expect(result).toHaveCount(0);
+  await expect(page.getByText('The selected tasks changed. Preview them again.', { exact: true })).toBeVisible();
+  const release = Promise.withResolvers(), arrived = Promise.withResolvers();
+  await page.route('**/api/task-impact/preview', async route => {
+    const response = await route.fetch();
+    arrived.resolve();
+    await release.promise;
+    await route.fulfill({ response }).catch(() => {});
+  });
+  await taskButton(page, 'Preview tag changes').click();
+  try {
+    await arrived.promise;
+    await taskButton(page, 'Complete Review proposals').click();
+    await expect(taskButton(page, 'Cancel preview')).toHaveCount(0);
+  } finally { release.resolve(); }
+  await expect(result).toHaveCount(0);
+});
+
+test('Task impact confirms an exact change and human readback survives restart', async ({ page, demo }) => {
+  await demo.restart({ taskImpactDispatch: true });
+  await page.goto(demo.origin);
+  await signIn(page, 'Maya');
+  await page.getByText('Preview adding a tag', { exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Gather material references', exact: true }).check();
+  await page.getByRole('textbox', { name: 'Tag to add' }).fill('Evidence');
+  await taskButton(page, 'Preview tag changes').click();
+  await taskButton(page, 'Apply once…').click();
+  const change = page.getByRole('group', { name: 'Confirm exact tag changes' });
+  await expect(change).toContainText('Add this tag to the task shown above');
+  await expect(page.getByText('No tags → evidence', { exact: true })).toBeVisible();
+  expect(demo.db.prepare('SELECT count(*) n FROM task_impact_receipts').get().n).toBe(0);
+  await taskButton(page, 'Confirm tag changes').click();
+  const run = page.getByRole('region', { name: 'Tag run' });
+  await expect(run.getByRole('status')).toHaveText('Run finished.');
+  await expect(run.getByText('Gather material references · Tag added')).toBeVisible();
+  await demo.restart();
+  await page.goto(demo.origin);
+  await signIn(page, 'Maya');
+  await page.getByText('Preview adding a tag', { exact: true }).click();
+  await expect(run.getByRole('status')).toHaveText('Run finished.');
+  expect(demo.db.prepare('SELECT count(*) n FROM task_impact_receipts').get().n).toBe(1);
 });
 async function search(page, text, tag = '') {
   await page.getByLabel('Search tasks', { exact: true }).fill(text);
