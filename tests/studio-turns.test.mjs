@@ -9,6 +9,7 @@ import { readAuthoringConfig, readSetupConfig, LEGACY_OPENAI_RESERVE_MICROS, REP
 import { createAuthoringSettings } from '../src/authoring-settings.mjs';
 import { createAuthoringProvider } from '../src/authoring-provider.mjs';
 import { openData, resetData, taskService } from '../src/data.mjs';
+import { PERSONAL_REVIEW_SAMPLE_PROJECT, PERSONAL_REVIEW_SECOND_SAMPLE_PROJECT } from '../src/personal-review.mjs';
 import { teamProjectService } from '../src/team-native.mjs';
 import { candidateArgs, requestTool } from './fixtures/candidate-wire.mjs';
 import { openStudio, settled, studioInput, studioPath, textReply, until } from './fixtures/scoped-studio.mjs';
@@ -241,7 +242,9 @@ test('Studio checks and applies latest completions, and Tasks only opens display
     const next = currentUserMessage === nextRequest;
     assert.match(semantics.limits.join(' '), /all requested collection sort keys tie, Daymark automatically uses ascending task ID/);
     assert.match(semantics.limits.join(' '), /Sort keys order tasks only within a section or project group\. Leave out a key already fixed there/);
+    assert.match(semantics.limits.join(' '), /project groups by ascending project name, then ascending project ID/);
     assert.match(isolation.facts.collection, /reversing that key alone changes the displayed order within one group or section/);
+    assert.match(isolation.facts.collection, /ascending group ID for project groups and declared section order for fixed sections/);
     const section = next ? { id: 'next', label: 'Next tasks' } : { id: 'done', label: 'Completed' };
     const visible = { visible: true, sectionId: section.id, reason: next ? 'Open task' : 'Completed task' };
     const hidden = { visible: false, sectionId: '', reason: '' };
@@ -260,8 +263,9 @@ test('Studio checks and applies latest completions, and Tasks only opens display
     };
     const actions = next ? [dated('Normal', 'normal', 1), dated('Late', 'high', 3), dated('Undated', 'high', null),
       dated('B', 'high', 2), dated('A', 'high', 2), dated('Low', 'low', 1), action('Done', home, 'Home', 1)]
-      : [...Array.from({ length: 12 }, (_, i) => action(`Work${i + 1}`, work, 'Work', i === 9 ? 11 : i + 1)),
-      ...[1, 2, 3].map(day => action(`Home${day}`, home, 'Home', day)), action('Open', home, 'Home')];
+      : [...Array.from({ length: 12 }, (_, i) => action(`Work${i + 1}`, PERSONAL_REVIEW_SECOND_SAMPLE_PROJECT, 'Work', i === 9 ? 11 : i + 1)),
+      ...[1, 2, 3].map(day => action(`Home${day}`, PERSONAL_REVIEW_SAMPLE_PROJECT, 'Home', day)),
+      action('Open', PERSONAL_REVIEW_SAMPLE_PROJECT, 'Home')];
     const model = entry.model.digest;
     const source = JSON.stringify({ language: 'keir/4', domain: { ...entry.domain, fingerprint: model }, entrypoint,
       name: next ? 'next-tasks' : 'latest-completions', params: { type: entry.params, defaults: { excludedProjects: [] } },
@@ -282,9 +286,10 @@ test('Studio checks and applies latest completions, and Tasks only opens display
         collectionExpected: next ? { hidden: 1, belowCutoff: 0, groups: [
           { id: 'next', matched: 6, shown: ['A', 'B', 'Late', 'Undated', 'Normal', 'Low'] },
         ] } : { hidden: 1, belowCutoff: 2, groups: [
-          { id: home, matched: 3, shown: ['Home3', 'Home2', 'Home1'] },
-          { id: work, matched: 12, shown: ['Work12', 'Work10', 'Work11', 'Work9', 'Work8', 'Work7', 'Work6', 'Work5', 'Work4', 'Work3'] },
-        ].sort((left, right) => left.id < right.id ? -1 : 1) } }],
+          { id: PERSONAL_REVIEW_SECOND_SAMPLE_PROJECT, matched: 12,
+            shown: ['Work12', 'Work10', 'Work11', 'Work9', 'Work8', 'Work7', 'Work6', 'Work5', 'Work4', 'Work3'] },
+          { id: PERSONAL_REVIEW_SAMPLE_PROJECT, matched: 3, shown: ['Home3', 'Home2', 'Home1'] },
+        ] } }],
     };
     return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [{ type: 'function_call',
       name: 'prepare_candidate', call_id: randomUUID(), arguments: JSON.stringify(candidateArgs(candidate, requestTool(request))) }] });

@@ -78,6 +78,7 @@ export function daymarkSemantics({ target, personalReview, retainedReview }) {
       'The view never changes tasks. Without a collection, tasks within each saved section sort by title then task ID.',
       'An open task’s deadline is its due date. The evaluator sees only whether it is set. Collection ordering uses the actual due date independently of evaluation. Daymark has no planned start date.',
       'Collections can sort priority, due date, completion time and title and can group by project. High, normal and low are ranks 0, 1 and 2. Most recent completions sort by completion time descending.',
+      'Daymark displays project groups by ascending project name, then ascending project ID for equal names. This order is fixed; the view’s sort keys only order tasks within each group.',
       'Fixed sections appear in the order you list them. Sort keys order tasks only within a section or project group. Leave out a key already fixed there. For priority and due-date order, either list High, Normal and Low sections in that order and sort by due date within each, or use one section sorted by priority rank then due date.',
       'When all requested collection sort keys tie, Daymark automatically uses ascending task ID. Use this default without asking for another sort key unless the person requests one.',
       'For named projects, projectReferences contains only authorized matches to the current request. Ambiguous names have no resolved ID; tooMany means the request exceeded the named-project lookup limit.',
