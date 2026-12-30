@@ -90,6 +90,7 @@ type ConfirmResult = { status: string; revisionId: string | null; draftVersion: 
 export type EvaluationView = { entrypoint: string; sectionField: string; sections: { id: string; label: string }[] };
 type ConfirmInput = { runId: string; expectedVersion: number; offerDigest: string };
 type PendingConfirm = ConfirmInput & { target: string; rejected?: true };
+const exampleLimit = 16; // The native mini-app case limit.
 type SuggestionPreview = { token?: string; eligible: boolean; canApply: boolean; results: PersonalReviewResult | null;
   visibilityChanges?: { title: string; projectName: string; before: string | null; after: string | null }[];
   outcomes: NonNullable<MiniAppBehavior["outcomes"]>; observations: NonNullable<MiniAppBehavior["observations"]> };
@@ -1260,6 +1261,10 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const pendingOffer = conversation?.offer, historyOffer = conversation?.unsavedHistoryOffer;
   const exactPreview = preview && preview.exact.runId === conversation?.runId
     && preview.exact.expectedVersion === conversation?.version && preview.exact.offerDigest === pendingOffer?.digest ? preview : undefined;
+  const missingExamples = exactPreview && !exactPreview.result.eligible && !exactPreview.result.token
+    && exactPreview.result.outcomes.length > 0 && exactPreview.result.outcomes.every(({ status }) => status === "PASS")
+    && pendingOffer && "miniApp" in pendingOffer && pendingOffer.miniApp.review?.gaps?.some(gap => gap.checked)
+    ? { atLimit: pendingOffer.miniApp.cases.length >= exampleLimit } : null;
   const previewResults = exactPreview?.result.results;
   const loadPreviewResults = useCallback(async () => {
     if (!previewResults) throw new Error("Preview unavailable");
@@ -2113,7 +2118,19 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
             {!archived && (canPrepareAgain || pendingOffer?.recovered) && discussionLease?.id !== conversation?.id && <button type="button" className="studio-link"
              disabled={!!busy} onClick={() => void readSavedState()}>Check current discussion</button>}
                  {pendingOffer && !uncertain && !archived && !legacyMatches && !legacyTaskViewPending && <>
-                   {!exactPreview?.result.token && <DecisionButton disabled={!conversation.canConfirm || !!busy || !!decisionUnverified || !!suggestionOperation
+                    {missingExamples ? <>
+                      <p role="status">The examples matched, but some parts of this suggestion still need an example. Nothing has been saved.
+                        {missingExamples.atLimit && ` This suggestion already has the maximum of ${exampleLimit} examples. Narrow the request so it can be checked with fewer examples.`}</p>
+                      <DecisionButton disabled={!snapshot?.availability.available || !conversation.canConfirm || !!busy
+                        || !!decisionUnverified || !!suggestionOperation || pendingOffer.recovered && discussionLease?.id !== conversation.id}
+                        onClick={() => {
+                          if (action.current) return;
+                          showVersion("proposal", false);
+                          setView("talk");
+                          if (!missingExamples.atLimit && !text) changeText("Add examples for the parts that haven’t been tested. Keep the rule and the existing examples unchanged.");
+                          requestAnimationFrame(() => document.getElementById("studio-message")?.focus());
+                        }}>{missingExamples.atLimit ? "Revise request" : "Add missing examples"}</DecisionButton>
+                    </> : !exactPreview?.result.token && <DecisionButton disabled={!conversation.canConfirm || !!busy || !!decisionUnverified || !!suggestionOperation
                      || pendingOffer.recovered && discussionLease?.id !== conversation.id} onClick={() => void checkSuggestion({
                        runId: conversation.runId, expectedVersion: conversation.version, offerDigest: pendingOffer.digest,
                      })}>{busy === "suggestion-preview" ? "Checking…" : "Check and preview"}</DecisionButton>}
@@ -2137,7 +2154,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
                       {exactPreview.result.canApply && <p className="shared-action-note">Saves the checked change and puts it in use.
                         {review?.scope === "TEAM" && <> Changes this for everyone in {review.name}.</>}</p>}
                    </>}
-                   {exactPreview && !exactPreview.result.eligible && <p role="status">Daymark couldn’t verify the full change. It hasn’t been saved.</p>}
+                    {exactPreview && !exactPreview.result.eligible && !missingExamples && <p role="status">Daymark couldn’t verify the full change. It hasn’t been saved.</p>}
                     {!exactPreview?.result.token && <details><summary>Save a draft first</summary>
                       <p>Saves a draft, then checks its examples. Your current rule or view stays in use.</p>
                      <button type="button" className="quiet-button" disabled={!conversation.canConfirm || !!busy || !!decisionUnverified || !!suggestionOperation
@@ -2150,7 +2167,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
               ? "This earlier proposal was never saved. Prepare it again to review and check it. Your live rule won’t change."
               : archived || !pendingOffer
               ? live && !archived ? "Wait for the current request to finish before confirming." : "This proposal is here for reference and cannot be confirmed."
-                 : exactPreview?.result.token ? "" : loadTaskView ? "Checks the examples and previews this suggestion on your tasks." : "Checks the examples without saving the suggestion."}{!archived && review?.behavior && <>{" "}
+                  : exactPreview?.result.token || missingExamples ? "" : loadTaskView ? "Checks the examples and previews this suggestion on your tasks." : "Checks the examples without saving the suggestion."}{!archived && review?.behavior && <>{" "}
               {switchVersions ? `Saved version ${review.draftVersion}: ` : <><button type="button" className="studio-link" onClick={() => showVersion("draft")}>View saved version {review.draftVersion}</button> · </>}
               {savedStatus}</>}</p>
          </div>

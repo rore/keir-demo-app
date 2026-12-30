@@ -1,0 +1,18 @@
+{
+  "repository": "https://github.com/rore/keir-core",
+  "baseRevision": "1092c49b441f68877cf6bb2e558e2c08d208ed3b",
+  "sourceTree": "866b36de1e8ffb24137bbafad98e3f813243f9c0",
+  "compilerAndRuntimeRevision": "1092c49b441f68877cf6bb2e558e2c08d208ed3b",
+  "status": "local-candidate",
+  "release": null,
+  "package": "@keir/authoring",
+  "version": "0.1.3-renewal-repair",
+  "archive": "keir-authoring-0.1.3-renewal-repair.tgz",
+  "sha256": "sha256:335b86d539a49db914c17e0b80cd0509fcac7f0627d8dcab8a07c60448570b51",
+  "integrity": "sha512-I0AV/jc8PZ4gybtxrU+P9ro8eAL/Kdr1ET1382AvWX+uaBhhHDCal4xfU8/nWzzpdp4lHLDOziBf75w9Aj9wrQ==",
+  "basePackage": "keir-authoring-0.1.3-nested-proof-provenance.json",
+  "changedFiles": [
+    { "path": "keir-authoring-agent.mjs", "sha256": "sha256:bbee309353ce08343dc682121e0a92963d1d46e7210291125b3f413602dfbac0" },
+    { "path": "package.json", "sha256": "sha256:a345d10013303592f87eeaf1f54e46247b33239bc03509a942364060095379d1" }
+  ]
+}

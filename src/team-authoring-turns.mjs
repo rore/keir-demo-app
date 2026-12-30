@@ -726,16 +726,22 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
              }
              throw error;
            }
-           if (shownTarget && result.event?.terminal?.proposal) {
-             const proposal = result.event?.terminal?.proposal, source = proposal?.source;
-             if (!source || source.review.gaps.length
-                 || !(editSource.retainedTaskView && params === undefined) && !isDeepStrictEqual(source.params, params)
-                || isDeepStrictEqual([source.programs, source.view ?? null, source.params ?? null],
-                  [editSource.programs, editSource.view, editSource.params])
-                || !editSource.cases.every(({ id, initial, actions }) => source.cases.some(item =>
-                  item.id === id && isDeepStrictEqual([item.initial, item.actions], [initial, actions]))))
-              throw new AuthoringError('INVALID_TOOL_ARGUMENTS');
-            checkedProposal = proposal;
+            if (shownTarget && result.event?.terminal?.proposal) {
+              const proposal = result.event?.terminal?.proposal, source = proposal?.source;
+              if (!source || source.review.gaps.length
+                  || !(editSource.retainedTaskView && params === undefined) && !isDeepStrictEqual(source.params, params)
+                 || !editSource.cases.every(({ id, initial, actions }) => source.cases.some(item =>
+                   item.id === id && isDeepStrictEqual([item.initial, item.actions], [initial, actions]))))
+               throw new AuthoringError('INVALID_TOOL_ARGUMENTS');
+              const sameBehavior = isDeepStrictEqual([source.programs, source.view ?? null, source.params ?? null],
+                [editSource.programs, editSource.view, editSource.params]);
+              if (sameBehavior && !(editSource.kind === 'proposal'
+                  && pending.proposal.source.review.gaps?.some(gap => gap.checked)
+                  && isDeepStrictEqual(source.agreement, editSource.agreement)
+                  && source.cases.length > editSource.cases.length
+                  && isDeepStrictEqual(source.cases.slice(0, editSource.cases.length), editSource.cases)))
+                throw new AuthoringError('INVALID_TOOL_ARGUMENTS');
+             checkedProposal = proposal;
           }
           return result;
        },

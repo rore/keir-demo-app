@@ -42,12 +42,19 @@ async function propose(t, replies, revise = [], compiler, exampleClock = () => 0
     config: readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra', KEIR_AI_MAX_USD: '50', OPENAI_API_KEY: 'synthetic' }),
     preparation, exampleClock,
     async fetchImpl(_, { body }) {
-      const request = JSON.parse(body), { currentContext } = JSON.parse(request.input.find(item => item.role === 'user').content);
+      const request = JSON.parse(body), { currentContext, currentUserMessage } = JSON.parse(request.input.find(item => item.role === 'user').content);
       const next = [...replies, ...revise][requests.push(request) - 1];
       assert.ok(next, 'The assistant was asked once more than expected.');
       await next.before?.({ call, path });
+      const tool = requestTool(request);
+      const args = candidateArgs((next.write ?? reply)(currentContext, projectId, next), tool);
+      if (tool.parameters.required.includes('change')) {
+        const { kind, id } = currentContext.editSource;
+        args.change = { kind, id, quote: currentUserMessage, change: currentUserMessage,
+          includeProjects: [], excludeProjects: [], changeDefaults: false };
+      }
       return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [{ type: 'function_call', call_id: randomUUID(),
-        name: 'prepare_candidate', arguments: JSON.stringify(candidateArgs((next.write ?? reply)(currentContext, projectId, next), requestTool(request))) }] });
+        name: 'prepare_candidate', arguments: JSON.stringify(args) }] });
     } } });
   t.after(async () => { await app.close(); db.close(); });
   const call = await login('maya'), path = studioPath(`TEAM:${projectId}`);
@@ -196,6 +203,51 @@ for (const [name, second] of [
 });
 
 const wrong = 'input.priority != "low" && "order" in input.tags && !input.hasNotes';
+test('adding only missing examples replaces the exact gapped suggestion without saving', async t => {
+  const short = { examples: [refused, withNotes, normal] };
+  const script = [short, short];
+  const { conversation, call, path, send, db, requests } = await propose(t, script);
+  const preview = async ({ runId, version, offer }) => {
+    const query = new URLSearchParams({ runId, version: String(version), offerDigest: offer.digest });
+    const response = await call(`${path}/suggestion-preview?${query}`);
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json();
+  };
+  const original = conversation.offer;
+  assert.equal(original.miniApp.review.gaps.length, 1);
+  const unchecked = await preview(conversation);
+  assert.equal(unchecked.eligible, false);
+  assert.equal(unchecked.token, undefined);
+  assert.equal(unchecked.outcomes.length, 3);
+  assert.ok(unchecked.outcomes.every(outcome => outcome.status === 'PASS'));
+
+  const append = ({ version, offer }) => send(studioInput({ expectedVersion: version, text: 'Add only the missing examples.',
+    shown: { kind: 'proposal', id: offer.digest, offerDigest: offer.digest } }));
+  script.push({ examples: [[...refused.slice(0, -1), false], withNotes, normal, otherTask] });
+  const changedExpectation = await append(conversation);
+  assert.equal(changedExpectation.offer.digest, original.digest);
+  script.push({ examples: [withNotes, refused, normal, otherTask] });
+  const changedOrder = await append(changedExpectation);
+  assert.equal(changedOrder.offer.digest, original.digest);
+  script.push({ examples: complete });
+  const next = await append(changedOrder);
+  assert.equal(requests.length, 5);
+  assert.notEqual(next.offer?.digest, original.digest, 'the checked append must replace the incomplete suggestion');
+  assert.deepEqual(next.offer.miniApp.programs, original.miniApp.programs);
+  assert.deepEqual(next.offer.miniApp.agreement, original.miniApp.agreement);
+  assert.deepEqual(next.offer.miniApp.cases.slice(0, 3), original.miniApp.cases);
+  assert.equal(next.offer.miniApp.cases.length, 4);
+  assert.deepEqual(next.offer.miniApp.review.gaps, []);
+  const checked = await preview(next);
+  assert.equal(checked.eligible, true);
+  assert.ok(checked.token);
+  script.push({ examples: [...complete, ['OtherAgain', 'high', [], '', false]] });
+  const alreadyComplete = await append(next);
+  assert.equal(alreadyComplete.offer.digest, next.offer.digest, 'a complete proposal still rejects an examples-only no-op');
+  assert.equal(requests.length, 6);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM team_revisions').get().n, 0);
+});
+
 test('a rule that fails its own example is not offered, and no second request is made to fit one to the other', async t => {
   const { conversation, requests } = await propose(t, [{ rule: wrong, examples: complete }]);
   assert.equal(requests.length, 1);

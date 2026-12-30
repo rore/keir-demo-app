@@ -18,7 +18,7 @@ import { teamProjectService } from '../../src/team-native.mjs';
 import { installTeamRevision } from '../../src/team-runtime.mjs';
 import { seedTaskEffectBinding } from '../fixtures/task-effect-schema.mjs';
 import { admitTaskDraft, seedEarlierTeamDiscussion } from '../fixtures/task-authoring.mjs';
-import { sharedStudioHost, followUpRequest, editRequest, otherRequest, invalidRequest, scopeQuestion, interruptedRequest } from '../fixtures/shared-studio-host.mjs';
+import { sharedStudioHost, followUpRequest, editRequest, otherRequest, invalidRequest, scopeQuestion, interruptedRequest, tagged } from '../fixtures/shared-studio-host.mjs';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
 import { describeCatalog } from '../fixtures/host-semantics.mjs';
 import { jvmLotHost } from '../fixtures/jvm-lot-host.mjs';
@@ -79,6 +79,129 @@ async function studioPreparationPacket() {
   assert.ok(packet, 'The installed authoring SDK must supply the preparation packet.');
   return packet;
 }
+
+test('missing examples return to the exact proposal without submitting', async ({ page }) => {
+  test.setTimeout(120_000);
+  const first = 'Create a follow-up when a completed task has both tags.';
+  const appended = 'Keep this rule and add the missing examples.';
+  const candidate = tagged('&&', { complete: true });
+  const host = await sharedStudioHost({ preparation: await studioPreparationPacket(), proposals: {
+    [first]: context => {
+      const proposal = candidate(context);
+      proposal.cases = proposal.cases.filter(({ id }) => id === 'Both' || id === 'Other');
+      return proposal;
+    },
+    [appended]: context => {
+      const proposal = candidate(context);
+      proposal.cases = [...context.editSource.cases, ...proposal.cases.filter(({ id }) => id !== 'Both' && id !== 'Other')];
+      return proposal;
+    },
+  } });
+  try {
+    await enter(page, host, 'TEAM');
+    await send(page, first);
+    const proposal = page.getByRole('region', { name: 'Current proposal' });
+    const composer = page.getByRole('textbox', { name: 'Message to Daymark assistant' });
+    await expect(checkOffer(proposal)).toBeEnabled(proposed);
+    const writes = [];
+    page.on('request', request => { if (request.method() !== 'GET') writes.push(request); });
+    const read = () => host.db.prepare('SELECT view FROM authoring_conversations WHERE owner_id=?').get('maya');
+    const original = JSON.parse(read().view).proposal;
+    const snapshot = () => ['tasks', 'team_revisions', 'team_evidence', 'team_approvals', 'team_activations', 'team_selections']
+      .map(table => host.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+    const saved = snapshot();
+    const isPreview = url => url.pathname.endsWith('/suggestion-preview');
+    const previewResponse = () => page.waitForResponse(response => isPreview(new URL(response.url())));
+    for (const status of ['FAIL', 'INCONCLUSIVE']) {
+      await page.route(isPreview, route => route.fulfill({ json: {
+        eligible: false, canApply: false, results: null, outcomes: [{ status }], observations: [],
+      } }), { times: 1 });
+      const response = previewResponse();
+      await checkOffer(proposal).click();
+      await response;
+      await expect(proposal).toContainText('Daymark couldn’t verify the full change.');
+      await expect(proposal.getByRole('button', { name: 'Add missing examples' })).toHaveCount(0);
+    }
+    const response = previewResponse();
+    await checkOffer(proposal).click();
+    const preview = await (await response).json();
+    expect(preview.eligible).toBe(false);
+    expect(preview.token).toBeUndefined();
+    expect(preview.outcomes.length).toBeGreaterThan(0);
+    expect(preview.outcomes.every(({ status }) => status === 'PASS')).toBe(true);
+    for (const [width, height] of [[1280, 720], [390, 664], [844, 390]]) {
+      await page.setViewportSize({ width, height });
+      await showConversation(page);
+      await composer.fill(width === 1280 ? '' : appended);
+      await showRule(page);
+      const next = proposal.getByRole('button', { name: 'Add missing examples', exact: true });
+      await expect(proposal).toContainText('some parts of this suggestion still need an example');
+      await expect(checkOffer(proposal)).toHaveCount(0);
+      await expect(proposal.getByRole('button', { name: /^(Turn on|Approve|Save for later)$/ })).toHaveCount(0);
+      await next.click();
+      await expect(composer).toBeFocused();
+      if (width === 1280) await expect(composer).toHaveValue(/Keep the rule and the existing examples unchanged/);
+      else await expect(composer).toHaveValue(appended);
+      await expect(page.getByText('Editing: this suggestion.', { exact: true })).toBeVisible();
+      expect(writes).toHaveLength(0);
+      expect(snapshot()).toEqual(saved);
+    }
+    const repair = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/turn'));
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    const digestBefore = digest(json(original));
+    expect((await repair).postDataJSON().shown).toEqual({ kind: 'proposal', id: digestBefore, offerDigest: digestBefore });
+    await expect.poll(() => JSON.parse(read().view).proposal?.source.cases.length, proposed).toBe(4);
+    await showRule(page);
+    await checkOffer(proposal).click();
+    await expect(proposal.getByRole('button', { name: 'Turn on', exact: true })).toBeEnabled(proposed);
+    expect(writes).toHaveLength(1);
+    expect(snapshot()).toEqual(saved);
+  } finally { await host.app.close(); host.db.close(); }
+});
+
+test('a proposal at the example limit offers revision instead of an impossible append', async ({ page }) => {
+  test.setTimeout(90_000);
+  const request = 'Create a follow-up when a completed task has both tags.';
+  const candidate = tagged('&&', { complete: true });
+  const host = await sharedStudioHost({ preparation: await studioPreparationPacket(), proposals: {
+    [request]: context => {
+      const proposal = candidate(context);
+      const both = proposal.cases.find(({ id }) => id === 'Both');
+      const other = proposal.cases.find(({ id }) => id === 'Other');
+      proposal.cases = [both, other, ...Array.from({ length: 14 }, (_, index) => ({ ...other, id: `Other${index + 1}` }))];
+      return proposal;
+    },
+  } });
+  try {
+    await page.setViewportSize({ width: 390, height: 664 });
+    await enter(page, host, 'TEAM');
+    await send(page, request);
+    const composer = page.getByRole('textbox', { name: 'Message to Daymark assistant' });
+    await composer.fill('Keep this unsent note.');
+    await showRule(page);
+    const proposal = page.getByRole('region', { name: 'Current proposal' });
+    const response = page.waitForResponse(result => new URL(result.url()).pathname.endsWith('/suggestion-preview'));
+    await checkOffer(proposal).click({ timeout: 45_000 });
+    const preview = await (await response).json();
+    expect(preview.eligible).toBe(false);
+    expect(preview.token).toBeUndefined();
+    expect(preview.outcomes).toHaveLength(16);
+    expect(preview.outcomes.every(({ status }) => status === 'PASS')).toBe(true);
+    const missing = proposal.getByText('The examples don’t test this:', { exact: true });
+    await expect(missing).toBeVisible();
+    await expect(proposal).toContainText('maximum of 16 examples');
+    await expect(checkOffer(proposal)).toHaveCount(0);
+    await expect(proposal.getByRole('button', { name: /^(Add missing examples|Turn on|Approve|Save for later)$/ })).toHaveCount(0);
+    const writes = [];
+    page.on('request', sent => { if (sent.method() !== 'GET') writes.push(sent); });
+    await proposal.getByRole('button', { name: 'Revise request', exact: true }).click();
+    await expect(composer).toBeFocused();
+    await expect(composer).toHaveValue('Keep this unsent note.');
+    await expect(page.getByText('Editing: this suggestion.', { exact: true })).toBeVisible();
+    expect(writes).toHaveLength(0);
+    expect(host.requests).toHaveLength(1);
+  } finally { await host.app.close(); host.db.close(); }
+});
 
 test('Personal Studio checks and replaces a native task save rule from the pinned Core packet', async ({ page }) => {
   test.setTimeout(120_000);
