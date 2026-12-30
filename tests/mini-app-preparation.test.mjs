@@ -1021,5 +1021,7 @@ test('case facts match the isolated checks they describe', () => {
   for (const target of ['TEAM:x', 'PERSONAL:x']) {
     const facts = daymarkCaseFacts({ target });
     assert.ok(facts.times.includes(CHECK_ADDED_AT) && facts.times.includes(CHECK_COMPLETED_AT));
+    assert.equal(Object.hasOwn(facts, 'missingSourceValue'), target.startsWith('TEAM:'));
   }
+  assert.equal(Object.hasOwn(daymarkCaseFacts({ target: 'PERSONAL:x', personalReview: true }), 'missingSourceValue'), false);
 });

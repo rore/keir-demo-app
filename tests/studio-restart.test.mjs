@@ -155,7 +155,9 @@ test('one Team Send can correct a declared link and check the three-part task ru
     assert.match(request.instructions, /wait for agreement before preparing a different rule/);
     const { currentUserMessage, currentContext: context } = JSON.parse(request.input.find(item => item.role === 'user').content);
     assert.match(context.semantics.operations['tasks.linkedTask'].does, /the read fails and the task stays open/);
-    assert.match(context.isolation.facts.timingExample, /tasks\.saveThenClearDue is an isolated example action only/);
+     assert.match(context.isolation.facts.timingExample, /tasks\.saveThenClearDue is an isolated example action only/);
+     assert.match(context.isolation.facts.missingSourceValue, /leave the original task saved and skip only the action that needs that value/);
+     assert.match(context.isolation.facts.missingSourceValue, /explicit supported fallback.*State this limit in the agreement.*Do not treat a failed read as a missing value/);
     assert.doesNotMatch(context.isolation.facts.operations, /saveThenClearDue/);
     assert.match(JSON.stringify(requestTool(request)), /tasks\.saveThenClearDue/);
     const candidate = linkedReviewCandidate(context, { title, assignee: 'leo', extraTask: false });
@@ -177,6 +179,7 @@ test('one Team Send can correct a declared link and check the three-part task ru
         steps: [{ id: 'blocked', let: { cel: '"exhibit" in input.tags && !input.hasDueDate' } }],
         return: { record: { decision: { cel: 'blocked ? "DENY" : "ALLOW"' }, message: { literal: refused } } } }) });
     candidate.agreement.outcomes.push('Refuse an exhibit with no due date.');
+    candidate.agreement.exclusions.push('If the due date has been removed before the after-save read, no linked task is created.');
     const links = candidate.agreement.dependencies;
     links.push({ outcome: 2, hooks: ['TaskBeforeCreate'], mode: 'independent', links: [] });
     if (currentUserMessage === 'Check the linked task separately before saving it.') {
