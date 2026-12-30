@@ -327,7 +327,17 @@ test('Studio checks and applies latest completions, and Tasks only opens display
   assert.equal(changed.canApply, true, JSON.stringify(changed));
   assert.deepEqual(ids(changed.results), expected.filter(([project]) => project === work));
   assert.deepEqual([changed.collectionChanges.newlyHidden, changed.collectionChanges.unchanged], [3, 10]);
-  await get(`${review}/settings-save`, { token: changed.token, operationId: randomUUID() });
+  const decision = { token: changed.token, operationId: randomUUID() };
+  const revisions = () => db.prepare('SELECT count(*) AS count FROM extension_revisions').get().count;
+  const beforeSave = revisions();
+  const [firstSave, duplicateSave, wrongToken] = await Promise.all([
+    get(`${review}/settings-save`, decision),
+    get(`${review}/settings-save`, decision),
+    maya(`${review}/settings-save`, { ...decision, token: randomUUID() }),
+  ]);
+  assert.equal(wrongToken.statusCode, 409);
+  assert.deepEqual(duplicateSave, firstSave);
+  assert.equal(revisions(), beforeSave + 1);
   const { versions: saved } = await get(review);
   const draftId = saved.find(item => item.kind === 'draft').id;
   const draft = await get(`/api/extensions/${extensionId}/revisions/${draftId}`);

@@ -68,7 +68,7 @@ function offerProblem(code, inUse) {
 }
 
 export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live, assertLease, fault, preparationAdapter, preparationPacket, preparationFor = () => preparationPacket }) {
-  const previews = new Map(), tasks = taskService(db);
+  const previews = new Map(), settingsDecisions = new Map(), tasks = taskService(db);
   const target = key => {
     const parts = typeof key === 'string' && /^(PERSONAL|TEAM):([A-Za-z0-9_-]{1,128})$/.exec(key);
     if (!parts) throw new AppError(400, 'Open an exact customization target.');
@@ -685,12 +685,38 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       return recordSettingsDecision(actor, key, operationId, bodyHash, { operationId, ...decision, applied: true });
     });
   }
-  async function applySettings(context, apply) {
-    context = { ...context, settings: true };
-    const { actor, key, input, lease, signal } = context, { operationId, token } = input;
-    const bodyHash = hash({ apply, operationId, token });
-    const replay = () => settingsReceipt(context, operationId, bodyHash);
-     const cacheKey = previewKey(context), preview = previews.get(cacheKey);
+   async function applySettings(context, apply) {
+     context = { ...context, settings: true };
+     const { actor, key, input, lease, signal } = context, { operationId, token } = input;
+     const bodyHash = hash({ apply, operationId, token });
+     const replay = () => settingsReceipt(context, operationId, bodyHash);
+     const identity = json([actor, operationId]);
+     const cacheKey = previewKey(context);
+     for (;;) {
+       signal?.throwIfAborted();
+       const receipt = replay();
+       if (receipt) return receipt;
+       const active = settingsDecisions.get(identity);
+       if (!active) break;
+       if (active.cacheKey !== cacheKey || active.bodyHash !== bodyHash) throw conflict();
+       // Wait for SQLite to settle the decision, then recheck this request's own authority.
+       const stopped = Promise.withResolvers();
+       const abort = () => stopped.reject(signal.reason);
+       signal?.addEventListener('abort', abort, { once: true });
+       try { await Promise.race([active.done, stopped.promise]); }
+       finally { signal?.removeEventListener('abort', abort); }
+     }
+     const { promise: done, resolve } = Promise.withResolvers();
+     settingsDecisions.set(identity, { cacheKey, bodyHash, done });
+     try { return await checkAndSaveSettings(context, apply, cacheKey, bodyHash, replay); }
+     finally {
+       settingsDecisions.delete(identity);
+       resolve();
+     }
+   }
+   async function checkAndSaveSettings(context, apply, cacheKey, bodyHash, replay) {
+     const { actor, key, input, lease, signal } = context, { operationId, token } = input;
+     const preview = previews.get(cacheKey);
      const matching = preview?.token === token ? preview : undefined;
      const ready = () => matching && preview.expires > Date.now() && previews.get(cacheKey) === preview;
      const close = () => {
