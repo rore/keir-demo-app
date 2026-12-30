@@ -153,6 +153,7 @@ test('one Team Send can correct a declared link and check the three-part task ru
     assert.match(request.instructions, /prepare the rule and state any material interpretation or limit in the agreement/);
     assert.match(request.instructions, /Ask only if an unresolved business choice changes the result/);
     assert.match(request.instructions, /Explain unsupported requirements; never silently weaken them/);
+    assert.match(request.instructions, /For a limit, say what Daymark can or cannot do\./);
     assert.doesNotMatch(request.instructions, /wait for agreement before preparing a different rule/);
     const { currentUserMessage, currentContext: context } = JSON.parse(request.input.find(item => item.role === 'user').content);
     assert.match(context.semantics.operations['tasks.linkedTask'].does, /the read fails and the task stays open/);
