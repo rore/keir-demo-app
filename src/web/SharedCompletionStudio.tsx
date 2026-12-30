@@ -495,8 +495,8 @@ function collectionSummary({ groupBy, order, limit }: NonNullable<EvaluationView
     const label = names[field]?.[direction === "asc" ? 0 : 1] ?? field;
     return field === "dueAt" || field === "completedAt" ? `${label} (missing dates ${missing})` : label;
   });
-  return [groupBy ? "Group by project" : "Use fixed sections",
-    keys.length ? `order by ${keys.join(", then ")}` : "order by task ID",
+  return [...(groupBy ? ["Group by project"] : []),
+    keys.length ? `Sort: ${keys.join(", then ")}` : "Sort by task ID",
     ...(limit === null ? [] : [`show up to ${limit} per ${groupBy ? "project" : "section"}`]),
   ].join("; ");
 }
@@ -609,16 +609,52 @@ function shortSteps({ actions, expected }: MiniAppBehavior["cases"][number], wor
   });
 }
 const outcomeLabel: Record<string, string> = { PASS: "Matched", FAIL: "Did not match", INCONCLUSIVE: "Could not be verified" };
-function ShortExamples({ cases, outcomes, observations, words, changes }: Pick<MiniAppBehavior, "cases" | "outcomes" | "observations"> & { words: ExampleWords; changes?: MiniAppReview["examples"] }) {
+function CollectionExample({ example, view }: { example: MiniAppBehavior["cases"][number]; view: EvaluationView }) {
+  const expected = example.collectionExpected;
+  if (!expected) return null;
+  const sample = example.actions.map(({ id, args }, index) => {
+    const metadata = isRecord(args.collection) ? args.collection : {};
+    const keys = isRecord(metadata.keys) ? metadata.keys : {};
+    const group = isRecord(metadata.group) ? metadata.group : {};
+    const title = typeof keys.title === "string" ? keys.title : `Sample task ${index + 1}`;
+    const date = (value: unknown, name: string, missing: string) =>
+      typeof value === "number" ? `${name} ${offerTime(new Date(value).toISOString())}` : missing;
+    const rank = (view.collection?.order ?? []).flatMap(({ field }) => {
+      if (field === "priority") return [`${String(args.priority)} priority`];
+      if (field === "dueAt") return [date(keys.dueAt, "due", "no due date")];
+      if (field === "completedAt") return [date(keys.completedAt, "completed", "no completion date")];
+      return [];
+    });
+    return [id, { title, group, rank }] as const;
+  });
+  const rows = new Map(sample);
+  return <div>
+    <p><strong>Expected order</strong> · {expected.hidden} hidden, {expected.belowCutoff} below the limit</p>
+    {expected.groups.map(({ id, matched, shown }, index) => {
+      const group = rows.get(shown[0])?.group;
+      const label = view.sections.find(section => section.id === id)?.label
+        ?? (typeof group?.label === "string" ? group.label : `Group ${index + 1}`);
+      return <div key={id}>
+        <p>{label} · {shown.length} of {matched} matches</p>
+        {!!shown.length && <ol>{shown.map(step => {
+          const row = rows.get(step);
+          return <li key={step}>{row?.title}{row?.rank.length ? ` · ${row.rank.join(" · ")}` : ""}</li>;
+        })}</ol>}
+      </div>;
+    })}
+  </div>;
+}
+function ShortExamples({ cases, outcomes, observations, words, changes, view }: Pick<MiniAppBehavior, "cases" | "outcomes" | "observations" | "view"> & { words: ExampleWords; changes?: MiniAppReview["examples"] }) {
   return <ol className="example-stories">{cases.map((example, index) => {
     const differs = changes?.find(item => item.id === example.id);
     const steps = new Set(differs?.changes.filter(({ part, name }) => !(part === "action" && name === "id")).map(({ step }) => step));
     return <li key={example.id}><h5>Example {index + 1}{!outcomes && " · Expected"}
       {outcomes?.[index] && <span className="state-badge">{outcomeLabel[outcomes[index].status] ?? outcomes[index].status}</span>}
       {differs?.added && <span className="state-badge">New</span>}</h5>
-      <ol>{shortSteps(example, words, outcomes && (observations?.[index] ?? [])).map((step, at) => <li key={step.id}>
+      {view?.collection && example.collectionExpected ? <CollectionExample example={example} view={view} />
+        : <ol>{shortSteps(example, words, outcomes && (observations?.[index] ?? [])).map((step, at) => <li key={step.id}>
         <p>{step.says ?? step.text}{steps.has(at + 1) && !differs?.added && <span className="state-badge changed-step">Changed</span>}</p>
-        <p className="example-result">{closed(sentence(outcomes ? step.result : step.result.replace(/^expected: /, "")))}</p></li>)}</ol></li>;
+        <p className="example-result">{closed(sentence(outcomes ? step.result : step.result.replace(/^expected: /, "")))}</p></li>)}</ol>}</li>;
   })}</ol>;
 }
 function ChangedExamples({ examples, cases, words }: { examples: NonNullable<MiniAppReview["examples"]>; cases: MiniAppBehavior["cases"]; words?: ExampleWords }) {
@@ -766,7 +802,7 @@ function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" 
         {shortWords?.outcome ? <section className="studio-examples" aria-label="Examples in short">
           <h4>{cases.length === 1 ? "Example" : "Examples"} <span className="state-badge">{outcomes ? outcomes.every(item => item.status === "PASS") ? "All matched" : miniAppCheckLabel(value.miniApp) : exampleLabel === "Expected examples · Not checked" ? "Not checked yet" : exampleLabel.replace("Expected examples · ", "")}</span></h4>
           <p className="muted">{outcomes ? "What happened when Daymark ran the rule." : "What should happen, step by step."}</p>
-          <ShortExamples cases={cases} outcomes={outcomes} observations={observations} words={shortWords} changes={review?.examples} />
+           <ShortExamples cases={cases} outcomes={outcomes} observations={observations} words={shortWords} changes={review?.examples} view={view} />
          </section> : <ExampleDetails value={examples} label={outcomes ? miniAppCheckLabel(value.miniApp) : exampleLabel} />}
          {described && !view && <MoreRow title="More about this rule" hint="What happens if something goes wrong, and the assistant’s own summary">
           <RuleLimits rules={review.rules} />

@@ -281,9 +281,12 @@ export async function evaluatePersonalReviewPresentation({ view, ...options }) {
 
 export function personalCollectionPresentation(snapshot, result) {
   const tasks = new Map(snapshot.tasks.map(task => [task.id, task]));
+  const groups = result.groupBy === null ? result.groups : result.groups.toSorted((a, b) =>
+    compareText(a.label, b.label) || compareText(a.id, b.id));
   return { scanned: result.scanned, shown: result.displayed, hidden: result.hidden, failed: result.failed,
     truncated: !result.definitive, matched: result.matched, belowCutoff: result.belowCutoff,
-    sections: result.groups.map(({ id, label, matched, shown }) => ({ id, label, matched,
+    ...(snapshot.truncated && { scanLimit: snapshot.tasks.length }),
+    sections: groups.map(({ id, label, matched, shown }) => ({ id, label, matched,
       tasks: shown.map(id => {
         const { title, projectName } = tasks.get(id);
         return { id, title, projectName, reason: result.reasons.get(id) };

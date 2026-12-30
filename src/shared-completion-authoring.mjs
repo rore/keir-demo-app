@@ -524,7 +524,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         comparisonComplete = compared.definitive;
         if (comparisonComplete) {
           actual = personalCollectionPresentation(before.tasks, compared.left);
-          collectionChanges = compared.counts;
+          collectionChanges = { ...compared.counts, unchanged: compared.rows.filter(row =>
+            row.change === 'unchanged' && row.live === 'SHOWN' && row.draft === 'SHOWN').length };
         }
       } else results = await evaluatePersonalReviewPresentation({ ...options, view, evaluate });
       if (liveId && comparisonComplete && !results.truncated && !results.failed) {

@@ -19,6 +19,7 @@ export type PersonalReviewResult = {
   truncated: boolean;
   matched?: number;
   belowCutoff?: number;
+  scanLimit?: number;
   sections: { id: string; label: string; matched?: number; tasks: { id: string; title: string; projectName: string; reason: string; status?: "open" | "completed" }[] }[];
 };
 
@@ -311,17 +312,19 @@ export function ReviewResults({ id, load, openTask, completeTask }: { id: string
     <p role="status">
       {pending ? result ? "Refreshing this review…" : "Checking your Personal tasks…" : unavailable ? "Review unavailable."
         : result && <>{result.matched !== undefined
-          ? incomplete ? `Review incomplete. Showing ${result.shown} of ${result.matched} matches found so far. The order and cutoff can change.`
+          ? incomplete ? `Review incomplete. Showing ${result.shown} of ${result.matched} matches found so far. The full order could not be verified.`
             : `Showing ${result.shown} of ${result.matched} matching tasks.`
           : incomplete ? `Review incomplete. Showing ${result.shown} of ${result.scanned} checked tasks.`
           : `Showing ${result.shown} of your ${result.scanned} tasks.`}
           {!incomplete && !!result.belowCutoff && ` ${result.belowCutoff} fell below the limit.`}
           {result.failed > 0 && ` Daymark could not place ${result.failed} ${result.failed === 1 ? "task" : "tasks"}.`}
           {result.truncated && result.matched === undefined && " The remaining tasks were not checked."}
+          {result.scanLimit !== undefined && ` This view can check up to ${result.scanLimit} Personal tasks, including completed tasks.`}
+          {membershipUnverified && openTask && " Open a project to view or complete its tasks."}
         </>}
     </p>
     {completedTitle && <p role="status">{completedTitle} completed.</p>}
-    {!openError && (unavailable || incomplete || attempt > 0) && <button ref={retry} type="button" className="quiet-button" aria-disabled={pending} onClick={() => {
+    {!openError && result?.scanLimit === undefined && (unavailable || incomplete || attempt > 0) && <button ref={retry} type="button" className="quiet-button" aria-disabled={pending} onClick={() => {
       if (pending) return;
       setRead({ result, pending: true });
       setAttempt(value => value + 1);
@@ -334,14 +337,12 @@ export function ReviewResults({ id, load, openTask, completeTask }: { id: string
       : result.shown === 0 && <p>This review hides all of your Personal tasks.</p>)}
     {result?.sections.filter(section => section.tasks.length).map(section => <section key={section.id} className="personal-review-section">
       <h2>{section.label} <span className="muted">({section.matched === undefined ? section.tasks.length : `${section.tasks.length} of ${section.matched}`})</span></h2>
-      <ul className="task-list">{section.tasks.map(task => <li key={task.id} className={openTask ? `task-row ${task.status ?? ""}` : undefined}>
-        {completeTask && task.status && <button type="button" className="completion" disabled={task.status === "completed" || membershipUnverified}
+      <ul className="task-list">{section.tasks.map(task => <li key={task.id} className={openTask && !membershipUnverified ? `task-row ${task.status ?? ""}` : undefined}>
+        {completeTask && !membershipUnverified && task.status && <button type="button" className="completion" disabled={task.status === "completed"}
           aria-label={task.status === "completed" ? `${task.title}, completed` : `Complete ${task.title}`}
           onClick={event => void complete(task.id, task.title, event.currentTarget)}><span aria-hidden="true">✓</span></button>}
-        {openTask ? <div className="task-row-content"><button type="button" className="task-open" aria-label={task.title}
-          aria-disabled={opening || pending || membershipUnverified} onClick={event => {
-            if (!pending && !membershipUnverified) void open(task.id, event.currentTarget);
-          }}>
+        {openTask && !membershipUnverified ? <div className="task-row-content"><button type="button" className="task-open" aria-label={task.title}
+          aria-disabled={opening || pending} onClick={event => { if (!pending) void open(task.id, event.currentTarget); }}>
           <span>{task.title}</span><small>{task.projectName} · {task.reason}</small><span className="task-chevron" aria-hidden="true">›</span>
         </button></div> : <><strong>{task.title}</strong><p className="muted">{task.projectName} · {task.reason}</p></>}
       </li>)}</ul>

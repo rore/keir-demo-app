@@ -300,8 +300,7 @@ test('Studio checks and applies latest completions, and Tasks only opens display
   assert.equal(preview.canApply, true, JSON.stringify(preview));
   const ids = result => result.sections.map(({ id, matched, tasks }) => [id, matched, tasks.map(task => task.id)]);
   const workOrder = [11, 9, 10, 8, 7, 6, 5, 4, 3, 2].map(index => workIds[index]);
-  const expected = [[home, 3, homeIds.toReversed()], [work, 12, workOrder]]
-    .sort(([left], [right]) => left < right ? -1 : 1);
+  const expected = [[home, 3, homeIds.toReversed()], [work, 12, workOrder]];
   assert.deepEqual(ids(preview.results), expected);
   assert.deepEqual([preview.results.shown, preview.results.hidden, preview.results.belowCutoff], [13, 1, 2]);
   assert.deepEqual(db.prepare('SELECT * FROM tasks ORDER BY rowid').all(), before);
@@ -322,7 +321,7 @@ test('Studio checks and applies latest completions, and Tasks only opens display
     generation: settings.generation, excludedProjects: [home] });
   assert.equal(changed.canApply, true, JSON.stringify(changed));
   assert.deepEqual(ids(changed.results), expected.filter(([project]) => project === work));
-  assert.equal(changed.collectionChanges.newlyHidden, 3);
+  assert.deepEqual([changed.collectionChanges.newlyHidden, changed.collectionChanges.unchanged], [3, 10]);
   await get(`${review}/settings-save`, { token: changed.token, operationId: randomUUID() });
   const { versions: saved } = await get(review);
   const draftId = saved.find(item => item.kind === 'draft').id;
@@ -364,8 +363,17 @@ test('Studio checks and applies latest completions, and Tasks only opens display
   assert.deepEqual(ids(await get(`${nextReview}/revisions/${nextLive.id}`)), ids(nextPreview.results));
   const finalGroups = expected.map(([project, count, ordered]) =>
     project === work ? [work, count + 1, [newest, ...ordered.slice(0, 9)]] : [project, count, ordered]);
-  finalGroups.push([newProject, 1, [newCompletion]]);
-  assert.deepEqual(ids(await get(live)), finalGroups.sort(([left], [right]) => left < right ? -1 : 1));
+  finalGroups.splice(1, 0, [newProject, 1, [newCompletion]]);
+  assert.deepEqual(ids(await get(live)), finalGroups);
+  db.prepare(`WITH RECURSIVE fillers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM fillers WHERE n<250)
+    INSERT INTO tasks(id,owner_id,project_id,title,notes,status,created_at,updated_at,completed_at)
+    SELECT lower(hex(randomblob(16))),owner_id,project_id,'Filed task','',status,'2099-01-01T00:00:00.000Z',updated_at,completed_at
+    FROM tasks,fillers WHERE id=?`).run(newCompletion);
+  const capped = await get(`${nextReview}/revisions/${nextLive.id}`);
+  assert.equal(capped.scanLimit, 250);
+  assert.equal(capped.truncated, true);
+  assert.equal(capped.belowCutoff, 0);
+  assert.equal((await maya(`${live}/tasks/${newCompletion}`)).statusCode, 503);
   assert.equal(dispatches, 2);
 });
 
