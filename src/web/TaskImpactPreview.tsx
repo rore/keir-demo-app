@@ -39,7 +39,11 @@ export function TaskImpactPreview({ tasks, request }: {
       pending.current = null;
       setBusy(false);
     }
-  }, [snapshot]);
+    if (checked && checked.snapshot !== snapshot) {
+      setChecked(undefined);
+      setError("The selected tasks changed. Preview them again.");
+    }
+  }, [checked, snapshot]);
   const reset = () => { setChecked(undefined); setError(""); };
   async function check() {
     if (pending.current) return;
@@ -88,6 +92,5 @@ export function TaskImpactPreview({ tasks, request }: {
         {state === "CHANGE" && <p>{before?.join(", ") || "No tags"} → {after?.join(", ")}</p>}
       </li>)}</ul>
     </section>}
-    {checked && !preview && <p role="status">The selected tasks changed. Preview them again.</p>}
   </details>;
 }
