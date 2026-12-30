@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { COLLECTION_PACKET_PIN } from '@keir/authoring/preparation-packet';
+import { CONFIGURED_REVIEW_PACKET_PIN } from '@keir/authoring/preparation-packet';
 import { readAuthoringConfig, readSetupConfig, LEGACY_OPENAI_RESERVE_MICROS, REPRICED_OPENAI_RESERVE_MICROS } from '../src/authoring-config.mjs';
 import { createAuthoringSettings } from '../src/authoring-settings.mjs';
 import { createAuthoringProvider } from '../src/authoring-provider.mjs';
@@ -239,8 +239,6 @@ test('Studio checks and applies latest completions, and Tasks only opens display
     assert.match(isolation.facts.operations, /Without view\.collection, use tasks\.review and omit collectionExpected/);
     const next = currentUserMessage === nextRequest;
     assert.match(semantics.limits.join(' '), /all requested collection sort keys tie, Daymark automatically uses ascending task ID/);
-    assert.match(semantics.fields['PersonalReview.params.excludedProjects'].means,
-      /!\(input\.projectId in params\.excludedProjects\) directly as a conjunct/);
     const section = next ? { id: 'next', label: 'Next tasks' } : { id: 'done', label: 'Completed' };
     const visible = { visible: true, sectionId: section.id, reason: next ? 'Open task' : 'Completed task' };
     const hidden = { visible: false, sectionId: '', reason: '' };
@@ -264,7 +262,8 @@ test('Studio checks and applies latest completions, and Tasks only opens display
     const model = entry.model.digest;
     const source = JSON.stringify({ language: 'keir/4', domain: { ...entry.domain, fingerprint: model }, entrypoint,
       name: next ? 'next-tasks' : 'latest-completions', params: { type: entry.params, defaults: { excludedProjects: [] } },
-      steps: [{ id: 'shown', let: { cel: `input.status == "${next ? 'OPEN' : 'COMPLETED'}" && !(input.projectId in params.excludedProjects)` } }],
+      steps: [{ id: 'included', let: { cel: '!(input.projectId in params.excludedProjects)' } },
+        { id: 'shown', let: { cel: `input.status == "${next ? 'OPEN' : 'COMPLETED'}" && included` } }],
       return: { record: { visible: { cel: 'shown' }, sectionId: { cel: `shown ? "${section.id}" : ""` },
         reason: { cel: `shown ? "${visible.reason}" : ""` } } },
     });
@@ -315,7 +314,7 @@ test('Studio checks and applies latest completions, and Tasks only opens display
   const { versions: [{ id, kind }] } = await get(review);
   assert.equal(kind, 'live');
   const { sourceBundle, artifacts } = await get(`/api/extensions/${extensionId}/revisions/${id}`);
-  assert.equal(sourceBundle.preparation, COLLECTION_PACKET_PIN);
+  assert.equal(sourceBundle.preparation, CONFIGURED_REVIEW_PACKET_PIN);
   const live = `${review}/revisions/${id}`;
   assert.deepEqual(ids(await get(live)), expected);
   assert.equal((await get(`${live}/tasks/${workIds[2]}`)).id, workIds[2]);
@@ -333,6 +332,9 @@ test('Studio checks and applies latest completions, and Tasks only opens display
   const draftId = saved.find(item => item.kind === 'draft').id;
   const draft = await get(`/api/extensions/${extensionId}/revisions/${draftId}`);
   assert.deepEqual(draft.artifacts, artifacts);
+  assert.equal(draft.sourceBundle.preparation, CONFIGURED_REVIEW_PACKET_PIN);
+  assert.ok(draft.sourceBundle.cases.some(scenario => scenario.actions.some(action =>
+    action.args.projectId === home && scenario.expected.some(row => row.step === action.id && row.facts.visible === false))));
   const comparison = await get(`${review}/compare/${id}/${draftId}`);
   assert.deepEqual([comparison.counts.newlyHidden, comparison.counts.reordered, comparison.counts.unchanged], [3, 0, 13]);
   const newest = await add(work, 'Late winner', 13);

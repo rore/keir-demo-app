@@ -139,13 +139,21 @@ test('authoring SDK archive, lock integrity and installed bytes match release pr
      assert.deepEqual(correction.changedFiles.map(({ path }) => path),
        ['authoring-transcript.mjs', 'index.mjs', 'keir-authoring-agent.mjs', 'package.json']);
       assert.equal('sha256:' + hash('sha256', readFileSync(`vendor/${correction.archive}`), 'hex'), correction.sha256);
-      const collections = JSON.parse(readFileSync('vendor/keir-authoring-0.1.3-collections-provenance.json'));
-      assert.equal(collections.basePackage, 'keir-authoring-0.1.3-correction-explanation-provenance.json');
-      assert.equal(collections.compilerAndRuntimeRevision, correction.compilerAndRuntimeRevision);
-      assert.equal(collections.retainedPreparationPacket, shared.preparationPacket);
-      const files = new Map([shared.files, nested.changedFiles, renewal.changedFiles, correction.changedFiles, collections.changedFiles]
-        .flat().map(file => [file.path, file]));
-      checkPackageArchive('@keir/authoring', '0.1.3-collections', { ...collections, files: files.values() });
+       const collections = JSON.parse(readFileSync('vendor/keir-authoring-0.1.3-collections-provenance.json'));
+       assert.equal(collections.basePackage, 'keir-authoring-0.1.3-correction-explanation-provenance.json');
+       assert.equal(collections.compilerAndRuntimeRevision, correction.compilerAndRuntimeRevision);
+       assert.equal(collections.retainedPreparationPacket, shared.preparationPacket);
+       assert.equal('sha256:' + hash('sha256', readFileSync(`vendor/${collections.archive}`), 'hex'), collections.sha256);
+       const configuredReview = JSON.parse(readFileSync('vendor/keir-authoring-0.1.3-configured-review-provenance.json'));
+       assert.equal(configuredReview.basePackage, 'keir-authoring-0.1.3-collections-provenance.json');
+       assert.equal(configuredReview.compilerAndRuntimeRevision, collections.compilerAndRuntimeRevision);
+       assert.equal(configuredReview.retainedPreparationPacket, collections.preparationPacket);
+       assert.equal(configuredReview.changedFiles.find(({ path }) => path === 'dist/configuredV11Manifest').sha256,
+         configuredReview.preparationPacket);
+       const files = new Map([shared.files, nested.changedFiles, renewal.changedFiles, correction.changedFiles, collections.changedFiles,
+         configuredReview.changedFiles]
+         .flat().map(file => [file.path, file]));
+       checkPackageArchive('@keir/authoring', '0.1.3-configured-review', { ...configuredReview, files: files.values() });
 });
 
 test('the retained 0.5.1 runtime archive still matches its original release provenance', () => {

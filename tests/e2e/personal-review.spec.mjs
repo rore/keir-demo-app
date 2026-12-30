@@ -13,7 +13,7 @@ import { digest, json, personalReviewDefinition } from '../../src/extension-cata
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { daymarkSemantics } from '../../src/host-semantics.mjs';
 import { readPersonalMiniApp } from '../../src/mini-app-native-check.mjs';
-import { CURRENT_EVALUATION_PACKET_PIN, EVALUATION_PACKET_PIN, SETTINGS_PACKET_PIN, SHARED_PACKET_PIN,
+import { CONFIGURED_REVIEW_PACKET_PIN, CURRENT_EVALUATION_PACKET_PIN, EVALUATION_PACKET_PIN, SETTINGS_PACKET_PIN,
   SHARED_V8_PACKET_PIN } from '@keir/authoring/preparation-packet';
 import { start } from '../../src/server.mjs';
 import { login } from '../fixtures/retained-work.mjs';
@@ -978,7 +978,7 @@ test('two people author Personal views and one keeps two independently approved 
     const { payload } = host.db.prepare('SELECT payload FROM authoring_messages WHERE conversation_id=? AND message_id=?')
       .get(current.id, current.offer.messageId);
     const savedView = JSON.parse(currentView);
-    assert.equal(savedView.proposal.source.preparation, SHARED_PACKET_PIN);
+    assert.equal(savedView.proposal.source.preparation, CONFIGURED_REVIEW_PACKET_PIN);
     assert.equal(digest(json(savedView.proposal)), current.offer.digest);
     const asDiscussion = command => `${viewStudio}/${command}?discussion=${current.id}`;
     const requestHeaders = await sessionHeaders(maya);

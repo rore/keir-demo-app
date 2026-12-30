@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import Ajv from 'ajv';
 import { compareMiniApp } from '@keir/runtime-node/mini-app';
-import { COLLECTION_PACKET_PIN, isSharedPreparationPin } from '@keir/authoring/preparation-packet';
+import { isCollectionPreparationPin, isSharedPreparationPin } from '@keir/authoring/preparation-packet';
 import { checkCollectionRows } from '@keir/authoring/review-collection';
 import { linkWitness, observeHost, validInvocations, witnessesLink } from '@keir/authoring/verification';
 import { AppError, normalizeCreate, openData, prepareSequenceTaskCreate, taskService, transaction } from './data.mjs';
@@ -380,7 +380,7 @@ function verifiedDependencies(bundle, report, isolation) {
 export function completeNativeExamples(source, manifest) {
   if (manifest.hostId) return true;
   const gaps = source.review?.gaps;
-   return gaps === undefined ? !isSharedPreparationPin(source.preparation) && source.preparation !== COLLECTION_PACKET_PIN
+   return gaps === undefined ? !isSharedPreparationPin(source.preparation) && !isCollectionPreparationPin(source.preparation)
      : Array.isArray(gaps) && gaps.length === 0;
 }
 

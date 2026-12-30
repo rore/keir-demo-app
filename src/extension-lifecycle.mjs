@@ -795,7 +795,8 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
           if (!scenario.collectionExpected) throw new AppError(422, 'The affected collection example is invalid. Revise it in Studio.');
         }
       }
-      const source = { parameters, programs, view, params, cases, preparation: view.collection ? original.preparation : SHARED_PACKET_PIN, semantics: pinnedSemantics,
+      const source = { parameters, programs, view, params, cases,
+        preparation: currentReviewSettings(original) ? original.preparation : SHARED_PACKET_PIN, semantics: pinnedSemantics,
         agreement, review: { rules: review.rules, gaps: review.gaps } };
       if (Buffer.byteLength(json(cases)) > 32768) throw new AppError(422, 'The checked examples are too large.');
       let beforeWitness;
@@ -850,7 +851,8 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       if (selectionBase[PERSONAL_REVIEW].generation !== generation) conflict();
       const params = { excludedProjects };
       if (json(params) === json(item.miniApp.params)) throw new AppError(400, 'Choose a different set of excluded projects.');
-       const initial = { ...item.sourceBundle, params, selectionBase, preparation: SHARED_PACKET_PIN };
+       const preparation = currentReviewSettings(item.sourceBundle) ? item.sourceBundle.preparation : SHARED_PACKET_PIN;
+       const initial = { ...item.sourceBundle, params, selectionBase, preparation };
       const { programs, cases, view } = initial;
       requireCompatibleSemantics(initial, semantics({ target: `PERSONAL:${extensionId}` }));
       const artifacts = { [PERSONAL_REVIEW]: item.artifactBytes };
