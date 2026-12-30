@@ -242,9 +242,12 @@ test('Studio checks and applies latest completions, and Tasks only opens display
     const next = currentUserMessage === nextRequest;
     assert.match(semantics.limits.join(' '), /all requested collection sort keys tie, Daymark automatically uses ascending task ID/);
     assert.match(semantics.limits.join(' '), /Sort keys order tasks only within a section or project group\. Leave out a key already fixed there/);
-    assert.match(semantics.limits.join(' '), /project groups by ascending project name, then ascending project ID/);
+    assert.match(semantics.limits.join(' '), /grouped by project uses exactly one section/);
+    assert.match(semantics.limits.join(' '), /projects with matching tasks, by ascending project name, then ascending project ID/);
+    assert.match(semantics.limits.join(' '), /check up to 250 available Personal tasks, including completed tasks/);
     assert.match(isolation.facts.collection, /reversing that key alone changes the displayed order within one group or section/);
-    assert.match(isolation.facts.collection, /ascending group ID for project groups and declared section order for fixed sections/);
+    assert.match(isolation.facts.collection, /only project groups with matches, by ascending group ID/);
+    assert.match(isolation.facts.collection, /all sections in declared order, including empty sections/);
     const section = next ? { id: 'next', label: 'Next tasks' } : { id: 'done', label: 'Completed' };
     const visible = { visible: true, sectionId: section.id, reason: next ? 'Open task' : 'Completed task' };
     const hidden = { visible: false, sectionId: '', reason: '' };
@@ -291,6 +294,11 @@ test('Studio checks and applies latest completions, and Tasks only opens display
           { id: PERSONAL_REVIEW_SAMPLE_PROJECT, matched: 3, shown: ['Home3', 'Home2', 'Home1'] },
         ] } }],
     };
+    if (!next) candidate.cases.push({
+      id: 'NoMatchingProject', initial: {}, actions: [actions.at(-1)],
+      expected: [{ step: 'Open', facts: hidden }],
+      collectionExpected: { hidden: 1, belowCutoff: 0, groups: [] },
+    });
     return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [{ type: 'function_call',
       name: 'prepare_candidate', call_id: randomUUID(), arguments: JSON.stringify(candidateArgs(candidate, requestTool(request))) }] });
   } } });
