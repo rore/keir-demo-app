@@ -213,10 +213,10 @@ test('Studio checks and applies latest completions, and Tasks only opens display
   const work = tasks.createProject('maya', { name: 'Work' }).id;
   const home = tasks.createProject('maya', { name: 'Home' }).id;
   tasks.deleteProject('maya', seeded.id);
-  const add = async (projectId, title, day) => {
-    const { id } = await tasks.createTask('maya', { projectId, title }, { operationId: randomUUID() });
+  const add = async (projectId, title, day, owner = 'maya') => {
+    const { id } = await tasks.createTask(owner, { projectId, title }, { operationId: randomUUID() });
     if (day !== undefined) {
-      await tasks.completeTask('maya', id);
+      await tasks.completeTask(owner, id);
       db.prepare('UPDATE tasks SET completed_at=? WHERE id=?').run(new Date(Date.UTC(2027, 0, day)).toISOString(), id);
     }
     return id;
@@ -333,6 +333,11 @@ test('Studio checks and applies latest completions, and Tasks only opens display
   const newest = await add(work, 'Late winner', 13);
   assert.equal((await maya(`${live}/tasks/${workIds[2]}`)).statusCode, 404);
   assert.equal((await get(`${live}/tasks/${newest}`)).id, newest);
+  const newProject = tasks.createProject('maya', { name: 'New project' }).id;
+  const newCompletion = await add(newProject, 'New project completion', 14);
+  const foreignProject = tasks.createProject('leo', { name: 'Foreign project' }).id;
+  const foreign = await add(foreignProject, 'Newest foreign completion', 15, 'leo');
+  assert.equal((await maya(`${live}/tasks/${foreign}`)).statusCode, 404);
 
   const addOpen = async (title, priority, dueAt) => (await tasks.createTask('maya', {
     projectId: work, title, priority, ...(dueAt && { dueAt }),
@@ -357,8 +362,10 @@ test('Studio checks and applies latest completions, and Tasks only opens display
   const nextReview = `/api/personal-review/${nextId}`;
   const nextLive = (await get(nextReview)).versions.find(item => item.kind === 'live');
   assert.deepEqual(ids(await get(`${nextReview}/revisions/${nextLive.id}`)), ids(nextPreview.results));
-  assert.deepEqual(ids(await get(live)), expected.map(([project, count, ordered]) =>
-    project === work ? [work, count + 1, [newest, ...ordered.slice(0, 9)]] : [project, count, ordered]));
+  const finalGroups = expected.map(([project, count, ordered]) =>
+    project === work ? [work, count + 1, [newest, ...ordered.slice(0, 9)]] : [project, count, ordered]);
+  finalGroups.push([newProject, 1, [newCompletion]]);
+  assert.deepEqual(ids(await get(live)), finalGroups.sort(([left], [right]) => left < right ? -1 : 1));
   assert.equal(dispatches, 2);
 });
 
