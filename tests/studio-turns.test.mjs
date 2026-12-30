@@ -230,6 +230,7 @@ test('Studio checks and applies latest completions, and Tasks only opens display
   for (let day = 1; day <= 3; day++) homeIds.push(await add(home, `Home ${day}`, day));
   const openId = await add(home, 'Open task');
   let dispatches = 0;
+  let ignoreExclusions = true;
   const { app, login } = await openStudio(db, { authoring: { config: config(), async fetchImpl(_url, { body }) {
     dispatches++;
     const request = JSON.parse(body);
@@ -245,6 +246,8 @@ test('Studio checks and applies latest completions, and Tasks only opens display
     assert.match(semantics.limits.join(' '), /grouped by project uses exactly one section/);
     assert.match(semantics.limits.join(' '), /projects with matching tasks, by ascending project name, then ascending project ID/);
     assert.match(semantics.limits.join(' '), /check up to 250 available Personal tasks, including completed tasks/);
+    assert.match(semantics.fields['PersonalReview.params.excludedProjects'].means,
+      /Make visibility use the editable exclusion list, even when it starts empty/);
     assert.match(isolation.facts.collection, /reversing that key alone changes the displayed order within one group or section/);
     assert.match(isolation.facts.collection, /only project groups with matches, by ascending group ID/);
     assert.match(isolation.facts.collection, /all sections in declared order, including empty sections/);
@@ -272,8 +275,8 @@ test('Studio checks and applies latest completions, and Tasks only opens display
     const model = entry.model.digest;
     const source = JSON.stringify({ language: 'keir/4', domain: { ...entry.domain, fingerprint: model }, entrypoint,
       name: next ? 'next-tasks' : 'latest-completions', params: { type: entry.params, defaults: { excludedProjects: [] } },
-      steps: [{ id: 'included', let: { cel: '!(input.projectId in params.excludedProjects)' } },
-        { id: 'shown', let: { cel: `input.status == "${next ? 'OPEN' : 'COMPLETED'}" && included` } }],
+      steps: [...(ignoreExclusions ? [] : [{ id: 'included', let: { cel: '!(input.projectId in params.excludedProjects)' } }]),
+        { id: 'shown', let: { cel: `input.status == "${next ? 'OPEN' : 'COMPLETED'}"${ignoreExclusions ? '' : ' && included'}` } }],
       return: { record: { visible: { cel: 'shown' }, sectionId: { cel: `shown ? "${section.id}" : ""` },
         reason: { cel: `shown ? "${visible.reason}" : ""` } } },
     });
@@ -309,6 +312,17 @@ test('Studio checks and applies latest completions, and Tasks only opens display
     assert.equal(response.statusCode, 200, response.body);
     return response.json();
   };
+  const unwired = await get('/api/shared-studio/new-personal', {
+    operationId: randomUUID(), kind: 'personal-review', name: 'Unwired exclusions',
+  });
+  const unwiredPath = studioPath(`PERSONAL:${unwired.extensionId}`);
+  await get(`${unwiredPath}/turn`, studioInput({ text: latestRequest }));
+  const refused = await settled(maya, unwiredPath, 'BLOCKED');
+  const { offerDiagnostic } = JSON.parse(db.prepare('SELECT state FROM authoring_conversations WHERE id=?').get(refused.id).state);
+  assert.deepEqual(offerDiagnostic, { code: 'EXAMPLES_FAILED', path: '/cases' }, JSON.stringify(refused));
+  assert.ok(!refused.offer);
+  ignoreExclusions = false;
+
   const { extensionId } = await get('/api/shared-studio/new-personal', {
     operationId: randomUUID(), kind: 'personal-review', name: 'Latest completions',
   });
@@ -408,7 +422,7 @@ test('Studio checks and applies latest completions, and Tasks only opens display
   assert.equal(capped.truncated, true);
   assert.equal(capped.belowCutoff, 0);
   assert.equal((await maya(`${live}/tasks/${newCompletion}`)).statusCode, 503);
-  assert.equal(dispatches, 2);
+  assert.equal(dispatches, 3);
 });
 
 test('Personal Task view inspection names the authorized view and keeps the exact proposal', async t => {

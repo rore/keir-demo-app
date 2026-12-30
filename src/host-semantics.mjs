@@ -69,7 +69,7 @@ export function daymarkSemantics({ target, personalReview, retainedReview }) {
       'PersonalReview.tags': { ...tags, means: `An empty tags list means the task has no tags. ${tags.means}` },
       'PersonalReview.hasDueDate': presence.hasDueDate,
       ...(!retainedReview && { 'PersonalReview.params.excludedProjects': { label: 'excluded Personal projects',
-        means: 'Use the editable exclusion list for the projects the person wants hidden. An empty list excludes no projects.' } }),
+         means: 'Make visibility use the editable exclusion list, even when it starts empty. Hide every task in an excluded project, including completed tasks. Leave other projects unchanged. Declaring an empty default alone does not make settings editable.' } }),
       'PersonalReview.priority': { label: 'the task’s priority', ...priorities },
       'PersonalReview.visible': { label: 'shown', values: { true: 'shown', false: 'hidden' } },
       'PersonalReview.sectionId': { label: 'section' }, 'PersonalReview.reason': { label: 'reason' },
