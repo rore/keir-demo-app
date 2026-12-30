@@ -85,13 +85,13 @@ test('distribution is the pinned independent compiler and notice metadata resolv
   const bytes = await readFile(join(dist, jarName));
   assert.equal('sha256:' + sha(bytes), info.artifact.sha256);
   assert.equal(info.artifact.file, jarName);
-  assert.equal(info.artifact.sha256, 'sha256:e26d72093d3930ea54dfa9802a89fc89ec7b199c21fc6fd35347d5b89ffbd9d4');
   assert.equal(info.artifact.bytes, bytes.length);
-  assert.equal(info.artifact.bytes, 8_828_271);
+  assert.equal(info.artifact.bytes, 8_829_129);
   assert.equal(info.compiler, 'keir-compiler-java/0.5.0');
   assert.equal(info.core, '0.6.0');
-  const sdk = JSON.parse(await readFile('vendor/keir-authoring-0.1.3-shared-loop-provenance.json'));
-  assert.equal(info.revision, sdk.compilerAndRuntimeRevision);
+  const sdk = JSON.parse(await readFile('vendor/keir-authoring-0.1.3-review-text-provenance.json'));
+  assert.equal(info.revision, sdk.revision);
+  assert.equal(info.artifact.sha256, sdk.files.find(({ path }) => path === `dist/${jarName}`).sha256);
   const notices = await readFile(join(dist, 'compiler-notices/THIRD-PARTY.txt'), 'utf8');
   assert.equal((notices.match(/ sha256:[a-f0-9]{64}/g) ?? []).length, 19);
   assert.match(await readFile(join(dist, 'compiler-notices/LICENSE'), 'utf8'), /Apache License/);
