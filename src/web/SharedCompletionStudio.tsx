@@ -1485,18 +1485,33 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
       return;
     }
     if (firstTurn) {
+      if (action.current) return;
       const signal = lifecycle.current?.signal;
+      action.current = true;
+      setBusy("first-read");
       setError("");
       try {
-        const next = await requestRef.current<Snapshot & { operation: { id: string; discussionId: string; runId: string; version: number } }>(
-          `${path}/discussions/operations/${encodeURIComponent(firstTurn)}`, "GET", undefined, signal);
+        const next = await requestRef.current<(Snapshot & { operation: { id: string; discussionId: string; runId: string; version: number } })
+          | { firstSubmission: { operationId: string; status: "CLOSED" } }>(
+          `${path}/discussions/operations/${encodeURIComponent(firstTurn)}`, "POST", {}, signal);
         if (signal?.aborted) return;
+        if ("firstSubmission" in next) {
+          if (next.firstSubmission.operationId !== firstTurn || next.firstSubmission.status !== "CLOSED") throw new Error("Wrong submission");
+          awaitingReply.current = false;
+          rememberFirstTurn(null);
+          setReadNotice("Your message wasn’t sent. Your text is still here.");
+          requestAnimationFrame(focusComposer);
+          return;
+        }
         const { conversation: saved, operation } = next;
         if (operation.id !== firstTurn || operation.version !== 1 || !saved || saved.id !== operation.discussionId
             || saved.version < 1 || saved.version === 1 && saved.runId !== operation.runId) throw new Error("Wrong discussion");
         finishFirstTurn(next);
       } catch {
-        if (!signal?.aborted) setError("The original submission could not be found. It has not been sent again.");
+        if (!signal?.aborted) setError("Could not confirm whether your message was saved. Check the saved result again.");
+      } finally {
+        action.current = false;
+        if (!signal?.aborted) setBusy("");
       }
       return;
     }
@@ -2099,8 +2114,9 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
            canSend={canSend}
        submit={event => {
          event.preventDefault();
-            if (!canSend || !review || action.current) return;
-          const submitter = (event.nativeEvent as SubmitEvent).submitter;
+         if (!canSend || !review || action.current) return;
+         setReadNotice("");
+           const submitter = (event.nativeEvent as SubmitEvent).submitter;
           if (submitter && document.activeElement === submitter) document.getElementById("studio-message")?.focus({ preventScroll: true });
           const operationId = crypto.randomUUID(), fresh = discussionId === "new";
          if (fresh) rememberFirstTurn(operationId);

@@ -13,6 +13,7 @@ import { reviewProjectPresentation, unavailableReviewProject } from './personal-
 
 const teamDefinition = 'daymark.team-authoring/1';
 const token = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+const closedFirstTurn = 'daymark.first-turn/closed';
 const version = value => Number.isSafeInteger(value) && value >= 0;
 const draftMatches = (a, b) => a?.revisionId === b?.revisionId && a?.draftVersion === b?.draftVersion && a?.suiteDigest === b?.suiteDigest;
 const conflict = () => new AppError(409, 'The saved discussion or draft changed. Read it before continuing.');
@@ -955,15 +956,39 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
         id, status, createdAt: created_at, title: (title ?? 'Saved discussion').slice(0, 120).toWellFormed(),
       }));
       return { items, before: rows.length > items.length ? items.at(-1).id : null };
-    }, recoverDiscussion(actor, key, lease, operationId) {
-      access(actor, key, lease);
-       requireDiscussions(actor, key);
-      if (!token(operationId)) throw new AppError(400, 'Use the original discussion operation.');
-      const operation = db.prepare(`SELECT conversation_id AS discussionId, run_id AS runId, admitted_version AS version
-        FROM authoring_operations WHERE owner_id=? AND operation_id=?`).get(actor, operationId);
-      const row = operation && rowFor(actor, key, operation.discussionId);
-      if (!row || row.creation_operation_id !== operationId || operation.version !== 1) throw unavailableDiscussion(key);
-      return { ...read(actor, key, lease, row.id), operation: { ...operation, id: operationId } };
+    }, recoverDiscussion(actor, key, lease, operationId, close = false) {
+      const receipt = { firstSubmission: { operationId, status: 'CLOSED' } };
+      const resolve = () => {
+        access(actor, key, lease);
+        requireDiscussions(actor, key);
+        if (!token(operationId)) throw new AppError(400, 'Use the original discussion operation.');
+        const saved = db.prepare(`SELECT c.id,c.state,o.run_id,o.admitted_version,o.body_hash
+          FROM authoring_conversations c LEFT JOIN authoring_operations o
+          ON o.conversation_id=c.id AND o.owner_id=c.owner_id AND o.operation_id=c.creation_operation_id
+          WHERE c.owner_id=? AND c.creation_operation_id=?`).get(actor, operationId);
+        if (saved) {
+          if (saved.admitted_version !== 1) throw unavailableDiscussion(key);
+          if (saved.body_hash === closedFirstTurn) {
+            const { definitionId, closedTargetKey } = JSON.parse(saved.state);
+            if (definitionId !== closedFirstTurn || closedTargetKey !== key) throw unavailableDiscussion(key);
+            return receipt;
+          }
+          return { ...read(actor, key, lease, saved.id), operation: {
+            id: operationId, discussionId: saved.id, runId: saved.run_id, version: saved.admitted_version,
+          } };
+        }
+        if (!close || db.prepare('SELECT 1 FROM authoring_operations WHERE owner_id=? AND operation_id=? LIMIT 1').get(actor, operationId))
+          throw unavailableDiscussion(key);
+        // Reserve the same creation ID as Send without adding a discussion to either history.
+        const id = randomUUID(), runId = randomUUID(), now = Date.now();
+        db.prepare(`INSERT INTO authoring_conversations
+          (id,owner_id,creation_operation_id,version,run_id,status,cancel_requested,updated_at,state,operations,view,created_at)
+          VALUES (?,?,?,1,?,'INTERRUPTED',0,?,?,'[]','{}',?)`).run(id, actor, operationId, runId, now,
+          json({ definitionId: closedFirstTurn, closedTargetKey: key }), now);
+        db.prepare('INSERT INTO authoring_operations VALUES (?,?,?,?,?,1)').run(id, actor, operationId, closedFirstTurn, runId);
+        return receipt;
+      };
+      return close ? transaction(db, resolve) : resolve();
     }, recoverConfirmation(actor, key, lease, input) {
       access(actor, key, lease);
       const unavailable = () => key.startsWith('PERSONAL:')

@@ -2113,13 +2113,13 @@ for (const width of [1440, 390]) test(`Team fresh discussion recovers its first 
     if (width === 390) {
       await page.route(recoveryPath, route => route.fulfill({ status: 404, json: { code: 'DISCUSSION_UNAVAILABLE' } }), { times: 1 });
       await readResult.click();
-      await expect(page.getByRole('alert')).toContainText('It has not been sent again.');
+      await expect(page.getByRole('alert')).toContainText('Could not confirm whether your message was saved.');
       await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
     }
     const recovered = page.waitForResponse(response => response.url() === recoveryPath);
     await readResult.click();
     const readback = await recovered;
-    expect(readback.request().method()).toBe('GET');
+    expect(readback.request().method()).toBe('POST');
     expect((await readback.json()).operation).toMatchObject({ id: firstOperation, discussionId: first.id, runId: original.conversation.runId, version: 1 });
     await expect(page.getByText('Another fresh Team request', { exact: true })).toBeVisible();
     await expect(page.getByText('A later independent discussion', { exact: true })).toHaveCount(0);

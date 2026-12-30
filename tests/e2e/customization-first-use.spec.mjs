@@ -125,6 +125,19 @@ test('an admin can recover a refused linked task without replaying the rule', as
     expect((await save(closed)).status()).toBe(409);
     expect(admission()).toEqual(failed);
     await title.fill('Review: long intake');
+    const discard = page.getByRole('dialog', { name: 'Discard your changes?' });
+    for (const dismiss of [() => title.press('Escape'), () => button(detail, 'Cancel').click(),
+      () => button(detail, 'Close task details').click()]) {
+      await dismiss();
+      await expect(button(discard, 'Keep editing')).toBeFocused();
+      await button(discard, 'Keep editing').click();
+      await expect(title).toHaveValue('Review: long intake');
+    }
+    const parentSaved = page.waitForResponse(response => response.request().method() === 'PATCH');
+    await button(detail, 'Save changes').click();
+    expect((await parentSaved).status()).toBe(200);
+    await expect(title).toHaveValue('Review: long intake');
+    expect(admission().child_id).toBeNull();
     const replacement = /\/linked-task-replacement$/;
     let saves = 0;
     await page.route(url => replacement.test(url.pathname), async route => {

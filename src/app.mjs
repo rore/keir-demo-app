@@ -606,7 +606,15 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     app.get('/api/shared-studio/:target/discussions/operations/:operationId', request => {
       noQuery(request);
       const args = context(request);
-      return studioResponse(args, studio.recoverDiscussion(...args, request.params.operationId));
+      const result = studio.recoverDiscussion(...args, request.params.operationId);
+      return result.firstSubmission ? lifecycleResponse(result) : studioResponse(args, result);
+    });
+    app.post('/api/shared-studio/:target/discussions/operations/:operationId', { bodyLimit: 2048 }, request => {
+      noQuery(request);
+      if (!emptyObject(request.body)) throw new AppError(400, 'Use the original discussion operation.');
+      const args = context(request);
+      const result = studio.recoverDiscussion(...args, request.params.operationId, true);
+      return result.firstSubmission ? lifecycleResponse(result) : studioResponse(args, result);
     });
     app.get('/api/shared-studio/:target/discussions/confirmation', request => {
       const args = context(request), { runId, expectedVersion, offerDigest, rejected } = request.query;

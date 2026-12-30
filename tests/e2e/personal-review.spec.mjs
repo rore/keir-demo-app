@@ -530,8 +530,45 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
       holdReply.resolve();
       await expect(page.getByText(/You stopped this request/)).toBeVisible();
       await showRule(page);
-      await expect(proposal).toContainText('Tagged and dated');
-      assert.deepEqual(snapshot(), beforeDraftEdit);
+       await expect(proposal).toContainText('Tagged and dated');
+       assert.deepEqual(snapshot(), beforeDraftEdit);
+
+       await button('New discussion').click();
+       await showConversation(page);
+       const unsent = 'Check the saved review message.';
+       await composer.fill(unsent);
+       let first;
+       await page.route(url => url.pathname.endsWith('/turn') && url.searchParams.get('discussion') === 'new', async route => {
+         first = { url: route.request().url(), data: route.request().postDataJSON() };
+         await route.abort();
+       }, { times: 1 });
+       await button('Send').click();
+       const checkFirst = button('Check saved result');
+       await expect(checkFirst).toBeEnabled();
+       const operationPath = `/discussions/operations/${first.data.operationId}`;
+       const viewId = new URL(first.url).pathname.split('/').at(-2).replace(/^PERSONAL(?:%3A|:)/i, '');
+       async function listedDiscussion() {
+         const list = await page.request.get(`${host.origin}/api/extensions`, { headers });
+         assert.equal(list.status(), 200);
+         const item = (await list.json()).items.find(item => item.extension.id === viewId);
+         return { requestExcerpt: item.requestExcerpt, waiting: item.waiting };
+       }
+       const listedBefore = await listedDiscussion();
+       assert.ok(listedBefore.requestExcerpt);
+       const read = page.waitForResponse(response => new URL(response.url()).pathname.endsWith(operationPath));
+       const beforeCheck = dispatches;
+       await checkFirst.click();
+       const settled = await read;
+       assert.equal(settled.request().method(), 'POST');
+       assert.deepEqual((await settled.json()).firstSubmission, { operationId: first.data.operationId, status: 'CLOSED' });
+       await expect(composer).toHaveValue(unsent);
+       await expect(composer).toBeFocused();
+       await expect(button('Send')).toBeEnabled();
+       await expect(button('History')).toBeEnabled();
+       assert.deepEqual(await listedDiscussion(), listedBefore);
+       assert.equal((await page.request.post(first.url, { headers, data: first.data })).status(), 409);
+       assert.equal(dispatches, beforeCheck);
+       assert.deepEqual(snapshot(), beforeDraftEdit);
    } finally { holdReply.resolve(); await page.close(); await host.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 

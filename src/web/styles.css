@@ -586,6 +586,13 @@ p {
 .task-reaction-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .task-reaction details { margin-top: 8px; }
 .task-reaction pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
+.task-replacement-form { margin-top:16px; }
+.task-replacement-form fieldset { min-inline-size:0; margin:0; padding:0; border:0; }
+.task-replacement-form legend { margin-bottom:12px; padding:0; font-weight:600; }
+.task-replacement-form label { display:block; }
+.task-replacement-form fieldset :is(input,textarea,select) { display:block; min-width:0; width:100%; margin:6px 0 12px; }
+.task-replacement-form summary { margin-bottom:12px; }
+.task-replacement-form .primary { margin-top:12px; min-height:44px; white-space:normal; }
 .completion {
   width:24px;
   height:24px;

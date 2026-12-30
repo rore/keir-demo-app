@@ -557,6 +557,7 @@ function Workspace({
   const tasksVisible = destination === "tasks" && !newProject && !reviewPage;
   const [reviewTaskOpen, setReviewTaskOpen] = useState(false);
   const [discardDetail, setDiscardDetail] = useState(false);
+  const replacementDirty = useRef(false);
   const discardRef = useRef<HTMLDialogElement>(null), keepEditingRef = useRef<HTMLButtonElement>(null);
   const editingFocus = useRef<HTMLElement | null>(null);
   const taskDetailsVisible = tasksVisible || reviewPage && reviewTaskOpen;
@@ -1275,7 +1276,7 @@ function Workspace({
   function requestCloseDetail() {
     if (!detail) return;
     const submitted = submittedDetail.current;
-    if (submitted?.instance === detailInstance.current && submitted.version === draftVersion.current) {
+    if (!replacementDirty.current && submitted?.instance === detailInstance.current && submitted.version === draftVersion.current) {
       closeDetail();
       return;
     }
@@ -1283,7 +1284,7 @@ function Workspace({
     let dueChanged;
     try { dueChanged = draft.dueTimeEdited && draftDueAt(draft) !== (detail.dueAt ?? null); }
     catch { dueChanged = true; }
-    if (draft.title === saved.title && draft.notes === saved.notes && draft.tags === saved.tags
+    if (!replacementDirty.current && draft.title === saved.title && draft.notes === saved.notes && draft.tags === saved.tags
         && draft.priority === saved.priority && !dueChanged) { closeDetail(); return; }
     editingFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setDiscardDetail(true);
@@ -1789,6 +1790,7 @@ function Workspace({
             key={detail.id}
              task={detail}
              actorId={session.user.id}
+             replacementDirty={replacementDirty}
              showTeamVersion={projects.some(item => item.id === detail.projectId && item.mode === "TEAM" && item.role === "ADMIN")}
             draft={draft}
             setDraft={next => { draftVersion.current++; setDraft(next); }}
@@ -1828,7 +1830,7 @@ function Workspace({
                 (saved) => {
                   updateTask(saved);
                   if (instance === detailInstance.current) {
-                    if (version === draftVersion.current) closeDetail();
+                     if (version === draftVersion.current && !replacementDirty.current) closeDetail();
                     else {
                       const confirmed = taskDraft(saved, draft.dueZone);
                       setDetail(saved);
@@ -2092,7 +2094,7 @@ function TeamMembers({ project, users, request, close }: {
   </dialog>;
 }
 
-function TaskReaction({ source, request, confirmed, openCreated, creation = false, bound, version, quietNonmatch = false, replacementActor }: {
+function TaskReaction({ source, request, confirmed, openCreated, creation = false, bound, version, quietNonmatch = false, replacementActor, replacementDirty }: {
   source: Task;
   request: <T>(path: string, method?: string, body?: object, signal?: AbortSignal) => Promise<T>;
   confirmed: (created: Task) => Promise<void>;
@@ -2102,6 +2104,7 @@ function TaskReaction({ source, request, confirmed, openCreated, creation = fals
   version?: (revisionId: string | null) => void;
   quietNonmatch?: boolean;
   replacementActor?: string;
+  replacementDirty?: { current: boolean };
 }) {
   const [reaction, setReaction] = useState<Reaction | null>(null);
   const [created, setCreated] = useState<Task | null>(null);
@@ -2111,6 +2114,12 @@ function TaskReaction({ source, request, confirmed, openCreated, creation = fals
   const [replacementNeedsAdmin, setReplacementNeedsAdmin] = useState(false);
   const [replacementDraft, setReplacementDraft] = useState(newTaskDraft);
   const [replacementAssignee, setReplacementAssignee] = useState("");
+  useLayoutEffect(() => {
+    if (!replacementDirty) return;
+    const { title, notes, tags, priority, dueTime } = replacementDraft;
+    replacementDirty.current = !!(title || notes || tags || dueTime || replacementAssignee || priority !== "normal");
+    return () => { replacementDirty.current = false; };
+  }, [replacementDraft, replacementAssignee, replacementDirty]);
   const [replacementMembers, setReplacementMembers] = useState<Members["members"]>([]);
   const replacementKey = `daymark.linked-replacement:${replacementActor ?? ""}:${source.id}`;
   const [replacementOperation, setReplacementOperation] = useState<string | null>(() => {
@@ -2278,8 +2287,9 @@ function TaskReaction({ source, request, confirmed, openCreated, creation = fals
         : !reaction ? null : reaction?.workflow || creation
             ? "Could not confirm whether the customization changed a task." : "Could not confirm whether a task was added."}</p>
      {!reaction?.replacement && !replacementAvailable && !replacementNeedsAdmin && reaction?.outcome?.classification && !["COMPLETED", "UNCERTAIN"].includes(reaction.outcome.classification) && <p>{creation ? "The customization did not finish successfully. Your task is kept." : "The customization did not finish successfully. Your completed task is kept."}</p>}
-     {replacementActor && replacementAvailable && !replacementOperation && <form onSubmit={event => { event.preventDefault(); void saveReplacement(false); }}>
-       <fieldset className="task-create-recovery" disabled={replacementBusy}>
+     {replacementActor && replacementAvailable && !replacementOperation && <form className="task-replacement-form"
+       onSubmit={event => { event.preventDefault(); void saveReplacement(false); }}>
+       <fieldset disabled={replacementBusy}>
       <legend>Replace the linked task</legend>
       <label htmlFor={`replacement-title-${source.id}`}>Replacement linked task title</label>
       <input id={`replacement-title-${source.id}`} value={replacementDraft.title} maxLength={120}
@@ -2301,7 +2311,7 @@ function TaskReaction({ source, request, confirmed, openCreated, creation = fals
         </select></label>
       </details>
       <p>The original task stays open until its linked task can satisfy the completion rule.</p>
-       <button type="submit" className="quiet-button" disabled={!replacementDraft.title.trim()}>Save replacement linked task</button>
+       <button type="submit" className="primary" disabled={!replacementDraft.title.trim()}>Save replacement linked task</button>
      </fieldset></form>}
     {replacementError && <p role="alert">{replacementError}</p>}
     {replacementActor && replacementOperation && <button type="button" className="quiet-button" disabled={replacementBusy}
@@ -2331,6 +2341,7 @@ function TaskReaction({ source, request, confirmed, openCreated, creation = fals
 function TaskDetail({
   task,
   actorId,
+  replacementDirty,
   showTeamVersion,
   draft,
   setDraft,
@@ -2349,6 +2360,7 @@ function TaskDetail({
 }: {
   task: Task;
   actorId: string;
+  replacementDirty: { current: boolean };
   showTeamVersion: boolean;
   draft: TaskDraft;
   setDraft: (draft: TaskDraft) => void;
@@ -2389,7 +2401,8 @@ function TaskDetail({
   }, [task.parentTaskId, task.originEventId, task.projectId]);
   const atTop = !!task.creatorId && !task.parentTaskId;
   const created = <TaskReaction source={task} request={reactionRequest} confirmed={reactionConfirmed} openCreated={openCreated}
-    creation replacementActor={atTop ? actorId : undefined} bound={setCreationBound} version={showTeamVersion ? setTeamRevision : undefined} />;
+    creation replacementActor={atTop ? actorId : undefined} replacementDirty={atTop ? replacementDirty : undefined}
+    bound={setCreationBound} version={showTeamVersion ? setTeamRevision : undefined} />;
   return <TaskForm task={task} draft={draft} setDraft={setDraft} busy={busy} error={error} close={close} save={save} complete={complete} completionReason={completionReason}
     recovery={<>
       {hold && <section aria-label="Last completion attempt" className="task-completion-hold">
