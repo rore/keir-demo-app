@@ -156,3 +156,22 @@ test('expiry and access revocation block tag changes and preserve original-key r
   assert.equal(runs.reconcile(owner, revoked.planId, authorize).targets[0].effect, 'NONE');
   assert.equal(db.prepare('SELECT count(*) n FROM task_impact_receipts').get().n, 0);
 });
+
+test('a confirmed tag write remains a change when the runtime rejects its malformed result', async t => {
+  const db = openData(':memory:');
+  t.after(() => db.close());
+  const owner = 'maya';
+  const runs = createTaskImpactRuns({ db, dispatchEnabled: true,
+    writeReply: result => ({ ...result, value: { changed: 'invalid boolean' } }) });
+  const preview = createTaskImpactPreview({ db, remember: runs.remember });
+  const authorize = () => {};
+  const tasks = taskService(db), projectId = tasks.createProject(owner, { name: 'Report the committed change' }).id;
+  const task = await tasks.createTask(owner, { projectId, title: 'Review the task' }, { operationId: randomUUID() });
+  const { planId } = await preview(owner, { kind: 'MANUAL', taskIds: [task.id],
+    criteria: { tag: 'evidence', terms: [], mode: 'WHOLE_WORD', ignoreCase: true } }, authorize);
+  const { targets } = await runs.confirm(owner, planId, authorize);
+  assert.equal(targets[0].result, 'CHANGED_WITH_ERROR');
+  assert.equal(targets[0].effect, 'CONFIRMED');
+  assert.equal(db.prepare('SELECT count(*) n FROM task_impact_receipts').get().n, 1);
+  assert.equal(db.prepare('SELECT tags FROM tasks WHERE id=?').get(task.id).tags, '["evidence"]');
+});
