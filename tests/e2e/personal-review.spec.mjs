@@ -168,24 +168,38 @@ test('ranked title settings change the task order without another Send', async (
     const settings = view.getByRole('region', { name: 'Task view settings' });
     await button('Add search term', settings).click();
     await settings.getByRole('textbox', { name: 'Search term 3', exact: true }).fill('contract');
-    await button('Check settings', settings).click();
-    for (const title of expected) {
-      const example = settings.getByRole('group').filter({ has: settings.getByText(title, { exact: true }) });
-      await example.getByRole('combobox', { name: 'Where should this task appear?' }).selectOption('section:open');
-      await example.getByRole('combobox', { name: 'Should this title match the search terms?' })
-        .selectOption(['Send proposal', 'Sign contract', 'Write renewal'].includes(title) ? '0' : '1');
+    async function checkExamples(matches) {
+      await button('Check settings', settings).click();
+      for (const title of expected) {
+        const example = settings.getByRole('group').filter({ has: page.getByText(title, { exact: true }) });
+        await example.getByRole('combobox', { name: 'Where should this task appear?' }).selectOption('section:open', { timeout: 10_000 });
+        await example.getByRole('combobox', { name: 'Should this title match the search terms?' })
+          .selectOption(matches.includes(title) ? '0' : '1');
+      }
+      await settings.getByRole('group').filter({ has: page.getByText('Filed proposal', { exact: true }) })
+        .getByRole('combobox', { name: 'Where should this task appear?' }).selectOption('hidden');
+      await button('Check examples', settings).click();
+      await expect(button('Use this view', settings)).toBeEnabled();
     }
-    await settings.getByRole('group').filter({ has: settings.getByText('Filed proposal', { exact: true }) })
-      .getByRole('combobox', { name: 'Where should this task appear?' }).selectOption('hidden');
-    await button('Check examples', settings).click();
-    await expect(button('Use this view', settings)).toBeEnabled();
+    const whole = ['Send proposal', 'Sign contract', 'Write renewal'];
+    await checkExamples(whole);
     for (const [width, height] of [[390, 664], [844, 390], [1280, 720]]) {
       await page.setViewportSize({ width, height });
       await settings.getByText('Unsaved preview · Checks passed', { exact: true }).scrollIntoViewIfNeeded();
       await page.screenshot({ path: info.outputPath(`ranked-settings-${width}x${height}.png`) });
     }
     await button('Use this view', settings).click();
-    await expect(taskTitles()).toHaveText(['Send proposal', 'Sign contract', 'Write renewal', 'Buy supplies', 'Review proposals']);
+    await expect(taskTitles()).toHaveText([...whole, 'Buy supplies', 'Review proposals']);
+    if (!await button('Edit view settings', view).isVisible()) await view.getByText('More', { exact: true }).click();
+    await button('Edit view settings', view).click();
+    await settings.getByRole('combobox', { name: 'Match mode' }).selectOption('SUBSTRING');
+    await checkExamples(['Review proposals', ...whole]);
+    await button('Use this view', settings).click();
+    const substring = ['Review proposals', ...whole, 'Buy supplies'];
+    await expect(taskTitles()).toHaveText(substring);
+    await page.reload();
+    await button('Task view').click();
+    await expect(taskTitles()).toHaveText(substring);
     assert.equal(sends, 1);
   } finally {
     await host.close();
