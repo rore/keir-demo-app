@@ -106,7 +106,7 @@ export function daymarkCaseFacts({ target, personalReview }) {
     facts: 'Expect the exact visible, sectionId and reason. Hidden tasks return false and two empty strings. Visible tasks return a reviewed section ID and a reason.',
     start: 'Use an empty initial state.',
     sampleProject: `Use ${PERSONAL_REVIEW_SAMPLE_PROJECT} for ordinary sample tasks. Use ${PERSONAL_REVIEW_SECOND_SAMPLE_PROJECT} for a second synthetic collection group. Never use these IDs as program literals or settings.`,
-    collection: 'For grouping, include matches from at least two groups. For a limit, include more matches than the limit in one group. Include values that distinguish each sort key. List expected groups by ID and the exact displayed action IDs in order.',
+    collection: 'For grouping, include matches from at least two groups. For a limit, include more matches than the limit in one group. For each sort key, include examples where reversing that key alone changes the displayed order within one group or section. List expected groups by ID and the exact displayed action IDs in order.',
   };
   const team = target.startsWith('TEAM:');
   return {

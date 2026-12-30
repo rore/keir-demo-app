@@ -209,6 +209,7 @@ test('Studio sends explain-only without preparation and binds its options to rep
 
 test('Studio checks and applies latest completions, and Tasks only opens displayed members', async t => {
   const nextRequest = 'Show my open tasks in High, Normal, then Low priority. Within each priority, put the earliest due date first and undated tasks last. Do not show completed tasks.';
+  const latestRequest = 'Show the latest ten completed tasks in each Personal project. Sort by newest completion time first, then by title if the completion times tie. Don’t show open tasks.';
   const db = openData(':memory:'), tasks = taskService(db);
   const seeded = db.prepare('SELECT id FROM projects WHERE owner_id=?').get('maya');
   const work = tasks.createProject('maya', { name: 'Work' }).id;
@@ -239,6 +240,8 @@ test('Studio checks and applies latest completions, and Tasks only opens display
     assert.match(isolation.facts.operations, /Without view\.collection, use tasks\.review and omit collectionExpected/);
     const next = currentUserMessage === nextRequest;
     assert.match(semantics.limits.join(' '), /all requested collection sort keys tie, Daymark automatically uses ascending task ID/);
+    assert.match(semantics.limits.join(' '), /Sort keys order tasks only within a section or project group\. Leave out a key already fixed there/);
+    assert.match(isolation.facts.collection, /reversing that key alone changes the displayed order within one group or section/);
     const section = next ? { id: 'next', label: 'Next tasks' } : { id: 'done', label: 'Completed' };
     const visible = { visible: true, sectionId: section.id, reason: next ? 'Open task' : 'Completed task' };
     const hidden = { visible: false, sectionId: '', reason: '' };
@@ -298,7 +301,7 @@ test('Studio checks and applies latest completions, and Tasks only opens display
   });
   const path = studioPath(`PERSONAL:${extensionId}`), review = `/api/personal-review/${extensionId}`;
   const before = db.prepare('SELECT * FROM tasks ORDER BY rowid').all();
-  await get(`${path}/turn`, studioInput({ text: 'Show the latest ten completed tasks per project.' }));
+  await get(`${path}/turn`, studioInput({ text: latestRequest }));
   const { runId, version, offer } = await settled(maya, path, 'AWAITING_USER');
   const query = new URLSearchParams({ runId, version, offerDigest: offer.digest });
   const preview = await get(`${path}/suggestion-preview?${query}`);
