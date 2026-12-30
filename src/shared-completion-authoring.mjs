@@ -456,7 +456,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
   function authoringBase(actor, key, authorize, prepared = false) {
     authorize();
     const { scope, id } = target(key), team = scope === 'TEAM';
-    if (prepared && !team) return lifecycle.preparedDraftBase(actor, id);
+    if (prepared && !team) return { ...lifecycle.preparedDraftBase(actor, id), hookSelections: lifecycle.preparedSelections(actor, id) };
     const state = team ? teamCapability.state(actor, id, authorize) : lifecycle.state(actor, id, { includeHistory: false });
     return { revisionId: state.draft?.[team ? 'revisionId' : 'id'] ?? null, draftVersion: state.draftVersion,
       suiteDigest: (team ? state.draft?.manifest.caseDigest : state.suiteDigest) ?? null,

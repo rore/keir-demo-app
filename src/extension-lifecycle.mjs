@@ -1207,8 +1207,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       const hook = state.hook_id === PERSONAL_REVIEW ? PERSONAL_REVIEW : BEFORE_CREATE;
       const { revisionId: selectionRevisionId, generation, pinsDigest: selectionPinsDigest } = api.preparedSelection(owner, hook, extensionId);
       return { revisionId: row?.id ?? null, draftVersion: state.draft_version,
-        suiteDigest: stored(row)?.pins.suiteDigest ?? null, generation, selectionRevisionId, selectionPinsDigest,
-        hookSelections: api.preparedSelections(owner, extensionId) };
+        suiteDigest: stored(row)?.pins.suiteDigest ?? null, generation, selectionRevisionId, selectionPinsDigest };
     },
     preparedSelections(owner, extensionId) {
        const hooks = extensionId && isReview(owner, extensionId) ? [PERSONAL_REVIEW] : TASK_HOOKS;
