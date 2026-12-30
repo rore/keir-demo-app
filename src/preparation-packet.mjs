@@ -1,4 +1,4 @@
-import { CONFIGURED_REVIEW_PACKET_PIN, PACKET_PIN, SETTINGS_PACKET_PIN, SHARED_PACKET_PIN, loadPreparationPacket,
+import { CONFIGURED_REVIEW_PACKET_PIN, PACKET_PIN, REVIEW_TEXT_PACKET_PIN, SETTINGS_PACKET_PIN, SHARED_PACKET_PIN, loadPreparationPacket,
   readPackagedPreparationPacket as readPackaged, readPreparationPacket, isCollectionPreparationPin, isEvaluationPreparationPin,
   isSettingsPreparationPin, isSharedPreparationPin, preparationPinForView } from '@keir/authoring/preparation-packet';
 
@@ -14,15 +14,18 @@ export const loadDaymarkPreparationPacket = bytes => bytes && loadPreparationPac
   bytes.manifestDigest === PACKET_PIN ? sharedOptions : { current: true });
 
 export const loadPersonalReviewPacket = async () => {
-  const options = { ...sharedOptions, collection: 'v11' };
+  const options = { ...sharedOptions, collection: 'v12' };
   return loadPreparationPacket(await readPackaged(options) ?? {}, options);
 };
 
 export const proposalPreparationMatches = (packet, source) =>
-  source.preparation === preparationPinForView(packet, source.view, source.params !== undefined);
+  source.preparation === preparationPinForView(packet, source.view, source.params !== undefined,
+    source.programs.some(({ source }) => JSON.parse(source).language === 'keir/5'));
 
-export const personalReviewPreparationMatches = (source, configured) =>
-  source?.view?.collection
+export const personalReviewPreparationMatches = (source, configured, ranked = false) =>
+  ranked || source?.preparation === REVIEW_TEXT_PACKET_PIN
+    ? ranked && configured && !!source.view?.collection && source.preparation === REVIEW_TEXT_PACKET_PIN
+    : source?.view?.collection
     ? configured && isCollectionPreparationPin(source.preparation)
     : isSharedPreparationPin(source?.preparation)
       || (configured ? source?.preparation === CONFIGURED_REVIEW_PACKET_PIN || isSettingsPreparationPin(source?.preparation)

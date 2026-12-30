@@ -24,18 +24,21 @@ export type PersonalReviewResult = {
 };
 
 type ReviewRequest = <T>(path: string, method: "GET" | "POST", body: object | undefined, signal: AbortSignal) => Promise<T>;
-type Facts = { visible: boolean; sectionId: string; reason: string };
+type Facts = { visible: boolean; sectionId: string; reason: string; clientRank?: "0" | "1" };
+type SearchCriteria = { terms: string[]; mode: "WHOLE_WORD" | "SUBSTRING"; ignoreCase: boolean };
 type Settings = {
   revisionId: string; version: number; draftVersion: number; generation: number; isLive: boolean; excludedProjects: string[];
   evidenceId?: string; canUseSaved: boolean; editable: boolean;
+  criteria?: SearchCriteria;
   projects: { id: string; name: string; available: boolean }[];
   restore: { revisionId: string; version: number; excludedProjects: string[] | null; available: boolean } | null;
 };
-type Conflict = { caseId: string; step: string; before: Facts; reasons: Record<string, string>;
+type Conflict = { caseId: string; step: string; before: Facts; reasons: Record<string, string>; title?: string;
   task: { project: string; status: string; priority: string; tags: string[]; hasDueDate: boolean } };
 type SettingsQuestions = { status: "QUESTIONS"; questions: Conflict[]; sections: { id: string; label: string }[] };
 type CheckedSettings = { status: "CHECKED"; token?: string; canApply: boolean; eligible: boolean; matchesLive: boolean;
   changed: { project: string; before: Facts; after: Facts }[]; results: PersonalReviewResult | null; sections: SettingsQuestions["sections"];
+  collectionChanges?: Partial<Record<Change, number>>;
   mismatches?: { expected: Facts; observed: Facts }[];
   visibilityChanges: { title: string; projectName: string; before: string | null; after: string | null }[] };
 type SettingsReceipt = { operationId: string; revisionId: string; applied: boolean };
@@ -68,6 +71,7 @@ function TaskViewSettings({ settings, liveVersion, request, decisionPending, dec
    closed: () => void; stale: () => void; showPreview: (result: PersonalReviewResult | null) => void; checking: () => void;
 }) {
   const [ids, setIds] = useState(settings.excludedProjects);
+  const [criteria, setCriteria] = useState(settings.criteria);
   const [questions, setQuestions] = useState<SettingsQuestions>();
   const [checked, setChecked] = useState<CheckedSettings>();
   const [expected, setExpected] = useState<(Facts | null)[]>([]);
@@ -95,7 +99,8 @@ function TaskViewSettings({ settings, liveVersion, request, decisionPending, dec
     try {
       const result = await request<SettingsQuestions | CheckedSettings>("settings-preview", "POST", {
         revisionId: settings.revisionId, draftVersion: settings.draftVersion, generation: settings.generation,
-        excludedProjects: ids, ...(answers && { expectations: answers }),
+        excludedProjects: ids, ...(criteria && { criteria }),
+        ...(answers && { expectations: answers }),
       }, controller.signal);
       if (controller.signal.aborted) return;
       if (result.status === "QUESTIONS") {
@@ -115,7 +120,9 @@ function TaskViewSettings({ settings, liveVersion, request, decisionPending, dec
       if (!controller.signal.aborted) { pending.current = null; setBusy(false); }
     }
   }
-  const selectionChanged = ids.length !== settings.excludedProjects.length || ids.some(id => !settings.excludedProjects.includes(id));
+  const selectionChanged = ids.length !== settings.excludedProjects.length || ids.some(id => !settings.excludedProjects.includes(id))
+    || !!criteria && (criteria.mode !== settings.criteria?.mode || criteria.ignoreCase !== settings.criteria?.ignoreCase
+      || criteria.terms.length !== settings.criteria?.terms.length || criteria.terms.some((term, index) => term !== settings.criteria?.terms[index]));
   const unavailableSelected = settings.projects.some(project => !project.available && ids.includes(project.id));
   const settingsVersion = `${settings.isLive ? "Live" : "Draft"} v${settings.version}`;
   const exclusions = settings.projects.filter(project => settings.excludedProjects.includes(project.id)).map(project => project.name);
@@ -135,7 +142,12 @@ function TaskViewSettings({ settings, liveVersion, request, decisionPending, dec
     dialogFocus.current?.focus({ preventScroll: true });
   }
   const resultText = (facts: Facts) => facts.visible
-    ? `${(questions ?? checked)?.sections.find(section => section.id === facts.sectionId)?.label ?? facts.sectionId} · ${facts.reason}` : "Hidden";
+    ? `${(questions ?? checked)?.sections.find(section => section.id === facts.sectionId)?.label ?? facts.sectionId} · ${facts.reason}`
+      + (facts.clientRank === undefined ? "" : facts.clientRank === "0" ? " · Matches search terms" : " · Regular order")
+    : "Hidden";
+  function clearPreview() {
+    setChecked(undefined); setQuestions(undefined); setError(""); showPreview(null);
+  }
    return <section className="task-view-settings" aria-label="Task view settings" onKeyDown={event => {
      if (event.key === "Escape" && !discard.current?.open && !busy && !decisionPending) { event.preventDefault(); close(); }
   }}>
@@ -151,29 +163,39 @@ function TaskViewSettings({ settings, liveVersion, request, decisionPending, dec
      {error && <p role="alert">{error}</p>}
      {questions ? <div>
       <p ref={checked ? undefined : resultHeading} tabIndex={-1}>Decide where each affected example belongs. Then Daymark will check your choices.</p>
-         {questions.questions.map(({ caseId, step, before, task, reasons }, index) => <fieldset key={JSON.stringify([caseId, step])} disabled={busy || decisionPending}>
+         {questions.questions.map(({ caseId, step, before, task, reasons, title }, index) => <fieldset key={JSON.stringify([caseId, step])} disabled={busy || decisionPending}>
            <legend>Example {index + 1} of {questions.questions.length}</legend>
+           {title !== undefined && <p><strong>{title}</strong></p>}
            <p>{task.project} · {task.status.toLowerCase()} · {task.priority} priority · {task.hasDueDate ? "Has a due date" : "No due date"} · {task.tags.join(", ") || "No tags"}</p>
            <p>Previously expected: {resultText(before)}</p>
            <label>Where should this task appear? <select value={expected[index] === null ? "" : expected[index]?.sectionId ? `section:${expected[index].sectionId}` : "hidden"} onChange={event => {
              const sectionId = event.target.value === "hidden" ? "" : event.target.value.slice("section:".length);
-             setExpected(values => values.map((item, at) => at === index ? { visible: !!sectionId, sectionId,
-               reason: Object.hasOwn(reasons, sectionId) ? reasons[sectionId] : sectionId && item?.sectionId === sectionId ? item.reason : "" } : item));
+              setExpected(values => values.map((item, at) => at === index ? { visible: !!sectionId, sectionId,
+                reason: Object.hasOwn(reasons, sectionId) ? reasons[sectionId]
+                  : sectionId && item?.sectionId === sectionId ? item.reason : sectionId === before.sectionId ? before.reason : "",
+                ...(title !== undefined && !sectionId && { clientRank: "1" as const }),
+              } : item));
              setChecked(undefined);
            }}><option value="" disabled>Choose a result</option><option value="hidden">Hidden</option>
              {questions.sections.map(section => <option key={section.id} value={`section:${section.id}`}>{section.label}</option>)}</select></label>
            {expected[index]?.visible && Object.hasOwn(reasons, expected[index].sectionId) && <p>Confirmed reason: {expected[index].reason}</p>}
-           {expected[index]?.visible && !Object.hasOwn(reasons, expected[index].sectionId) && <label>What reason should appear beside it? <input maxLength={256} value={expected[index].reason}
-             onChange={event => { const reason = event.target.value; setExpected(values => values.map((item, at) => at === index && item ? { ...item, reason } : item)); }} /></label>}
+            {expected[index]?.visible && !Object.hasOwn(reasons, expected[index].sectionId) && <label>What reason should appear beside it? <input maxLength={256} value={expected[index].reason}
+              onChange={event => { const reason = event.target.value; setExpected(values => values.map((item, at) => at === index && item ? { ...item, reason } : item)); }} /></label>}
+            {title !== undefined && expected[index]?.visible && <label>Should this title match the search terms? <select value={expected[index]?.clientRank ?? ""} onChange={event => {
+              const clientRank = event.target.value === "0" ? "0" : "1";
+              setExpected(values => values.map((item, at) => at === index && item ? { ...item, clientRank } : item));
+            }}><option value="" disabled>Choose a result</option><option value="0">Matches</option><option value="1">Doesn’t match</option></select></label>}
          </fieldset>)}
-          <button type="button" className="primary" disabled={busy || decisionPending || expected.some(item => !item || item.visible && !item.reason.trim())}
+           <button type="button" className="primary" disabled={busy || decisionPending || expected.some((item, index) =>
+             !item || item.visible && (!item.reason.trim() || questions.questions[index].title !== undefined && item.clientRank === undefined))}
             onClick={() => void check(questions.questions.map(({ caseId, step }, index) => ({
              caseId, step, facts: expected[index],
            })))}>Check example{questions.questions.length === 1 ? "" : "s"}</button>
        </div> : checked?.eligible ? <div>
          <p ref={resultHeading} tabIndex={-1} role="status">Unsaved preview · Checks passed</p>
           {liveVersion !== undefined && <p>Compared with Live v{liveVersion}, the view you use now.</p>}
-          {checked.matchesLive && <p>Same tasks as the view you use now.</p>}
+           {checked.matchesLive && <p>Same tasks as the view you use now.</p>}
+           {!!checked.collectionChanges?.reordered && <p>{checked.collectionChanges.reordered} tasks change order.</p>}
            {checked.visibilityChanges.length > 0 && <><h3>Tasks that appear or disappear</h3><ul aria-label="Tasks that appear or disappear">
             {checked.visibilityChanges.map(({ title, projectName, before, after }, index) => <li key={index}>
               <strong>{title}</strong> · {projectName}: {before ?? "Hidden"} → {after ?? "Hidden"}
@@ -190,10 +212,32 @@ function TaskViewSettings({ settings, liveVersion, request, decisionPending, dec
        {settings.projects.map(project => <label key={project.id} className="personal-review-version">
          <input type="checkbox" checked={ids.includes(project.id)} disabled={!ids.includes(project.id) && (!project.available || ids.length >= 8)} onChange={event => {
            setIds(event.target.checked ? [...ids, project.id] : ids.filter(id => id !== project.id));
-           setChecked(undefined); setQuestions(undefined); setError(""); showPreview(null);
+            clearPreview();
          }} />{project.name}
        </label>)}
-     </fieldset>
+      </fieldset>
+      {criteria && <fieldset disabled={busy || decisionPending}>
+        <legend>Match task titles</legend>
+        {criteria.terms.map((term, index) => <div key={index}>
+          <label>Search term {index + 1}<textarea value={term} rows={1} maxLength={256}
+            onChange={event => {
+              setCriteria({ ...criteria, terms: criteria.terms.map((value, position) => position === index ? event.target.value : value) });
+              clearPreview();
+            }} /></label>
+          <button type="button" className="quiet-button" aria-label={`Remove search term ${index + 1}`} onClick={() => {
+            setCriteria({ ...criteria, terms: criteria.terms.filter((_, position) => position !== index) }); clearPreview();
+          }}>Remove</button>
+        </div>)}
+        <button type="button" className="quiet-button" disabled={criteria.terms.length === 8} onClick={() => {
+          setCriteria({ ...criteria, terms: [...criteria.terms, ""] }); clearPreview();
+        }}>Add search term</button>
+        <label>Match mode <select value={criteria.mode} onChange={event => {
+          setCriteria({ ...criteria, mode: event.target.value === "SUBSTRING" ? "SUBSTRING" : "WHOLE_WORD" }); clearPreview();
+        }}><option value="WHOLE_WORD">Whole words</option><option value="SUBSTRING">Substrings</option></select></label>
+        <label><input type="checkbox" checked={criteria.ignoreCase} onChange={event => {
+          setCriteria({ ...criteria, ignoreCase: event.target.checked }); clearPreview();
+        }} />Ignore case</label>
+      </fieldset>}
      <div className="task-view-settings-actions">
        <button type="button" className="quiet-button" disabled={busy || decisionPending} onClick={close}>Close settings</button>
        {!decisionPending && (checked?.token ? <>

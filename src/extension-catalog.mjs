@@ -49,10 +49,11 @@ export const combinedSourceUpdate = definitionId => createdSourceUpdate(definiti
 
 // Persisted definitions retain the original runtime identity.
 const packageIntegrity = 'sha512-tntrT/85XmNV0wmTyW0qG+4BREvsKaBGQt+CF16KssvhhD1sa9TM5I2dzm3TZjJXQ01sdYiPZgnHKFWt4PQ/hA==';
-const installedArchive = 'keir-runtime-node-0.6.0-configured.tgz';
+const installedArchive = 'keir-runtime-node-0.6.0-review-text.tgz';
 const core060Integrity = 'sha512-m1S/wrcyvceS7vINTIXp+Dpo7yVIr08Dx9WBy7/i42EvkxvDJSApvO1oNbQMRhDD5sWgNfZbKCNl/eVnFZgVsw==';
-const installedIntegrity = 'sha512-f+eSUAXAAjn1zz3wu9MaWh8IfsXxw14Cb32EqPpqTRanwN+xX6I11KUdjnuwBZRj2teVMyf2x0KUlyNLRET30A==';
-const installedFilesDigest = 'sha256:24871084da454ae7241bd513668f6076b626f37cca5d4216662cdcb9cf2f80cb';
+const configuredIntegrity = 'sha512-f+eSUAXAAjn1zz3wu9MaWh8IfsXxw14Cb32EqPpqTRanwN+xX6I11KUdjnuwBZRj2teVMyf2x0KUlyNLRET30A==';
+const installedIntegrity = 'sha512-eNubIRGOA0yysodhzQ+bX7JLhdpBbmPwRI7AIn5F553GuGlyzNqEoBjSYCrUZ3X5A7gOwT1SyQmbkIuSp64l8g==';
+const installedFilesDigest = 'sha256:6ad05c5ed0d800f61d9aaed616852e9cc0bfe288352df72e52c6f755ebc95953';
 const core040Integrity = 'sha512-BmA7SC7gIYHFmqVlDPcG4Cv51OYRsGRNAImh3AraBZQ2BVhE7YpKIQbkTTSz/wTiZDpIrl1EV9aYxdZ2anDmTw==';
 const core031Integrity = 'sha512-LZZjmNa3zeKE+BDqOzFPPXlQcIzeN/Ah8wohvaRjIc1rGh46hPFriL4E4z8sVNvHlYaAlVMd2yffjLR2qTs90g==';
 const previousIntegrity = 'sha512-9MJu5RronOfAW78xZ/uj7Y28/1ZkKEz8pNUgqn7O+AsqL/Z3q9tGfbF00q8OUEiD78Ot/HiMhPPhpVuRtAR84w==';
@@ -62,22 +63,32 @@ const environment = Object.freeze({ celJava: '0.14.0', celNode: '0.6.1', protobu
 const load = path => readFileSync(new URL('../' + path, import.meta.url));
 const reviewDefinitionId = 'daymark.personal-review/1';
 const configuredReviewDefinitionId = 'daymark.personal-review/2';
-export function personalReviewDefinition(configured = false) {
+const rankedReviewDefinitionId = 'daymark.personal-review/3';
+export function personalReviewDefinition(configured = false, ranked = false) {
   const model = JSON.parse(load('extensions/personal-review/dcm.json'));
-  const definitionId = configured ? configuredReviewDefinitionId : reviewDefinitionId;
-  if (configured) {
-    model.format = 'keir-dcm/5';
-    model.domain.version = '2';
+  const definitionId = ranked ? rankedReviewDefinitionId : configured ? configuredReviewDefinitionId : reviewDefinitionId;
+  if (configured || ranked) {
+    model.format = ranked ? 'keir-dcm/6' : 'keir-dcm/5';
+    model.domain.version = ranked ? '3' : '2';
     model.params = 'TaskViewSettings';
     model.types.ProjectIds = { kind: 'list', element: 'ProjectId', maxItems: 8 };
     model.types.TaskViewSettings = { kind: 'record', fields: { excludedProjects: 'ProjectIds' } };
+  }
+  if (ranked) {
+    const { input, output } = model.entrypoints[PERSONAL_REVIEW];
+    model.types[input].fields.title = 'String';
+    model.types[output].fields.clientRank = 'Integer';
+    model.types.Terms = { kind: 'list', element: 'String', maxItems: 8 };
+    model.types.MatchMode = { kind: 'enum', values: ['WHOLE_WORD', 'SUBSTRING'] };
+    Object.assign(model.types.TaskViewSettings.fields, { terms: 'Terms', mode: 'MatchMode', ignoreCase: 'Boolean' });
   }
   const dcmBytes = Buffer.from(json(model)), modelDigest = digest(dcmBytes);
   const modelRef = { domainId: model.domain.id, domainVersion: model.domain.version, format: model.format,
     digest: modelDigest, descriptorRecipe: 'keir-record-descriptors/3' };
   return { definitionId, dcmBytes,
-    pins: { modelDigest, modelRef, definitionId, compiler: configured ? 'keir-compiler-java/0.7.0' : 'keir-compiler-java/0.6.0', environment,
-      packageIntegrity: configured ? installedIntegrity : core060Integrity,
+    pins: { modelDigest, modelRef, definitionId, compiler: ranked ? 'keir-compiler-java/0.8.0'
+      : configured ? 'keir-compiler-java/0.7.0' : 'keir-compiler-java/0.6.0', environment,
+       packageIntegrity: ranked ? installedIntegrity : configured ? configuredIntegrity : core060Integrity,
       hook: PERSONAL_REVIEW, consumer: model.entrypoints[PERSONAL_REVIEW].consumer, adapter: 'native-personal-review/1' } };
 }
 const sharedDigests = { 1: {
@@ -291,7 +302,7 @@ export function verifyRuntimePackage() {
 }
 
 function checkRuntimePackage() {
-  const runtime = JSON.parse(load('vendor/keir-0.6.0-configured-provenance.json'));
+  const runtime = JSON.parse(load('vendor/keir-0.6.0-review-text-provenance.json'));
   const installedRoot = new URL('../', import.meta.resolve('@keir/runtime-node'));
   const installed = JSON.parse(readFileSync(new URL('package.json', installedRoot)));
   if (runtime.archive !== installedArchive || runtime.integrity !== installedIntegrity
@@ -300,14 +311,14 @@ function checkRuntimePackage() {
       || digest(json(runtime.files ?? null)) !== installedFilesDigest
       || json(environment) !== json(runtime.environment) || json(environment) !== json(ENVIRONMENT)) throw new Error('Invalid runtime package');
   for (const file of runtime.files) {
-    if (!/^(?:LICENSE|README\.md|package\.json|src\/[a-z-]+\.js)$/.test(file.path)
+    if (!/^(?:LICENSE|README\.md|package\.json|src\/(?:[a-z-]+\.js|UNICODE-LICENSE\.txt|unicode-15\.1\.json))$/.test(file.path)
         || digest(readFileSync(new URL(file.path, installedRoot))) !== file.sha256) throw new Error('Invalid installed runtime files');
   }
 }
 
 export function readDefinitionForPins(pins) {
-  if ([reviewDefinitionId, configuredReviewDefinitionId].includes(pins?.definitionId)) {
-    const trusted = personalReviewDefinition(pins.definitionId === configuredReviewDefinitionId);
+  if ([reviewDefinitionId, configuredReviewDefinitionId, rankedReviewDefinitionId].includes(pins?.definitionId)) {
+    const trusted = personalReviewDefinition(pins.definitionId !== reviewDefinitionId, pins.definitionId === rankedReviewDefinitionId);
     if (definitionKey(trusted.pins) !== definitionKey(pins) || Object.hasOwn(pins, 'profile')) throw new Error('Host definition mismatch');
     return trusted;
   }

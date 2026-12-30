@@ -19,6 +19,7 @@ import { start } from '../../src/server.mjs';
 import { login } from '../fixtures/retained-work.mjs';
 import { candidateArgs, programSource, requestTool } from '../fixtures/candidate-wire.mjs';
 import { showConversation, showRule } from '../fixtures/studio-review.mjs';
+import { rankedReply, rankedRequest, rankedTitles } from '../fixtures/ranked-review.mjs';
 
 const requests = {
   tags: 'Exclude completed tasks and Someday. Group by missing tags first, missing due date second, then Ready.',
@@ -44,7 +45,8 @@ const reasons = { tags: 'No tags', due: 'No due date', ready: 'Tagged and dated'
 const entrypoint = 'PersonalReview';
 
 function makeCandidate({ currentContext, currentUserMessage }) {
-  const { entries, snapshot, base, isolation, prior = currentContext.editSource, projectReferences } = currentContext;
+  const { entries: published, snapshot, base, isolation, prior = currentContext.editSource, projectReferences } = currentContext;
+  const entries = published.filter(({ format }) => format !== 'keir-dcm/6');
   assert.deepEqual(isolation.operations.map(op => op.id), entries[0].params
     ? ['tasks.review', 'tasks.reviewCollection'] : ['tasks.review']);
   assert.equal(entries.length, 1);
@@ -118,6 +120,78 @@ function makeCandidate({ currentContext, currentUserMessage }) {
     })),
   };
 }
+
+test('ranked title settings change the task order without another Send', async ({ page }, info) => {
+  test.setTimeout(90_000);
+  const socket = createServer();
+  await new Promise((resolve, reject) => { socket.once('error', reject); socket.listen(0, '127.0.0.1', resolve); });
+  const { port } = socket.address();
+  await new Promise(resolve => socket.close(resolve));
+  const directory = mkdtempSync(join(tmpdir(), 'daymark-ranked-review-'));
+  let sends = 0;
+  const host = await start({ directory, port, authoring: {
+    config: readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
+      KEIR_AI_MAX_USD: '5', OPENAI_API_KEY: 'offline-fixture' }),
+    async fetchImpl(_, { body }) {
+      sends++;
+      const request = JSON.parse(body);
+      const { currentContext } = JSON.parse(request.input.find(item => item.role === 'user').content);
+      return rankedReply(request, currentContext);
+    },
+  } });
+  try {
+    const tasks = taskService(host.db);
+    const projectId = tasks.createProject('maya', { name: 'Client work' }).id;
+    for (const { id } of host.db.prepare("SELECT id FROM projects WHERE owner_id=? AND mode='PERSONAL' AND id<>?").all('maya', projectId))
+      tasks.deleteProject('maya', id);
+    for (const [, title] of rankedTitles) await tasks.createTask('maya', { projectId, title }, { operationId: randomUUID() });
+    const button = (name, root = page) => root.getByRole('button', { name, exact: true });
+    await page.setViewportSize({ width: 390, height: 664 });
+    await page.goto(host.origin);
+    await page.getByRole('button', { name: /^Continue as Maya\b/ }).click();
+    await button('Task view').click();
+    await button('Show open tasks with no due date.').click();
+    await page.getByRole('textbox', { name: 'Message to Daymark assistant' }).fill(rankedRequest);
+    await button('Send').click();
+    await showRule(page);
+    const proposal = page.getByRole('region', { name: 'Current proposal' });
+    await button('Check and preview', proposal).click({ timeout: 45_000 });
+    await expect(button('Use this view', proposal)).toBeEnabled({ timeout: 45_000 });
+    await button('Use this view', proposal).click();
+    const view = page.locator('main.personal-review');
+    const expected = ['Send proposal', 'Write renewal', 'Buy supplies', 'Review proposals', 'Sign contract'];
+    const taskTitles = () => view.getByRole('button', { name: /^(Buy supplies|Review proposals|Send proposal|Sign contract|Write renewal)$/ })
+      .locator('span:first-child');
+    await expect(taskTitles()).toHaveText(expected);
+    await view.getByText('More', { exact: true }).click();
+    await button('Edit view settings', view).click({ timeout: 15_000 });
+    const settings = view.getByRole('region', { name: 'Task view settings' });
+    await button('Add search term', settings).click();
+    await settings.getByRole('textbox', { name: 'Search term 3', exact: true }).fill('contract');
+    await button('Check settings', settings).click();
+    for (const title of expected) {
+      const example = settings.getByRole('group').filter({ has: settings.getByText(title, { exact: true }) });
+      await example.getByRole('combobox', { name: 'Where should this task appear?' }).selectOption('section:open');
+      await example.getByRole('combobox', { name: 'Should this title match the search terms?' })
+        .selectOption(['Send proposal', 'Sign contract', 'Write renewal'].includes(title) ? '0' : '1');
+    }
+    await settings.getByRole('group').filter({ has: settings.getByText('Filed proposal', { exact: true }) })
+      .getByRole('combobox', { name: 'Where should this task appear?' }).selectOption('hidden');
+    await button('Check examples', settings).click();
+    await expect(button('Use this view', settings)).toBeEnabled();
+    for (const [width, height] of [[390, 664], [844, 390], [1280, 720]]) {
+      await page.setViewportSize({ width, height });
+      await settings.getByText('Unsaved preview · Checks passed', { exact: true }).scrollIntoViewIfNeeded();
+      await page.screenshot({ path: info.outputPath(`ranked-settings-${width}x${height}.png`) });
+    }
+    await button('Use this view', settings).click();
+    await expect(taskTitles()).toHaveText(['Send proposal', 'Sign contract', 'Write renewal', 'Buy supplies', 'Review proposals']);
+    assert.equal(sends, 1);
+  } finally {
+    await host.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test('checked Personal suggestion applies once and opens its exact Live task in the normal editor', async ({ page }, info) => {
   test.setTimeout(120_000);

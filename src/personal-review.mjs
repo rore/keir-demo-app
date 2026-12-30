@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setImmediate as nextTurn } from 'node:timers/promises';
-import { bindModel, invokeProgram, prepareProgram } from '@keir/runtime-node';
+import { bindModel, invokeProgram, prepareProgram, validTextMatchSettings } from '@keir/runtime-node';
 import { evaluateReviewCollection, validCollection } from '@keir/authoring/review-collection';
 import { compareReviewCollections } from '@keir/authoring/review-comparison';
 import { fromBinary } from '@bufbuild/protobuf';
@@ -24,10 +24,22 @@ const priorityRank = Object.freeze({ high: 0, normal: 1, low: 2 });
 export const personalCollectionDeclaration = Object.freeze({
   entrypoint: PERSONAL_REVIEW, operation: 'tasks.reviewCollection', visibleField: 'visible', reasonField: 'reason', fields: collectionFields,
 });
+export const rankedCollectionDeclaration = Object.freeze({
+  ...personalCollectionDeclaration,
+  fields: Object.freeze({ ...collectionFields,
+    sort: Object.freeze({ ...collectionFields.sort, clientRank: 'integer' }),
+    outputFields: Object.freeze({ clientRank: 'clientRank' }),
+  }),
+});
 
-export function validPersonalReviewResult(result) {
-  if (!result || Object.keys(result).length !== 3) return false;
-  return result.visible === false ? result.sectionId === '' && result.reason === ''
+export const validRankingSettings = value => !!value && Object.keys(value).length === 3
+  && Array.isArray(value.terms) && value.terms.length <= 8
+  && validTextMatchSettings(value.terms, value.mode, value.ignoreCase);
+
+export function validPersonalReviewResult(result, ranked = false) {
+  if (!result || Object.keys(result).length !== (ranked ? 4 : 3)
+      || ranked && !['0', '1'].includes(result.clientRank)) return false;
+  return result.visible === false ? result.sectionId === '' && result.reason === '' && (!ranked || result.clientRank === '1')
     : result.visible === true && Boolean(reviewText(result.sectionId) && reviewText(result.reason));
 }
 
@@ -39,11 +51,12 @@ function validSections(sections) {
     && new Set(sections.map(({ id }) => id)).size === sections.length;
 }
 
-export function validPersonalReviewView(view) {
+export function validPersonalReviewView(view, ranked = false) {
   return !!view && view.entrypoint === PERSONAL_REVIEW && view.sectionField === 'sectionId' && validSections(view.sections)
     && (Object.hasOwn(view, 'collection')
-      ? Object.keys(view).length === 4 && validCollection(view.collection, collectionFields, view.sections)
-      : Object.keys(view).length === 3);
+      ? Object.keys(view).length === 4 && validCollection(view.collection, ranked ? rankedCollectionDeclaration.fields : collectionFields, view.sections)
+        && (!ranked || view.collection.order.some(({ field }) => field === 'clientRank'))
+      : !ranked && Object.keys(view).length === 3);
 }
 
 // Nominal project constants only enter this capability-free model through typed lets.
@@ -139,38 +152,48 @@ export function reviewSettingsProjects(db, owner, storedIds) {
   return ids.map(id => ({ id, name: labels[id], available: available.has(id) }));
 }
 
-// This model has only one settings field and no calls. Follow the checked
-// bindings reachable from the return, so an unused let cannot expose a setting.
-export function usesReviewSettings(bytes) {
+// Follow the checked bindings reachable from the return, so an unused let
+// cannot expose a setting. Ranked controls must be connected to the rank.
+export function usedReviewSettings(bytes, output) {
   const artifact = JSON.parse(Buffer.from(bytes).toString('utf8'));
-  if (!artifact.params) return false;
+  if (!artifact.params) return new Set();
   const binds = new Map(artifact.steps.map(step => [step.id, step.value]));
-  const pending = Object.values(artifact.return.fields);
-  const seen = new Set();
+  const pending = output ? [artifact.return.fields[output]] : Object.values(artifact.return.fields);
+  const seen = new Set(), fields = new Set();
+  function inspect(node) {
+    const kind = node?.exprKind, value = kind?.value;
+    if (kind?.case === 'selectExpr') {
+      if (value.operand?.exprKind?.case === 'identExpr' && value.operand.exprKind.value.name === 'params') fields.add(value.field);
+      inspect(value.operand);
+    }
+    if (kind?.case === 'callExpr') value.args.forEach(inspect);
+  }
   while (pending.length) {
     const { expr } = pending.pop() ?? {};
     if (!expr || seen.has(expr)) continue;
     seen.add(expr);
     const checked = fromBinary(CheckedExprSchema, Buffer.from(artifact.expressions[expr].checked, 'base64'));
+    inspect(checked.expr);
     for (const { name } of Object.values(checked.referenceMap)) {
-      if (name === 'params') return true;
       if (binds.has(name)) pending.push(binds.get(name));
     }
   }
-  return false;
+  return fields;
 }
+export const usesReviewSettings = bytes => usedReviewSettings(bytes).has('excludedProjects');
 
 export function preparePersonalReview(artifactBytes, options) {
   const invoke = preparePersonalReviewInvocation(artifactBytes, options);
-  return async (id, input, deadline, signal) => {
-    const { result, configDigest } = await invoke(id, input, deadline, signal);
+  const ranked = JSON.parse(artifactBytes).format === 'keir-artifact/6';
+  return async (id, { title, ...input }, deadline, signal) => {
+    const { result, configDigest } = await invoke(id, ranked ? { ...input, title } : input, deadline, signal);
     return configDigest === options?.configDigest ? result : undefined;
   };
 }
 
 // Classify a single side against its exact reviewed sections. The caller owns
 // the shared snapshot, authorization and deadline for the read.
-export function personalReviewReader(sections, evaluate) {
+export function personalReviewReader(sections, evaluate, ranked = false) {
   if (!validSections(sections)) throw new Error('Review sections are unavailable.');
   const sectionIds = new Set(sections.map(({ id }) => id));
   return async (task, deadline, signal) => {
@@ -179,22 +202,24 @@ export function personalReviewReader(sections, evaluate) {
     const { id, title, projectId, status, tags, hasDueDate, priority } = task;
     const reviewStatus = status === 'open' ? 'OPEN' : status === 'completed' ? 'COMPLETED' : undefined;
     let result;
-    try { result = await evaluate(id, { projectId, status: reviewStatus, tags, hasDueDate, priority }, deadline, signal); }
+    try { result = await evaluate(id, { projectId, status: reviewStatus, tags, hasDueDate, priority, ...(ranked && { title }) }, deadline, signal); }
     catch { /* A runtime failure is not a hidden result. */ }
     signal?.throwIfAborted();
-    if (deadline.clock.nowMs() >= deadline.expiresAtMs || !validPersonalReviewResult(result)) return { state: 'FAILED' };
+    if (deadline.clock.nowMs() >= deadline.expiresAtMs || !validPersonalReviewResult(result, ranked)) return { state: 'FAILED' };
     if (!result.visible) return { state: 'HIDDEN' };
     const { sectionId, reason } = result;
-    return sectionIds.has(sectionId) ? { state: 'SHOWN', sectionId, reason, sortKey: [title, id] } : { state: 'FAILED' };
+    return sectionIds.has(sectionId)
+      ? { state: 'SHOWN', sectionId, reason, sortKey: [title, id], ...(ranked && { output: result }) } : { state: 'FAILED' };
   };
 }
 
 // Collection metadata is part of the authorized host snapshot, never runtime input.
 export function evaluatePersonalReviewCollection({ snapshot, view, evaluate, authorize, assertCurrent, deadline, signal }) {
-  const read = personalReviewReader(view.sections, evaluate);
+  const ranked = view.collection.order.some(({ field }) => field === 'clientRank');
+  const read = personalReviewReader(view.sections, evaluate, ranked);
   return evaluateReviewCollection({
     snapshot: { records: snapshot.tasks, complete: !snapshot.truncated }, maxRecords: 250,
-    sections: view.sections, collection: view.collection, declarations: collectionFields,
+    sections: view.sections, collection: view.collection, declarations: ranked ? rankedCollectionDeclaration.fields : collectionFields,
     authorize, assertCurrent, deadline, signal,
     async evaluate(task, deadline, signal) {
       const outcome = await read(task, deadline, signal);

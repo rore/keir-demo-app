@@ -402,7 +402,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
   function currentPersonalReview(scope, source, labels) {
     try {
       const packet = preparationFor(scope);
-      const reviewScope = { ...scope, retainedReview: source.params === undefined };
+      const reviewScope = { ...scope, retainedReview: source.params === undefined,
+        rankedReview: source.programs.some(({ source }) => JSON.parse(source).language === 'keir/5') };
       const declarations = JSON.parse(readAuthoringCatalog(preparationAdapter, reviewScope)).entries;
       const { entries, semantics, problem } = packet.readHostSemantics(preparationAdapter.semantics(reviewScope), declarations);
       if (problem || !semantics) return null;
@@ -612,7 +613,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
      }
      const mismatches = proof.proposal.source.cases.flatMap((scenario, index) => scenario.expected.flatMap(({ step, facts }) => {
        const observed = proof.report.cases[index]?.rows.find(row => row.step === step);
-       return observed?.state === 'KNOWN' && validPersonalReviewResult(observed.facts) && json(facts) !== json(observed.facts)
+        return observed?.state === 'KNOWN' && validPersonalReviewResult(observed.facts, facts.clientRank !== undefined) && json(facts) !== json(observed.facts)
          ? [{ expected: facts, observed: observed.facts }] : [];
      }));
      return { status: 'CHECKED', ...cachePreview(context, proof, pending), changed: proof.proposal.changed, matchesLive: proof.matchesLive,

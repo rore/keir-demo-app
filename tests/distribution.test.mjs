@@ -35,9 +35,13 @@ test('runtime archive, lock integrity and installed bytes match staged provenanc
   const configured = JSON.parse(readFileSync('vendor/keir-0.6.0-configured-provenance.json'));
   assert.equal(configured.revision, '1092c49b441f68877cf6bb2e558e2c08d208ed3b');
   assert.equal(configured.sha256, 'sha256:efc4079947ec62b35c995bb4dd54785956a7f9d8dbd2b5d1ca57f6f46372ef52');
-  checkPackageArchive('@keir/runtime-node', '0.6.0', configured);
+  assert.equal('sha256:' + hash('sha256', readFileSync(`vendor/${configured.archive}`), 'hex'), configured.sha256);
   assert.deepEqual(configured.files.map(file => file.path).sort(),
     ['LICENSE', 'README.md', 'package.json', 'src/canonical.js', 'src/cel.js', 'src/index.js', 'src/mini-app.js', 'src/model.js', 'src/numeric.js', 'src/validation.js']);
+  const text = JSON.parse(readFileSync('vendor/keir-0.6.0-review-text-provenance.json'));
+  checkPackageArchive('@keir/runtime-node', '0.6.0', text);
+  assert.deepEqual(text.files.map(({ path }) => path).sort(), [...configured.files.map(({ path }) => path),
+    'src/UNICODE-LICENSE.txt', 'src/review-text.js', 'src/unicode-15.1.json'].sort());
 });
 
 test('a runtime check is shared within a synchronous batch and repeated across batches', t => {
@@ -153,7 +157,15 @@ test('authoring SDK archive, lock integrity and installed bytes match release pr
        const files = new Map([shared.files, nested.changedFiles, renewal.changedFiles, correction.changedFiles, collections.changedFiles,
          configuredReview.changedFiles]
          .flat().map(file => [file.path, file]));
-       checkPackageArchive('@keir/authoring', '0.1.3-configured-review', { ...configuredReview, files: files.values() });
+        assert.equal('sha256:' + hash('sha256', readFileSync(`vendor/${configuredReview.archive}`), 'hex'), configuredReview.sha256);
+        const text = JSON.parse(readFileSync('vendor/keir-authoring-0.1.3-review-text-provenance.json'));
+        const runtimeText = JSON.parse(readFileSync('vendor/keir-0.6.0-review-text-provenance.json'));
+        assert.equal(text.revision, runtimeText.revision);
+        assert.equal(text.sourceTree, runtimeText.sourceTree);
+        assert.equal(text.retainedPreparationPacket, configuredReview.preparationPacket);
+        assert.equal(text.files.find(({ path }) => path === 'dist/textManifest').sha256, text.preparationPacket);
+        for (const { path } of files.values()) assert.ok(text.files.some(file => file.path === path), path);
+        checkPackageArchive('@keir/authoring', '0.1.3-review-text', text);
 });
 
 test('the retained 0.5.1 runtime archive still matches its original release provenance', () => {

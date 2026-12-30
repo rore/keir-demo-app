@@ -4,10 +4,9 @@ The local Daymark Task view and shared Studio candidate installs these independe
 
 | Installed package | Provenance and checksums |
 | --- | --- |
-| `keir-runtime-node-0.6.0-configured.tgz` | [Runtime](../vendor/keir-0.6.0-configured-provenance.json) |
-| `keir-authoring-0.1.3-renewal-repair.tgz` | [Shared authoring SDK, compiler and assistant instructions](../vendor/keir-authoring-0.1.3-renewal-repair-provenance.json) |
-| `keir-authoring-0.1.3-correction-explanation.tgz` | [Shared authoring SDK with correction explanations](../vendor/keir-authoring-0.1.3-correction-explanation-provenance.json) |
+| `keir-runtime-node-0.6.0-review-text.tgz` | [Runtime](../vendor/keir-0.6.0-review-text-provenance.json) |
+| `keir-authoring-0.1.3-review-text.tgz` | [SDK, compiler and assistant instructions](../vendor/keir-authoring-0.1.3-review-text-provenance.json) |
 
-Daymark loads the verified instructions from the installed SDK. New proposals use the shared edition-9 preparation packet, including for Task views with editable settings, with producer `keir-compiler-java/0.7.0`. Saved revisions retain their original preparation and configuration pins.
+Daymark loads the pinned instructions from the installed SDK. Ranked title views use edition 12 and producer `keir-compiler-java/0.8.0`. Other Task views can still use the configured edition 11 profile. Saved revisions retain their original preparation and configuration pins.
 
 See [Run Daymark](running.md) for setup and the [test guide](../tests/README.md) to verify the installed packages.

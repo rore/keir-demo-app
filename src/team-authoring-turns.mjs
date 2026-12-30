@@ -64,7 +64,15 @@ function shownChange(claim, source, text, references) {
       || ids.some(id => !matched?.matched.some(project => project.projectId === id))) reject();
   const next = [...original.filter(id => !includeProjects.includes(id)), ...excludeProjects.filter(id => !original.includes(id))];
   if (next.length > 8 || isDeepStrictEqual(original, next)) reject();
-  return { excludedProjects: next };
+  return { ...source.params, excludedProjects: next };
+}
+
+// Local settings stay in the exact server-side edit base. A later Send may
+// describe the deployed mode and exclusions without sharing private search terms.
+function providerReviewSource(source) {
+  if (!source?.params || !Object.hasOwn(source.params, 'terms')) return source;
+  const { terms: _privateTerms, ...params } = source.params;
+  return { ...source, params };
 }
 function verificationWithdrawn(row, message) {
   const { withdrawnOffer, offerDiagnostic } = JSON.parse(row.state);
@@ -547,8 +555,8 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
         const offer = latestOffer?.offer;
         if (!offer || previousWithdrawal || offerReceipt(prior, latestOffer)?.revisionId
             || offer.hostId !== adapter.id || !canExport(offer.source, entries)) return null;
-        const { agreement, programs, cases, view } = offer.source;
-        return { agreement, programs, cases, ...(view && { view }) };
+         const { agreement, programs, cases, view } = offer.source;
+         return { agreement, programs, cases, ...(view && { view }) };
       }
       const saved = new Set();
       for (const { payload } of transcriptRows()) {
@@ -558,7 +566,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
         if (id === previousWithdrawal || offer.kind !== PREPARED_MINI_APP || offer.hostId !== adapter.id || saved.has(digest(json(offer)))
             || !canExport(offer.source, entries)) return null;
          const { agreement, programs, cases, view, params } = offer.source;
-         return { agreement, programs, cases, ...(view && { view, params: params ?? null }) };
+          return providerReviewSource({ agreement, programs, cases, ...(view && { view, params: params ?? null }) });
       }
       return null;
     };
@@ -612,7 +620,8 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
              }) } }),
            ...(projectReferences && { projectReferences }),
           ...(isolationDeclarations && { isolation: { ...isolationDeclarations, ...(caseFacts && { facts: caseFacts }) } }),
-           ...(packet ? { base: baseRef, ...(editSource ? { editSource } : { prior }), selection: status.selection, draft: status.draft, ...(priorUnavailable && { priorUnavailable }),
+            ...(packet ? { base: baseRef, ...(editSource ? { editSource: providerReviewSource(editSource) } : { prior: providerReviewSource(prior) }),
+               selection: status.selection, draft: status.draft, ...(priorUnavailable && { priorUnavailable }),
               ...(status.liveDiffers && !liveRules && { liveRulesOmitted: true }) }
             : { preparation: 'UNAVAILABLE' }), ...(options.explainOnly && { explainOnly: true }) };
          const unsavedProposal = packet && !priorUnavailable && editSource?.kind !== 'proposal' && readUnsaved(declarations.entries);

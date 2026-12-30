@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { CONFIGURED_REVIEW_PACKET_PIN } from '@keir/authoring/preparation-packet';
+import { CONFIGURED_REVIEW_PACKET_PIN, REVIEW_TEXT_PACKET_PIN } from '@keir/authoring/preparation-packet';
 import { readAuthoringConfig, readSetupConfig, LEGACY_OPENAI_RESERVE_MICROS, REPRICED_OPENAI_RESERVE_MICROS } from '../src/authoring-config.mjs';
 import { createAuthoringSettings } from '../src/authoring-settings.mjs';
 import { createAuthoringProvider } from '../src/authoring-provider.mjs';
@@ -13,6 +13,7 @@ import { PERSONAL_REVIEW_SAMPLE_PROJECT, PERSONAL_REVIEW_SECOND_SAMPLE_PROJECT }
 import { teamProjectService } from '../src/team-native.mjs';
 import { candidateArgs, requestTool } from './fixtures/candidate-wire.mjs';
 import { openStudio, settled, studioInput, studioPath, textReply, until } from './fixtures/scoped-studio.mjs';
+import { hiddenRankedFacts, rankedFacts, rankedReply, rankedRequest, rankedTitles, rankingCriteria } from './fixtures/ranked-review.mjs';
 
 const config = (maxUsd = '2', key = 'synthetic-key') => readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
   KEIR_AI_MAX_USD: maxUsd, OPENAI_API_KEY: key });
@@ -427,6 +428,103 @@ test('Studio checks and applies latest completions, and Tasks only opens display
   assert.equal(dispatches, 3);
 });
 
+test('Studio ranks checked title matches and saves new terms and match mode without AI', async t => {
+  const db = openData(':memory:'), tasks = taskService(db);
+  const projectId = tasks.createProject('maya', { name: 'Client work' }).id;
+  for (const { id } of db.prepare("SELECT id FROM projects WHERE owner_id=? AND mode='PERSONAL' AND id<>?").all('maya', projectId))
+    tasks.deleteProject('maya', id);
+  for (const [, title] of rankedTitles) await tasks.createTask('maya', { projectId, title }, { operationId: randomUUID() });
+  const criteria = rankingCriteria;
+  const privateTerm = 'privatesubstringfixture\nlocal';
+  let calls = 0;
+  const { app, login } = await openStudio(db, { authoring: { config: config(), async fetchImpl(_url, { body }) {
+    const request = JSON.parse(body);
+    const { currentContext, currentUserMessage } = JSON.parse(request.input.find(message => message.role === 'user').content);
+    calls++;
+    if (currentUserMessage === 'Is this exact view in use?') {
+      assert.ok(currentContext.editSource);
+      assert.ok(!Object.hasOwn(currentContext.editSource.params, 'terms'));
+      assert.ok(!body.includes('privatesubstringfixture'));
+      return textReply('This is the saved view in use.');
+    }
+    if (calls !== 1) return textReply('The example could not be checked.');
+    return rankedReply(request, currentContext);
+  } } });
+  t.after(async () => { await app.close(); db.close(); });
+  const maya = await login('maya');
+  const request = async (path, payload) => {
+    const response = await maya(path, payload);
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json();
+  };
+  const { extensionId } = await request('/api/shared-studio/new-personal', {
+    operationId: randomUUID(), kind: 'personal-review', name: 'Client work first',
+  });
+  const path = studioPath(`PERSONAL:${extensionId}`), review = `/api/personal-review/${extensionId}`;
+  await request(`${path}/turn`, studioInput({ text: rankedRequest }));
+  const conversation = await until(async () => {
+    const { conversation } = await request(path);
+    if (conversation.status !== 'RUNNING') return conversation;
+  });
+  const { runId, version, offer } = conversation;
+  assert.ok(offer, JSON.stringify(JSON.parse(db.prepare('SELECT state FROM authoring_conversations WHERE id=?').get(conversation.id).state).offerDiagnostic));
+  const preview = await request(`${path}/suggestion-preview?${new URLSearchParams({ runId, version, offerDigest: offer.digest })}`);
+  const titles = result => result.sections.flatMap(({ tasks }) => tasks.map(({ title }) => title));
+  assert.deepEqual(titles(preview.results), ['Send proposal', 'Write renewal', 'Buy supplies', 'Review proposals', 'Sign contract']);
+  await request(`${path}/apply-suggestion`, { token: preview.token, operationId: randomUUID(),
+    runId, expectedVersion: version, offerDigest: offer.digest });
+  const { versions: [{ id }] } = await request(review);
+  const revision = id => request(`/api/extensions/${extensionId}/revisions/${id}`);
+  const live = await revision(id);
+  const approval = id => db.prepare('SELECT * FROM extension_approvals WHERE revision_id=?').get(id);
+  const originalApproval = approval(id);
+  assert.equal(live.sourceBundle.preparation, REVIEW_TEXT_PACKET_PIN);
+  const settings = await request(`${review}/settings`);
+  assert.deepEqual(settings.criteria, criteria);
+  const input = { revisionId: id, draftVersion: settings.draftVersion, generation: settings.generation, excludedProjects: [],
+    criteria: { ...criteria, terms: [...criteria.terms, 'contract'] } };
+  assert.equal((await maya(`${review}/settings-preview`, { ...input, criteria: { ...criteria, terms: ['two words'] } })).statusCode, 400);
+  const change = async matching => {
+    const { questions } = await request(`${review}/settings-preview`, input);
+    const expectations = questions.map(({ caseId, step }) => ({ caseId, step,
+      facts: step === 'Done' ? hiddenRankedFacts : rankedFacts(matching.has(step) ? '0' : '1') }));
+    return request(`${review}/settings-preview`, { ...input, expectations });
+  };
+  const wrong = await change(new Set(['Proposal', 'Renewal']));
+  assert.equal(wrong.eligible, false);
+  const checked = await change(new Set(['Proposal', 'Renewal', 'Contract']));
+  assert.equal(checked.canApply, true, JSON.stringify(checked));
+  assert.deepEqual(titles(checked.results), ['Send proposal', 'Sign contract', 'Write renewal', 'Buy supplies', 'Review proposals']);
+  const saved = await request(`${review}/settings-apply`, { token: checked.token, operationId: randomUUID() });
+  assert.deepEqual((await revision(saved.revisionId)).artifacts, live.artifacts);
+  const next = await request(`${review}/settings`);
+  Object.assign(input, { revisionId: saved.revisionId, draftVersion: next.draftVersion, generation: next.generation,
+    criteria: { ...input.criteria, terms: [...input.criteria.terms, privateTerm], mode: 'SUBSTRING' } });
+  const substring = await change(new Set(['Plural', 'Proposal', 'Renewal', 'Contract']));
+  assert.deepEqual(titles(substring.results), ['Review proposals', 'Send proposal', 'Sign contract', 'Write renewal', 'Buy supplies']);
+  const switched = await request(`${review}/settings-apply`, { token: substring.token, operationId: randomUUID() });
+  assert.deepEqual((await revision(switched.revisionId)).artifacts, live.artifacts);
+  assert.notEqual(approval(switched.revisionId).evidence_id, originalApproval.evidence_id);
+  assert.deepEqual(titles(await request(`${review}/revisions/${switched.revisionId}`)), titles(substring.results));
+  const after = await request(`${review}/settings`);
+  assert.deepEqual(after.criteria.terms, [...criteria.terms, 'contract', privateTerm]);
+  assert.equal(calls, 1);
+  const current = await request(path);
+  await request(`${path}/turn`, studioInput({ text: 'Is this exact view in use?',
+    expectedVersion: current.conversation.version, expectedDraftVersion: after.draftVersion,
+    shown: { kind: 'live', id: switched.revisionId } }));
+  await settled(maya, path, 'IDLE');
+  await request(`${review}/restore`, { revisionId: id, draftVersion: after.draftVersion, generation: after.generation });
+  assert.deepEqual(approval(id), originalApproval);
+  assert.deepEqual(titles(await request(`${review}/revisions/${id}`)), titles(preview.results));
+  const oversize = await tasks.createTask('maya', { projectId, title: 'proposal ' + '測'.repeat(100) }, { operationId: randomUUID() });
+  const incomplete = await request(`${review}/revisions/${id}`);
+  assert.equal(incomplete.failed, 1);
+  assert.equal(incomplete.truncated, true);
+  assert.equal((await maya(`${review}/revisions/${id}/tasks/${oversize.id}`)).statusCode, 503);
+  assert.equal(calls, 2);
+});
+
 test('Personal Task view inspection names the authorized view and keeps the exact proposal', async t => {
   const db = openData(':memory:'), requests = [];
   const name = 'Due date check', sibling = 'Weekly review', foreign = 'Another account’s view';
@@ -479,7 +577,7 @@ test('Personal Task view inspection names the authorized view and keeps the exac
   assert.ok(original);
   // The original authenticated meaning and stored rule wording stay readable under the display change.
   const { source } = JSON.parse(original.payload).offer;
-   assert.equal(source.semantics.version, 2);
+   assert.equal(source.semantics.version, 3);
    assert.match(source.semantics.digest, /^sha256:[a-f0-9]{64}$/);
   assert.equal(source.review.rules[0].event, 'Show tasks in Weekly review');
   assert.deepEqual((await maya(base)).json().conversation.offer, prepared.offer);

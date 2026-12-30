@@ -13,8 +13,9 @@ import { PREPARED_MINI_APP, PreparationError } from './mini-app-preparation.mjs'
 import { checkReceipt } from '@keir/authoring/verification';
 import { collectionExampleFacts } from '@keir/authoring/review-collection';
 import { daymarkSemantics, requireCompatibleSemantics, semanticsStatus } from './host-semantics.mjs';
-import { PERSONAL_REVIEW, PERSONAL_REVIEW_SAMPLE_PROJECT, personalCollectionDeclaration, reviewProjectPresentation, unavailableReviewProject,
-  reviewSettingsProjects, usesReviewSettings, validPersonalReviewResult } from './personal-review.mjs';
+import { PERSONAL_REVIEW, PERSONAL_REVIEW_SAMPLE_PROJECT, personalCollectionDeclaration, rankedCollectionDeclaration,
+  reviewProjectPresentation, unavailableReviewProject, reviewSettingsProjects, usesReviewSettings, validPersonalReviewResult,
+  validRankingSettings } from './personal-review.mjs';
 
 const conflict = () => { throw new AppError(409, 'This extension changed. Review the current version before trying again.'); };
 const completeDraftExamples = item => !item?.miniApp || completeNativeExamples(item.sourceBundle, item.miniApp.manifest);
@@ -670,7 +671,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
           WHERE owner_id=? AND extension_id=?) ORDER BY rowid DESC LIMIT 1`)
         .get(owner, active.revision_id ?? '', owner, extensionId);
       const priorRow = prior && revision(owner, prior.id, extensionId), priorSource = priorRow && stored(priorRow)?.sourceBundle;
-      const excludedProjects = item.miniApp.params.excludedProjects;
+      const { excludedProjects, ...criteria } = item.miniApp.params;
       const priorProjects = priorSource?.params?.excludedProjects ?? null;
       const projects = reviewSettingsProjects(db, owner, excludedProjects);
       const priorLabels = priorProjects && reviewProjectPresentation(db, owner, priorSource).labels;
@@ -687,27 +688,33 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
           && api.semanticsCurrent(extensionId, item.sourceBundle)
           && !unavailableReviewProject(db, owner, item.sourceBundle.programs, item.sourceBundle.cases, item.sourceBundle.params)
           && json(item.sourceBundle.selectionBase?.[PERSONAL_REVIEW]) === json(api.preparedSelection(owner, PERSONAL_REVIEW, extensionId)),
-        excludedProjects, projects, restore };
+        excludedProjects, projects, restore, ...(item.miniApp.ranked && { criteria }) };
     },
     async prepareReviewSettings(owner, extensionId, input, authorize, signal) {
-      const { revisionId, draftVersion, generation, excludedProjects, expectations } = input ?? {};
-      if (!input || Object.keys(input).length !== (expectations === undefined ? 4 : 5)
+      const { revisionId, draftVersion, generation, excludedProjects, expectations, criteria } = input ?? {};
+      if (!input || Object.keys(input).length !== 4 + Number(Object.hasOwn(input, 'criteria')) + Number(expectations !== undefined)
           || typeof revisionId !== 'string' || !Number.isSafeInteger(draftVersion) || !Number.isSafeInteger(generation)
           || !Array.isArray(excludedProjects) || excludedProjects.length > 8 || excludedProjects.some(id => typeof id !== 'string')
           || new Set(excludedProjects).size !== excludedProjects.length
           || expectations !== undefined && (!Array.isArray(expectations) || expectations.length > 128
             || expectations.some(value => !value || Object.keys(value).length !== 3 || typeof value.caseId !== 'string'
-              || typeof value.step !== 'string' || !validPersonalReviewResult(value.facts))))
+              || typeof value.step !== 'string')))
         throw new AppError(400, 'Send the exact view and up to eight Personal projects.');
       const settings = api.reviewSettings(owner, extensionId, revisionId);
       if (!settings || settings.draftVersion !== draftVersion || settings.generation !== generation) conflict();
       const item = stored(revision(owner, revisionId, extensionId));
       if (!canForkReviewSettings(item.sourceBundle)) conflict();
-      const params = { excludedProjects };
+      const ranked = !!item.miniApp.ranked;
+      if (ranked ? !validRankingSettings(criteria) : Object.hasOwn(input, 'criteria'))
+        throw new AppError(400, 'Use up to eight nonblank search terms. In whole-word mode, enter one word per term.');
+      if (expectations?.some(value => !validPersonalReviewResult(value.facts, ranked)))
+        throw new AppError(400, 'Choose a valid expected result for each example.');
+      const params = { excludedProjects, ...(ranked && criteria) };
+      const criteriaChanged = ranked && json(criteria) !== json(settings.criteria);
       const original = item.sourceBundle, { programs, view } = original;
       const added = excludedProjects.filter(id => !settings.excludedProjects.includes(id));
       const removed = settings.excludedProjects.filter(id => !excludedProjects.includes(id));
-      if (!added.length && !removed.length) throw new AppError(400, 'Choose different excluded projects.');
+      if (!added.length && !removed.length && !criteriaChanged) throw new AppError(400, 'Change the view settings first.');
       const selectionBase = api.preparedSelections(owner, extensionId);
       const fence = () => {
         authorize(); abort(signal);
@@ -715,10 +722,10 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         if (!current || json(current) !== json(settings) || unavailableReviewProject(db, owner, programs, original.cases, params)) conflict();
       };
       fence();
-      const hidden = { visible: false, sectionId: '', reason: '' };
+      const hidden = { visible: false, sectionId: '', reason: '', ...(ranked && { clientRank: '1' }) };
       const affected = [...added, ...removed];
       const comparison = structuredClone(original.cases.filter(scenario =>
-        scenario.actions.some(action => affected.includes(action.args.projectId))));
+        criteriaChanged || scenario.actions.some(action => affected.includes(action.args.projectId))));
       const cases = structuredClone(original.cases), questions = [], changed = [];
       const remembered = [];
       for (const { id } of db.prepare(`SELECT r.id FROM extension_revisions r JOIN extension_revision_links l ON l.revision_id=r.id
@@ -733,9 +740,10 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       const supplied = new Map((expectations ?? []).map(answer => [answerKey(answer), answer.facts]));
       const adapt = (scenario, action, expected) => {
         const { projectId, ...task } = action.args, before = expected.facts;
-        if (!added.includes(projectId) && !removed.includes(projectId)) return;
+        const excluded = excludedProjects.includes(projectId);
+        if (!criteriaChanged && !added.includes(projectId) && !removed.includes(projectId)) return;
         let facts = hidden;
-        if (removed.includes(projectId)) {
+        if (!excluded) {
           const known = remembered.filter(example => example.id === scenario.id && json(example.initial) === json(scenario.initial)
             && json(example.actions) === json(scenario.actions))
             .flatMap(example => example.expected.filter(row => row.step === expected.step).map(row => row.facts));
@@ -746,8 +754,8 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
               return exact.length && exact.every(value => value.reason === exact[0].reason) ? [[id, exact[0].reason]] : [];
             });
             const question = { caseId: scenario.id, step: expected.step, before, task: {
-              ...task, project: settings.projects.find(project => project.id === projectId)?.name,
-            }, reasons: Object.fromEntries(reasons) };
+               ...task, project: settings.projects.find(project => project.id === projectId)?.name,
+            }, reasons: Object.fromEntries(reasons), ...(ranked && { title: task.collection?.keys.title }) };
             questions.push(question);
             facts = supplied.get(answerKey(question));
             if (!facts) return;
@@ -791,7 +799,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         // Project the independently fixed expected rows, before running either configuration.
         for (const scenario of [...cases, ...comparison]) {
           const rows = scenario.expected.map(({ step, facts }) => ({ step, facts, state: 'KNOWN' }));
-          scenario.collectionExpected = collectionExampleFacts(view, personalCollectionDeclaration, scenario.actions, rows);
+          scenario.collectionExpected = collectionExampleFacts(view, ranked ? rankedCollectionDeclaration : personalCollectionDeclaration, scenario.actions, rows);
           if (!scenario.collectionExpected) throw new AppError(422, 'The affected collection example is invalid. Revise it in Studio.');
         }
       }

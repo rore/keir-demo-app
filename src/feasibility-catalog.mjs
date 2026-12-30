@@ -18,8 +18,11 @@ function definitionsFor(target, legacyPrepared) {
 
 // Publish a bounded subset of the native definitions. The scoped turn authorizes
 // the target before every read; the catalog contains declarations, not task data.
-export function daymarkFeasibilityCatalog({ target, legacyPrepared, personalReview, retainedReview = false }) {
-  const definitions = personalReview ? [personalReviewDefinition(!retainedReview)] : definitionsFor(target, legacyPrepared);
+export function daymarkFeasibilityCatalog({ target, legacyPrepared, personalReview, retainedReview = false, rankedReview }) {
+  const definitions = personalReview
+    ? [...(rankedReview === true ? [] : [personalReviewDefinition(!retainedReview)]),
+      ...(!retainedReview && rankedReview !== false ? [personalReviewDefinition(true, true)] : [])]
+    : definitionsFor(target, legacyPrepared);
   const entries = definitions.map(({ dcmBytes, pins }) => {
     const { format, domain, types, entrypoints, capabilities, params } = JSON.parse(dcmBytes);
     return { model: pins.modelRef, format, domain, types, entrypoints, capabilities, ...(params !== undefined && { params }) };
@@ -29,7 +32,7 @@ export function daymarkFeasibilityCatalog({ target, legacyPrepared, personalRevi
 
 export function daymarkPublishedDefinition(target, model, entrypoint) {
   if (target.startsWith('PERSONAL:')) {
-    if (entrypoint === PERSONAL_REVIEW) return [personalReviewDefinition(), personalReviewDefinition(true)]
+    if (entrypoint === PERSONAL_REVIEW) return [personalReviewDefinition(), personalReviewDefinition(true), personalReviewDefinition(true, true)]
       .find(({ pins }) => pins.modelRef.digest === model);
   }
   return definitionsFor(target).find(({ pins }) => pins.modelRef.digest === model && pins.hook === entrypoint);
@@ -74,7 +77,7 @@ export function daymarkExampleWords(db, scope) {
   if (scope.personalReview) return {
     operations: { 'tasks.review': 'Review a sample task', 'tasks.reviewCollection': 'Review a sample task' },
     fields: { projectId: 'project', status: 'status', tags: 'tags', hasDueDate: 'has a due date', priority: 'priority',
-      visible: 'shown', sectionId: 'section', reason: 'reason' },
+      visible: 'shown', sectionId: 'section', reason: 'reason', clientRank: 'client-work rank' },
     outcome: { visible: { true: 'shown', false: 'hidden' }, sectionId: true, reason: true },
   };
   const people = daymarkNames(db, scope).UserId, priority = { low: 'low', normal: 'normal', high: 'high' };
@@ -103,7 +106,7 @@ export function daymarkExampleWords(db, scope) {
 export function daymarkCaseFacts({ target, personalReview }) {
   if (personalReview) return {
     operations: 'With view.collection, every case must include collectionExpected and every action must use tasks.reviewCollection, even for a case that only shows visibility. Without view.collection, use tasks.review and omit collectionExpected. Each action evaluates one supplied sample task without reading or changing saved tasks.',
-    facts: 'Expect the exact visible, sectionId and reason. Hidden tasks return false and two empty strings. Visible tasks return a reviewed section ID and a reason.',
+    facts: 'Expect the exact visible, sectionId and reason. Hidden tasks return false and two empty strings. Visible tasks return a reviewed section ID and a reason. With the ranked model also expect clientRank as a string: "0" for a text match or "1" otherwise.',
     start: 'Use an empty initial state.',
     sampleProject: `Use ${PERSONAL_REVIEW_SAMPLE_PROJECT} for ordinary sample tasks. Use ${PERSONAL_REVIEW_SECOND_SAMPLE_PROJECT} for a second synthetic collection group. Never use these IDs as program literals or settings.`,
     completionTime: 'In collection examples, supply a completion time for every completed task. Use null only for open tasks.',
