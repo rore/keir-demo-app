@@ -208,6 +208,7 @@ test('Studio sends explain-only without preparation and binds its options to rep
 });
 
 test('Studio checks and applies latest completions, and Tasks only opens displayed members', async t => {
+  const nextRequest = 'Show my open tasks in High, Normal, then Low priority. Within each priority, put the earliest due date first and undated tasks last. Do not show completed tasks.';
   const db = openData(':memory:'), tasks = taskService(db);
   const seeded = db.prepare('SELECT id FROM projects WHERE owner_id=?').get('maya');
   const work = tasks.createProject('maya', { name: 'Work' }).id;
@@ -230,11 +231,12 @@ test('Studio checks and applies latest completions, and Tasks only opens display
   const { app, login } = await openStudio(db, { authoring: { config: config(), async fetchImpl(_url, { body }) {
     dispatches++;
     const request = JSON.parse(body);
-    const { currentUserMessage, currentContext: { entries: [entry], base, snapshot, isolation } } =
+    const { currentUserMessage, currentContext: { entries: [entry], base, snapshot, isolation, semantics } } =
       JSON.parse(request.input.find(message => message.role === 'user').content);
     const entrypoint = 'PersonalReview';
     assert.equal(isolation.collection.entrypoint, entrypoint);
-    const next = currentUserMessage.startsWith('Show what');
+    const next = currentUserMessage === nextRequest;
+    assert.match(semantics.limits.join(' '), /all requested collection sort keys tie, Daymark automatically uses ascending task ID/);
     const section = next ? { id: 'next', label: 'Next tasks' } : { id: 'done', label: 'Completed' };
     const visible = { visible: true, sectionId: section.id, reason: next ? 'Open task' : 'Completed task' };
     const hidden = { visible: false, sectionId: '', reason: '' };
@@ -349,7 +351,7 @@ test('Studio checks and applies latest completions, and Tasks only opens display
     operationId: randomUUID(), kind: 'personal-review', name: 'Next tasks',
   });
   const nextPath = studioPath(`PERSONAL:${nextId}`);
-  await get(`${nextPath}/turn`, studioInput({ text: 'Show what I need to do next: high, normal, low; earliest due first, undated last.' }));
+  await get(`${nextPath}/turn`, studioInput({ text: nextRequest }));
   const nextOffer = await settled(maya, nextPath, 'AWAITING_USER');
   const nextPreview = await get(`${nextPath}/suggestion-preview?${new URLSearchParams({
     runId: nextOffer.runId, version: nextOffer.version, offerDigest: nextOffer.offer.digest,
