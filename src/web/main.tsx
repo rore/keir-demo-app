@@ -8,6 +8,7 @@ import type { ActiveTeam } from "./SharedCompletionStudio";
 import Customizations, { CustomizationsPage } from "./Customizations";
 import TeamCapability from "./TeamCapability";
 import PersonalReview, { type PersonalReviewResult } from "./PersonalReview";
+import { TaskImpactPreview } from "./TaskImpactPreview";
 import { normalizeTaskTags } from "../task-workflow-values.mjs";
 
 type User = { id: string; name: string; description?: string };
@@ -1657,6 +1658,8 @@ function Workspace({
             </div>
           ) : project ? (
             <>
+              {project.mode !== "TEAM" && tasks.length > 0 && <TaskImpactPreview key={session.contextToken + project.id} tasks={tasks}
+                request={(body, signal) => request("task-impact/preview", "POST", body, AbortSignal.any([signal, lifetime.current.signal]))} />}
               <div className="list-heading">
                 <h2>
                    Open tasks <span>{open.length}</span>

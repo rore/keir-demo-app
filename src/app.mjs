@@ -23,6 +23,7 @@ import { daymarkCaseFacts, daymarkFeasibilityCatalog, daymarkExampleWords, dayma
 import { rankedCollectionIsolation, personalGuardIsolation, personalMiniAppIsolation, teamNestedIsolation, teamMiniAppIsolation, validateTeamMiniAppSize } from './mini-app-native-check.mjs';
 import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
 import { daymarkSemantics, semanticsInUse } from './host-semantics.mjs';
+import { createTaskImpactPreview } from './task-impact-preview.mjs';
 import { compareReviewRows } from '@keir/authoring/review-comparison';
 import { PERSONAL_REVIEW, comparePersonalReviewCollections, evaluatePersonalReview, evaluatePersonalReviewPair, evaluatePersonalReviewPresentation,
   preparePersonalReview } from './personal-review.mjs';
@@ -60,6 +61,7 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
   const shared = createSharedCompletion({ db, lifecycle, teamCapability: capability, guard, writeReply: sharedCompletionWriteReply });
   const team = createTeamRuntime({ db, sharedCompletion: shared });
   const service = taskService(db, { guard, team, sharedCompletion: shared });
+  const previewTaskImpact = createTaskImpactPreview({ db });
   const teamProjects = teamProjectService(db);
   const effects = createTaskDispatcher({ db, lifecycle, guard });
   app.decorate('semanticsInUse', () => semanticsInUse(db, scopedSemantics, miniAppHost));
@@ -405,6 +407,11 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     if (!request.body || Object.keys(request.body).length !== 3 || typeof revisionId !== 'string'
         || !Number.isSafeInteger(draftVersion) || !Number.isSafeInteger(generation)) throw new AppError(400, 'Use the exact saved view and version.');
     return lifecycle.restoreReview(owner, request.params.extensionId, { revisionId, draftVersion, generation }, () => authorize(request));
+  });
+  app.post('/api/task-impact/preview', { bodyLimit: 24576 }, (request, reply) => {
+    noQuery(request);
+    const owner = authorize(request).userId;
+    return withSignal(request, reply, signal => previewTaskImpact(owner, request.body, () => authorize(request), signal));
   });
   app.get('/api/personal-review/:extensionId/revisions/:revisionId', async (request, reply) => {
     noQuery(request);

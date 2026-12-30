@@ -3,7 +3,9 @@ import { mkdtempSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:net';
+import { randomUUID } from 'node:crypto';
 import { start } from '../../src/server.mjs';
+import { taskService } from '../../src/data.mjs';
 import { openWorkspaceTool, switchPerson } from '../fixtures/workspace-ui.mjs';
 
 async function freePort() {
@@ -40,6 +42,34 @@ async function newProject(page, name, mobile = false) {
 const searchRequest = /\/api\/projects\/[^/]+\/tasks\/search(?:\?|$)/;
 const searchHeading = page => page.getByRole('heading', { name: 'Search results', exact: true });
 const taskButton = (page, name) => page.getByRole('button', { name, exact: true });
+
+test('Personal Tasks shows exact tag impact without changing the selected tasks', async ({ page, demo }) => {
+  await page.setViewportSize({ width: 390, height: 664 });
+  await page.goto(demo.origin);
+  await signIn(page, 'Maya');
+  await newProject(page, 'Preview work');
+  const db = demo.db;
+  const projectId = db.prepare('SELECT id FROM projects WHERE name=?').get('Preview work').id;
+  const tasks = taskService(db);
+  await tasks.createTask('maya', { projectId, title: 'Send proposal' }, { operationId: randomUUID() });
+  await tasks.createTask('maya', { projectId, title: 'Review proposals' }, { operationId: randomUUID() });
+  const rows = db.prepare('SELECT id, tags FROM tasks WHERE project_id=? ORDER BY id');
+  const before = rows.all(projectId);
+  await page.reload();
+  await page.getByRole('combobox', { name: 'Project', exact: true }).selectOption({ label: 'Preview work' });
+  await expect(page.getByRole('heading', { name: 'Preview work', level: 1 })).toBeVisible();
+  await page.getByText('Preview adding a tag', { exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Send proposal', exact: true }).check();
+  await page.getByRole('checkbox', { name: 'Review proposals', exact: true }).check();
+  await page.getByRole('textbox', { name: 'Tag to add' }).fill('Evidence');
+  await page.getByRole('textbox', { name: 'Filter titles by a term (optional)' }).fill('proposal');
+  await taskButton(page, 'Preview tag changes').click();
+  const result = page.getByRole('region', { name: 'Tag impact preview' });
+  await expect(result.getByRole('status')).toHaveText('Preview complete. No tasks changed.');
+  await expect(result.getByText('No tags → evidence', { exact: true })).toBeVisible();
+  await expect(result.getByText('Doesn’t match: 1', { exact: true })).toBeVisible();
+  expect(rows.all(projectId)).toEqual(before);
+});
 async function search(page, text, tag = '') {
   await page.getByLabel('Search tasks', { exact: true }).fill(text);
   await openWorkspaceTool(page, '.task-filter');

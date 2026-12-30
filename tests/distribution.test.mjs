@@ -165,7 +165,18 @@ test('authoring SDK archive, lock integrity and installed bytes match release pr
         assert.equal(text.retainedPreparationPacket, configuredReview.preparationPacket);
         assert.equal(text.files.find(({ path }) => path === 'dist/textManifest').sha256, text.preparationPacket);
         for (const { path } of files.values()) assert.ok(text.files.some(file => file.path === path), path);
-        checkPackageArchive('@keir/authoring', '0.1.3-review-text', text);
+         assert.equal('sha256:' + hash('sha256', readFileSync(`vendor/${text.archive}`), 'hex'), text.sha256);
+         const preview = JSON.parse(readFileSync('vendor/keir-authoring-0.1.3-effect-preview-provenance.json'));
+         assert.equal(preview.compilerAndRuntimeRevision, text.revision);
+         assert.equal(preview.preparationPacket, text.preparationPacket);
+         assert.equal(preview.retainedPreparationPacket, text.retainedPreparationPacket);
+         const retainedFiles = new Map(preview.files.map(({ path, sha256 }) => [path, sha256]));
+         for (const { path, sha256 } of text.files) {
+           if (path === 'README.md' || path === 'package.json') assert.ok(retainedFiles.has(path));
+           else assert.equal(retainedFiles.get(path), sha256, path);
+         }
+         assert.ok(retainedFiles.has('effect-preview.mjs'));
+         checkPackageArchive('@keir/authoring', '0.1.3-effect-preview', preview);
 });
 
 test('the retained 0.5.1 runtime archive still matches its original release provenance', () => {
