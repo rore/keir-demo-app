@@ -99,7 +99,7 @@ export function daymarkExampleWords(db, scope) {
   };
 }
 
-// How the isolated examples run, plus Daymark's default for authoring a dependent action.
+// How the isolated examples run.
 export function daymarkCaseFacts({ target, personalReview }) {
   if (personalReview) return {
     operations: 'tasks.review evaluates one independently supplied sample task per action. It does not read or change saved tasks.',
@@ -118,8 +118,7 @@ export function daymarkCaseFacts({ target, personalReview }) {
     message: 'An empty text when the action succeeds. When a rule declines it, exactly the message that rule returns.',
     createdDetails: `Describes only a task that the rule created during this action. If the rule created none, createdDetails has no fields and createdTitle is an empty text. If it created one, all fields are present, with an empty text for no ${team ? 'notes, due date or assignee. linked is true only when the program supplied parentTaskId' : 'notes or due date'}.`,
     ...(team && {
-      missingSourceValue: 'If a successful read of the current task after save lacks a value the requested action needs to copy, use an explicit supported fallback if the person requested one. Otherwise leave the original task saved and skip only the action that needs that value. State this limit in the agreement. Do not treat a failed read as a missing value or weaken a guarantee the person asked for.',
-      timingExample: `${TEAM_SAVE_THEN_CLEAR_DUE} is an isolated example action only. Use a dated save to check what the rule does if the date is removed before it runs.`,
+      timingExample: `${TEAM_SAVE_THEN_CLEAR_DUE} saves a dated task and clears the date before TaskCreated runs.`,
       statusCode: '201 for a saved task, 200 for a completed task, 422 when a rule declines the action, 403 when that member may not complete the task. A declined save has status NOT_SAVED, an empty dueAt and the tags exactly as written in args; a declined completion leaves the task OPEN.',
     }),
   };

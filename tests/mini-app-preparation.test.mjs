@@ -1061,7 +1061,11 @@ test('case facts match the isolated checks they describe', () => {
   for (const target of ['TEAM:x', 'PERSONAL:x']) {
     const facts = daymarkCaseFacts({ target });
     assert.ok(facts.times.includes(CHECK_ADDED_AT) && facts.times.includes(CHECK_COMPLETED_AT));
-    assert.equal(Object.hasOwn(facts, 'missingSourceValue'), target.startsWith('TEAM:'));
+    assert.equal(Object.hasOwn(facts, 'timingExample'), target.startsWith('TEAM:'));
   }
-  assert.equal(Object.hasOwn(daymarkCaseFacts({ target: 'PERSONAL:x', personalReview: true }), 'missingSourceValue'), false);
+  for (const personalReview of [false, true]) {
+    const scope = { target: 'PERSONAL:x', personalReview };
+    assert.equal(Object.hasOwn(daymarkCaseFacts(scope), 'timingExample'), false);
+    assert.ok(daymarkSemantics(scope).limits.every(limit => !limit.includes('skip only the dependent action')));
+  }
 });

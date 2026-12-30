@@ -143,6 +143,7 @@ export function daymarkSemantics({ target, personalReview, retainedReview }) {
       'Tags are saved in lowercase without surrounding spaces. Comparisons and results see the lowercase form.',
       'A rule that fails after a task was saved or completed is not repeated.',
       ...(team ? [
+        'TaskCreated rules read the task as it is when they run. When a successful read lacks a value to copy, the default for a new rule is to leave the task saved and skip only the dependent action. Honor an explicit supported alternative. State the limit in the agreement. Do not treat a failed read as a missing value or weaken an explicit requirement.',
          'Each task keeps the rule version that was on when it was added, for every event. Turning a version on or off changes only tasks added later.',
          'An admin’s replacement linked task must pass the original pinned save check. It starts no follow-up or completion rules of its own.',
         'A Team project holds one customization. A new version of it has exactly the same events as the saved one: none added, none removed.',
