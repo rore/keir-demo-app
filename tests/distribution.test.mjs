@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import fs, { readFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { createHash } from 'node:crypto';
+import { loadHost, withRuntimePackageCheck } from '../src/extension-catalog.mjs';
 
 const hash = (algorithm, bytes, encoding) => createHash(algorithm).update(bytes).digest(encoding);
 
@@ -36,6 +38,38 @@ test('runtime archive, lock integrity and installed bytes match staged provenanc
   checkPackageArchive('@keir/runtime-node', '0.6.0', configured);
   assert.deepEqual(configured.files.map(file => file.path).sort(),
     ['LICENSE', 'README.md', 'package.json', 'src/canonical.js', 'src/cel.js', 'src/index.js', 'src/mini-app.js', 'src/model.js', 'src/numeric.js', 'src/validation.js']);
+});
+
+test('a runtime check is shared within a synchronous batch and repeated across batches', t => {
+  const read = fs.readFileSync;
+  let checks = 0, changed = false;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (String(file).endsWith('/@keir/runtime-node/src/mini-app.js')) {
+      checks++;
+      if (changed) return Buffer.from('Unexpected installed bytes');
+    }
+    return read(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    withRuntimePackageCheck(() => {
+      loadHost();
+      loadHost();
+    });
+    assert.equal(checks, 1);
+    changed = true;
+    withRuntimePackageCheck(() => {
+      assert.throws(() => loadHost(), /Invalid installed runtime files/);
+      assert.throws(() => loadHost(), /Invalid installed runtime files/);
+    });
+    assert.equal(checks, 2);
+    changed = false;
+    loadHost();
+    assert.equal(checks, 3);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
 });
 
 test('authoring SDK archive, lock integrity and installed bytes match release provenance', () => {

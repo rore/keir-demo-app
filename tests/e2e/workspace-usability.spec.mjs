@@ -68,9 +68,9 @@ test('direct account choices switch people and choosing the current person keeps
   } finally { await page.close(); await fixture.close(); }
 });
 
-for (const viewport of [{ width: 1440, height: 1000 }, { width: 683, height: 384 },
-  { width: 390, height: 844 }, { width: 390, height: 500 }]) {
-  test(`project tool popup opens in view without moving fixed controls at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+for (const viewport of [{ width: 1280, height: 720 }, { width: 844, height: 390 },
+  { width: 683, height: 384 }, { width: 390, height: 664 }, { width: 390, height: 500 }]) {
+  test(`project tool popup opens in view without moving fixed controls at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
     const fixture = await startAuthoringFixture({ unconfigured: true });
     const now = new Date().toISOString();
     for (let i = 0; i < 40; i++) fixture.db.prepare('INSERT INTO projects(id,owner_id,name,created_at,updated_at) VALUES (?,?,?,?,?)')
@@ -107,8 +107,26 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 683, height: 384
       await expect(newProject).toBeFocused();
       await openWorkspaceTool(page, '.project-tools');
       await menu.getByRole('button', { name: 'Rename project', exact: true }).click();
-      await expect(page.getByLabel('Project name', { exact: true })).toHaveValue(fixture.metadata.projectName);
-      await page.locator('.project-form').getByRole('button', { name: 'Cancel', exact: true }).click();
+      const input = page.getByLabel('Project name', { exact: true });
+      const form = page.locator('.project-form');
+      const cancel = form.getByRole('button', { name: 'Cancel', exact: true });
+      const save = form.getByRole('button', { name: 'Save project', exact: true });
+      await expect(input).toHaveValue(fixture.metadata.projectName);
+      await expect(input).toBeFocused();
+      await input.fill('Unsaved rename');
+      await page.keyboard.press('Tab');
+      await expect(cancel).toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(save).toBeFocused();
+      expect((await cancel.boundingBox()).x).toBeLessThan((await save.boundingBox()).x);
+      await page.screenshot({ path: info.outputPath('rename-project.png') });
+      await page.keyboard.press('Escape');
+      await expect(menu.locator(':scope > summary')).toBeFocused();
+      await expect(form).toHaveCount(0);
+      await openWorkspaceTool(page, '.project-tools');
+      await rename.click();
+      await expect(input).toHaveValue(fixture.metadata.projectName);
+      await cancel.click();
       await expect(menu.locator(':scope > summary')).toBeFocused();
       expect(await bounds()).toEqual(before);
     } finally { await page.close(); await fixture.close(); }

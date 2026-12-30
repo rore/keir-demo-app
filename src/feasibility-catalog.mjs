@@ -109,8 +109,7 @@ export function daymarkCaseFacts({ target, personalReview }) {
   };
   const team = target.startsWith('TEAM:');
   return {
-    operations: `tasks.add works only when TaskBeforeCreate is the only program; it can also put an earlier task in place. With other programs use tasks.save and tasks.complete.${team
-      ? ` To check a date removed between the save and the after-save rule, use ${TEAM_SAVE_THEN_CLEAR_DUE} with a date at save. The after-save rule reads the task’s current date.` : ''}`,
+    operations: 'tasks.add works only when TaskBeforeCreate is the only program; it can also put an earlier task in place. With other programs use tasks.save and tasks.complete.',
     start: `Each case starts with an empty project${team ? ' and its current members' : ''}. Tasks saved by earlier actions in the same case are present for later ones.`,
     programs: 'Only the programs in this proposal run. Without a TaskCreated program, saving a task has effect NONE; the same holds for completing.',
     times: 'Every task is added at 2026-01-02T03:04:05.678Z and completed at 2026-01-02T04:04:05.678Z. An exact relative due date follows from these. Times have this UTC form.',
@@ -119,6 +118,7 @@ export function daymarkCaseFacts({ target, personalReview }) {
     message: 'An empty text when the action succeeds. When a rule declines it, exactly the message that rule returns.',
     createdDetails: `Describes only a task that the rule created during this action. If the rule created none, createdDetails has no fields and createdTitle is an empty text. If it created one, all fields are present, with an empty text for no ${team ? 'notes, due date or assignee. linked is true only when the program supplied parentTaskId' : 'notes or due date'}.`,
     ...(team && {
+      timingExample: `${TEAM_SAVE_THEN_CLEAR_DUE} is an isolated example action only. Use a dated save to check what the rule does if the date is removed before it runs.`,
       statusCode: '201 for a saved task, 200 for a completed task, 422 when a rule declines the action, 403 when that member may not complete the task. A declined save has status NOT_SAVED, an empty dueAt and the tags exactly as written in args; a declined completion leaves the task OPEN.',
     }),
   };

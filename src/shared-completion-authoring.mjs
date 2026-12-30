@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { AppError, taskService, transaction } from './data.mjs';
-import { BEFORE_CREATE, BEFORE_COMPLETE, TASK_CREATED, TASK_HOOK, digest, json } from './extension-catalog.mjs';
+import { BEFORE_CREATE, BEFORE_COMPLETE, TASK_CREATED, TASK_HOOK, digest, json, withRuntimePackageCheck } from './extension-catalog.mjs';
 import { UNNAMED, ruleName } from './extension-lifecycle.mjs';
 import { completionReportBound, readCompletionManifest,
   SAME_PROJECT, SHARED_CHECK, CREATED_CHECK, COMPLETED_UPDATE_CHECK, COMPLETION_GATE_CHECK, OWNED_CREATED_CHECK, OWNED_COMPLETED_CHECK,
@@ -456,13 +456,12 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
   function authoringBase(actor, key, authorize, prepared = false) {
     authorize();
     const { scope, id } = target(key), team = scope === 'TEAM';
-    const state = team ? teamCapability.state(actor, id, authorize) : lifecycle.state(actor, id);
-     const personalSelection = prepared && !team && lifecycle.preparedSelection(actor, state.extension.hookId === PERSONAL_REVIEW ? PERSONAL_REVIEW : undefined, id);
+    if (prepared && !team) return lifecycle.preparedDraftBase(actor, id);
+    const state = team ? teamCapability.state(actor, id, authorize) : lifecycle.state(actor, id, { includeHistory: false });
     return { revisionId: state.draft?.[team ? 'revisionId' : 'id'] ?? null, draftVersion: state.draftVersion,
-       suiteDigest: (team ? state.draft?.manifest.caseDigest : state.suiteDigest) ?? null,
-       generation: personalSelection ? personalSelection.generation : state.selection.generation,
-       ...(prepared && { selectionRevisionId: personalSelection ? personalSelection.revisionId : state.selection.revisionId }),
-       ...(personalSelection && { selectionPinsDigest: personalSelection.pinsDigest, hookSelections: lifecycle.preparedSelections(actor, id) }) };
+      suiteDigest: (team ? state.draft?.manifest.caseDigest : state.suiteDigest) ?? null,
+      generation: state.selection.generation,
+      ...(prepared && { selectionRevisionId: state.selection.revisionId }) };
   }
   function reviewFence({ actor, key, input, lease, signal, current }) {
     access(actor, key, lease);
@@ -852,10 +851,13 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     }
   }
   function lifecycleView(actor, key, lease) {
+    return withRuntimePackageCheck(() => readLifecycleView(actor, key, lease));
+  }
+  function readLifecycleView(actor, key, lease) {
     const authorize = () => { access(actor, key, lease); return actor; };
     authorize();
     const { id, scope } = target(key), team = scope === 'TEAM';
-    const state = team ? teamCapability.state(actor, id, authorize) : lifecycle.state(actor, id);
+    const state = team ? teamCapability.state(actor, id, authorize) : lifecycle.state(actor, id, { includeHistory: false });
     const personalReview = !team && state.extension.hookId === PERSONAL_REVIEW;
      const saved = revision(actor, key, state, authorize), rev = team ? state.draft?.revisionId : state.draft?.id;
      const selected = team ? state.selection.revisionId : state.selection.revision?.id;
@@ -1025,13 +1027,13 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
   }
      return { definitionId, access, allowsDiscussions, authoringBase, startsFresh, confirm, suggestionPreview, applySuggestion, suggestionReceipt, settleSuggestionDecision,
        settingsPreview, applySettings, settingsReceipt, settleSettingsDecision, useSavedSettings, allowsCombinedDecisions,
-       editVersion(actor, key, lease, edit) {
+        editVersion(actor, key, lease, edit) { return withRuntimePackageCheck(() => {
          const { view } = lifecycleView(actor, key, lease);
          if (view.editVersions[edit.kind] !== edit.id) throw Object.assign(conflict(), { code: 'STUDIO_VERSION_CHANGED' });
          const scope = { actor, target: key, authorize: () => { access(actor, key, lease); return actor; } };
         if (!view.activeTeam && lifecycle.isReview(actor, target(key).id)) lifecycle.personalReviewRevision(actor, target(key).id, edit.id);
         return preparationAdapter.readPrior(scope, edit.id);
-      },
+       }); },
      authoringContext(actor, key, lease, base) {
         const { view, personalReview, liveSource, liveUnavailable } = lifecycleView(actor, key, lease);
        const team = view.activeTeam;

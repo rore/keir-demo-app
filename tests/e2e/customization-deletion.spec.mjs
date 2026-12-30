@@ -39,25 +39,38 @@ function selectSavedTaskCustomization(db) {
     generation: state.selection.generation, evidenceId: pins.approvedEvidenceId }, () => {}).extension;
 }
 
-for (const width of [1440, 390]) test(`named confirmation cancels without a request and deletes the selected item at width ${width}`, async ({ page }, testInfo) => {
+for (const [width, height] of [[1280, 720], [390, 664], [844, 390]]) test(`named confirmation cancels without a request and deletes the selected item at width ${width}`, async ({ page }, testInfo) => {
   const fixture = await startAuthoringFixture({ unconfigured: true });
   const mutations = [];
   page.on('request', request => { if (request.method() === 'POST' && request.url().endsWith('/delete')) mutations.push(request.postDataJSON()); });
   try {
     const item = selectSavedTaskCustomization(fixture.db);
-    await page.setViewportSize({ width, height: 900 }); await enter(page, fixture);
+    await page.setViewportSize({ width, height }); await enter(page, fixture);
     const state = await api(page, 'extensions/' + item.id), beforeTasks = fixture.db.prepare('SELECT * FROM tasks ORDER BY id').all();
     const taskSelection = (await api(page, 'extensions')).selection;
     expect(taskSelection.revision.extensionId).toBe(item.id);
     await collection(page); const saved = card(page, item.id), remove = saved.getByRole('button', { name: /^Delete / });
     await remove.click(); const confirm = saved.locator('#customization-delete-confirm');
-    await expect(confirm).toBeFocused(); await expect(confirm).toBeInViewport({ ratio: 1 });
+    const cancel = saved.getByRole('button', { name: 'Cancel', exact: true });
+    await expect(cancel).toBeFocused();
+    await expect(confirm).toBeInViewport({ ratio: 1 });
+    expect((await cancel.boundingBox()).x).toBeLessThan((await confirm.boundingBox()).x);
+    await confirm.hover();
+    await expect(confirm).toHaveCSS('background-color', 'rgb(150, 63, 41)');
+    await expect(confirm).toHaveCSS('color', 'rgb(255, 255, 255)');
     await expect(saved.getByText('This customization is in use. Deleting it also turns it off.', { exact: true })).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath('delete-confirmation.png'), fullPage: true });
-    await confirm.press('Escape'); await expect(remove).toBeFocused(); expect(mutations).toEqual([]);
-    await remove.click(); await saved.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.keyboard.press('Escape'); await expect(remove).toBeFocused(); expect(mutations).toEqual([]);
+    await remove.press('Enter');
+    await expect(cancel).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(remove).toBeFocused();
     expect(mutations).toEqual([]); expect(await api(page, 'extensions/' + item.id)).toEqual(state);
-    await remove.click(); await confirm.press('Enter');
+    await remove.click();
+    await expect(cancel).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(confirm).toBeFocused();
+    await page.keyboard.press('Enter');
     await expect(saved).toHaveCount(0); await expect(page.getByRole('heading', { name: 'Customizations', exact: true })).toBeFocused();
     expect(mutations).toEqual([deletionBody(state)]);
     const current = await api(page, 'extensions');
@@ -74,7 +87,7 @@ test('stale confirmation requires a collection refresh and a new confirmation', 
     const item = selectSavedTaskCustomization(fixture.db);
     await enter(page, fixture); await collection(page); const saved = card(page, item.id);
     await saved.getByRole('button', { name: /^Delete / }).click();
-    await expect(saved.locator('#customization-delete-confirm')).toBeFocused();
+    await expect(saved.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
     fixture.db.prepare('UPDATE extensions SET name=? WHERE id=?').run('A newer saved name', item.id);
     await saved.locator('#customization-delete-confirm').click();
     await expect(saved.getByRole('alert')).toContainText('confirm again');
@@ -109,7 +122,7 @@ test('busy feedback points to Stop and a foreign owner cannot delete the item', 
   } finally { await fixture.close(); }
 });
 
-test('a lost deletion response needs an explicit same-confirmation check and keeps one selection transition', async ({ page }) => {
+for (const lost of ['request', 'reply']) test(`a lost deletion ${lost} needs an explicit retry and keeps one selection transition`, async ({ page }) => {
   const fixture = await startAuthoringFixture({ unconfigured: true });
   const bodies = []; let lose = true;
   try {
@@ -117,15 +130,29 @@ test('a lost deletion response needs an explicit same-confirmation check and kee
     await enter(page, fixture); const state = await api(page, 'extensions/' + item.id); await collection(page);
     expect((await api(page, 'extensions')).selection.revision.extensionId).toBe(item.id);
     await page.route('**/api/extensions/*/delete', async route => {
-      bodies.push(route.request().postDataJSON()); const response = await route.fetch();
+      bodies.push(route.request().postDataJSON());
+      if (lose && lost === 'request') { lose = false; return route.abort('failed'); }
+      const response = await route.fetch();
       expect(response.ok(), await response.text()).toBe(true);
       if (lose) { lose = false; return route.abort('failed'); }
       return route.fulfill({ response });
     });
     const saved = card(page, item.id); await saved.getByRole('button', { name: /^Delete / }).click();
     await saved.locator('#customization-delete-confirm').click();
-    await expect(saved.getByRole('alert')).toContainText('may have finished'); expect(bodies).toHaveLength(1);
-    await saved.getByRole('button', { name: 'Check deletion', exact: true }).click(); await expect(saved).toHaveCount(0);
+    await expect(saved.getByRole('alert')).toContainText('finish deleting it if it’s still there');
+    const retry = saved.getByRole('button', { name: 'Retry deletion', exact: true });
+    const cancel = saved.getByRole('button', { name: 'Cancel', exact: true });
+    await expect(cancel).toBeFocused();
+    const afterLoss = (await api(page, 'extensions')).selection;
+    expect(afterLoss).toMatchObject(lost === 'request' ? state.selection : { revision: null, generation: state.selection.generation + 1 });
+    expect(bodies).toHaveLength(1);
+    await page.keyboard.press('Tab');
+    await expect(retry).toBeFocused();
+    await retry.hover();
+    await expect(retry).toHaveCSS('background-color', 'rgb(150, 63, 41)');
+    await expect(retry).toHaveCSS('color', 'rgb(255, 255, 255)');
+    await page.keyboard.press('Enter');
+    await expect(saved).toHaveCount(0);
     expect(bodies).toEqual([deletionBody(state), deletionBody(state)]);
     expect((await api(page, 'extensions')).selection).toMatchObject({ revision: null, generation: state.selection.generation + 1 });
     expect(fixture.requests).toHaveLength(0);

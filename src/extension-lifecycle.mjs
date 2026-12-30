@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { AppError, notFound, transaction, revokeTaskAdmissions } from './data.mjs';
-import { loadHost, readCurrentDefinition, readDefinitionForPins, definitionForPins, authoringDefinition, personalReviewDefinition, admitArtifact, digest, json, definitionKey, BEFORE_CREATE, TASK_CREATED, TASK_HOOK, TASK_HOOKS, TASK_DEFINITION } from './extension-catalog.mjs';
+import { loadHost, readCurrentDefinition, readDefinitionForPins, definitionForPins, authoringDefinition, personalReviewDefinition, admitArtifact, verifyRuntimePackage, withRuntimePackageCheck, digest, json, definitionKey, BEFORE_CREATE, TASK_CREATED, TASK_HOOK, TASK_HOOKS, TASK_DEFINITION } from './extension-catalog.mjs';
 import { runTaskEffectSimulation, taskEffectProofMatches, preflightTaskEffectScenarios, taskEffectExpected, taskEffectVersions, noncanonicalTagScenarios } from './task-effect-simulation.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
 import { evidenceSummary } from './authoring-example.mjs';
@@ -315,6 +315,11 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         const report = proof?.owner_id === row.owner_id && proof.revision_id === row.id && proof.identity === row.identity
           && proof.suite_identity === manifest.caseDigest && JSON.parse(proof.payload);
         const passed = proof?.passed === 1 && report?.passed === true && !!miniApp && miniAppReportMatches(miniApp, report);
+        if (passed && miniApp.bindings[PERSONAL_REVIEW]) {
+          // Exact admission results can be cached, but runtime eligibility belongs to this read.
+          try { verifyRuntimePackage(); }
+          catch { return { passed, eligible: false }; }
+        }
         return { passed, eligible: passed && miniAppEligible(miniApp, report) };
       }
       if (isTaskBundle(manifest.format)) {
@@ -987,9 +992,9 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         .all(owner, extensionId, anchor?.at ?? Number.MAX_SAFE_INTEGER);
       return boundedPage(rows, row => ({ id: row.id, revisionId: row.revisionId }), row => cursor('evidence', owner, extensionId, row));
     },
-    revisionPage(owner, extensionId, before) { return revisionRows(owner, extensionId, before); },
-    restorePage(owner, extensionId, before) { return revisionRows(owner, extensionId, before, true); },
-    state(owner, extensionId) {
+    revisionPage(owner, extensionId, before) { return withRuntimePackageCheck(() => revisionRows(owner, extensionId, before)); },
+    restorePage(owner, extensionId, before) { return withRuntimePackageCheck(() => revisionRows(owner, extensionId, before, true)); },
+    state(owner, extensionId, { includeHistory = true } = {}) { return withRuntimePackageCheck(() => {
       const state = draft(owner, extensionId);
       const candidate = state.draft_id ? revision(owner, state.draft_id, extensionId) : null;
       const latest = candidate && latestEvidence(candidate);
@@ -997,7 +1002,11 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       const approvedProof = approval && evidence(owner, approval.evidence_id, extensionId);
       const outdatedTags = !!(latest && outdatedTagExamples(candidate).length);
       const hasApproval = !!approvedProof && approved(candidate, approvedProof);
-      const targets = api.restorePage(owner, extensionId), proofs = api.evidencePage(owner, extensionId), history = api.history(owner, undefined, extensionId);
+      const historyPages = () => {
+        const targets = api.restorePage(owner, extensionId), proofs = api.evidencePage(owner, extensionId), history = api.history(owner, undefined, extensionId);
+        return { restoreTargets: targets.rows, restoreTargetsNext: targets.next, history: history.rows, historyNext: history.next,
+          evidenceHistory: proofs.rows, evidenceHistoryNext: proofs.next };
+      };
       const first = state.creation_operation_id && db.prepare('SELECT revision_id FROM extension_revision_links WHERE owner_id=? AND extension_id=? ORDER BY rowid LIMIT 1').get(owner, extensionId);
       const legacy = db.prepare(`SELECT s.revision_id,s.generation FROM legacy_extension_selections s
         JOIN extension_revision_links l ON l.owner_id=s.owner_id AND l.revision_id=s.revision_id
@@ -1013,9 +1022,8 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
            ...(sharedEvidenceStatus(candidate, latest) ?? { passed: !outdatedTags && passing(candidate, latest),
              ...(outdatedTags && { outdatedTags: true }) }) } : null,
          approved: hasApproval, approvedEvidenceId: hasApproval ? approvedProof.id : null,
-         selection: selectionView(owner, state.hook_id ?? TASK_HOOK, extensionId), restoreTargets: targets.rows, restoreTargetsNext: targets.next,
-        history: history.rows, historyNext: history.next, evidenceHistory: proofs.rows, evidenceHistoryNext: proofs.next };
-    },
+         selection: selectionView(owner, state.hook_id ?? TASK_HOOK, extensionId), ...(includeHistory && historyPages()) };
+    }); },
     admit(owner, { extensionId, operationId, hash, name, personalReview }, authorize) {
       authorize();
       if (!db.isTransaction) conflict();
@@ -1192,6 +1200,15 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
      preparedSelection(owner, hook = BEFORE_CREATE, extensionId) {
        const { revision_id: revisionId, generation, binding_pins: pins } = selection(owner, hook, extensionId);
       return { revisionId, generation, pinsDigest: pins === null ? null : digest(pins) };
+    },
+    preparedDraftBase(owner, extensionId) {
+      const state = draft(owner, extensionId);
+      const row = state.draft_id && revision(owner, state.draft_id, extensionId);
+      const hook = state.hook_id === PERSONAL_REVIEW ? PERSONAL_REVIEW : BEFORE_CREATE;
+      const { revisionId: selectionRevisionId, generation, pinsDigest: selectionPinsDigest } = api.preparedSelection(owner, hook, extensionId);
+      return { revisionId: row?.id ?? null, draftVersion: state.draft_version,
+        suiteDigest: stored(row)?.pins.suiteDigest ?? null, generation, selectionRevisionId, selectionPinsDigest,
+        hookSelections: api.preparedSelections(owner, extensionId) };
     },
     preparedSelections(owner, extensionId) {
        const hooks = extensionId && isReview(owner, extensionId) ? [PERSONAL_REVIEW] : TASK_HOOKS;
@@ -1512,7 +1529,8 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       const rows = extensionId === undefined
         ? db.prepare('SELECT h.id,h.generation,h.operation,h.revision_id AS revisionId FROM extension_history h WHERE h.owner_id=? AND h.id<? AND (h.revision_id IS NULL OR EXISTS(SELECT 1 FROM extension_revision_links l JOIN extensions e ON e.id=l.extension_id AND e.owner_id=l.owner_id WHERE l.owner_id=h.owner_id AND l.revision_id=h.revision_id AND e.deleted_at IS NULL)) ORDER BY h.id DESC LIMIT 21').all(owner, before ?? Number.MAX_SAFE_INTEGER)
         : db.prepare('SELECT h.id,h.generation,h.operation,h.revision_id AS revisionId FROM extension_history h JOIN extension_revision_links l ON l.revision_id=h.revision_id AND l.owner_id=h.owner_id WHERE h.owner_id=? AND h.id<? AND l.extension_id=? ORDER BY h.id DESC LIMIT 21').all(owner, before ?? Number.MAX_SAFE_INTEGER, extensionId);
-      return boundedPage(rows, row => ({ ...row, label: row.revisionId ? view(revision(owner, row.revisionId, extensionId)).label : null }), row => row.id);
+      return withRuntimePackageCheck(() => boundedPage(rows, row => ({ ...row, label: row.revisionId
+        ? stored(revision(owner, row.revisionId, extensionId))?.label ?? 'Unavailable saved change' : null }), row => row.id));
     },
     capture(owner, hookId = TASK_HOOK) {
       const selected = selection(owner, hookId);

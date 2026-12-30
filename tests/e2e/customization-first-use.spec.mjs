@@ -581,10 +581,29 @@ for (const width of [1440, 390]) {
       await showRule(page);
       await expect(button(proposal, 'Prepare again')).toBeEnabled();
       await button(page.getByRole('group', { name: 'Rule version' }), 'Live (version 1)').click();
-      await button(saved, 'Turn off').click();
-      await expect(page.getByText('New tasks won’t use this rule. Tasks already started keep it and will still follow it.', { exact: true })).toBeVisible();
-      await shot('6-stop');
-      await button(saved, 'Confirm turn off').click();
+       const stop = button(saved, 'Turn off'), confirmStop = button(saved, 'Confirm turn off');
+       const stopChoice = saved.getByRole('group', { name: 'Confirm Team control' });
+       const cancelStop = button(stopChoice, 'Cancel');
+       const originalViewport = page.viewportSize();
+       for (const [w, h] of width === 390 ? [[390, 664], [844, 390]] : [[1280, 720]]) {
+         await page.setViewportSize({ width: w, height: h });
+         await stop.click();
+         await expect(cancelStop).toBeFocused();
+         await expect(stopChoice).toContainText('New tasks won’t use this rule. Tasks already started keep it and will still follow it.');
+         await page.keyboard.press('Tab');
+         await expect(confirmStop).toBeFocused();
+         expect((await cancelStop.boundingBox()).x).toBeLessThan((await confirmStop.boundingBox()).x);
+         await confirmStop.hover();
+         await expect(confirmStop).toHaveCSS('background-color', 'rgb(150, 63, 41)');
+         await expect(confirmStop).toHaveCSS('color', 'rgb(255, 255, 255)');
+         await page.screenshot({ path: info.outputPath(`6-stop-${w}x${h}.png`) });
+         await page.keyboard.press('Escape');
+         await expect(stopChoice).toHaveCount(0);
+         await expect(stop).toBeFocused();
+       }
+       await stop.click();
+       await confirmStop.click();
+       await page.setViewportSize(originalViewport);
       await button(page.getByRole('group', { name: 'Rule version' }), 'Draft (version 1)').click();
       await button(saved, /^View version \d+$/).click();
       await expect(button(saved, 'Turn on again')).toBeEnabled();

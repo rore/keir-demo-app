@@ -102,7 +102,7 @@ export default function TeamCapability({ project, request, scopeControl, back, b
   const decision = useRef<HTMLElement>(null), draftHeading = useRef<HTMLHeadingElement>(null);
   const preparedFrom = useRef<{ revisionId: string | null } | null>(null);
   const choiceFocus = useRef<boolean>(false);
-  const controlHeading = useRef<HTMLHeadingElement>(null), controlInvoker = useRef<HTMLButtonElement | null>(null);
+  const controlCancel = useRef<HTMLButtonElement>(null), controlInvoker = useRef<HTMLButtonElement | null>(null);
   const stopRecovery = useRef<HTMLButtonElement>(null);
   const base = `projects/${project.id}/capability`;
   const chat = `projects/${project.id}/authoring`;
@@ -139,11 +139,10 @@ export default function TeamCapability({ project, request, scopeControl, back, b
   }, [busy, state?.draft?.revisionId]);
   useLayoutEffect(() => {
     if (confirmation) {
-      const heading = controlHeading.current;
-      if (confirmation.kind === "deactivations" && stopIn?.replacement) {
-        heading?.parentElement?.scrollIntoView({ block: "nearest" });
-        heading?.focus({ preventScroll: true });
-      } else heading?.focus();
+       if (confirmation.kind === "deactivations" && stopIn?.replacement) {
+         controlCancel.current?.closest("section")?.scrollIntoView({ block: "nearest" });
+       }
+       controlCancel.current?.focus();
     }
     else { if (!busy) controlInvoker.current?.focus(); controlInvoker.current = null; }
   }, [confirmation?.body.operationId]);
@@ -648,8 +647,10 @@ export default function TeamCapability({ project, request, scopeControl, back, b
    function controlConfirmation() {
      if (!confirmation) return null;
      const stopping = confirmation.kind === "deactivations";
-     return <section className="team-feedback" role="group" aria-label="Confirm Team control">
-         <h3 ref={controlHeading} tabIndex={-1}>{stopping ? neutral ? "Turn off this version?" : "Turn off for new tasks?" : "Confirm emergency revocation"}</h3>
+      return <section className="team-feedback" role="group" aria-label="Confirm Team control" onKeyDown={event => {
+        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!busy) setConfirmation(null); }
+      }}>
+          <h3>{stopping ? neutral ? "Turn off this version?" : "Turn off for new tasks?" : "Confirm emergency revocation"}</h3>
         {stopping && earlier?.generation === confirmation.body.expectedSelectionGeneration &&
            <p>{earlier.name} · {earlier.version !== null && <>Version {earlier.version} · </>}{neutral ? "In use now" : "On for new tasks"}</p>}
          {stopping ? <p>{tasks ? "New tasks won’t use this rule. Tasks already started keep it and will still follow it." : "New work won’t use this rule. Changes it already made stay."}</p> : <>
@@ -657,8 +658,8 @@ export default function TeamCapability({ project, request, scopeControl, back, b
           {confirmation.behavior && <p>{confirmation.behavior}</p>}
           <p>This version will be permanently revoked. Its future actions will stop and unfinished original tasks using it can’t be completed. Saved work and other versions are unchanged.</p>
        </>}
-       <button disabled={!!busy} onClick={() => setConfirmation(null)}>Cancel</button>
-       <button disabled={!!busy || !!pendingChoice} onClick={() => { setConfirmation(null); void postChoice(confirmation.kind, confirmation.body); }}>
+        <button ref={controlCancel} className="quiet-button" disabled={!!busy} onClick={() => setConfirmation(null)}>Cancel</button>{" "}
+        <button className="primary destructive" disabled={!!busy || !!pendingChoice} onClick={() => { setConfirmation(null); void postChoice(confirmation.kind, confirmation.body); }}>
            {stopping ? neutral ? "Confirm turn off" : "Confirm stop for new tasks" : "Permanently revoke this version"}
        </button>
      </section>;

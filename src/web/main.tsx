@@ -1218,6 +1218,11 @@ function Workspace({
       })}
     </nav>;
   }
+  function cancelRename() {
+    if (busy) return;
+    setRename(false);
+    document.querySelector<HTMLElement>(".project-tools > summary")?.focus();
+  }
   const parentTitle = (task: Task) => task.parentTaskId ? tasks.find(item => item.id === task.parentTaskId)?.title : undefined;
   async function completeRequest(task: Task, refresh = "Tasks") {
     try { return { saved: await request<Task>(`tasks/${task.id}/complete`, "POST", {}) }; }
@@ -1528,7 +1533,9 @@ function Workspace({
           </aside>
           <div className="project-work">
            {rename && (
-             <form className="project-form project-editor" onSubmit={saveProject}>
+             <form className="project-form project-editor" onSubmit={saveProject} onKeyDown={event => {
+               if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancelRename(); }
+             }}>
                <h2>Rename project</h2>
                <label htmlFor="project-name">Project name</label>
                 <input
@@ -1541,19 +1548,8 @@ function Workspace({
                   placeholder="Name this project"
                 />
               <div className="form-line">
-                <button className="primary" disabled={busy}>
-                  Save project
-                </button>
-                <button
-                  type="button"
-                  className="quiet-button"
-                   onClick={() => {
-                     document.querySelector<HTMLElement>(".project-tools > summary")?.focus();
-                    setRename(false);
-                  }}
-                >
-                  Cancel
-                </button>
+                 <button type="button" className="quiet-button" disabled={busy} onClick={cancelRename}>Cancel</button>
+                 <button className="primary" disabled={busy}>Save project</button>
               </div>
             </form>
           )}

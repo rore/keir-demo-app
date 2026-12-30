@@ -71,7 +71,7 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     : lifecycle.confirmPreparedMiniApp(actor, target.slice('PERSONAL:'.length), proposal, authorize, controls);
   const readPrior = ({ actor, target, authorize }, revisionId) => {
     if (target.startsWith('PERSONAL:')) {
-      const id = target.slice('PERSONAL:'.length), state = lifecycle.state(actor, id);
+      const id = target.slice('PERSONAL:'.length), state = lifecycle.state(actor, id, { includeHistory: false });
       if (!revisionId && !state.draft) return null;
       const selected = revisionId ? lifecycle.source(actor, revisionId, id) : null;
       if ((selected?.pins ?? state.draft?.pins)?.format !== PREPARED_MINI_APP) return { unavailable: true };

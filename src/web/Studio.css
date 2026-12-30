@@ -31,7 +31,7 @@
 .team-capability-body :is(input,textarea,select) { max-width: 100%; min-width: 0; width: 100%; padding: 10px; }
 .team-capability-body button { margin: 8px 8px 8px 0; }
 .read-studio button { min-height: 44px; border: 1px solid var(--control); background: #fff; border-radius: 8px; padding: 10px 16px; font-size: 14px; }
-.read-studio button:hover:not(:disabled) { background: #e9ede5; }
+.read-studio button:hover:not(:disabled, .destructive) { background: #e9ede5; }
 .read-studio button:disabled { opacity: .55; }
 .read-studio button[aria-disabled="true"] { opacity: .55; cursor: wait; }
 .read-studio h1 { font-size: 24px; line-height: 1.25; letter-spacing: -.035em; }

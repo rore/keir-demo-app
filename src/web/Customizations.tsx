@@ -38,6 +38,7 @@ export default function Customizations({ request, changed, beforeSelectionChange
   const [deleting, setDeleting] = useState(false);
   const [deleteNotice, setDeleteNotice] = useState("");
   const deletingRef = useRef(false);
+  const keepCustomization = useRef<HTMLButtonElement>(null);
   const callbacks = useRef({ request, changed });
   callbacks.current = { request, changed };
   useEffect(() => {
@@ -56,10 +57,9 @@ export default function Customizations({ request, changed, beforeSelectionChange
   useEffect(() => { if (state && focusAction) document.getElementById(focusAction)?.focus({ preventScroll: true }); }, [state?.owner.id, focusAction]);
   useLayoutEffect(() => {
     if (!deletion?.id) return;
-    const confirm = document.getElementById("customization-delete-confirm");
-    confirm?.scrollIntoView({ block: "center", inline: "nearest" });
-    confirm?.focus({ preventScroll: true });
-  }, [deletion?.id]);
+    keepCustomization.current?.closest("section")?.scrollIntoView({ block: "nearest" });
+    keepCustomization.current?.focus();
+  }, [deletion?.id, deletion?.blocked, deletion?.uncertain]);
   async function loadMore() {
     const cursor = state?.next;
     if (!cursor || !state || paging.current || deletingRef.current) return;
@@ -155,7 +155,7 @@ export default function Customizations({ request, changed, beforeSelectionChange
       setDeletion({ ...snapshot, blocked: rejected, uncertain: !rejected, message: busy
         ? "Open this customization and use Stop, then wait for authoring to settle before deleting it."
         : rejected ? "This customization or its selection changed, or it is unavailable. Refresh the collection and confirm again."
-          : "Deletion could not be confirmed. It may have finished. Check deletion with the same confirmation before making another change." });
+           : "Deletion could not be confirmed. It may have finished. Retry deletion with the same confirmation to finish deleting it if it’s still there." });
     } finally { if (lifetime.current === turn) { deletingRef.current = false; setDeleting(false); } }
   }
   // Opening Studio without sending anything leaves an empty item. It is reused, and listed only while it holds unsent text.
@@ -210,14 +210,18 @@ export default function Customizations({ request, changed, beforeSelectionChange
           </div>
           <div className="customization-actions"><button id={`edit-${item.extension!.id}`} className="secondary" disabled={deleting} onClick={() => open({ extensionId: item.extension!.id })}>{item.retired ? "Open history" : item.waiting === "proposal" ? "Review proposal" : item.waiting === "expired" ? "Open and ask again" : changes && !item.turnedOff ? "Continue changes" : "Open"}<span aria-hidden="true"> →</span></button>
              {!personalReview && <button id={`delete-${item.extension!.id}`} className="quiet-button" disabled={deleting || !!loadingMore} onClick={() => void confirmDeletion(item.extension!.id)}>Delete<span className="sr-only"> {name}</span></button>}</div>
-          {deletion?.id === item.extension!.id && <section className="customization-delete" aria-labelledby="customization-delete-title" onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); cancelDeletion(); } }}>
+           {deletion?.id === item.extension!.id && <section className="customization-delete" aria-labelledby="customization-delete-title" onKeyDown={event => {
+             if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancelDeletion(); }
+           }}>
             <h3 id="customization-delete-title">Delete “{deletion.shown}”?</h3>
             <p>This removes the customization from your saved work. You cannot undo this here. Your tasks stay unchanged.</p>
             {deletion.selected && <p>This customization is in use. Deleting it also turns it off.</p>}
             {deletion.message && <p role="alert">{deletion.message}</p>}
-            <div className="customization-delete-actions"><button id="customization-delete-confirm" className="primary" disabled={deleting || deletion.blocked} onClick={() => void deleteCustomization()}>{deleting ? "Deleting…" : deletion.uncertain ? "Check deletion" : `Delete “${deletion.shown}”`}</button>
-              {deletion.blocked && <button className="quiet-button" disabled={deleting} onClick={() => void refreshDeletion()}>Refresh collection</button>}
-              <button className="quiet-button" disabled={deleting} onClick={cancelDeletion}>Cancel</button></div>
+             <div className="customization-delete-actions">
+               <button ref={keepCustomization} className="quiet-button" disabled={deleting} onClick={cancelDeletion}>Cancel</button>
+               {deletion.blocked && <button className="quiet-button" disabled={deleting} onClick={() => void refreshDeletion()}>Refresh collection</button>}
+               <button id="customization-delete-confirm" className="primary destructive" disabled={deleting || deletion.blocked} onClick={() => void deleteCustomization()}>{deleting ? "Deleting…" : deletion.uncertain ? "Retry deletion" : `Delete “${deletion.shown}”`}</button>
+             </div>
           </section>}
         </article>;
       })}

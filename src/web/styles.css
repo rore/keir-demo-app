@@ -442,7 +442,7 @@ p {
 .project-form .form-line select { flex:1; min-width:0; }
 .team-members, .project-delete { overflow-wrap:anywhere; }
 .detail.project-delete { width:min(480px,calc(100vw - 32px)); }
-.detail-actions .destructive { background:var(--rust); border-color:var(--rust); color:white; }
+.primary.destructive { background:var(--rust); border-color:var(--rust); color:white; }
 .project-delete .member-content { display:grid; gap:12px; padding:16px 20px; }
 .team-members .member-content { display:grid; gap:12px; padding:20px 28px; }
 .team-members form { gap:10px; }

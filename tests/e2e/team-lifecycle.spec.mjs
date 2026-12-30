@@ -222,7 +222,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       await studio(page);
       await page.getByRole('button', { name: 'Turn off for new tasks', exact: true }).click();
       const confirmation = page.getByRole('group', { name: 'Confirm Team control', exact: true });
-      await expect(confirmation.getByRole('heading')).toBeFocused();
+       await expect(confirmation.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
       await expect(confirmation).not.toContainText(active.receipt.revisionId);
       await expect(confirmation).toContainText('Tasks already started keep it and will still follow it.');
       await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();

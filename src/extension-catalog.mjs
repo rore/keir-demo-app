@@ -272,7 +272,25 @@ export function definitionFormats(pins) {
   return { source: numeric ? 'keir/3' : 'keir/2', artifact: 'keir-artifact/' + version, scenario: 'keir-scenario/' + version };
 }
 
-function verifyRuntimePackage() {
+let runtimeCheck;
+// A synchronous batch reads one deployment. Recheck at the next batch and after any await.
+export function withRuntimePackageCheck(read) {
+  if (runtimeCheck) return read();
+  runtimeCheck = {};
+  try { return read(); }
+  finally { runtimeCheck = undefined; }
+}
+
+export function verifyRuntimePackage() {
+  if (!runtimeCheck) return checkRuntimePackage();
+  if (!runtimeCheck.result) {
+    try { checkRuntimePackage(); runtimeCheck.result = { passed: true }; }
+    catch (error) { runtimeCheck.result = { passed: false, error }; }
+  }
+  if (!runtimeCheck.result.passed) throw runtimeCheck.result.error;
+}
+
+function checkRuntimePackage() {
   const runtime = JSON.parse(load('vendor/keir-0.6.0-configured-provenance.json'));
   const installedRoot = new URL('../', import.meta.resolve('@keir/runtime-node'));
   const installed = JSON.parse(readFileSync(new URL('package.json', installedRoot)));
