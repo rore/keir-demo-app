@@ -246,6 +246,8 @@ test('Studio checks and applies latest completions, and Tasks only opens display
     assert.match(semantics.limits.join(' '), /grouped by project uses exactly one section/);
     assert.match(semantics.limits.join(' '), /projects with matching tasks, by ascending project name, then ascending project ID/);
     assert.match(semantics.limits.join(' '), /check up to 250 available Personal tasks, including completed tasks/);
+    assert.match(semantics.limits.join(' '), /Every completed task has a completion time\. Only open tasks lack one/);
+    assert.match(isolation.facts.completionTime, /supply a completion time for every completed task\. Use null only for open tasks/);
     assert.match(semantics.fields['PersonalReview.params.excludedProjects'].means,
       /Make visibility use the editable exclusion list, even when it starts empty/);
     assert.match(isolation.facts.collection, /reversing that key alone changes the displayed order within one group or section/);
