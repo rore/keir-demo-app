@@ -115,13 +115,14 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     ORDER BY sequence DESC LIMIT 20`).all(row.id, row.owner_id).reverse().map(item => JSON.parse(item.payload));
   const savedHere = row => !!db.prepare(`SELECT 1 FROM authoring_messages WHERE conversation_id=? AND owner_id=?
     AND json_extract(payload,'$.receipt.revisionId') IS NOT NULL LIMIT 1`).get(row.id, row.owner_id);
-  function append(row, id, role, text, receipt, offer, failedRequestId, rejection, undoReceipt, decisionReceipt) {
+  function append(row, id, role, text, receipt, offer, failedRequestId, rejection, undoReceipt, decisionReceipt, correctionExplanation) {
     if (!text) return;
     const sequence = db.prepare('SELECT coalesce(max(sequence),0)+1 AS n FROM authoring_messages WHERE conversation_id=?').get(row.id).n;
     db.prepare('INSERT INTO authoring_messages VALUES (?,?,?,?,?)')
       .run(row.id, row.owner_id, sequence, id, JSON.stringify({ id, role, kind: 'text', text,
         ...(receipt && { receipt }), ...(offer && { offer }), ...(failedRequestId && { failedRequestId }), ...(rejection && { rejection }),
-        ...(undoReceipt && { undoReceipt }), ...(decisionReceipt && { decisionReceipt }) }));
+         ...(undoReceipt && { undoReceipt }), ...(decisionReceipt && { decisionReceipt }),
+         ...(correctionExplanation && { correctionExplanation }) }));
   }
   function offerReceipt(row, message, recovery = false) {
     if (!message.offer || message.role !== 'assistant' || !message.id.endsWith('-assistant')) return;
@@ -849,8 +850,9 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
                  && shared?.preparationFailure(actor, projectId, diagnostic?.code ?? rejection?.preparationCode,
                    !!base.selectionRevisionId, linkedTaskSaveUnverified);
               const text = failure || (rejection ? result.message : code ? safeMessage(code) : accepted ? result.message?.slice(0, 8192) : null);
-              append(row, `${runId}-assistant`, 'assistant', text, undefined, newProposal,
-                rejection?.requestId ?? (failure ? input.operationId : undefined), rejection);
+               append(row, `${runId}-assistant`, 'assistant', text, undefined, newProposal,
+                 rejection?.requestId ?? (failure ? input.operationId : undefined), rejection, undefined, undefined,
+                 accepted ? result.correctionExplanation : undefined);
              const { providerFailure, preparationRejections } = JSON.parse(saved.state);
              const suggestions = newProposal && (shownTarget || initialSuggestions) ? {
                current: { messageId: `${runId}-assistant`, digest: digest(json(newProposal)), edit: options.edit },

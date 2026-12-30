@@ -19,7 +19,7 @@ import { daymarkPublishedDefinition, daymarkTeamMembers } from './feasibility-ca
 import { daymarkSemantics, requireCompatibleSemantics } from './host-semantics.mjs';
 import { readAuthoringCatalog, resolvePublishedDefinition } from './mini-app-authoring.mjs';
 import { linkWitness } from '@keir/authoring/verification';
-import { checkMiniApp, observePreparedCase, readTeamMiniApp, TEAM_ACTION_BYTES, miniAppEligible, miniAppReportMatches,
+import { checkMiniApp, completeNativeExamples, observePreparedCase, readTeamMiniApp, TEAM_ACTION_BYTES, miniAppEligible, miniAppReportMatches,
    teamEventIsolation, teamNestedIsolation, teamNestedProofVersion, usesSaveThenClearDue, validateTeamMiniAppPlan, validateTeamMiniAppSize } from './mini-app-native-check.mjs';
 
 const hooks = ['TaskCreated', 'TaskBeforeComplete'];
@@ -250,6 +250,11 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
     if (!(base.fresh === true && base.selectionRevisionId === null)) requirePriorModels(projectId, base.revisionId, programs);
     if (base.selectionRevisionId !== base.revisionId) requirePriorModels(projectId, base.selectionRevisionId, programs);
   }
+  function requireCompleteExamples(source, manifest) {
+    if (!completeNativeExamples(source, manifest)) throw Object.assign(
+      new AppError(409, 'The task examples do not verify the full rule. Revise the rule before approving or turning it on.'),
+      { code: 'TEAM_UNVERIFIED' });
+  }
   function qualify(projectId, row, proof, submitted, exact, isolation) {
     if (!proof || proof.revision_id !== row.revision_id || proof.project_id !== projectId || row.revoked_at !== null) throw conflict();
     const { source, manifest, binding, bundle, miniApp } = exact ?? executable(projectId, row);
@@ -338,12 +343,14 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
     if (rev) {
       try {
         let authority;
-        if (JSON.parse(rev.manifest).format === PREPARED_MINI_APP) {
-          const source = JSON.parse(rev.source_bundle);
+         const manifest = JSON.parse(rev.manifest);
+         if (manifest.format === PREPARED_MINI_APP) {
+           const source = JSON.parse(rev.source_bundle);
+           requireCompleteExamples(source, manifest);
           authority = currentMiniAppAuthority(actor, projectId, authorize, source);
           currentSemantics(actor, projectId, authorize, source);
         }
-        qualify(projectId, rev, latestEvidence(projectId, rev.revision_id), undefined, undefined, authority?.isolation);
+         qualify(projectId, rev, latestEvidence(projectId, rev.revision_id), undefined, undefined, authority?.isolation);
         eligibility = { eligible: true, reason: '' };
       }
       catch (error) { eligibility = { eligible: false, ...(error.code === 'SEMANTICS_CHANGED' && { semanticsChanged: true }), reason: ['TEAM_UNVERIFIED', 'SEMANTICS_CHANGED'].includes(error.code) ? error.message
@@ -418,8 +425,9 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
         const row = revision(projectId, normalized.revisionId);
         current(projectId, normalized.expectedDraftVersion, normalized.revisionId);
         let authority;
-        if (prepared) {
-          const source = JSON.parse(row.source_bundle);
+         if (prepared) {
+           const source = JSON.parse(row.source_bundle);
+           requireCompleteExamples(source, manifest);
           authority = currentMiniAppAuthority(actor, projectId, authorize, source);
           currentSemantics(actor, projectId, authorize, source);
         }
@@ -427,7 +435,7 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
           .get(projectId, row.revision_id, normalized.evidenceId);
         if (!proof) throw notFound();
         if (latestEvidence(projectId, row.revision_id)?.id !== proof.id) throw conflict();
-        qualify(projectId, row, proof, normalized.cases, undefined, authority?.isolation);
+         qualify(projectId, row, proof, normalized.cases, undefined, authority?.isolation);
         const cases = isBundle ? Object.values(normalized.cases).flat() : normalized.cases;
         if (isShared && cases.some(c => c.expect?.assigneeId &&
             !db.prepare('SELECT 1 FROM project_members WHERE project_id=? AND user_id=?').get(projectId, c.expect.assigneeId))) throw conflict();
@@ -737,7 +745,7 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
            if (!miniAppReportMatches(bundle, report)) throw conflict();
            return report;
          }
-         const eligible = report => miniAppEligible(bundle, report, authority?.isolation);
+          const eligible = report => completeNativeExamples(source, bundle.manifest) && miniAppEligible(bundle, report, authority?.isolation);
          function record(id, report) {
            after();
            if (id !== revisionId) throw conflict();
@@ -775,7 +783,8 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
       try {
         const { miniApp, source } = executable(projectId, revision(projectId, revisionId)), report = JSON.parse(latestEvidence(projectId, revisionId).report);
         const authority = currentMiniAppAuthority(actor, projectId, undefined, source);
-        return miniAppReportMatches(miniApp, report) && !miniAppEligible(miniApp, report, authority?.isolation);
+         return miniAppReportMatches(miniApp, report)
+           && (!completeNativeExamples(source, miniApp.manifest) || !miniAppEligible(miniApp, report, authority?.isolation));
       } catch { return false; }
     },
     // Checks the exact saved source again after the selection or members changed. No assistant is involved; the result needs its own approval.

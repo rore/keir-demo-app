@@ -42,6 +42,7 @@ type Reaction = {
   workflow?: boolean;
   team?: boolean;
   linked?: boolean;
+  replacement?: { taskId: string };
   revisionId?: string | null;
   revoked?: boolean;
   outcome?: { classification?: string; effects?: { state?: string; effect?: string }[]; error?: { code?: string }; [key: string]: unknown } | null;
@@ -67,6 +68,7 @@ type Task = {
 };
 type TaskDraft = Pick<Task, "title" | "notes" | "priority"> & { tags: string; dueTime: string; dueZone: string; dueTimeEdited: boolean };
 type CreateBody = Pick<Task, "projectId" | "title" | "notes" | "tags" | "priority" | "dueAt">;
+type ReplacementAttempt = Omit<CreateBody, "projectId"> & { operationId: string; assigneeId?: string };
 type CreateNotCreated = { operationId: string; state: "NOT_CREATED"; code: "RULE_DENIED" | "CHECK_UNAVAILABLE" | "STALE_ATTEMPT" | "NATIVE_REJECTED"; message: string };
 type CreateResult = CreateNotCreated | { operationId: string; state: "CREATED"; task: Task } | { operationId: string; state: "UNRESOLVED" };
 type CreateAttempt = { operationId: string; body: CreateBody; draftVersion: number; checked: boolean; suspended: boolean };
@@ -1786,6 +1788,7 @@ function Workspace({
           <TaskDetail
             key={detail.id}
              task={detail}
+             actorId={session.user.id}
              showTeamVersion={projects.some(item => item.id === detail.projectId && item.mode === "TEAM" && item.role === "ADMIN")}
             draft={draft}
             setDraft={next => { draftVersion.current++; setDraft(next); }}
@@ -2089,7 +2092,7 @@ function TeamMembers({ project, users, request, close }: {
   </dialog>;
 }
 
-function TaskReaction({ source, request, confirmed, openCreated, creation = false, bound, version, quietNonmatch = false }: {
+function TaskReaction({ source, request, confirmed, openCreated, creation = false, bound, version, quietNonmatch = false, replacementActor }: {
   source: Task;
   request: <T>(path: string, method?: string, body?: object, signal?: AbortSignal) => Promise<T>;
   confirmed: (created: Task) => Promise<void>;
@@ -2098,15 +2101,80 @@ function TaskReaction({ source, request, confirmed, openCreated, creation = fals
   bound?: (bound: boolean) => void;
   version?: (revisionId: string | null) => void;
   quietNonmatch?: boolean;
+  replacementActor?: string;
 }) {
   const [reaction, setReaction] = useState<Reaction | null>(null);
   const [created, setCreated] = useState<Task | null>(null);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState("");
+  const [replacementAvailable, setReplacementAvailable] = useState(false);
+  const [replacementNeedsAdmin, setReplacementNeedsAdmin] = useState(false);
+  const [replacementDraft, setReplacementDraft] = useState(newTaskDraft);
+  const [replacementAssignee, setReplacementAssignee] = useState("");
+  const [replacementMembers, setReplacementMembers] = useState<Members["members"]>([]);
+  const replacementKey = `daymark.linked-replacement:${replacementActor ?? ""}:${source.id}`;
+  const [replacementOperation, setReplacementOperation] = useState<string | null>(() => {
+    try { return replacementActor ? sessionStorage.getItem(replacementKey) : null; }
+    catch { return null; }
+  });
+  const [replacementBusy, setReplacementBusy] = useState(false);
+  const [replacementError, setReplacementError] = useState("");
   const mounted = useRef(false), locked = useRef(false), serial = useRef(0), reads = useRef(0);
   const lifetime = useRef(new AbortController()), timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const announced = useRef<string | null>(null);
   const callbacks = useRef({ request, confirmed, bound, version }); callbacks.current = { request, confirmed, bound, version };
+  const replacementPath = `tasks/${encodeURIComponent(source.id)}/linked-task-replacement`;
+  function keepReplacementOperation(id: string | null) {
+    setReplacementOperation(id);
+    try {
+      if (id) sessionStorage.setItem(replacementKey, id);
+      else sessionStorage.removeItem(replacementKey);
+    } catch { /* The current dialog still has the exact operation. */ }
+  }
+  async function saveReplacement(checkOnly: boolean) {
+    if (replacementBusy || !replacementActor || (checkOnly ? !replacementOperation : !!replacementOperation || !replacementDraft.title.trim())) return;
+    const operationId = replacementOperation ?? crypto.randomUUID();
+    let attempt: ReplacementAttempt | undefined;
+    if (!checkOnly) {
+      try {
+        const { title, notes, tags, priority } = replacementDraft;
+        attempt = { operationId, title, notes, priority,
+          tags: normalizeTaskTags(tags.trim() ? tags.split(",") : []), dueAt: draftDueAt(replacementDraft) ?? null,
+          ...(replacementAssignee && { assigneeId: replacementAssignee }) };
+      } catch (failure) {
+        setReplacementError(failure instanceof Error ? failure.message : "Check the replacement task fields.");
+        return;
+      }
+    }
+    setReplacementBusy(true);
+    setReplacementError("");
+    keepReplacementOperation(operationId);
+    try {
+      const result = await request<{ state: "CREATED" | "NOT_CREATED"; message?: string }>(
+        checkOnly ? `${replacementPath}/${operationId}` : replacementPath,
+        "POST", checkOnly ? {} : attempt, lifetime.current.signal);
+      if (!mounted.current) return;
+      if (result.state !== "CREATED" && result.state !== "NOT_CREATED") throw new Error("Unconfirmed replacement response");
+      keepReplacementOperation(null);
+      if (result.state === "NOT_CREATED") {
+        setReplacementError(result.message ?? "The replacement was not saved.");
+        return;
+      }
+      setReplacementDraft(newTaskDraft());
+      setReplacementAssignee("");
+      await read();
+    } catch (failure) {
+      if (!mounted.current) return;
+      if (!checkOnly && failure instanceof ApiError && [400, 401, 403, 404, 409, 422].includes(failure.status)) {
+        keepReplacementOperation(null);
+        setReplacementError(failure.message);
+      } else {
+        setReplacementError("Daymark couldn’t confirm the replacement save. Check what was saved before trying again.");
+      }
+    } finally {
+      if (mounted.current) setReplacementBusy(false);
+    }
+  }
   async function read(reconcile = false, automatic = false) {
     if (!mounted.current || locked.current) return;
     if (!automatic) reads.current = 0;
@@ -2119,15 +2187,18 @@ function TaskReaction({ source, request, confirmed, openCreated, creation = fals
       if (!mounted.current || serial.current !== turn) return;
       if (!["NO_BINDING", "PENDING", "STARTED", "FINISHED"].includes(next.state)) throw new Error("Unconfirmed reaction response");
       setError(""); setReaction(next);
+      setReplacementAvailable(false);
+      setReplacementNeedsAdmin(false);
       callbacks.current.bound?.(next.state !== "NO_BINDING");
       callbacks.current.version?.(next.team ? next.revisionId ?? null : null);
       const observation = next.reconciliation?.receipt;
       const receipt = observation?.kind === "SUCCESS" && observation.effect === "CONFIRMED" ? observation : next.receipt;
       const isUpdate = (next.reconciliation?.capability ?? next.capability) === "tasks.update";
-      if (receipt?.kind === "SUCCESS" && receipt.effect === "CONFIRMED" && typeof receipt.value?.id === "string" && receipt.value.id) {
-        const actual = await callbacks.current.request<Task>("tasks/" + encodeURIComponent(receipt.value.id), "GET", undefined, lifetime.current.signal);
+      const affected = next.replacement?.taskId ?? (receipt?.kind === "SUCCESS" && receipt.effect === "CONFIRMED" ? receipt.value?.id : undefined);
+      if (affected) {
+        const actual = await callbacks.current.request<Task>("tasks/" + encodeURIComponent(affected), "GET", undefined, lifetime.current.signal);
         if (!mounted.current || serial.current !== turn) return;
-        if (actual.id !== receipt.value.id || typeof actual.title !== "string" || typeof actual.projectId !== "string"
+        if (actual.id !== affected || typeof actual.title !== "string" || typeof actual.projectId !== "string"
             || next.destinationProjectId !== undefined && actual.projectId !== next.destinationProjectId
             || isUpdate && (actual.id !== source.id || actual.projectId !== source.projectId)
             || next.team && !isUpdate && (actual.projectId !== source.projectId || next.linked !== false && actual.parentTaskId !== source.id))
@@ -2136,6 +2207,18 @@ function TaskReaction({ source, request, confirmed, openCreated, creation = fals
         if (announced.current !== actual.id) {
           try { await callbacks.current.confirmed(actual); announced.current = actual.id; }
           catch { if (mounted.current && serial.current === turn) setError("The customization was confirmed, but the project list could not be refreshed. Check the result again."); }
+        }
+      }
+      if (replacementActor && source.status === "open" && next.state === "FINISHED" && !next.replacement
+          && next.outcome?.classification === "BUSINESS_REJECTION") {
+        const { available, needsAdmin } = await callbacks.current.request<{ available: boolean; needsAdmin: boolean }>(replacementPath, "GET", undefined, lifetime.current.signal);
+        if (mounted.current && serial.current === turn) {
+          setReplacementAvailable(available);
+          setReplacementNeedsAdmin(needsAdmin);
+          if (available) {
+            const { members } = await callbacks.current.request<Members>(`projects/${encodeURIComponent(source.projectId)}/members`, "GET", undefined, lifetime.current.signal);
+            if (mounted.current && serial.current === turn) setReplacementMembers(members);
+          }
         }
       }
       if (!next.revoked && ["PENDING", "STARTED"].includes(next.state) && ++reads.current < 12) timer.current = setTimeout(() => void read(false, true), 1000);
@@ -2182,7 +2265,10 @@ function TaskReaction({ source, request, confirmed, openCreated, creation = fals
   ].filter(Boolean).join(", ") : "";
   return <section className="task-reaction" aria-label={creation ? "Task creation customization outcome" : "Customization outcome"}>
     {linkedNextAction && <p><strong>Linked task</strong></p>}
-    <p role="status">{confirmedReceipt ? update ? unchanged ? "The update made no change." : `This task was updated${changes ? `: ${changes}` : ""}.`
+     <p role="status">{reaction?.replacement ? created ? `Replacement saved. ${linkedNextAction}` : "A replacement linked task was saved."
+       : replacementAvailable ? "The rule couldn’t create the linked task. The original task is still open."
+       : replacementNeedsAdmin ? "The rule couldn’t create the linked task. Ask a project admin to save a replacement."
+      : confirmedReceipt ? update ? unchanged ? "The update made no change." : `This task was updated${changes ? `: ${changes}` : ""}.`
       : created ? linkedNextAction ?? `Created “${created.title}”` : checking ? "A task was added. Checking its details…" : "A task was added, but it is unavailable here."
       : unreadable ? "Could not check the rule’s conditions."
       : noEffect ? reaction?.workflow ? "This customization made no change." : "No task was added by this customization."
@@ -2191,7 +2277,35 @@ function TaskReaction({ source, request, confirmed, openCreated, creation = fals
       : reaction?.state === "PENDING" ? "This customization has not started yet."
         : !reaction ? null : reaction?.workflow || creation
             ? "Could not confirm whether the customization changed a task." : "Could not confirm whether a task was added."}</p>
-    {reaction?.outcome?.classification && !["COMPLETED", "UNCERTAIN"].includes(reaction.outcome.classification) && <p>{creation ? "The customization did not finish successfully. Your task is kept." : "The customization did not finish successfully. Your completed task is kept."}</p>}
+     {!reaction?.replacement && !replacementAvailable && !replacementNeedsAdmin && reaction?.outcome?.classification && !["COMPLETED", "UNCERTAIN"].includes(reaction.outcome.classification) && <p>{creation ? "The customization did not finish successfully. Your task is kept." : "The customization did not finish successfully. Your completed task is kept."}</p>}
+     {replacementActor && replacementAvailable && !replacementOperation && <form onSubmit={event => { event.preventDefault(); void saveReplacement(false); }}>
+       <fieldset className="task-create-recovery" disabled={replacementBusy}>
+      <legend>Replace the linked task</legend>
+      <label htmlFor={`replacement-title-${source.id}`}>Replacement linked task title</label>
+      <input id={`replacement-title-${source.id}`} value={replacementDraft.title} maxLength={120}
+        onChange={event => setReplacementDraft({ ...replacementDraft, title: event.target.value })} />
+      <details><summary>Notes, tags, priority, due date and assignee</summary>
+        <label>Notes <textarea value={replacementDraft.notes} maxLength={4000}
+          onChange={event => setReplacementDraft({ ...replacementDraft, notes: event.target.value })} /></label>
+        <label>Tags, separated by commas <input value={replacementDraft.tags}
+          onChange={event => setReplacementDraft({ ...replacementDraft, tags: event.target.value })} /></label>
+        <label>Priority <select value={replacementDraft.priority}
+          onChange={event => setReplacementDraft({ ...replacementDraft, priority: event.target.value as Task["priority"] })}>
+          <option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option>
+        </select></label>
+        <label>Due date and time (local) <input type="datetime-local" value={replacementDraft.dueTime} step="any"
+          onChange={event => setReplacementDraft({ ...replacementDraft, dueTime: event.target.value, dueTimeEdited: true })} /></label>
+        <label>Assignee <select value={replacementAssignee} onChange={event => setReplacementAssignee(event.target.value)}>
+          <option value="">Unassigned</option>
+          {replacementMembers.map(member => <option key={member.id} value={member.id}>{member.name}</option>)}
+        </select></label>
+      </details>
+      <p>The original task stays open until its linked task can satisfy the completion rule.</p>
+       <button type="submit" className="quiet-button" disabled={!replacementDraft.title.trim()}>Save replacement linked task</button>
+     </fieldset></form>}
+    {replacementError && <p role="alert">{replacementError}</p>}
+    {replacementActor && replacementOperation && <button type="button" className="quiet-button" disabled={replacementBusy}
+      onClick={() => void saveReplacement(true)}>Check replacement save</button>}
     {created && <button type="button" className="quiet-button" aria-label={`Open task: ${created.title}`} onClick={() => openCreated(created)}>{linkedNextAction ? "Open linked task" : "Open task"}</button>}
     {error && <p role="alert">{error}</p>}
     <div className="task-reaction-actions">{(!reaction?.team || !confirmedReceipt || !!error) &&
@@ -2216,6 +2330,7 @@ function TaskReaction({ source, request, confirmed, openCreated, creation = fals
 
 function TaskDetail({
   task,
+  actorId,
   showTeamVersion,
   draft,
   setDraft,
@@ -2233,6 +2348,7 @@ function TaskDetail({
   save,
 }: {
   task: Task;
+  actorId: string;
   showTeamVersion: boolean;
   draft: TaskDraft;
   setDraft: (draft: TaskDraft) => void;
@@ -2272,7 +2388,8 @@ function TaskDetail({
     return () => controller.abort();
   }, [task.parentTaskId, task.originEventId, task.projectId]);
   const atTop = !!task.creatorId && !task.parentTaskId;
-  const created = <TaskReaction source={task} request={reactionRequest} confirmed={reactionConfirmed} openCreated={openCreated} creation bound={setCreationBound} version={showTeamVersion ? setTeamRevision : undefined} />;
+  const created = <TaskReaction source={task} request={reactionRequest} confirmed={reactionConfirmed} openCreated={openCreated}
+    creation replacementActor={atTop ? actorId : undefined} bound={setCreationBound} version={showTeamVersion ? setTeamRevision : undefined} />;
   return <TaskForm task={task} draft={draft} setDraft={setDraft} busy={busy} error={error} close={close} save={save} complete={complete} completionReason={completionReason}
     recovery={<>
       {hold && <section aria-label="Last completion attempt" className="task-completion-hold">
@@ -2331,17 +2448,6 @@ function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, c
   }
   return (
     <>
-    <form
-      onSubmit={(event) => {
-        event.preventDefault();
-        try { normalizeTaskTags(draft.tags.trim() ? draft.tags.split(",") : []); }
-        catch (failure) { setTagsError((failure as Error).message); document.getElementById("edit-tags")?.focus(); return; }
-        let dueAt: string | null | undefined;
-        try { dueAt = draftDueAt(draft); }
-        catch (failure) { return rejectDueTime((failure as Error).message); }
-        save(dueAt);
-      }}
-    >
       <div className="detail-heading">
         <h2 id="detail-title">{task ? "Task details" : "New task"}</h2>
         <button
@@ -2357,6 +2463,17 @@ function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, c
       {error && <div ref={errorSummary} className="error" role="alert" tabIndex={-1}>{error}</div>}
       {recovery}
       </div>
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        try { normalizeTaskTags(draft.tags.trim() ? draft.tags.split(",") : []); }
+        catch (failure) { setTagsError((failure as Error).message); document.getElementById("edit-tags")?.focus(); return; }
+        let dueAt: string | null | undefined;
+        try { dueAt = draftDueAt(draft); }
+        catch (failure) { return rejectDueTime((failure as Error).message); }
+        save(dueAt);
+      }}
+    >
       <div className="task-form-layout">
       <div className="task-form-copy">
       <label htmlFor="edit-title">Task title</label>

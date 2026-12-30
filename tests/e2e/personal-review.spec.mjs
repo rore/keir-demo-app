@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { backup, DatabaseSync } from 'node:sqlite';
 import { readAuthoringConfig } from '../../src/authoring-config.mjs';
 import { taskService } from '../../src/data.mjs';
 import { createCompiler } from '../../src/compiler.mjs';
@@ -406,6 +406,24 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
      const saved = await (await page.request.get(`${settingsUrl}/settings`, { headers })).json();
      assert.equal(saved.revisionId, decisionReceipt.revisionId);
      assert.equal(saved.canUseSaved, true);
+     const copyPath = join(directory, 'gapped-settings.sqlite');
+     await backup(host.db, copyPath);
+     using copy = new DatabaseSync(copyPath);
+     const lifecycle = createLifecycle(copy);
+     const { sourceBundle } = lifecycle.source('maya', saved.revisionId, chosen);
+     const { selectionBase: hookSelections, ...source } = sourceBundle;
+     source.review = { ...source.review, gaps: [{ kind: 'evaluation', checked: false }] };
+     const { artifact } = copy.prepare('SELECT artifact FROM extension_authored WHERE revision_id=?').get(saved.revisionId);
+     const artifacts = { [entrypoint]: artifact };
+     // A historical draft can have matching observations and a known coverage gap.
+     const historical = await lifecycle.confirmPreparedMiniApp('maya', chosen, {
+       base: { revisionId: saved.revisionId, draftVersion: saved.draftVersion, hookSelections }, source, artifacts,
+       bundleDigest: readPersonalMiniApp(chosen, source, artifacts).bundleDigest,
+     }, () => 'maya');
+     const blocked = lifecycle.reviewSettings('maya', chosen);
+     assert.equal(blocked.revisionId, historical.revisionId);
+     assert.equal(blocked.canActivate, false);
+     assert.equal(blocked.editable, true);
      const use = { operationId: randomUUID(), revisionId: saved.revisionId, evidenceId: saved.evidenceId,
        generation: saved.generation, draftVersion: saved.draftVersion };
      const receiptUrl = `${settingsUrl}/settings-operations/${use.operationId}`;

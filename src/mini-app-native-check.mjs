@@ -339,6 +339,13 @@ function verifiedDependencies(bundle, report, isolation) {
   });
 }
 
+// New Daymark decisions need checked coverage. Historical evidence and runtime pins have their own readers.
+export function completeNativeExamples(source, manifest) {
+  if (manifest.hostId) return true;
+  const gaps = source.review?.gaps;
+  return gaps === undefined ? !isSharedPreparationPin(source.preparation) : Array.isArray(gaps) && gaps.length === 0;
+}
+
 export function miniAppEligible(bundle, report, isolation = usesPersonalEvents(bundle) ? personalMiniAppIsolation
   : usesTeamEvents(bundle) ? teamProofIsolation(bundle) : undefined) {
   return report?.passed === true && miniAppReportMatches(bundle, report) && verifiedDependencies(bundle, report, isolation)

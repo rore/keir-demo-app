@@ -18,7 +18,7 @@ import { teamProjectService } from '../../src/team-native.mjs';
 import { installTeamRevision } from '../../src/team-runtime.mjs';
 import { seedTaskEffectBinding } from '../fixtures/task-effect-schema.mjs';
 import { admitTaskDraft, seedEarlierTeamDiscussion } from '../fixtures/task-authoring.mjs';
-import { sharedStudioHost, followUpRequest, editRequest, otherRequest, invalidRequest, scopeQuestion, interruptedRequest, tagged } from '../fixtures/shared-studio-host.mjs';
+import { sharedStudioHost, linkedReviewCandidate, followUpRequest, editRequest, otherRequest, invalidRequest, scopeQuestion, interruptedRequest, tagged } from '../fixtures/shared-studio-host.mjs';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
 import { describeCatalog } from '../fixtures/host-semantics.mjs';
 import { jvmLotHost } from '../fixtures/jvm-lot-host.mjs';
@@ -200,6 +200,117 @@ test('a proposal at the example limit offers revision instead of an impossible a
     await expect(page.getByText('Editing: this suggestion.', { exact: true })).toBeVisible();
     expect(writes).toHaveLength(0);
     expect(host.requests).toHaveLength(1);
+  } finally { await host.app.close(); host.db.close(); }
+});
+
+test('unchecked error handling explains the limit and returns to editing without a Send', async ({ page }) => {
+  test.setTimeout(90_000);
+  const request = 'Create a linked intake follow-up when a task is added with the ready tag.';
+  const edit = 'Use the same rule, but call the linked task Intake review.';
+  const question = 'Why could you not change the title?';
+  const explanation = 'The available task examples cannot make the task read fail.';
+  const editExplanation = 'The proposed title change still has error handling I cannot check with these examples.';
+  const linkedWithHandlers = title => context => {
+      const candidate = linkedReviewCandidate(context, { title });
+      candidate.agreement = { outcomes: [`Create “${title}” for a new task with the ready tag.`], exclusions: [] };
+      const [program] = candidate.programs;
+      candidate.programs = [program];
+      const [example] = candidate.cases;
+      const [save] = example.actions;
+      const [expected] = example.expected;
+      candidate.cases = [
+        { ...example, id: 'Ready', actions: [{ ...save, args: { ...save.args, tags: ['ready'] } }],
+          expected: [{ ...expected, facts: { ...expected.facts, tags: ['ready'] } }] },
+        { ...example, id: 'Other', actions: [save], expected: [{ ...expected, facts: {
+          ...expected.facts, effect: 'NONE', linked: false, createdTitle: '', createdDetails: {},
+        } }] },
+      ];
+      const source = JSON.parse(program.source);
+      const skip = { record: { status: { literal: 'NO_OP' } } };
+      source.steps[0].onError = { TASK_NOT_FOUND: skip, ACCESS_DENIED: skip };
+      const make = source.steps[1];
+      make.onError = { PROJECT_NOT_FOUND: skip, ACCESS_DENIED: skip, KEY_PAYLOAD_MISMATCH: skip, TASK_INVALID: skip };
+      make.when = 'ready';
+      source.steps.splice(1, 0, { id: 'ready', let: { cel: '"ready" in task.tags' } });
+      source.return.record.status = { cel: 'ready ? "CREATED" : "NO_OP"' };
+      program.source = JSON.stringify(source);
+      return candidate;
+  };
+  const host = await sharedStudioHost({ preparation: await studioPreparationPacket(),
+    repairReplies: { [request]: explanation, [edit]: editExplanation },
+    proposals: { [request]: linkedWithHandlers('Intake follow-up'), [edit]: linkedWithHandlers('Intake review') } });
+  try {
+    await page.setViewportSize({ width: 390, height: 664 });
+    await enter(page, host, 'TEAM');
+    await send(page, request);
+    await expect.poll(() => host.requests.length, proposed).toBe(2);
+    await expect(page.getByLabel('Studio conversation')).toContainText(`Assistant explanation: ${explanation}`, proposed);
+    const composer = page.getByRole('textbox', { name: 'Message to Daymark assistant' });
+    await composer.fill('Keep my unsent note.');
+    await showRule(page);
+    const proposal = page.getByRole('region', { name: 'Current proposal' });
+    const response = page.waitForResponse(result => new URL(result.url()).pathname.endsWith('/suggestion-preview'));
+    await checkOffer(proposal).click();
+    expect((await (await response).json())).toMatchObject({ eligible: false, canApply: false });
+    await expect(proposal).toContainText('they can’t check how this suggestion handles some errors');
+    await expect(proposal.getByText(/TASK_NOT_FOUND/).filter({ visible: true })).toHaveCount(0);
+    await expect(proposal.getByRole('button', { name: /^(Add missing examples|Turn on|Approve|Save for later)$/ })).toHaveCount(0);
+    const sent = [];
+    page.on('request', outgoing => { if (outgoing.method() !== 'GET') sent.push(outgoing); });
+    for (const [width, height] of [[390, 664], [844, 390], [1280, 720]]) {
+      await page.setViewportSize({ width, height });
+      await showRule(page);
+      await proposal.getByRole('button', { name: 'Revise request', exact: true }).click();
+      await expect(composer).toBeFocused();
+      await expect(composer).toHaveValue('Keep my unsent note.');
+      await expect(page.getByText('Editing: this suggestion.', { exact: true })).toBeVisible();
+    }
+    expect(sent).toHaveLength(0);
+    expect(host.requests).toHaveLength(2);
+    const stored = () => host.db.prepare('SELECT status,view FROM authoring_conversations WHERE owner_id=?').get('maya');
+    const original = JSON.parse(stored().view).proposal;
+    const originalDigest = digest(json(original));
+    const editSend = page.waitForRequest(item => item.method() === 'POST' && new URL(item.url()).pathname.endsWith('/turn'));
+    await send(page, edit);
+    expect((await editSend).postDataJSON().shown).toEqual({ kind: 'proposal', id: originalDigest, offerDigest: originalDigest });
+    await expect(page.getByText(editExplanation, { exact: false })).toHaveCount(1, proposed);
+    expect(host.requests).toHaveLength(4);
+    expect(stored().status).toBe('AWAITING_USER');
+    expect(JSON.parse(stored().view).proposal).toEqual(original);
+    await send(page, question);
+    await expect.poll(() => host.requests.length, proposed).toBe(5);
+    const transcript = host.requests.at(-1).transcript.messages;
+    expect(transcript.filter(({ role, text }) => role === 'assistant' && text.includes(editExplanation))).toHaveLength(1);
+    expect(JSON.parse(stored().view).proposal).toEqual(original);
+    expect(host.db.prepare('SELECT count(*) AS n FROM team_revisions').get().n).toBe(0);
+    await showRule(page);
+    await proposal.getByText('Save a draft first', { exact: true }).click();
+    await proposal.getByRole('button', { name: 'Confirm and check', exact: true }).click();
+    const saved = page.getByRole('region', { name: 'Saved draft' });
+    await expect(saved).toContainText('Revise the draft before approving or turning it on.', proposed);
+    await expect(saved.getByRole('button', { name: /^(Approve this draft|Turn on|Check this version again)$/ })).toHaveCount(0);
+    expect(host.db.prepare('SELECT count(*) AS n FROM team_revisions').get().n).toBe(1);
+    expect(host.db.prepare('SELECT count(*) AS n FROM team_approvals').get().n).toBe(0);
+    expect(host.db.prepare('SELECT count(*) AS n FROM team_activations').get().n).toBe(0);
+    const { revision_id: revisionId, id: evidenceId, cases } = host.db.prepare('SELECT revision_id,id,cases FROM team_evidence').get();
+    const headers = await signIn(page.context().request, host, 'maya');
+    const decision = { operationId: randomUUID(), expectedDraftVersion: 1, revisionId, evidenceId, cases: JSON.parse(cases),
+      expectedSelectionRevisionId: null, expectedSelectionGeneration: 0 };
+    const decide = (kind, data) => page.context().request.post(`${host.origin}/api/projects/${host.team.id}/capability/${kind}`, { headers, data });
+    const approval = await decide('approvals', decision);
+    expect(approval.status()).toBe(409);
+    expect((await approval.json()).message).toContain('The task examples do not verify the full rule.');
+    // Represent a saved approval from the old decision path. Its receipt is still readable, but cannot turn this draft on.
+    const approvalId = randomUUID();
+    host.db.prepare('INSERT INTO team_approvals VALUES (?,?,?,?,?,?,?,?)')
+      .run(approvalId, host.team.id, revisionId, evidenceId, 'maya', decision.operationId,
+        json({ kind: 'approvals', ...decision }), new Date().toISOString());
+    const replay = await decide('approvals', decision);
+    expect(await replay.json()).toMatchObject({ replayed: true, receipt: { id: approvalId } });
+    const activation = await decide('activations', { ...decision, operationId: randomUUID(), approvalId });
+    expect(activation.status()).toBe(409);
+    expect((await activation.json()).message).toContain('The task examples do not verify the full rule.');
+    expect(host.db.prepare('SELECT count(*) AS n FROM team_activations').get().n).toBe(0);
   } finally { await host.app.close(); host.db.close(); }
 });
 

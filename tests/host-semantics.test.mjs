@@ -172,7 +172,10 @@ test('a Team before-save rule also checks tasks that a rule creates, and a creat
   const bad = await f.save('Bad', ['make', 'bad']);
   assert.equal(f.rows('Bad').length, 1);
   assert.equal(f.rows('Check').length, 1);
-  await f.complete(bad.id, 503);
+   assert.deepEqual(await f.complete(bad.id, 503), {
+     code: 'CHECK_UNAVAILABLE',
+     message: 'Daymark could not verify the completion rule. The task is still open.',
+   });
   assert.equal(f.rows('Bad')[0].status, 'open');
   // A task that the rules do not cover is unaffected.
   await f.complete((await f.save('Unrelated')).id);
@@ -266,7 +269,8 @@ for (const mode of ['TEAM', 'PERSONAL']) test(`${mode}: a changed guarantee is r
   const first = await f.turnOn(rule('first'));
   const old = await f.save('Old work', ['yes']);
   const second = await f.turnOn(rule('second'), first);
-  const states = status => [{ revisionId: first.revisionId, use: 'EXISTING_WORK', version: 1, status }, { revisionId: second.revisionId, use: 'ON', version: 1, status }];
+  const version = mode === 'TEAM' ? 2 : 1;
+  const states = status => [{ revisionId: first.revisionId, use: 'EXISTING_WORK', version, status }, { revisionId: second.revisionId, use: 'ON', version, status }];
   const sorted = items => items.sort((a, b) => a.use.localeCompare(b.use));
   assert.deepEqual(sorted(inUse()), states('SAME'));
   // A deleted project's work no longer counts. A Personal selection covers every project, so it stays.
@@ -274,12 +278,12 @@ for (const mode of ['TEAM', 'PERSONAL']) test(`${mode}: a changed guarantee is r
   setDeleted(1);
   assert.deepEqual(inUse(), mode === 'TEAM' ? [] : states('SAME').slice(1));
   setDeleted(null);
-  for (const [declared, status] of [[{}, 'UNKNOWN'], [{ incompatibleWith: [1] }, 'INCOMPATIBLE'], [{ compatibleWith: [1] }, 'COMPATIBLE']]) {
-    f.change(changed(2, declared));
+  for (const [declared, status] of [[{}, 'UNKNOWN'], [{ incompatibleWith: [version] }, 'INCOMPATIBLE'], [{ compatibleWith: [version] }, 'COMPATIBLE']]) {
+    f.change(changed(version + 1, declared));
     assert.deepEqual(sorted(inUse()), states(status));
   }
   // The older version keeps serving its open task, and it leaves the report with that task.
-  f.change(changed(2, { incompatibleWith: [1] }));
+  f.change(changed(version + 1, { incompatibleWith: [version] }));
   await f.complete(old.id);
   assert.deepEqual(JSON.parse(f.rows('Old work')[0].tags), ['yes', 'first-taskcreated', 'first-taskcompleted']);
   assert.deepEqual(inUse(), states('INCOMPATIBLE').slice(1));
@@ -287,7 +291,7 @@ for (const mode of ['TEAM', 'PERSONAL']) test(`${mode}: a changed guarantee is r
   f.change(daymarkSemantics);
   const third = await f.check(rule('third'), { ...second, draft: 2 });
   const refuse = async (action, token) => {
-    f.change(changed(2, { incompatibleWith: [1] }));
+    f.change(changed(version + 1, { incompatibleWith: [version] }));
     const { review } = (await f.call(third.path)).json();
     assert.deepEqual([review.semanticsChanged, review.eligible, review.token], [true, false, null]);
     const refused = await f.call(`${third.path}/${action}`, { token });

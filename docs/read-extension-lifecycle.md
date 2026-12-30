@@ -208,7 +208,7 @@ A task created by a rule starts neither `TaskCreated` nor the two completion rul
 
 | What fails | What happens |
 | --- | --- |
-| Creating **Return check** | The loan stays. It can't be completed, because the check can't be found |
+| Creating **Return check** is refused and no task was created | The loan stays open. If Tasks offers **Save replacement linked task**, a project admin can save a replacement. Daymark checks it against the loan’s pinned save rule. The failed attempt stays recorded and does not run again. The loan’s completion rule then reads the replacement |
 | Daymark can't tell whether **Return check** was created | The loan stays open until the saved receipt answers it |
 | The completion rule, or reading the linked task | The loan stays open. An error never counts as "allow" |
 | The last rule | The loan stays completed. The rule isn't run again |

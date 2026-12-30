@@ -17,6 +17,7 @@ import { TEAM_CORE_BUSINESS_CHECK, teamBusinessCheck } from './team-business-pro
 import { projectAccess, teamCreateSelection, teamProjectService } from './team-native.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
 import { PREPARED_MINI_APP, validateScopedOperations } from './mini-app-preparation.mjs';
+import { completeNativeExamples } from './mini-app-native-check.mjs';
 import { evaluatePersonalReview, PERSONAL_REVIEW, preparePersonalReview, reviewProjectPresentation, validPersonalReviewResult } from './personal-review.mjs';
 import { taskViewDisplaySemantics } from './host-semantics.mjs';
 import { currentReviewSettings } from './preparation-packet.mjs';
@@ -531,7 +532,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       if (hash(snapshot()) !== scopeDigest) throw conflict();
     };
     assertCurrent();
-    const eligible = native.eligible(report) && proposal.source.review.gaps?.length === 0
+     const eligible = native.eligible(report) && proposal.source.review.gaps?.length === 0
       && comparisonComplete && (!results || !results.failed && !results.truncated);
     const examples = report.cases.map(({ caseDigest, rows, invocations }) => ({ caseDigest, rows, invocations }));
     const material = hash({ scopeDigest, results, examples, outcomes: report.outcomes, executable: report.executableIdentity,
@@ -949,7 +950,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const token = action ? hash({ actor, key, session: lease.sessionId, ...action, ...(presentation && { presentation }) }) : null;
     // Checking again needs nothing in use, or exactly the rule this version was prepared to replace. That rule stays on meanwhile.
     // It is not offered when the saved examples themselves can never qualify the version.
-     const recheck = canIssue && prepared && !action && !on && selected !== rev && !revoked && !semanticsChanged && !occupied && !reviewBlocked
+     const recheck = canIssue && prepared && completeNativeExamples(prepared, team ? state.draft.manifest : state.draft.pins)
+       && !action && !on && selected !== rev && !revoked && !semanticsChanged && !occupied && !reviewBlocked
       && (!state.evidence || state.evidence.passed && !(team ? teamCapability : lifecycle).examplesFallShort(actor, id, rev))
       ? { revisionId: rev, draftVersion: state.draftVersion, generation: state.selection.generation, ...(team && { selectionRevisionId: selected }),
          ...(!team && { selections: lifecycle.preparedSelections(actor, id) }) } : null;
@@ -1107,7 +1109,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
        if (!key.startsWith('PERSONAL:') || !allowsDiscussions(actor, key)) return;
       return `${offerProblem(code).reason} No draft was saved by this request. Review your request before sending it again.`;
     },
-    message(actor, key, { id, role, text, offer, receipt, failedRequestId }, confirmation) {
+    message(actor, key, { id, role, text, offer, receipt, failedRequestId, correctionExplanation }, confirmation) {
       // Task view uses the clearer notice on readback without rewriting saved messages.
       if (role === 'assistant' && !offer && text === 'Daymark couldn’t prepare a proposal. Nothing was saved. Ask the assistant to try again before confirming.'
           && key.startsWith('PERSONAL:') && allowsDiscussions(actor, key))
@@ -1120,7 +1122,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
        const offerDigest = behavior && hash(offer);
        const matched = offerDigest && confirmation?.offerDigest === offerDigest
         && ['CHECKED', 'CHECK_FAILED', 'CHECK_INCONCLUSIVE', 'SAVED_UNCHECKED', 'UNSAVED', 'UNKNOWN'].includes(confirmation.status);
-        return { id, role, text, ...(offer && { offer: behavior || null }), ...(failedRequestId && { failedRequestId }),
+         return { id, role, text, ...(offer && { offer: behavior || null }), ...(failedRequestId && { failedRequestId }),
+          ...(correctionExplanation && { correctionExplanation }),
          ...(offerDigest && { offerDigest }),
         ...(behavior && plan && { orderedExamples: orderedExamples(actor, key, plan) }),
         ...(matched && { offerCheck: { status: confirmation.status, eligible: confirmation.eligible === true } }),

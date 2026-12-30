@@ -131,9 +131,17 @@ test('authoring SDK archive, lock integrity and installed bytes match release pr
     assert.equal(renewal.baseRevision, nested.baseRevision);
     assert.equal(renewal.compilerAndRuntimeRevision, nested.compilerAndRuntimeRevision);
     assert.deepEqual(renewal.changedFiles.map(({ path }) => path), ['keir-authoring-agent.mjs', 'package.json']);
-    const files = shared.files.map(file => renewal.changedFiles.find(({ path }) => path === file.path)
-      ?? nested.changedFiles.find(({ path }) => path === file.path) ?? file);
-    checkPackageArchive('@keir/authoring', '0.1.3-renewal-repair', { ...renewal, files });
+     assert.equal('sha256:' + hash('sha256', readFileSync(`vendor/${renewal.archive}`), 'hex'), renewal.sha256);
+     const correction = JSON.parse(readFileSync('vendor/keir-authoring-0.1.3-correction-explanation-provenance.json'));
+     assert.equal(correction.basePackage, 'keir-authoring-0.1.3-renewal-repair-provenance.json');
+     assert.equal(correction.baseRevision, renewal.baseRevision);
+     assert.equal(correction.compilerAndRuntimeRevision, renewal.compilerAndRuntimeRevision);
+     assert.deepEqual(correction.changedFiles.map(({ path }) => path),
+       ['authoring-transcript.mjs', 'index.mjs', 'keir-authoring-agent.mjs', 'package.json']);
+     const files = shared.files.map(file => correction.changedFiles.find(({ path }) => path === file.path)
+       ?? renewal.changedFiles.find(({ path }) => path === file.path)
+       ?? nested.changedFiles.find(({ path }) => path === file.path) ?? file);
+     checkPackageArchive('@keir/authoring', '0.1.3-correction-explanation', { ...correction, files });
 });
 
 test('the retained 0.5.1 runtime archive still matches its original release provenance', () => {

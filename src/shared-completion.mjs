@@ -14,6 +14,7 @@ import { createSequenceTeamRuntime } from './team-runtime.mjs';
 import { rootRef, sequenceCompletion, sequenceEffect, sequenceRow, sequenceRoot, sequenceUpdateChanged, teamSequenceMatches } from './team-sequence-proof.mjs';
 import { addSequenceCompletion } from './shared-completion-schema.mjs';
 import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
+import { isReplacementReceipt, teamLinkedRecovery, verifiedReplacement } from './team-linked-recovery.mjs';
 
 const sharedFormat = format => format === SHARED_MANIFEST || format === PREPARED_MINI_APP || isTaskBundle(format);
 import { createTaskCreateGuard } from './task-create-guard.mjs';
@@ -132,6 +133,7 @@ export function createSharedCompletion({ lifecycle, teamCapability, ...options }
       return isTaskBundle(format) ? lifecycle.pinnedTaskBundle(row) : lifecycle.sharedCompletionBinding(row);
     }, pinnedTeamBinding: teamBinding, receiptOrigin }),
     teamBinding,
+    linkedRecovery: teamLinkedRecovery(db, options.guard, teamBinding),
     beforeTeamComplete: (actor, root, binding, context) => beforeTeamComplete(db, actor, root, binding, context),
     personalCompletionPins: event => lifecycle.completionBundlePins(event),
     personalCompletionAdmission: (owner, before) => {
@@ -184,7 +186,8 @@ async function beforeTeamComplete(db, actor, root, binding, { authority, deadlin
               return { status: 'MISSING' };
           } else if (hasCreated && fresh.receipt && fresh.child_id) {
             const { row: child } = taskAccess(db, actor, fresh.child_id);
-            if (verifiedGateChild({ ...root, ...fresh }, child)) {
+            const current = { ...root, ...fresh }, receipt = JSON.parse(fresh.receipt);
+             if (isReplacementReceipt(receipt) ? verifiedReplacement(db, current, child, receipt) : verifiedGateChild(current, child)) {
               if (child.parent_task_id === null) return { status: 'MISSING' };
               // Creation-time assignment is in the receipt. The live task can be reassigned by an admin.
               if (['open', 'completed'].includes(child.status) && (!child.assignee_id || db.prepare(
@@ -198,7 +201,9 @@ async function beforeTeamComplete(db, actor, root, binding, { authority, deadlin
       const check = status => { if (json(candidate(status)) !== snapshot) throw new AppError(409, 'The task changed. Please try completing it again.'); };
       const { result, observed, asked } = await runCompletionGate(binding, { actor, root, input, linked, check, deadline });
       // A rule may skip the lookup for a task it does not cover. A lookup that ran without an answer blocks completion.
-      if (!result || asked && !observed) throw new AppError(503, 'Daymark could not verify the completion rule. The task is still open.');
+       if (!result || asked && !observed)
+         throw Object.assign(new AppError(503, 'Daymark could not verify the completion rule. The task is still open.'),
+           { code: 'CHECK_UNAVAILABLE' });
       return { result, recheck(status) {
         check(status);
         if (observed && json(linked(status)) !== json(observed)) throw new AppError(409, 'The linked task changed. Please try completing the original again.');
@@ -277,7 +282,10 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, rec
     if (!row) return false;
     if (row?.hook === TASK_CREATED && row.root_id) {
       const admission = root(row.source_id);
-       if ([TEAM_GATE_MANIFEST, PREPARED_MINI_APP].includes(JSON.parse(admission?.manifest ?? 'null')?.format)) return verifiedGateChild(admission, task);
+       if ([TEAM_GATE_MANIFEST, PREPARED_MINI_APP].includes(JSON.parse(admission?.manifest ?? 'null')?.format)) {
+         const receipt = receiptOf(row);
+         return isReplacementReceipt(receipt) ? verifiedReplacement(db, admission, task, receipt) : verifiedGateChild(admission, task);
+       }
     }
     const receipt = receiptOf(row);
     if (receipt?.eventId !== row.id || receipt.originalKey !== row.original_key || receipt.capability !== 'tasks.create'
@@ -336,9 +344,12 @@ function completionExecutor({ db, guard, personalBinding, pinnedTeamBinding, rec
         const created = taskAccess(db, actor, row.created_task_id);
         if (created.project.mode === project.mode && verifiesReceipt(row, created.row)) {
           const saved = receiptOf(row);
-          receipt = saved.result;
-          linked = created.row.parent_task_id === taskId;
-          if (['4', '9'].includes(saved.version)) details = { destinationProjectId: created.project.id };
+           linked = created.row.parent_task_id === taskId;
+           if (isReplacementReceipt(saved)) details = { replacement: { taskId: created.row.id } };
+           else {
+             receipt = saved.result;
+             if (['4', '9'].includes(saved.version)) details = { destinationProjectId: created.project.id };
+           }
         }
       } catch { /* The viewer cannot resolve this result. */ }
     } else if (row.receipt) {

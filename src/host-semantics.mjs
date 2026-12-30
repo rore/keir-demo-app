@@ -85,7 +85,8 @@ export function daymarkSemantics({ target, personalReview, retainedReview }) {
   const report = 'The result is only a report and cannot undo the action. CREATED means tasks.create ran, UPDATED means tasks.update ran, and NO_OP means neither ran.';
   const unedited = 'Until a person or a rule changes it.', unchanged = 'The task still has the values from before the change.';
   return {
-    format: 'keir-host-semantics/1', version: VERSION, compatibleWith: COMPATIBLE, incompatibleWith: INCOMPATIBLE, domains,
+    format: 'keir-host-semantics/1', version: team ? 2 : VERSION,
+    compatibleWith: team ? [0, 1] : COMPATIBLE, incompatibleWith: INCOMPATIBLE, domains,
     events: {
       TaskBeforeCreate: { label: 'Before a task is saved', failure: 'The task is not saved.', when: 'Runs before a task is saved.', startedBy: 'A person adding a task, or a rule creating one.',
         input: 'It describes the proposed task, which does not exist yet and has no ID. It does not include the title.',
@@ -108,7 +109,7 @@ export function daymarkSemantics({ target, personalReview, retainedReview }) {
       'tasks.update': { label: 'Change this task', does: 'Changes the named fields. Omitted fields stay as they are. addTag keeps the existing tags, and adding a tag the task already has changes nothing. clearDue accepts only true and cannot be combined with dueAt.',
         appliesTo: 'Only the task that started the event.',
         outcomes: writeOutcomes('The task has the new values, even if the rule fails afterwards.', 'The task stays saved without the change.', 'The change may or may not have been made.') },
-      ...(team && { 'tasks.linkedTask': { label: 'Look up the linked task', does: 'Finds the task that TaskCreated linked to this one, and reads its status now. MISSING means TaskCreated finished and linked no task. While TaskCreated is still running, or when its create failed or is uncertain, the read fails and the task stays open.',
+      ...(team && { 'tasks.linkedTask': { label: 'Look up the linked task', does: 'Finds this task’s confirmed linked task and reads its status now. MISSING means TaskCreated finished and linked no task. While TaskCreated is still running, or when its create failed or is uncertain, the read fails and the task stays open. After an eligible confirmed failure, a project admin can explicitly save a replacement linked task. The original rule is not run again.',
         appliesTo: 'The task being completed, named by input.taskId and input.creationEventId.' } }),
     },
     fields: taskFields(team),
@@ -128,7 +129,7 @@ export function daymarkSemantics({ target, personalReview, retainedReview }) {
         relationship('visibility', 'tasks.update', 'TaskBeforeComplete', 'The input shows the updated priority and tags, and whether there is a due date.', 'The updated task is the task being completed.', 'The update was confirmed.', unedited, unchanged, { during: 'TaskCreated' }),
         relationship('visibility', 'tasks.create.parentTaskId', 'tasks.linkedTask.status', 'status is OPEN while the linked task is open and COMPLETED once it is completed.', 'The task created with parentTaskId is the one linked to the task being completed.',
           'TaskCreated created it with parentTaskId, and the create was confirmed.', 'From the create, for the life of both tasks.',
-          'The linked task cannot be looked up, so the task that is waiting for it stays open.', { during: 'TaskCreated' }),
+           'The task stays open if its link cannot be checked. If an admin saved a verified replacement, the read checks that replacement.', { during: 'TaskCreated' }),
       ] : []),
       ...['TaskCreated', 'TaskCompleted'].map(during => relationship('visibility', 'tasks.create', 'tasks.openMatch.matches', 'matches is true for the title of the new task.', 'A task in the same project with exactly that title.', 'The create was confirmed.', 'While that task is open and keeps that title.',
         'No open task has that title because of this, so a check for the title finds one only if another task has it.', { during, readDuring: 'TaskBeforeCreate', match: { projectId: 'projectId', title: 'title' } })),
@@ -142,7 +143,8 @@ export function daymarkSemantics({ target, personalReview, retainedReview }) {
       'Tags are saved in lowercase without surrounding spaces. Comparisons and results see the lowercase form.',
       'A rule that fails after a task was saved or completed is not repeated.',
       ...(team ? [
-        'Each task keeps the rule version that was on when it was added, for every event. Turning a version on or off changes only tasks added later.',
+         'Each task keeps the rule version that was on when it was added, for every event. Turning a version on or off changes only tasks added later.',
+         'An admin’s replacement linked task must pass the original pinned save check. It starts no follow-up or completion rules of its own.',
         'A Team project holds one customization. A new version of it has exactly the same events as the saved one: none added, none removed.',
       ] : [
         'TaskBeforeCreate cannot be combined with another event in one Personal customization.',

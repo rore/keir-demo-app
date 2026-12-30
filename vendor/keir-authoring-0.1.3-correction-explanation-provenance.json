@@ -1,0 +1,20 @@
+{
+  "repository": "https://github.com/rore/keir-core",
+  "baseRevision": "1092c49b441f68877cf6bb2e558e2c08d208ed3b",
+  "sourceTree": "ef596d2269d298b53e949b9ce01700bf87fa8ed8",
+  "compilerAndRuntimeRevision": "1092c49b441f68877cf6bb2e558e2c08d208ed3b",
+  "status": "local-candidate",
+  "release": null,
+  "package": "@keir/authoring",
+  "version": "0.1.3-correction-explanation",
+  "archive": "keir-authoring-0.1.3-correction-explanation.tgz",
+  "sha256": "sha256:2de2d095fcd84700cf76b28737c8d2ae4937fa2d745a91eea1ad49280d4c686a",
+  "integrity": "sha512-cSCChoxkO8xdiHEHVHFuRYgTfASAj0huNjR2NaYdhPu05+2QLFbzpnh4EhL2PYU6DWk7ZMwK41rw+7VC1gWAYQ==",
+  "basePackage": "keir-authoring-0.1.3-renewal-repair-provenance.json",
+  "changedFiles": [
+    { "path": "authoring-transcript.mjs", "sha256": "sha256:3e6b8ed79536e447eb56af2f2de572b6cb0ceeb8c137a511fa41b38a459780d5" },
+    { "path": "index.mjs", "sha256": "sha256:0f02f06ecb736b8ae4eae7c8d04f81403459f2bbe83d93452ae56c1540648ea3" },
+    { "path": "keir-authoring-agent.mjs", "sha256": "sha256:0fdfc8d51c2e687669d024983f0f1124d0efeb1a097662bcdfe2aa7a01246eb0" },
+    { "path": "package.json", "sha256": "sha256:cac619f40205cd9af3a3d0fc485985cf6dbd6eeccb1e322b18d8c6072604d56d" }
+  ]
+}

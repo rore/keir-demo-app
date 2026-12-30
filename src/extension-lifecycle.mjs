@@ -7,7 +7,7 @@ import { evidenceSummary } from './authoring-example.mjs';
 import { SHARED_MANIFEST, completionOffer, completionProofMatches, completionReportMatches, readCompletionManifest, scopedCompletionManifest, sharedHook, sharedHost } from './shared-completion-contract.mjs';
 import { checkSharedCompletion } from './shared-completion.mjs';
 import { BUNDLE_MANIFEST, COMPOSED_MANIFEST, isTaskBundle, bundleDescriptionOptions, bundleHooks, presentHooks, primaryHook, cachedBundleProof, cachedTaskBundle, checkTaskBundle, compileTaskBundle } from './shared-task-bundle.mjs';
-import { checkMiniApp, miniAppEligible, miniAppReportMatches, preparedPersonalPins, readPersonalMiniApp, validatePersonalMiniAppPlan } from './mini-app-native-check.mjs';
+import { checkMiniApp, completeNativeExamples, miniAppEligible, miniAppReportMatches, preparedPersonalPins, readPersonalMiniApp, validatePersonalMiniAppPlan } from './mini-app-native-check.mjs';
 import { canForkReviewSettings, currentReviewSettings, SHARED_PACKET_PIN } from './preparation-packet.mjs';
 import { PREPARED_MINI_APP, PreparationError } from './mini-app-preparation.mjs';
 import { checkReceipt } from '@keir/authoring/verification';
@@ -16,6 +16,11 @@ import { PERSONAL_REVIEW, PERSONAL_REVIEW_SAMPLE_PROJECT, reviewProjectPresentat
   reviewSettingsProjects, usesReviewSettings, validPersonalReviewResult } from './personal-review.mjs';
 
 const conflict = () => { throw new AppError(409, 'This extension changed. Review the current version before trying again.'); };
+const completeDraftExamples = item => !item?.miniApp || completeNativeExamples(item.sourceBundle, item.miniApp.manifest);
+function requireCompleteExamples(item) {
+  if (!completeDraftExamples(item))
+    throw new AppError(409, 'The task examples do not verify the full rule. Revise the rule before approving or turning it on.');
+}
 const deleted = () => { const error = new AppError(410, 'This customization was deleted. Return to your customizations.'); error.code = 'CUSTOMIZATION_DELETED'; throw error; };
 const retired = () => { throw Object.assign(new AppError(410, 'This earlier customization is read-only. Start a new customization to change task behavior.'), { code: 'LEGACY_CUSTOMIZATION_RETIRED' }); };
 const abort = signal => { if (signal?.aborted) throw new AppError(499, 'Preparation stopped. Check saved state before trying again.'); };
@@ -676,7 +681,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       return { revisionId: row.id, draftVersion: state.draft_version, generation: active.generation,
         version: row.id === state.draft_id ? state.draft_version : reviewVersion(owner, extensionId, row.id),
         isLive: row.id === active.revision_id, evidenceId: latest?.id, editable: canForkReviewSettings(item.sourceBundle),
-        canActivate: row.id !== active.revision_id && currentReviewSettings(item.sourceBundle)
+         canActivate: row.id !== active.revision_id && currentReviewSettings(item.sourceBundle) && completeDraftExamples(item)
           && api.semanticsCurrent(extensionId, item.sourceBundle)
           && !unavailableReviewProject(db, owner, item.sourceBundle.programs, item.sourceBundle.cases, item.sourceBundle.params)
           && json(item.sourceBundle.selectionBase?.[PERSONAL_REVIEW]) === json(api.preparedSelection(owner, PERSONAL_REVIEW, extensionId)),
@@ -1002,6 +1007,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       const approvedProof = approval && evidence(owner, approval.evidence_id, extensionId);
       const outdatedTags = !!(latest && outdatedTagExamples(candidate).length);
       const hasApproval = !!approvedProof && approved(candidate, approvedProof);
+      const status = latest && sharedEvidenceStatus(candidate, latest);
       const historyPages = () => {
         const targets = api.restorePage(owner, extensionId), proofs = api.evidencePage(owner, extensionId), history = api.history(owner, undefined, extensionId);
         return { restoreTargets: targets.rows, restoreTargetsNext: targets.next, history: history.rows, historyNext: history.next,
@@ -1019,7 +1025,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         catalog: choices(), hostCatalog: host?.catalog ?? { hooks: [] }, draftVersion: state.draft_version,
         revisionId: candidate?.id ?? null, suiteDigest: candidate?.template_id === 'authored' ? stored(candidate)?.pins.suiteDigest ?? null : null,
         draft: view(candidate), evidence: latest ? { id: latest.id, revisionId: candidate.id,
-           ...(sharedEvidenceStatus(candidate, latest) ?? { passed: !outdatedTags && passing(candidate, latest),
+            ...(status ? { ...status, eligible: status.eligible && completeDraftExamples(stored(candidate)) } : { passed: !outdatedTags && passing(candidate, latest),
              ...(outdatedTags && { outdatedTags: true }) }) } : null,
          approved: hasApproval, approvedEvidenceId: hasApproval ? approvedProof.id : null,
          selection: selectionView(owner, state.hook_id ?? TASK_HOOK, extensionId), ...(includeHistory && historyPages()) };
@@ -1253,7 +1259,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     // The check is intact, but its examples never reach every part of the rule. Running them again cannot change that.
     examplesFallShort(owner, extensionId, revisionId) {
       const row = revision(owner, revisionId, extensionId), status = sharedEvidenceStatus(row, latestEvidence(row));
-      return status.passed && !status.eligible;
+       return status.passed && (!status.eligible || !completeDraftExamples(stored(row)));
     },
     // Checks the exact saved source again against what is in use now. No assistant is involved; the result needs its own approval.
     async recheckPreparedMiniApp(owner, extensionId, { revisionId, draftVersion, selections }, authorize, controls) {
@@ -1303,7 +1309,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
          if (!miniAppReportMatches(miniApp, report)) conflict();
          return report;
        }
-       const eligible = report => miniAppEligible(miniApp, report);
+        const eligible = report => completeDraftExamples({ miniApp, sourceBundle }) && miniAppEligible(miniApp, report);
        function record(id, report) {
          after(id);
          const result = checkReceipt(id, base.draftVersion + 1, report, eligible(report));
@@ -1412,8 +1418,9 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     },
      approve(owner, input, authorize, inTransaction = false) {
        const write = () => {
-        const row = currentDraft(owner, input), proof = evidence(owner, input.evidenceId, input.extensionId);
-         const item = stored(row);
+         const row = currentDraft(owner, input), proof = evidence(owner, input.evidenceId, input.extensionId);
+          const item = stored(row);
+          requireCompleteExamples(item);
          if (item?.miniApp?.configDigest !== undefined && !currentReviewSettings(item.sourceBundle)) conflict();
          if (item.miniApp) {
            if (item.pins.hook === PERSONAL_REVIEW && unavailableReviewProject(db, owner, item.sourceBundle.programs, item.sourceBundle.cases, item.sourceBundle.params)) conflict();
@@ -1429,8 +1436,9 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     },
      activate(owner, input, authorize, inTransaction = false) {
        const write = () => {
-        const row = currentDraft(owner, input);
-         const item = stored(row);
+         const row = currentDraft(owner, input);
+          const item = stored(row);
+          requireCompleteExamples(item);
          if (item?.miniApp?.configDigest !== undefined && !currentReviewSettings(item.sourceBundle)) conflict();
          if (item.binding && latestEvidence(row)?.id !== input.evidenceId) conflict();
         if (item.miniApp) {

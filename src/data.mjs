@@ -876,7 +876,12 @@ export function taskService(db, { guard, team, sharedCompletion, now: timestamp 
     authorizeCreate(owner, context);
     const row = db.prepare('SELECT candidate,result FROM task_create_operations WHERE owner_id=? AND operation_id=?').get(owner, id);
     if (!row) return null;
-    project(owner, JSON.parse(Buffer.from(row.candidate).toString('utf8')).projectId);
+     const stored = JSON.parse(Buffer.from(row.candidate).toString('utf8'));
+     if (Object.hasOwn(stored, 'kind')) {
+       if (!candidate) return null;
+       throw Object.assign(new AppError(409, 'This task creation ID belongs to a different attempt.'), { code: 'CREATE_PAYLOAD_MISMATCH' });
+     }
+     project(owner, stored.projectId);
     if (candidate && !Buffer.from(row.candidate).equals(candidate))
       throw Object.assign(new AppError(409, 'This task creation ID belongs to a different attempt.'), { code: 'CREATE_PAYLOAD_MISMATCH' });
     authorizeCreate(owner, context);

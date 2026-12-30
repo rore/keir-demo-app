@@ -49,7 +49,7 @@ type MiniAppReview = {
     returns?: { label: string; value: string }[];
     actions: { does: string; when: Phrase; values: Labelled; unset: string[]; ifNot: string; ifUnknown: string; later: { in: string; sees: string }[] }[];
     handled: { does: string; code: string }[] }[];
-  gaps: { rule: string; what: string; checked: boolean }[];
+  gaps: { kind?: string; rule: string; what: string; checked: boolean }[];
   dependencies?: { outcome: number; mode: "independent" | "linked"; hooks: string[];
      links: { example: string; declaration: RelationshipWords; display?: RelationshipWords }[] }[];
   examples?: { id: string; kept: boolean; added?: boolean; changes: { step: number; added?: boolean; removed?: boolean; part?: string; name?: string; before?: unknown; after?: unknown }[] }[];
@@ -96,7 +96,7 @@ type SuggestionPreview = { token?: string; eligible: boolean; canApply: boolean;
   outcomes: NonNullable<MiniAppBehavior["outcomes"]>; observations: NonNullable<MiniAppBehavior["observations"]> };
 type SuggestionReceipt = { operationId: string; offerDigest: string; revisionId: string; evidenceId: string; applied: boolean };
 type SuggestionOperation = { operationId: string; offerDigest: string; apply: boolean };
-type Message = { sequence: number; id: string; role: string; text: string; offer?: Behavior | null; failedRequestId?: string;
+type Message = { sequence: number; id: string; role: string; text: string; offer?: Behavior | null; failedRequestId?: string; correctionExplanation?: string;
   offerDigest?: string;
   orderedExamples?: OrderedExample[]; orderedExamplesOmitted?: boolean;
   offerCheck?: { status: "CHECKED" | "CHECK_FAILED" | "CHECK_INCONCLUSIVE" | "SAVED_UNCHECKED" | "UNSAVED" | "UNKNOWN"; eligible: boolean };
@@ -297,11 +297,17 @@ function miniAppCheckLabel(value: MiniAppBehavior) {
 }
 // One rule whose title already names its event needs no second line that says so.
 const titled = (rules: RuleFacts[], title?: string) => rules.length === 1 && !!title?.startsWith(rules[0].event);
-function ExampleGaps({ review: { rules, gaps } }: { review: MiniAppReview }) {
-  const groups = [["The examples don’t test this:", gaps.filter(gap => gap.checked)],
-    ["Daymark couldn’t tell whether the examples test this:", gaps.filter(gap => !gap.checked)]] as const;
+function ExampleGaps({ review: { rules, gaps }, nativeTaskRules }: { review: MiniAppReview; nativeTaskRules?: boolean }) {
+  const handlers = nativeTaskRules ? gaps.filter(gap => gap.kind === "handler") : [];
+  const other = handlers.length ? gaps.filter(gap => gap.kind !== "handler") : gaps;
+  const groups = [["The examples don’t test this:", other.filter(gap => gap.checked)],
+    ["Daymark couldn’t tell whether the examples test this:", other.filter(gap => !gap.checked)]] as const;
   const list = (items: MiniAppReview["gaps"]) => <ul>{items.map(({ rule, what }, index) => <li key={index}>{rules.length > 1 && `${rule}: `}{what}</li>)}</ul>;
   return gaps.length > 0 && <section className="example-gaps" aria-label="Not tested by the examples">
+    {handlers.length > 0 && <div>
+      <p><strong>The task examples can’t check how this rule handles some errors.</strong></p>
+      <details><summary>Technical details about these errors</summary>{list(handlers)}</details>
+    </div>}
     {groups.map(([title, items]) => items.length > 0 && <div key={title}><p><strong>{title}</strong></p>{list(items.slice(0, 3))}
       {items.length > 3 && <details><summary>{items.length - 3} more</summary>{list(items.slice(3))}</details>}</div>)}
   </section>;
@@ -677,8 +683,9 @@ function ExampleDetails({ value: { cases, observations, outcomes, words, view },
   </details>;
 }
 
-function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" : "Expected examples · Not checked", personal, summary, heading, earlier }: {
+function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" : "Expected examples · Not checked", personal, summary, heading, earlier, nativeTaskRules }: {
   value: Behavior; checked?: Review["checked"]; exampleLabel?: string; personal?: boolean; summary?: boolean; heading?: string; earlier?: Earlier | null;
+  nativeTaskRules?: boolean;
 }) {
   if ("miniApp" in value) {
     const { agreement, programs, cases, observations, outcomes, review, view } = value.miniApp, described = !!review?.rules.length;
@@ -698,7 +705,7 @@ function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" 
        <p className="muted">Daymark reads the description above from the rule itself.</p>{summaryText}
     </>;
     return <>
-      {described && !summary && !view && <ExampleGaps review={review} />}
+       {described && !summary && !view && <ExampleGaps review={review} nativeTaskRules={nativeTaskRules} />}
        {described && value.miniApp.comparison !== undefined && <RuleChanges value={value.miniApp} earlier={earlier} />}
        {described ? <MiniAppRules review={review} title={heading} bare={summary} changed={!summary && !!compare(value.miniApp, earlier)} view={view} />
           : view ? <><p>The current rule description is unavailable.</p><ReviewSections view={view} /></>
@@ -717,7 +724,7 @@ function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" 
            </ul>)}
          </div>)}
        </section>}
-      {described && (summary || view) && <ExampleGaps review={review} />}
+      {described && (summary || view) && <ExampleGaps review={review} nativeTaskRules={nativeTaskRules} />}
        {described && summary && !view && <MoreRow title="More about this rule" hint="What happens if something goes wrong, and the assistant’s own summary">
           <RuleLimits rules={review.rules} />
            {assistantSummary}</MoreRow>}
@@ -1261,10 +1268,12 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
   const pendingOffer = conversation?.offer, historyOffer = conversation?.unsavedHistoryOffer;
   const exactPreview = preview && preview.exact.runId === conversation?.runId
     && preview.exact.expectedVersion === conversation?.version && preview.exact.offerDigest === pendingOffer?.digest ? preview : undefined;
+  const nativeTaskRules = snapshot?.availability.tasks === true && !loadTaskView;
   const missingExamples = exactPreview && !exactPreview.result.eligible && !exactPreview.result.token
     && exactPreview.result.outcomes.length > 0 && exactPreview.result.outcomes.every(({ status }) => status === "PASS")
-    && pendingOffer && "miniApp" in pendingOffer && pendingOffer.miniApp.review?.gaps?.some(gap => gap.checked)
-    ? { atLimit: pendingOffer.miniApp.cases.length >= exampleLimit } : null;
+    && pendingOffer && "miniApp" in pendingOffer && pendingOffer.miniApp.review?.gaps?.some(gap => gap.checked || nativeTaskRules && gap.kind === "handler")
+    ? { atLimit: pendingOffer.miniApp.cases.length >= exampleLimit,
+        untestedErrors: nativeTaskRules && pendingOffer.miniApp.review.gaps.some(gap => gap.kind === "handler") } : null;
   const previewResults = exactPreview?.result.results;
   const loadPreviewResults = useCallback(async () => {
     if (!previewResults) throw new Error("Preview unavailable");
@@ -1900,6 +1909,8 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
      proposalEdit={proposalEdit} retained={pendingOffer?.retained} decisionPending={!!suggestionOperation}
     open={() => { setView("rule"); showVersion("proposal"); }} />;
   const noProposal = !live && conversation?.notPrepared;
+  const hiddenCorrection = (loadTaskView && noProposal || conversation?.blockedBy) && unique.find(
+    message => message.id === `${conversation?.runId}-assistant`)?.correctionExplanation;
    const lastPreparation = unique.filter(message => message.failedRequestId || Object.hasOwn(message, "offer")).at(-1);
   const failedRequest = lastPreparation && unique.find(message => message.role === "user" && message.id === lastPreparation.failedRequestId);
   const personalStop = review?.disableToken && <div>
@@ -1998,7 +2009,8 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
                 ? replyText(message.offer && /^Review what this proposal would do and what should happen in the examples\. It hasn['’]t been saved as a draft\.$/.test(message.text)
                   ? closed(`Suggested: ${behaviorLabel(message.offer)}`) : message.text)
                 : <p>{message.text}</p>}
-           {message === proposalMessage && liveCard}
+            {message === proposalMessage && liveCard}
+            {message.correctionExplanation && replyText(`**Assistant explanation:** ${message.correctionExplanation}`)}
            {message.offer && message !== proposalMessage &&
            <details><summary>View original proposal</summary>
              <Proposal value={message.offer} exampleLabel={message.offerCheck && historyCheckLabel[message.offerCheck.status]}
@@ -2033,10 +2045,13 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
           </section>}
           {failedRequest && !archived && !live && !busy && !uncertain && !firstTurn && !decisionUnverified && !text &&
             <button type="button" onClick={() => suggest(failedRequest.text)}>Review my failed request</button>}
-         {conversation?.blockedBy && <div className="shared-next-step" role="status">
+          {conversation?.blockedBy && <div className="shared-next-step" role="status">
            <p>“{conversation.blockedBy}” already runs at that point in a task. Daymark didn’t save another rule.</p>
            {conversation.blockedById && <p><a href={`#customization=${encodeURIComponent(conversation.blockedById)}`}>Open the rule in use</a> to revise it or turn it off.</p>}
-         </div>}
+          </div>}
+          {hiddenCorrection && <article className="rs-message rs-assistant">
+            {replyText(`**Assistant explanation:** ${hiddenCorrection}`)}
+          </article>}
          {review?.legacyDraft && !conversation?.offer && <p>This project has an earlier Team draft.{teamControls && <> <button type="button" className="studio-link" onClick={teamControls.openEarlier}>Read or continue it</button></>}</p>}
     </div>
      <div className="shared-studio-tools">
@@ -2101,7 +2116,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
        {recoveredSaved && !recoveredSaved.current && <section className="shared-proposal" aria-label="Earlier saved draft">
          <h3>Saved version {recoveredSaved.draftVersion}</h3>
          <p>This confirmation already saved a draft. This earlier version is shown for reference.</p>
-         <Proposal value={recoveredSaved.behavior} personal={review?.scope === "PERSONAL"} />
+          <Proposal nativeTaskRules={nativeTaskRules} value={recoveredSaved.behavior} personal={review?.scope === "PERSONAL"} />
        </section>}
        {showProposal && <section ref={proposalCard} className="shared-proposal" aria-label="Current proposal">
         <div className="shared-decision">
@@ -2119,17 +2134,19 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
              disabled={!!busy} onClick={() => void readSavedState()}>Check current discussion</button>}
                  {pendingOffer && !uncertain && !archived && !legacyMatches && !legacyTaskViewPending && <>
                     {missingExamples ? <>
-                      <p role="status">The examples matched, but some parts of this suggestion still need an example. Nothing has been saved.
-                        {missingExamples.atLimit && ` This suggestion already has the maximum of ${exampleLimit} examples. Narrow the request so it can be checked with fewer examples.`}</p>
+                      <p role="status">{missingExamples.untestedErrors
+                        ? "The examples matched, but they can’t check how this suggestion handles some errors. Nothing has been saved. Revise the request to use Daymark’s usual error handling, or ask what can be checked."
+                        : <>The examples matched, but some parts of this suggestion still need an example. Nothing has been saved.
+                          {missingExamples.atLimit && ` This suggestion already has the maximum of ${exampleLimit} examples. Narrow the request so it can be checked with fewer examples.`}</>}</p>
                       <DecisionButton disabled={!snapshot?.availability.available || !conversation.canConfirm || !!busy
                         || !!decisionUnverified || !!suggestionOperation || pendingOffer.recovered && discussionLease?.id !== conversation.id}
                         onClick={() => {
                           if (action.current) return;
                           showVersion("proposal", false);
                           setView("talk");
-                          if (!missingExamples.atLimit && !text) changeText("Add examples for the parts that haven’t been tested. Keep the rule and the existing examples unchanged.");
+                          if (!missingExamples.atLimit && !missingExamples.untestedErrors && !text) changeText("Add examples for the parts that haven’t been tested. Keep the rule and the existing examples unchanged.");
                           requestAnimationFrame(() => document.getElementById("studio-message")?.focus());
-                        }}>{missingExamples.atLimit ? "Revise request" : "Add missing examples"}</DecisionButton>
+                        }}>{missingExamples.atLimit || missingExamples.untestedErrors ? "Revise request" : "Add missing examples"}</DecisionButton>
                     </> : !exactPreview?.result.token && <DecisionButton disabled={!conversation.canConfirm || !!busy || !!decisionUnverified || !!suggestionOperation
                      || pendingOffer.recovered && discussionLease?.id !== conversation.id} onClick={() => void checkSuggestion({
                        runId: conversation.runId, expectedVersion: conversation.version, offerDigest: pendingOffer.digest,
@@ -2185,7 +2202,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
               <h4>{suggestionOperation ? "Task preview" : "Unsaved preview on your tasks"}</h4>
               <ReviewResults id={pendingOffer?.digest ?? ""} load={loadPreviewResults} />
             </section>}
-            <Proposal value={exactPreview && "miniApp" in presentedOffer ? { miniApp: { ...presentedOffer.miniApp,
+             <Proposal nativeTaskRules={nativeTaskRules} value={exactPreview && "miniApp" in presentedOffer ? { miniApp: { ...presentedOffer.miniApp,
              outcomes: exactPreview.result.outcomes, observations: exactPreview.result.observations } } : presentedOffer}
              personal={review?.scope === "PERSONAL"} heading={behaviorLabel(presentedOffer)} earlier={comparedWith}
              exampleLabel={exactPreview?.result.eligible ? "Checked examples · All matched" : undefined} />
@@ -2243,9 +2260,11 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
                : review.semanticsChanged ? "What this version relies on has changed since it was prepared. Send a new request and review it before turning a version on."
                : review.selectionChanged ? "The rule in use changed. Send a new request and review it before turning this version on."
                : visibleTeamStop ? "Stop the rule in use before turning on this version."
-                : loadTaskView && review.approved ? "Approved. Choose Use this view when you’re ready."
+                 : nativeTaskRules && savedMiniApp?.review?.gaps?.some(gap => gap.kind === "handler")
+                   ? "The task examples can’t check how this draft handles some errors. Revise the draft before approving or turning it on."
+                  : loadTaskView && review.approved && decisionToken ? "Approved. Choose Use this view when you’re ready."
                  : loadTaskView && review.eligible ? "Approval records your decision. It doesn’t turn on this view."
-                : review.approved ? review.replacesActive ? "Turn on replaces the version currently in use."
+                 : review.approved && review.eligible ? review.replacesActive ? "Turn on replaces the version currently in use."
                  : review.turnedOff ? "Turning it on again uses this same checked version. It does not go back over what happened while it was off." : "It is checked and approved. Turn it on when you’re ready."
               : review.eligible ? "Approving records your agreement. It does not turn it on."
               : savedMiniApp && miniAppCheckLabel(savedMiniApp) !== historyCheckLabel.CHECKED ? miniAppCheckLabel(savedMiniApp)
@@ -2254,7 +2273,7 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
             {!decisionUnverified && review.occupied && <p>Another rule already runs at the same point. {review.scope === "PERSONAL"
              ? <>Turn off {review.occupants.length ? review.occupants.map(name => `“${name}”`).join(", ") : "the current rule"} before turning this one on.</>
              : "This Studio will not replace it automatically."}</p>}
-             <Proposal value={review.behavior} checked={review.checked}
+              <Proposal nativeTaskRules={nativeTaskRules} value={review.behavior} checked={review.checked}
                exampleLabel={savedMiniApp ? miniAppCheckLabel(savedMiniApp) : undefined} personal={review.scope === "PERSONAL"}
                heading={review.scope === "PERSONAL" ? personalLabel(review, review.behavior) : behaviorLabel(review.behavior)} />
             {review.scope === "TEAM" && <TeamExampleCoverage behavior={review.behavior} ordered={!!review.orderedExamples?.length}

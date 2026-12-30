@@ -736,6 +736,28 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
       { authorize: () => authorize(request).userId });
   });
   app.patch('/api/tasks/:id', request => service.editTask(authorize(request).userId, request.params.id, request.body));
+  app.get('/api/tasks/:id/linked-task-replacement', request => {
+    noQuery(request);
+    const actor = authorize(request).userId;
+    return shared.linkedRecovery.availability(actor, request.params.id, () => authorize(request).userId);
+  });
+  app.get('/api/tasks/:id/linked-task-replacement/:operationId', request => {
+    noQuery(request);
+    const actor = authorize(request).userId;
+    return shared.linkedRecovery.read(actor, request.params.id, request.params.operationId, () => authorize(request).userId);
+  });
+  app.post('/api/tasks/:id/linked-task-replacement/:operationId', { bodyLimit: 2048 }, request => {
+    noQuery(request);
+    if (!emptyObject(request.body)) throw new AppError(400, 'Use the original replacement save.');
+    const actor = authorize(request).userId;
+    return shared.linkedRecovery.read(actor, request.params.id, request.params.operationId, () => authorize(request).userId, true);
+  });
+  app.post('/api/tasks/:id/linked-task-replacement', { bodyLimit: 32768 }, async (request, reply) => {
+    noQuery(request);
+    const actor = authorize(request).userId;
+    return withSignal(request, reply, signal => shared.linkedRecovery.create(actor, request.params.id, request.body,
+      { signal, authorize: () => authorize(request).userId }));
+  });
   app.post('/api/tasks/:id/complete', async (request, reply) => {
     const session = authorize(request);
     if (!request.body || Object.keys(request.body).length) throw new AppError(400, 'Completion takes no fields.');

@@ -96,7 +96,7 @@ export function twoEventCandidate(context) {
 }
 
 // The app, compiler, checks and database are real. Only the assistant's replies are scripted.
-export async function sharedStudioHost({ lost = false, loseWrite = false, providerOff = false, wrongExpectation = false, preparation = preparingPacket, proposals = {}, replies = {} } = {}) {
+export async function sharedStudioHost({ lost = false, loseWrite = false, providerOff = false, wrongExpectation = false, preparation = preparingPacket, proposals = {}, replies = {}, repairReplies = {}, semantics } = {}) {
   const db = openData(':memory:'), team = taskService(db).createProject('maya', { name: 'Fulfillment Team', mode: 'TEAM' });
   teamProjectService(db).addMember('maya', team.id, { userId: 'leo' });
   const socket = createServer();
@@ -105,7 +105,7 @@ export async function sharedStudioHost({ lost = false, loseWrite = false, provid
   await new Promise(resolve => socket.close(resolve));
   const origin = `http://127.0.0.1:${port}`, compiler = createCompiler(), requests = [];
   let compilations = 0, writes = 0, hold, holdReply, awaiting = false;
-  const app = await createApp({ db, origin, staticRoot: process.env.DAYMARK_TEST_STATIC_ROOT,
+  const app = await createApp({ db, origin, staticRoot: process.env.DAYMARK_TEST_STATIC_ROOT, semantics,
     sharedCompletionWriteReply(receipt) {
       writes++;
       if (loseWrite) throw new Error('Synthetic lost native write reply');
@@ -135,11 +135,14 @@ export async function sharedStudioHost({ lost = false, loseWrite = false, provid
          };
          const prepare = candidate => call('prepare_candidate', preparation === preparingPacket
            ? { candidate: JSON.stringify(candidate) } : candidateArgs(candidate, requestTool(request)));
-         const output = text === scopeQuestion ? call('ask_clarification', { question: 'Which tasks should this cover?' })
+          const repairReply = (user.renewedContext || request.input.some(item => item.type === 'function_call_output')) && repairReplies[text];
+          const say = text => ({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] });
+          const output = repairReply ? say(repairReply)
+            : text === scopeQuestion ? call('ask_clarification', { question: 'Which tasks should this cover?' })
            : proposals[text] ? prepare(proposals[text](user.currentContext))
            : Object.hasOwn(titles, text) ? prepare(followUpCandidate(user.currentContext, titles[text],
              { declared: text !== invalidRequest, ...(wrongExpectation && { expectedTitle: 'A different title' }) }))
-           : { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: replies[text] ?? `Reply to ${text}` }] };
+            : say(replies[text] ?? `Reply to ${text}`);
         return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [output] });
       } } });
   await app.listen({ host: '127.0.0.1', port });

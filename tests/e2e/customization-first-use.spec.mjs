@@ -1,4 +1,6 @@
 import { test, expect } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+import { daymarkSemantics } from '../../src/host-semantics.mjs';
 import { readDaymarkPreparationPacket } from '../../src/preparation-packet.mjs';
 import { teamProjectService } from '../../src/team-native.mjs';
 import { clickConfirm, openTechnicalDetails, showConversation, showRule } from '../fixtures/studio-review.mjs';
@@ -46,6 +48,126 @@ async function person(page, name) {
   if (!await button(page, name).isVisible()) await page.locator('.user-tools summary, summary:has-text("Maya"), summary:has-text("Leo")').first().click();
   await button(page, name).click();
 }
+
+test('an admin can recover a refused linked task without replaying the rule', async ({ page }) => {
+  test.setTimeout(90_000);
+  const request = 'Add a linked review with the original title, prefixed by Review, and wait for it before completing.';
+  let retained = true;
+  const host = await sharedStudioHost({ preparation: await readDaymarkPreparationPacket(),
+    semantics(scope) {
+      const current = daymarkSemantics(scope);
+      return retained && scope.target.startsWith('TEAM:') ? { ...current, version: 1, compatibleWith: [0] } : current;
+    },
+    proposals: { [request]: context => {
+      const candidate = linkedReviewCandidate(context, { title: 'Review: Intake' });
+      const [creation, completion] = candidate.programs;
+      const source = JSON.parse(creation.source);
+      source.steps.at(-1).args.title = { cel: '"Review: " + task.title' };
+      creation.source = JSON.stringify(source);
+      const gate = JSON.parse(completion.source);
+      gate.return.record.decision = { cel: 'linked.status == "OPEN" ? "DENY" : "ALLOW"' };
+      gate.return.record.message = { cel: 'linked.status == "OPEN" ? "Finish the linked review first." : ""' };
+      completion.source = JSON.stringify(gate);
+      return candidate;
+    } },
+  });
+  try {
+    await page.setViewportSize({ width: 390, height: 664 });
+    await page.goto(host.origin);
+    await page.getByRole('button', { name: /Continue as Maya/ }).click();
+    await destination(page, 'Customizations');
+    await page.getByLabel('Personal or Team project').selectOption(host.team.id);
+    await button(page, 'New customization').click();
+    await ask(page, request);
+    await showRule(page);
+    const proposal = page.getByRole('region', { name: 'Current proposal' });
+    await button(proposal, 'Check and preview').click({ timeout: 45_000 });
+    await button(proposal, 'Turn on').click({ timeout: 45_000 });
+    await person(page, 'Leo');
+    await destination(page, 'Tasks');
+    await project(page, host.team.id);
+    const original = 'A'.repeat(120);
+    await add(page, original);
+    await button(page, original).click();
+    const detail = page.getByRole('dialog', { name: 'Task details' });
+    await expect(detail).toContainText('Ask a project admin to save a replacement.');
+    await expect(button(detail, 'Save replacement linked task')).toHaveCount(0);
+    await button(detail, 'Close task details').click();
+    await person(page, 'Maya');
+    await destination(page, 'Customizations');
+    await page.getByLabel('Personal or Team project').selectOption(host.team.id);
+    await button(page, 'Open Studio').click();
+    await showRule(page);
+    await button(page, 'Turn off').click({ timeout: 12_000 });
+    await button(page, 'Confirm turn off').click({ timeout: 12_000 });
+    await expect.poll(() => host.db.prepare('SELECT revision_id FROM team_selections WHERE project_id=?').get(host.team.id).revision_id).toBeNull();
+    retained = false;
+    await destination(page, 'Tasks');
+    await project(page, host.team.id);
+    await button(page, original).click();
+    const title = detail.getByLabel('Replacement linked task title', { exact: true });
+    await expect(title).toBeVisible({ timeout: 10_000 });
+    const admission = () => host.db.prepare(`SELECT a.* FROM team_admissions a JOIN tasks t ON t.id=a.source_task_id
+      WHERE t.project_id=? AND t.title=?`).get(host.team.id, original);
+    const failed = admission();
+    expect(failed.initiator_id).toBe('leo');
+    expect(JSON.parse(host.db.prepare('SELECT source_bundle FROM team_revisions WHERE revision_id=?').get(failed.revision_id).source_bundle).semantics.version).toBe(1);
+    expect(JSON.parse(failed.outcome)).toMatchObject({ classification: 'BUSINESS_REJECTION', effects: [{ state: 'NONE' }] });
+    const api = page.context().request;
+    const { contextToken } = await (await api.get(`${host.origin}/api/session`)).json();
+    const headers = { origin: host.origin, 'x-session-context': contextToken };
+    const path = `${host.origin}/api/tasks/${failed.source_task_id}/linked-task-replacement`;
+    const save = (operationId, fields = {}) => api.post(path, { headers, data: { operationId, title: 'Review: long intake', ...fields } });
+    for (const key of [failed.original_key, failed.operation_id]) expect((await save(key)).status()).toBe(409);
+    const closed = randomUUID();
+    expect((await api.get(`${path}/${closed}`, { headers })).status()).toBe(404);
+    expect((await (await api.post(`${path}/${closed}`, { headers, data: {} })).json()).state).toBe('NOT_CREATED');
+    expect((await save(closed)).status()).toBe(409);
+    expect(admission()).toEqual(failed);
+    await title.fill('Review: long intake');
+    const replacement = /\/linked-task-replacement$/;
+    let saves = 0;
+    await page.route(url => replacement.test(url.pathname), async route => {
+      if (route.request().method() !== 'POST') return route.continue();
+      saves++;
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      await route.abort(); // The write finished; the browser only loses its reply.
+    });
+    await title.press('Enter');
+    await expect(detail.getByRole('alert')).toContainText('Check what was saved');
+    await page.reload();
+    await destination(page, 'Tasks');
+    await project(page, host.team.id);
+    await button(page, original).click();
+    await button(detail, 'Check replacement save').click();
+    const openReplacement = button(detail, 'Open task: Review: long intake');
+    await expect(openReplacement).toBeVisible();
+    const recovered = admission();
+    expect(recovered.child_id).toBeTruthy();
+    expect(recovered.outcome).toBe(failed.outcome);
+    expect(recovered.claim).toBe(failed.claim);
+    expect(recovered.original_key).toBe(failed.original_key);
+    const receipt = JSON.parse(recovered.receipt);
+    expect(receipt).toMatchObject({ kind: 'daymark.linked-task-replacement/1', admin: 'maya' });
+    expect((await save(receipt.operationId)).status()).toBe(200);
+    expect((await save(receipt.operationId, { title: 'Different' })).status()).toBe(409);
+    expect((await save(randomUUID())).status()).toBe(409);
+    expect(host.db.prepare('SELECT count(*) AS n FROM team_admissions WHERE source_task_id=?').get(recovered.child_id).n).toBe(0);
+    expect(saves).toBe(1);
+    expect(host.requests).toHaveLength(1);
+    await button(detail, 'Complete task').click();
+    await expect(detail.getByRole('region', { name: 'Last completion attempt' })).toContainText('Finish the linked review first.');
+    await openReplacement.click();
+    await expect(detail.getByLabel('Task title', { exact: true })).toHaveValue('Review: long intake');
+    await button(detail, 'Complete task').click();
+    await expect.poll(() => host.db.prepare('SELECT status FROM tasks WHERE id=?').get(recovered.child_id).status).toBe('completed');
+    if (await detail.isVisible()) await button(detail, 'Close task details').click();
+    await button(page, `Complete ${original}`).click();
+    await expect.poll(() => host.db.prepare('SELECT status FROM tasks WHERE id=?').get(failed.source_task_id).status).toBe('completed');
+    expect(host.db.prepare('SELECT count(*) AS n FROM tasks WHERE parent_task_id=?').get(failed.source_task_id).n).toBe(1);
+  } finally { await host.app.close(); host.db.close(); }
+});
 
 test('Team due-date comparison names the field and the missing prior value in both panes', async ({ page }, info) => {
   test.setTimeout(120_000);

@@ -425,7 +425,7 @@ test('standalone prepared Personal hooks keep independent selection timing', asy
   const authorize = () => actor;
   t.after(async () => { await guard.close(); db.close(); });
 
-  async function activate(hook) {
+  async function activate(hook, gaps) {
     const extensionId = randomUUID(), operationId = randomUUID(), target = `PERSONAL:${extensionId}`;
     transaction(db, () => lifecycle.admit(actor, { extensionId, operationId, hash: sharedStudioCreationHash(operationId), name: hook }, authorize));
     const declaration = daymarkFeasibilityCatalog({ target }).entries.find(entry => Object.hasOwn(entry.entrypoints, hook));
@@ -444,18 +444,30 @@ test('standalone prepared Personal hooks keep independent selection timing', asy
     const { artifact } = await compiler.compile(Buffer.from(programs[0].source), { definition: daymarkPublishedDefinition(target, model, hook) });
     assert.ok(artifact);
     const artifacts = { [hook]: artifact };
-    const source = { programs, cases, parameters: { kind: PREPARED_MINI_APP }, agreement: { outcomes: [hook], exclusions: [] } };
+    const source = { programs, cases, parameters: { kind: PREPARED_MINI_APP }, agreement: { outcomes: [hook], exclusions: [] },
+      ...(gaps && { preparation: SHARED_PACKET_PIN, review: { gaps } }) };
     const { bundleDigest } = readPersonalMiniApp(extensionId, source, artifacts);
     const selected = lifecycle.preparedSelection(actor, hook);
     const base = { draftVersion: 0, revisionId: null, hookSelections: { [hook]: selected } };
     const prepared = await lifecycle.confirmPreparedMiniApp(actor, extensionId, { base, source, artifacts, bundleDigest }, authorize);
-    assert.equal(prepared.eligible, true);
     const input = { ...prepared, extensionId, generation: selected.generation };
+    if (gaps) {
+      assert.equal(prepared.eligible, false);
+      assert.equal(lifecycle.state(actor, extensionId).evidence.passed, true);
+      assert.throws(() => lifecycle.approve(actor, input, authorize), /The task examples do not verify the full rule/);
+      assert.equal(db.prepare('SELECT 1 FROM extension_approvals WHERE revision_id=?').get(prepared.revisionId), undefined);
+      db.prepare('INSERT INTO extension_approvals VALUES (?,?,?)').run(actor, prepared.revisionId, prepared.evidenceId);
+      assert.throws(() => lifecycle.activate(actor, input, authorize), /The task examples do not verify the full rule/);
+      assert.deepEqual(lifecycle.preparedSelection(actor, hook), selected);
+      return;
+    }
+    assert.equal(prepared.eligible, true);
     lifecycle.approve(actor, input, authorize);
     lifecycle.activate(actor, input, authorize);
     return prepared.revisionId;
   }
 
+  await activate('TaskCreated', [{ kind: 'handler', checked: false }]);
   const createdRevision = await activate('TaskCreated');
   const saved = await tasks.createTask(actor, { projectId, title: 'Intake', tags: ['intake'] }, { operationId: randomUUID(), authorize });
   const admitted = db.prepare("SELECT * FROM task_events WHERE source_task_id=? AND hook_id='TaskCreated'").get(saved.id);
@@ -835,15 +847,20 @@ test('prepared Team linked work checks native ordering and recovers only confirm
   db.prepare("INSERT INTO project_members VALUES (?,?,'MEMBER')").run(projectId, 'leo');
   const target = `TEAM:${projectId}`, resolve = (model, hook) => daymarkPublishedDefinition(target, model, hook);
   const { entries, snapshot } = daymarkFeasibilityCatalog({ target });
-  const programs = ['TaskCreated', 'TaskBeforeComplete'].map(entrypoint => {
+  const programs = ['TaskCreated', 'TaskBeforeComplete', 'TaskBeforeCreate'].map(entrypoint => {
     const { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
     const gate = entrypoint === 'TaskBeforeComplete';
+    if (entrypoint === 'TaskBeforeCreate') return { entrypoint, model: model.digest,
+      source: JSON.stringify({ language: 'keir/3', entrypoint, name: 'receipt-check-before-save',
+        domain: { ...domain, fingerprint: model.digest }, steps: [{ id: 'blocked', let: { cel: '"blocked" in input.tags' } }],
+        return: { record: { decision: { cel: 'blocked ? "DENY" : "ALLOW"' }, message: { cel: 'blocked ? "Remove the blocked tag." : ""' } } },
+      }) };
     return { entrypoint, model: model.digest, source: JSON.stringify({ language: 'keir/3', entrypoint, name: 'receipt-check',
       domain: { ...domain, fingerprint: model.digest },
       steps: gate ? [{ id: 'linked', call: 'tasks.linkedTask', args: { parentTaskId: { cel: 'input.taskId' }, originEventId: { cel: 'input.creationEventId' } } }]
         : [{ id: 'task', call: 'tasks.get', args: { taskId: { cel: 'input.taskId' } } },
           { id: 'make', call: 'tasks.create', args: { projectId: { cel: 'task.projectId' }, parentTaskId: { cel: 'input.taskId' },
-            title: { literal: 'Check intake' }, assigneeId: { literal: 'leo', type: 'UserId' } } }],
+             title: { cel: '"Check: " + task.title' }, assigneeId: { literal: 'leo', type: 'UserId' } } }],
       return: { record: gate ? { decision: { cel: 'linked.status == "COMPLETED" ? "ALLOW" : "DENY"' },
         message: { cel: 'linked.status == "COMPLETED" ? "" : "Finish linked work."' } } : { status: { literal: 'CREATED' } } },
     }) };
@@ -857,7 +874,7 @@ test('prepared Team linked work checks native ordering and recovers only confirm
     { id: 'Child', operation: 'tasks.complete', args: { savedStep: 'Save.child', by: 'leo' } },
     { id: 'Done', operation: 'tasks.complete', args: { savedStep: 'Save' } },
   ], expected: [
-    { step: 'Save', facts: { ...fact, status: 'OPEN', statusCode: 201, effect: 'CREATED', linked: true, createdTitle: 'Check intake',
+     { step: 'Save', facts: { ...fact, status: 'OPEN', statusCode: 201, effect: 'CREATED', linked: true, createdTitle: 'Check: Intake',
       createdDetails: { notes: '', tags: [], priority: 'normal', dueAt: '', assigneeId: 'leo' } } },
     { step: 'Forbidden', facts: { ...fact, status: 'OPEN', statusCode: 403,
       message: 'Only the assignee, task creator or project admin can change this task.' } },
@@ -881,11 +898,12 @@ test('prepared Team linked work checks native ordering and recovers only confirm
   assert.ok(resolveLinks({ ...described.semantics, relationships: relationships.filter((_, index) => index !== relationship) }).problem);
   const authorize = () => actor;
   const { evidenceId, eligible, draftVersion, revisionId } = await capability.confirmPreparedMiniApp(actor, projectId,
-    { base, source: { programs, cases, agreement: candidate.agreement, preparation: SHARED_PACKET_PIN, review: { dependencies } }, artifacts, bundleDigest }, authorize);
+     { base, source: { programs, cases, agreement: candidate.agreement, preparation: SHARED_PACKET_PIN,
+       semantics: { version: 1 }, review: { dependencies, gaps: [] } }, artifacts, bundleDigest }, authorize);
   const { report } = capability.evidence(actor, projectId, evidenceId, authorize);
   assert.equal(eligible, true, JSON.stringify(report));
   assert.deepEqual(report.cases[0].invocations, [
-    { step: 'Save', entrypoint: 'TaskCreated' }, { step: 'Blocked', entrypoint: 'TaskBeforeComplete' },
+     { step: 'Save', entrypoint: 'TaskBeforeCreate' }, { step: 'Save', entrypoint: 'TaskCreated' }, { step: 'Blocked', entrypoint: 'TaskBeforeComplete' },
     { step: 'Done', entrypoint: 'TaskBeforeComplete' },
   ]);
   assert.match(report.cases[0].nativeEvents[0].receiptDigest, /^sha256:/);
@@ -920,6 +938,7 @@ test('prepared Team linked work checks native ordering and recovers only confirm
   const readAdmission = (store, id) => store.prepare('SELECT * FROM team_admissions WHERE source_task_id=?').get(id);
   const unresolved = await save('Interrupted before write'), confirmed = await save('Interrupted after write');
   const pending = await save('Awaiting dispatch');
+  for (const task of [parent, pending]) assert.equal(sharedCompletion.linkedRecovery.availability(actor, task.id, authorize).available, false);
   await assert.rejects(tasks.completeTask(actor, pending.id), { status: 503 });
   unresolvedEvent = readAdmission(db, unresolved.id).event_id;
   confirmedEvent = readAdmission(db, confirmed.id).event_id;
@@ -937,6 +956,7 @@ test('prepared Team linked work checks native ordering and recovers only confirm
     assert.equal(unresolvedPin.receipt, null);
     assert.equal(confirmedPin.state, 'STARTED');
     assert.ok(confirmedPin.receipt);
+    for (const task of [unresolved, confirmed]) assert.equal(sharedCompletion.linkedRecovery.availability(actor, task.id, authorize).available, false);
     await backup(db, path);
   } finally {
     release.resolve();
@@ -966,6 +986,26 @@ test('prepared Team linked work checks native ordering and recovers only confirm
     assert.equal(copy.prepare('SELECT count(*) AS n FROM tasks WHERE origin_event_id=?').get(confirmedEvent).n, 1);
     assert.equal(copy.prepare('SELECT count(*) AS n FROM tasks WHERE origin_event_id=?').get(unresolvedEvent).n, 0);
   } finally { await copiedTeam.close(); await copiedCapability.close(); copy.close(); }
+
+  const failed = await tasks.createTask('leo', { title: 'A'.repeat(120), projectId }, { operationId: randomUUID() });
+  await team.wake();
+  const original = readAdmission(db, failed.id), recovery = sharedCompletion.linkedRecovery;
+  assert.equal(JSON.parse(original.outcome).classification, 'BUSINESS_REJECTION');
+  assert.equal(capability.source(actor, projectId, revisionId, authorize).sourceBundle.semantics.version, 1);
+  await capability.deactivate(actor, projectId, { operationId: randomUUID(), targetRevisionId: revisionId,
+    expectedSelectionRevisionId: revisionId, expectedSelectionGeneration: 1 }, authorize);
+  assert.equal(recovery.availability(actor, failed.id, authorize).available, true);
+  const replace = fields => recovery.create(actor, failed.id, { title: 'Replacement intake', ...fields }, { authorize });
+  const denied = await replace({ operationId: randomUUID(), tags: ['blocked'] });
+  assert.deepEqual(denied, { state: 'NOT_CREATED', message: 'Remove the blocked tag.' });
+  assert.deepEqual(readAdmission(db, failed.id), original);
+  const recovered = await replace({ operationId: randomUUID(), assigneeId: 'leo' });
+  assert.equal(recovered.state, 'CREATED');
+  assert.equal(readAdmission(db, recovered.task.id), undefined);
+  assert.equal(readAdmission(db, failed.id).outcome, original.outcome);
+  await assert.rejects(tasks.completeTask(actor, failed.id), { status: 422, message: 'Finish linked work.' });
+  await tasks.completeTask('leo', recovered.task.id);
+  assert.equal((await tasks.completeTask(actor, failed.id)).status, 'completed');
 });
 
 test('a Team linked-work rule leaves tasks it does not cover free to complete', async t => {
