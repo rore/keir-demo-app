@@ -81,7 +81,7 @@ Check that the examples show each condition making a difference by itself. For a
 | Turning off or revoking a Team rule got no reply | **Check saved action** |
 | A saved version's check didn't finish | **Check this version**, then approve it |
 | Studio says that what this version relies on has changed | **Check this version again** if Studio offers it. Otherwise send a new request, then review and check the new proposal. A rule that is already on keeps running |
-| Studio says a customization is retired, or that its discussion can't take new messages | **New customization**, and describe the rule again. You can still read the saved work |
+| Studio says a customization is retired, or that its discussion can't take new messages | **Start a new customization**, and describe the rule again. You can still read the saved work |
 | A rule ran, but its result is uncertain | Open the original task, then **Check what was saved** (Personal) or **Check again** (Team). Don't complete the task again |
 
 Checking a version runs its saved examples on made-up tasks. Apart from that and sending a new request, these only read what was saved. They don't send your message or run the rule again, and they don't confirm what the provider charged.
