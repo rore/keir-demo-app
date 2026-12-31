@@ -129,6 +129,44 @@ test('Task impact confirms an exact change and human readback survives restart',
   await expect(page.getByRole('heading', { name: 'Destination project', level: 1 })).toBeVisible();
   await expect(taskButton(page, 'Gather material references')).toHaveCount(0);
 });
+
+test('a paused tag run cannot be resumed while a different run is loading', async ({ page, demo }) => {
+  const first = randomUUID(), second = randomUUID();
+  const paused = (id, title) => ({
+    id, status: 'PAUSED', canReconcile: false, canDispatch: true, targets: [{ position: 0, title, result: null }],
+  });
+  const incoming = Promise.withResolvers(), release = Promise.withResolvers();
+  const resumes = [];
+  await page.route('**/api/task-impact/runs', route => route.fulfill({ json: { runs: [
+    { id: first, status: 'PAUSED' }, { id: second, status: 'PAUSED' },
+  ] } }));
+  await page.route(`**/api/task-impact/runs/${first}`, route => route.fulfill({ json: paused(first, 'First target') }));
+  await page.route(`**/api/task-impact/runs/${second}`, async route => {
+    incoming.resolve();
+    await release.promise;
+    await route.fulfill({ json: paused(second, 'Second target') });
+  });
+  await page.route('**/api/task-impact/runs/*/resume', route => {
+    resumes.push(new URL(route.request().url()).pathname);
+    return route.fulfill({ json: { ...paused(second, 'Second target'), status: 'DONE' } });
+  });
+  await page.goto(demo.origin);
+  await signIn(page, 'Maya');
+  await page.getByText('Preview adding a tag', { exact: true }).click();
+  const run = page.getByRole('region', { name: 'Tag run' });
+  const resume = taskButton(page, 'Resume remaining changes');
+  await expect(run.getByText('First target · Not yet applied')).toBeVisible();
+  await expect(resume).toBeVisible();
+  await run.getByRole('combobox', { name: 'Recent tag runs' }).selectOption(second);
+  try {
+    await incoming.promise;
+    await expect(run.getByText('First target · Not yet applied')).toHaveCount(0);
+    await expect(resume).toHaveCount(0);
+  } finally { release.resolve(); }
+  await expect(run.getByText('Second target · Not yet applied')).toBeVisible();
+  await resume.click();
+  expect(resumes).toEqual([`/api/task-impact/runs/${second}/resume`]);
+});
 async function search(page, text, tag = '') {
   await page.getByLabel('Search tasks', { exact: true }).fill(text);
   await openWorkspaceTool(page, '.task-filter');
