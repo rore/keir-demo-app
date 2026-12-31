@@ -247,7 +247,18 @@ for (const [width, height] of [[390, 844], [683, 384], [1440, 900]]) {
       await launcher.press('Enter');
       await read.promise;
        await expect(page.getByRole('heading', { name: 'Weekly review', exact: true })).toBeFocused();
-      await page.locator('.task-view-more > summary').press('Enter');
+      const options = page.getByText('View options', { exact: true });
+      const triggerBox = await options.boundingBox();
+      await options.press('Enter');
+      const panel = page.locator('.task-view-options');
+      await expect(panel).toBeVisible();
+      expect(await options.boundingBox()).toEqual(triggerBox);
+      const panelBox = await panel.boundingBox();
+      expect(panelBox.y).toBeGreaterThanOrEqual(triggerBox.y + triggerBox.height);
+      expect(Math.abs(panelBox.x + panelBox.width - triggerBox.x - triggerBox.width)).toBeLessThan(2);
+      await options.press('Tab');
+      const versionControl = panel.getByLabel('Review version');
+      await expect(versionControl).toBeFocused();
       const versions = page.getByLabel('Review version');
       await expect(versions).toHaveValue('live');
       await versions.press('ArrowDown');
@@ -276,6 +287,19 @@ for (const [width, height] of [[390, 844], [683, 384], [1440, 900]]) {
       await expect(searchHeading(page)).toBeVisible();
       expect(calls).toEqual(['live', 'draft', 'draft', 'draft']);
       expect(writes).toEqual([]);
+      if (width === 390) {
+        await page.route('**/api/personal-review/review/revisions/live', route => route.fulfill({ json: {
+          scanned: 3, shown: 1, hidden: 0, failed: 1, truncated: true, matched: 2,
+          sections: [{ id: 'open', label: 'Open tasks', matched: 2, tasks: [
+            { id: 'ranked', title: 'Send proposal', projectName: 'Work', reason: 'Title matches a search term', status: 'open' },
+          ] }],
+        } }), { times: 1 });
+        await launcher.press('Enter');
+        await expect(review.getByRole('status')).toHaveText('Review incomplete. Showing 1 of 2 tasks found so far. The full order could not be verified. Daymark could not place 1 task. Open a project to view or complete its tasks.');
+        await expect(review.getByText('Send proposal', { exact: true })).toBeVisible();
+        await expect(review.getByRole('button', { name: 'Send proposal' })).toHaveCount(0);
+        expect(writes).toEqual([]);
+      }
     } finally { release.resolve(); refresh.resolve(); }
   });
 }

@@ -1047,10 +1047,13 @@ p {
 .personal-review-version select { max-width:100%; }
 .task-view-more > summary { cursor:pointer; font-weight:600; }
 .task-view-controls { position:relative; }
-.task-view-controls > .personal-review-actions { padding-inline-end:68px; min-height:40px; }
+.task-view-controls > .personal-review-actions { padding-inline-end:108px; min-height:40px; }
 .task-view-edit { margin-inline-start:auto; }
 .task-view-more > summary { position:absolute; inset:0 0 auto auto; min-height:40px; align-content:center; }
-.task-view-more[open] > * + * { margin-top:8px; }
+.task-view-options { width:min(100%, 360px); margin:8px 0 0 auto; padding:12px; background:white; border:1px solid var(--line); border-radius:8px; }
+.task-view-options:has(.task-view-settings) { width:min(100%, 480px); }
+.task-view-options > .personal-review-version { justify-content:space-between; }
+.task-view-options > * + * { margin-block-start:8px; }
 .task-view-choices { display:flex; align-items:center; flex-wrap:wrap; gap:0 16px; }
 .task-view-choices > p { margin:0; }
 .task-view-new { position:relative; }
@@ -1115,6 +1118,7 @@ p {
 .customization-line { margin:4px 0 0; font-size:15px; max-width: 110ch; }
 .customization-line > span { color:var(--muted); font-weight:600; font-size:13px; }
 .task-complete { width:100%; margin:0 0 16px; }
+.task-complete[aria-disabled="true"] { opacity:.55; cursor:not-allowed; }
 .status-label { margin-bottom:8px; }
 .rule-summary dl, .rule-parts > section dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:1px 12px; margin:2px 0 0; font-size:14px; }
 :is(.rule-summary, .rule-parts > section) dl > div { display:contents; }

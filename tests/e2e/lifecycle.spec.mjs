@@ -234,17 +234,63 @@ test('lost activation response is read back before retry; historical evidence ca
   await expect(approval(page)).toHaveCount(0);
 });
 
-test('a held real reaction read survives a selection transition without replay or overwriting native edits', async ({ page, demo }) => {
-  await enter(page, demo.origin); await page.getByRole('button', { name: 'Close task details' }).click();
+test('a held real reaction read survives a selection transition without replay or overwriting native edits', async ({ page, demo }, info) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await enter(page, demo.origin);
   const project = (await nativeRequest(page, 'projects'))[0];
   const source = (await nativeRequest(page, 'projects/' + project.id + '/tasks')).find(task => task.title === 'Gather material references');
-  await nativeRequest(page, 'tasks/' + source.id + '/complete', {});
-  await expect.poll(async () => (await nativeRequest(page, 'tasks/' + source.id + '/reaction')).state).toBe('FINISHED');
+  const detail = page.getByRole('dialog', { name: 'Task details' });
+  const outcome = detail.getByRole('region', { name: 'Customization outcome', exact: true });
+  const complete = detail.getByRole('button', { name: 'Complete task', exact: true });
+  const followUp = outcome.getByRole('button', { name: 'Open task: Original follow-up', exact: true });
+
+  for (const [width, height] of [[1280, 720], [390, 664], [844, 390]]) {
+    if (width !== 1280) {
+      await page.setViewportSize({ width, height });
+      const title = `Complete at ${width}px`;
+      await nativeRequest(page, 'tasks', { projectId: project.id, title });
+      await page.reload();
+      await page.getByRole('button', { name: title, exact: true }).click();
+    }
+    await complete.press('Enter');
+    await expect(outcome).toBeFocused();
+    await expect(followUp).toBeInViewport({ ratio: 1 });
+    // Check the visible button before Tab or click can scroll it out from behind the sticky footer.
+    expect(await followUp.evaluate(button => {
+      const { x, y, width, height } = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    })).toBe(true);
+    await page.screenshot({ path: info.outputPath(`completion-result-${width}x${height}.png`) });
+    await page.keyboard.press('Tab');
+    await expect(followUp).toBeFocused();
+    await expect(detail.locator('#open-customizations')).toHaveCount(0);
+    await page.keyboard.press('Enter');
+    await expect(detail.getByLabel('Task title', { exact: true })).toHaveValue('Original follow-up');
+  }
+
   const original = await nativeRequest(page, 'tasks/' + source.id + '/reaction');
+  expect(original.state).toBe('FINISHED');
   expect(original.receipt.effect).toBe('CONFIRMED');
+  const other = await nativeRequest(page, 'tasks', { projectId: project.id, title: 'Keep editing during the result read' });
+  await page.reload();
+  await page.getByRole('button', { name: other.title, exact: true }).click();
+  const releaseResult = Promise.withResolvers();
+  await page.route(`**/api/tasks/${other.id}/reaction`, async route => {
+    await releaseResult.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await complete.press('Enter');
+    await expect(detail.getByText('✓ Completed', { exact: true })).toBeFocused();
+    const notes = detail.getByLabel('Notes', { exact: true });
+    await notes.focus();
+    releaseResult.resolve();
+    await expect(followUp).toBeVisible();
+    await expect(notes).toBeFocused();
+  } finally { releaseResult.resolve(); }
+
   await page.reload(); await tasks(page);
   await page.getByRole('button', { name: source.title, exact: true }).click();
-  const outcome = page.getByRole('dialog', { name: 'Task details' }).getByRole('region', { name: 'Customization outcome', exact: true });
   await expect(outcome).toContainText('Original follow-up');
   let release, entered, delivered, held = false;
   const started = new Promise(resolve => { entered = resolve; }), finished = new Promise(resolve => { delivered = resolve; });
@@ -254,19 +300,21 @@ test('a held real reaction read survives a selection transition without replay o
     await new Promise(resolve => { release = resolve; });
     await route.fulfill({ response }).catch(() => {}); delivered();
   });
+  const anotherTab = await page.context().newPage();
   try {
     await outcome.getByRole('button', { name: 'Check result', exact: true }).click(); await started;
     await page.getByLabel('Task title', { exact: true }).fill('Keep this edit');
     const before = await nativeRequest(page, 'projects/' + project.id + '/tasks');
-    await open(page);
-    await turnOff(page); await expectOff(page);
-    await studio(page).getByRole('button', { name: 'Back to my task', exact: true }).click();
+    const { extension } = await savedLifecycle(page, demo.origin);
+    await anotherTab.goto(`${demo.origin}/#customization=${encodeURIComponent(extension.id)}`);
+    await expect(studio(anotherTab)).toBeVisible();
+    await turnOff(anotherTab); await expectOff(anotherTab);
     release(); await finished;
     await expect(page.getByLabel('Task title', { exact: true })).toHaveValue('Keep this edit');
     await expect(page.getByRole('region', { name: 'Customization outcome', exact: true })).toContainText('Original follow-up');
     expect(await nativeRequest(page, 'tasks/' + source.id + '/reaction')).toEqual(original);
     expect(await nativeRequest(page, 'projects/' + project.id + '/tasks')).toEqual(before);
-  } finally { release?.(); }
+  } finally { release?.(); await anotherTab.close(); }
 });
 
 test('narrow Studio inspects current saved source and keeps a restored task choice after restart', async ({ page, demo }) => {

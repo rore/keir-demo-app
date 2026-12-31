@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Temporal } from "temporal-polyfill";
 import "./styles.css";
 import Studio, { pendingRequests, sha256, type Collection, type State, type StudioTarget } from "./Studio";
@@ -462,6 +462,7 @@ function Workspace({
   });
   const [destination, setDestination] = useState<"tasks" | "customizations" | "studio">(savedRoute || entryLink.teamStudio ? "studio" : !entryLink.valid || entryLink.teamProject || entryLink.personal ? "customizations" : "tasks");
   const [reviewPage, setReviewPage] = useState(false);
+  const [reviewRefresh, setReviewRefresh] = useState(0);
   const [returnViewId, setReturnViewId] = useState<string>();
   const [appliedViewId, setAppliedViewId] = useState<string>();
   const reviewReturn = useRef<{ invoker: HTMLElement; scroll: { element: HTMLElement; top: number }[] } | null>(null);
@@ -556,12 +557,13 @@ function Workspace({
     return () => window.removeEventListener("hashchange", changed);
   }, [routeKey]);
   const tasksVisible = destination === "tasks" && !newProject && !reviewPage;
+  const reviewVisible = destination === "tasks" && reviewPage;
   const [reviewTaskOpen, setReviewTaskOpen] = useState(false);
   const [discardDetail, setDiscardDetail] = useState(false);
   const replacementDirty = useRef(false);
   const discardRef = useRef<HTMLDialogElement>(null), keepEditingRef = useRef<HTMLButtonElement>(null);
   const editingFocus = useRef<HTMLElement | null>(null);
-  const taskDetailsVisible = tasksVisible || reviewPage && reviewTaskOpen;
+  const taskDetailsVisible = tasksVisible || reviewVisible && reviewTaskOpen;
   const detailVisible = useRef(false);
   detailVisible.current = taskDetailsVisible && !!detail;
   const createVisible = useRef(false);
@@ -808,7 +810,7 @@ function Workspace({
       setDestination("tasks");
       const launcher = document.getElementById("task-view-launcher");
        if (launcher) openReviewPage(launcher, studioTarget.extensionId ?? undefined);
-    } else if (studioOrigin === "detail" && detail && tasks.some(task => task.id === detail.id)) {
+    } else if (studioOrigin === "detail" && detail && (reviewTaskOpen || tasks.some(task => task.id === detail.id))) {
       resumeDetail.current = true;
       setDestination("tasks");
     } else {
@@ -927,11 +929,11 @@ function Workspace({
     }
     else {
       detailRef.current?.close();
-       if ((tasksVisible || reviewPage) && returnFocus.current) {
+        if ((tasksVisible || reviewVisible) && returnFocus.current) {
         const opening = returnFocus.current;
         const row = opening.id ? document.getElementById(opening.id) : null;
         const fallback = returnToSearch.current ? searchHeading.current : null;
-         (opening.isConnected ? opening : row ?? fallback ?? document.getElementById(reviewPage ? "personal-review-heading" : "tasks-heading"))?.focus({ preventScroll: true });
+          (opening.isConnected ? opening : row ?? fallback ?? document.getElementById(reviewVisible ? "personal-review-heading" : "tasks-heading"))?.focus({ preventScroll: true });
         returnFocus.current = null;
       }
     }
@@ -939,7 +941,7 @@ function Workspace({
       restoreProjectLauncher.current = false;
       document.getElementById("new-project")?.focus({ preventScroll: true });
     }
-   }, [detail?.id, createOpen, tasksVisible, taskDetailsVisible, reviewPage]);
+    }, [detail?.id, createOpen, tasksVisible, taskDetailsVisible, reviewVisible]);
    useLayoutEffect(() => {
      if (discardDetail) {
        discardRef.current?.showModal();
@@ -1245,7 +1247,7 @@ function Workspace({
       throw new Error(`Daymark didn’t confirm completion. Refresh ${refresh} to check before trying again.`);
     }
   }
-  function complete(task: Task, invoker?: HTMLButtonElement) {
+  function complete(task: Task, invoker?: HTMLButtonElement, moveDetailFocus?: () => void) {
     if (busy) return;
     const instance = detailInstance.current;
     setCreateNotice(previous => previous === "Task added." ? "" : previous);
@@ -1258,8 +1260,12 @@ function Workspace({
           setNotice(`${task.title} stayed open on the last attempt. ${hold}`);
           return;
         }
-         updateTask(saved);
-         if (detail?.id === saved.id && detailInstance.current === instance) setDetail(saved);
+          updateTask(saved);
+          if (reviewTaskOpen) setReviewRefresh(count => count + 1);
+           if (detail?.id === saved.id && detailInstance.current === instance) {
+             moveDetailFocus?.();
+             setDetail(saved);
+           }
          setNotice(`${saved.title} completed.`);
          setRecent({ id: saved.id, trigger: "TaskCompleted" });
          if (invoker) requestAnimationFrame(() => {
@@ -1715,7 +1721,7 @@ function Workspace({
               hasUnsentText={id => !!studioDrafts.current.get("shared-studio/" + encodeURIComponent("PERSONAL:" + id))?.trim()} open={target => void openStudio("overview", target)} projects={projects.filter(item => item.mode !== "TEAM")} focusAction={destinationFocus.current ?? ""} notice={customizationNotice} scopeControl={scopeControl} />)}
           {destination === "studio" && projectsReady && !unavailableTeam && project?.mode !== "TEAM"
             && personalEditor?.entryId === studioTarget.entryId && personalEditor.shared &&
-           <main className="studio-main" hidden={!!reviewPage}><SharedCompletionStudio
+            <main className="studio-main"><SharedCompletionStudio
               key={studioTarget.extensionId} target={`PERSONAL:${studioTarget.extensionId}`}
               request={studioRequest} drafts={studioDrafts.current} draftScope={session.draftScope ?? null}
                 loadTaskView={editingTaskView ? loadStudioReviewResult : undefined}
@@ -1759,7 +1765,7 @@ function Workspace({
            openCustomization={next => { if (isCurrentStudioEntry(studioTarget.entryId)) void openStudio("overview", next); }}
            unavailable={() => { if (!isCurrentStudioEntry(studioTarget.entryId)) return; currentStudioEntry.current = null; setCustomizationNotice("That customization or conversation is unavailable. Choose a saved item or start a new one."); setDestination("customizations"); }} task={studioOrigin === "detail" && detail ? { title: detail.title, status: detail.status } : undefined}
            back={returnFromStudio} createNew={() => void openStudio("overview")} backLabel={studioOrigin === "detail" ? "Back to my task" : "Back to Customizations"} /></main>}
-              {reviewPage && <PersonalReview key={session.contextToken} ownerId={session.user.id} returnViewId={returnViewId} appliedViewId={appliedViewId} request={taskViewRequest} openTask={openReviewTask}
+               {reviewPage && <PersonalReview key={session.contextToken} hidden={!reviewVisible} ownerId={session.user.id} refresh={reviewRefresh} returnViewId={returnViewId} appliedViewId={appliedViewId} request={taskViewRequest} openTask={openReviewTask}
               completeTask={completeReviewTask} projects={<aside className="task-projects" aria-label="Project context">{projectNavigation()}</aside>}
              back={() => { if (startingShared.current?.running) studioEntrySerial.current++; setReviewPage(false); }}
                edit={async (extensionId, name, example) => {
@@ -1813,16 +1819,19 @@ function Workspace({
              showTeamVersion={projects.some(item => item.id === detail.projectId && item.mode === "TEAM" && item.role === "ADMIN")}
             draft={draft}
             setDraft={next => { draftVersion.current++; setDraft(next); }}
-            manage={() => void openStudio("detail")}
+             manage={reviewTaskOpen && project?.mode === "TEAM" ? undefined : () => void openStudio("detail")}
              busy={busy}
-             complete={canComplete(detail) ? () => complete(detail) : undefined}
+              complete={canComplete(detail) ? moveFocus => complete(detail, undefined, moveFocus) : undefined}
              completionReason={completionReason(detail) ?? undefined}
              error={error}
              hold={detail.status === "open" && completionHold?.taskId === detail.id ? completionHold.message : undefined}
              close={requestCloseDetail}
             reactionRequest={studioRequest}
               visible={taskDetailsVisible}
-            reactionConfirmed={refreshCreatedTasks}
+             reactionConfirmed={async task => {
+               if (reviewTaskOpen) setReviewRefresh(count => count + 1);
+               await refreshCreatedTasks(task);
+             }}
             openCreated={openCreatedTask}
              save={(dueAt) => {
                if (busy || submittedDetail.current) return;
@@ -1846,8 +1855,9 @@ function Workspace({
                    if (!(failure instanceof TypeError)) throw failure;
                    throw new Error("Daymark couldn’t confirm the save. Your edits are still here. Check the saved task before trying again.");
                  }),
-                (saved) => {
-                  updateTask(saved);
+                 (saved) => {
+                   updateTask(saved);
+                   if (reviewTaskOpen) setReviewRefresh(count => count + 1);
                   if (instance === detailInstance.current) {
                      if (version === draftVersion.current && !replacementDirty.current) closeDetail();
                     else {
@@ -2113,7 +2123,7 @@ function TeamMembers({ project, users, request, close }: {
   </dialog>;
 }
 
-function TaskReaction({ source, request, confirmed, openCreated, creation = false, bound, version, quietNonmatch = false, replacementActor, replacementDirty }: {
+function TaskReaction({ source, request, confirmed, openCreated, creation = false, bound, version, quietNonmatch = false, replacementActor, replacementDirty, focusFrom }: {
   source: Task;
   request: <T>(path: string, method?: string, body?: object, signal?: AbortSignal) => Promise<T>;
   confirmed: (created: Task) => Promise<void>;
@@ -2124,11 +2134,13 @@ function TaskReaction({ source, request, confirmed, openCreated, creation = fals
   quietNonmatch?: boolean;
   replacementActor?: string;
   replacementDirty?: { current: boolean };
+  focusFrom?: RefObject<HTMLParagraphElement | null>;
 }) {
   const [reaction, setReaction] = useState<Reaction | null>(null);
   const [created, setCreated] = useState<Task | null>(null);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState("");
+  const resultFocus = useRef<HTMLElement | null>(null);
   const [replacementAvailable, setReplacementAvailable] = useState(false);
   const [replacementNeedsAdmin, setReplacementNeedsAdmin] = useState(false);
   const [replacementDraft, setReplacementDraft] = useState(newTaskDraft);
@@ -2274,6 +2286,13 @@ function TaskReaction({ source, request, confirmed, openCreated, creation = fals
   const noEffect = !uncertain && (receipt?.effect === "NONE" || !!reaction?.outcome
     && ["COMPLETED", "BUSINESS_REJECTION", "FAILED", "LIMIT_EXCEEDED"].includes(reaction.outcome.classification ?? "")
     && Array.isArray(reaction.outcome.effects) && reaction.outcome.effects.every(effect => effect.state === "NONE" || effect.effect === "NONE"));
+  const resolved = !!created || !checking && (!!error || reaction?.state === "FINISHED" || !!reaction?.revoked);
+  useLayoutEffect(() => {
+    if (resolved && focusFrom?.current === document.activeElement && resultFocus.current) {
+      resultFocus.current.scrollIntoView({ block: "start" });
+      resultFocus.current.focus({ preventScroll: true });
+    }
+  }, [resolved, focusFrom]);
   if (!error && (reaction?.state === "NO_BINDING" || !reaction)) return null;
   // A settled check that changed nothing needs no box or action. The list omits it; details keep one line and its receipt.
   const result = reaction?.outcome?.result as { status?: string } | undefined;
@@ -2282,7 +2301,7 @@ function TaskReaction({ source, request, confirmed, openCreated, creation = fals
       && reaction.outcome?.classification === "COMPLETED" && !reaction.outcome.error
       && reaction.outcome.effects?.length === 0 && result?.status === "NO_OP";
   if (settledNonmatch) return quietNonmatch ? null : <details className="task-no-change">
-    <summary>{creation ? "When this task was added, the rule made no change." : "When this task was completed, the rule made no change."}</summary>
+    <summary ref={element => { resultFocus.current = element; }}>{creation ? "When this task was added, the rule made no change." : "When this task was completed, the rule made no change."}</summary>
     <pre aria-label="Original runtime outcome">{JSON.stringify(reaction!.outcome, null, 2)}</pre>
   </details>;
   const changes = update && !unchanged ? [
@@ -2291,7 +2310,8 @@ function TaskReaction({ source, request, confirmed, openCreated, creation = fals
     ...update.before.tags.filter(tag => !update.after.tags.includes(tag)).map(tag => `tag “${tag}” removed`),
     update.before.dueAt !== update.after.dueAt && (update.after.dueAt ? `due ${formatDueTime(update.after.dueAt)}` : "due date removed"),
   ].filter(Boolean).join(", ") : "";
-  return <section className="task-reaction" aria-label={creation ? "Task creation customization outcome" : "Customization outcome"}>
+  return <section className="task-reaction" aria-label={creation ? "Task creation customization outcome" : "Customization outcome"}
+    ref={element => { resultFocus.current = element; }} tabIndex={focusFrom ? -1 : undefined}>
     {linkedNextAction && <p><strong>Linked task</strong></p>}
      <p role="status">{reaction?.replacement ? created ? `Replacement saved. ${linkedNextAction}` : "A replacement linked task was saved."
        : replacementAvailable ? "The rule couldn’t create the linked task. The original task is still open."
@@ -2383,7 +2403,7 @@ function TaskDetail({
   showTeamVersion: boolean;
   draft: TaskDraft;
   setDraft: (draft: TaskDraft) => void;
-  manage: () => void;
+  manage?: () => void;
   busy: boolean;
   error: string;
   hold?: string;
@@ -2392,23 +2412,25 @@ function TaskDetail({
   visible: boolean;
   reactionConfirmed: (created: Task) => Promise<void>;
   openCreated: (created: Task) => void;
-  complete?: () => void;
+  complete?: (moveFocus: () => void) => void;
   completionReason?: string;
   save: (dueAt?: string | null) => void;
 }) {
   const [parent, setParent] = useState<Task | null>(null);
   const [teamRevision, setTeamRevision] = useState<string | null>(null);
-  const [creationBound, setCreationBound] = useState(false), [completionBound, setCompletionBound] = useState(false);
+   const [creationBound, setCreationBound] = useState(false);
   const [selectedCompletion, setSelectedCompletion] = useState<"selected" | "none" | "unavailable" | null>(null);
+  const completionStatus = useRef<HTMLParagraphElement>(null);
   const request = useRef(reactionRequest); request.current = reactionRequest;
+  const canOpenStudio = !!manage;
   useEffect(() => {
-    if (!visible || task.creatorId || task.status !== "open") return;
+    if (!visible || !canOpenStudio || task.creatorId || task.status !== "open") return;
     const controller = new AbortController();
     void request.current<Collection>("extensions", "GET", undefined, controller.signal).then(collection => {
       if (!controller.signal.aborted) setSelectedCompletion(!collection.selection ? "unavailable" : collection.selection.revision ? "selected" : "none");
     }).catch(() => { if (!controller.signal.aborted) setSelectedCompletion("unavailable"); });
     return () => controller.abort();
-  }, [task.id, task.creatorId, task.status, visible]);
+  }, [task.id, task.creatorId, task.status, visible, canOpenStudio]);
   useEffect(() => {
     if (!task.parentTaskId || !task.originEventId) return;
     const controller = new AbortController();
@@ -2422,8 +2444,11 @@ function TaskDetail({
   const created = <TaskReaction source={task} request={reactionRequest} confirmed={reactionConfirmed} openCreated={openCreated}
     creation replacementActor={atTop ? actorId : undefined} replacementDirty={atTop ? replacementDirty : undefined}
     bound={setCreationBound} version={showTeamVersion ? setTeamRevision : undefined} />;
-  return <TaskForm task={task} draft={draft} setDraft={setDraft} busy={busy} error={error} close={close} save={save} complete={complete} completionReason={completionReason}
+  return <TaskForm task={task} draft={draft} setDraft={setDraft} busy={busy} error={error} close={close} save={save} complete={complete}
+    completionReason={completionReason} completionStatus={completionStatus}
     recovery={<>
+      {task.status === "completed" && <TaskReaction source={task} request={reactionRequest} confirmed={reactionConfirmed}
+        openCreated={openCreated} focusFrom={completionStatus} />}
       {hold && <section aria-label="Last completion attempt" className="task-completion-hold">
         <p role="status"><strong>Not completed on the last attempt</strong><br />The rule said: “{hold}”</p>
         <p>Try completing this task again when ready.</p>
@@ -2434,19 +2459,20 @@ function TaskDetail({
         <button type="button" className="quiet-button" onClick={() => openCreated(parent)}>Open “{parent.title}”</button>
       </section>}
     </>}>
-     {task.status === "completed" && <TaskReaction source={task} request={reactionRequest} confirmed={reactionConfirmed} openCreated={openCreated} bound={setCompletionBound} />}
     {!atTop && created}
     {showTeamVersion && teamRevision && <details className="task-reaction">
       <summary>Rule version for this task</summary>
       <p>Version reference: {teamRevision}</p>
       <p>To stop this exact version permanently, find this reference under Emergency revocation in Studio.</p>
     </details>}
-    {!task.creatorId && (creationBound || completionBound || task.status === "open" && (selectedCompletion === "selected" || selectedCompletion === "unavailable")) &&
-      <button id="open-customizations" type="button" className="quiet-button" disabled={busy} onClick={manage}>Customization Studio</button>}
+    {!task.creatorId && task.status === "open" && (manage
+      ? (creationBound || selectedCompletion === "selected" || selectedCompletion === "unavailable") &&
+        <button id="open-customizations" type="button" className="quiet-button" disabled={busy} onClick={manage}>Customization Studio</button>
+      : <p className="muted">To open Personal Studio, close task details and select a Personal project.</p>)}
   </TaskForm>;
 }
 
-function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, completionReason, children, recovery, submitBlocked = false, closeLabel = "Cancel", closeNotice }: {
+function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, completionReason, completionStatus, children, recovery, submitBlocked = false, closeLabel = "Cancel", closeNotice }: {
   task?: Task;
   draft: TaskDraft;
   setDraft: (draft: TaskDraft) => void;
@@ -2454,8 +2480,9 @@ function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, c
   error: string;
   close: () => void;
   save: (dueAt?: string | null) => void;
-  complete?: () => void;
+  complete?: (moveFocus: () => void) => void;
   completionReason?: string;
+  completionStatus?: RefObject<HTMLParagraphElement | null>;
   children?: ReactNode;
   recovery?: ReactNode;
   submitBlocked?: boolean;
@@ -2536,11 +2563,17 @@ function TaskForm({ task, draft, setDraft, busy, error, close, save, complete, c
       <p id="edit-tags-hint" className="muted tag-hint">Separate tags with commas.</p>
       </div>
       <aside className="task-form-meta" aria-label="Task metadata">
-      {task && <p className={`status-label ${task.status}`}>
+      {task && <p className={`status-label ${task.status}`} ref={completionStatus} tabIndex={-1}>
         {task.status === "completed" ? "✓ Completed" : "○ Open"}
       </p>}
       {task?.status === "open" && completionReason && <p className="muted tag-hint">{completionReason}</p>}
-      {task?.status === "open" && complete && <button type="button" className="secondary task-complete" disabled={busy} onClick={complete}>Complete task</button>}
+      {task?.status === "open" && complete && <button type="button" className="secondary task-complete" aria-disabled={busy} onClick={event => {
+        if (busy) return;
+        const invoker = event.currentTarget;
+        complete(() => {
+          if (document.activeElement === invoker) completionStatus?.current?.focus({ preventScroll: true });
+        });
+      }}>Complete task</button>}
       {task?.creatorId && <p className="tag-hint">{task.assigneeName ? `Assigned to ${task.assigneeName}` : "Unassigned"}</p>}
       <label htmlFor="edit-priority">Priority</label>
       <select id="edit-priority" value={draft.priority}

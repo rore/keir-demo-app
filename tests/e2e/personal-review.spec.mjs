@@ -9,7 +9,7 @@ import { backup, DatabaseSync } from 'node:sqlite';
 import { readAuthoringConfig } from '../../src/authoring-config.mjs';
 import { taskService } from '../../src/data.mjs';
 import { createCompiler } from '../../src/compiler.mjs';
-import { digest, json, personalReviewDefinition } from '../../src/extension-catalog.mjs';
+import { digest, json, personalReviewDefinition, TASK_HOOK } from '../../src/extension-catalog.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { daymarkSemantics } from '../../src/host-semantics.mjs';
 import { readPersonalMiniApp } from '../../src/mini-app-native-check.mjs';
@@ -21,6 +21,8 @@ import { candidateArgs, programSource, requestTool } from '../fixtures/candidate
 import { showConversation, showRule } from '../fixtures/studio-review.mjs';
 import { rankedReply, rankedRequest, rankedTitles } from '../fixtures/ranked-review.mjs';
 import { removeTaskImpactSchema } from '../fixtures/task-effect-schema.mjs';
+import { admitTaskDraft } from '../fixtures/task-authoring.mjs';
+import { taskCustomizationFixture } from '../fixtures/task-customization.mjs';
 
 const requests = {
   tags: 'Exclude completed tasks and Someday. Group by missing tags first, missing due date second, then Ready.',
@@ -166,7 +168,8 @@ test('ranked title settings and reviewed tag changes work in the same Tasks work
     const taskTitles = () => view.getByRole('button', { name: /^(Buy supplies|Review proposals|Send proposal|Sign contract|Write renewal)$/ })
       .locator('span:first-child');
     await expect(taskTitles()).toHaveText(expected);
-    await view.getByText('More', { exact: true }).click();
+    await expect(view.getByText('Showing 5 of 5 tasks in this view.', { exact: true })).toBeVisible();
+    await view.getByText('View options', { exact: true }).click();
     await button('Edit view settings', view).click({ timeout: 15_000 });
     const settings = view.getByRole('region', { name: 'Task view settings' });
     await button('Add search term', settings).click();
@@ -195,15 +198,15 @@ test('ranked title settings and reviewed tag changes work in the same Tasks work
     }
     await button('Use this view', settings).click();
     await expect(taskTitles()).toHaveText([...whole, 'Buy supplies', 'Review proposals']);
-    if (!await view.getByRole('button', { name: /^Restore previous view/ }).isVisible()) await view.getByText('More', { exact: true }).click();
+    if (!await view.getByRole('button', { name: /^Restore previous view/ }).isVisible()) await view.getByText('View options', { exact: true }).click();
     await view.getByRole('button', { name: /^Restore previous view/ }).click();
     await button('Restore this view', view).click();
     await expect(taskTitles()).toHaveText(expected);
-    if (!await view.getByRole('button', { name: /^Restore previous view/ }).isVisible()) await view.getByText('More', { exact: true }).click();
+    if (!await view.getByRole('button', { name: /^Restore previous view/ }).isVisible()) await view.getByText('View options', { exact: true }).click();
     await view.getByRole('button', { name: /^Restore previous view/ }).click();
     await button('Restore this view', view).click();
     await expect(taskTitles()).toHaveText([...whole, 'Buy supplies', 'Review proposals']);
-    if (!await button('Edit view settings', view).isVisible()) await view.getByText('More', { exact: true }).click();
+    if (!await button('Edit view settings', view).isVisible()) await view.getByText('View options', { exact: true }).click();
     await button('Edit view settings', view).click();
     await settings.getByRole('combobox', { name: 'Match mode' }).selectOption('SUBSTRING');
     await checkExamples('Review proposals');
@@ -244,6 +247,15 @@ test('ranked title settings and reviewed tag changes work in the same Tasks work
     assert.deepEqual({ selections: selections.all(), approvals: approvals.all() }, before);
     await button('Task view').click();
     await expect(taskTitles()).toHaveText(substring);
+    await button('Send proposal', view).click();
+    const detail = page.getByRole('dialog', { name: 'Task details' });
+    await button('Complete task', detail).click();
+    await expect(detail.getByText('✓ Completed', { exact: true })).toBeVisible();
+    await button('Close task details', detail).click();
+    await expect(taskTitles()).toHaveText(substring.filter(title => title !== 'Send proposal'));
+    await expect(view.getByRole('heading', { level: 1 })).toBeFocused();
+    assert.equal(host.db.prepare('SELECT status FROM tasks WHERE project_id=? AND title=?').get(projectId, 'Send proposal').status, 'completed');
+    assert.deepEqual({ selections: selections.all(), approvals: approvals.all() }, before);
     assert.equal(sends, 1);
   } finally {
     await host.close();
@@ -317,11 +329,25 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
   const host = await start({ directory, port, authoring });
   try {
     const tasks = taskService(host.db);
+    const { id: originalProject, name: originalProjectName } = tasks.listProjects('maya')[0];
     const projectId = tasks.createProject('maya', { name: 'Review work' }).id;
     const someday = tasks.createProject('maya', { name: 'Someday' }).id;
+    tasks.createProject('maya', { name: 'Launch team', mode: 'TEAM' });
     await tasks.createTask('maya', { projectId, title: 'Dated and tagged', tags: ['work'], dueAt: '2027-01-02T00:00:00.000Z' },
       { operationId: randomUUID() });
     await tasks.createTask('maya', { projectId: someday, title: 'Put away the samples' }, { operationId: randomUUID() });
+    const completionLifecycle = createLifecycle(host.db, { compiler: createCompiler({ javaExecutable: process.env.KEIR_JAVA_BIN }) });
+    const completion = taskCustomizationFixture({ projectId: originalProject, otherProjectId: projectId });
+    const { extensionId } = admitTaskDraft(host.db, completionLifecycle, { name: 'Completion follow-up' });
+    const authorize = () => {};
+    let rule = await completionLifecycle.compile('maya', { extensionId, hookId: TASK_HOOK, source: completion.source,
+      label: 'Completion follow-up', draftVersion: 0 }, authorize);
+    rule = await completionLifecycle.proposeScenarios('maya', { extensionId, revisionId: rule.draft.id,
+      draftVersion: rule.draftVersion, cases: completion.cases }, authorize);
+    const exactRule = { extensionId, revisionId: rule.draft.id, draftVersion: rule.draftVersion };
+    rule = await completionLifecycle.simulate('maya', exactRule, authorize);
+    const { approvedEvidenceId, selection } = completionLifecycle.approve('maya', { ...exactRule, evidenceId: rule.evidence.id }, authorize);
+    completionLifecycle.activate('maya', { ...exactRule, generation: selection.generation, evidenceId: approvedEvidenceId }, authorize);
     const snapshot = () => ['tasks', 'extension_revisions', 'extension_evidence', 'extension_approvals', 'personal_review_selections']
       .map(table => host.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
     const button = (name, root = page) => root.getByRole('button', { name, exact: true });
@@ -386,8 +412,9 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
      await expect(task).toBeVisible({ timeout: 45_000 });
      await expect(review.getByText('Weekly review is now in use.', { exact: true })).toBeVisible();
     assert.equal(applies, 1);
-    const reads = host.db.prepare("SELECT count(*) AS n FROM extension_approvals WHERE owner_id='maya'");
-    assert.equal(reads.get().n, 1);
+    const approvals = host.db.prepare("SELECT count(*) AS n FROM extension_approvals WHERE owner_id='maya' AND revision_id<>?");
+    const viewApprovals = () => approvals.get(exactRule.revisionId).n;
+    assert.equal(viewApprovals(), 1);
     const project = page.getByLabel('Project', { exact: true });
     const view = review.getByRole('combobox', { name: 'Task view', exact: true });
     await expect(view).toBeVisible();
@@ -396,10 +423,54 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
     await task.click();
     const editor = page.getByRole('dialog', { name: 'Task details' });
     await expect(editor.getByLabel('Task title', { exact: true })).toHaveValue('Dated and tagged');
+    await editor.getByLabel('Notes', { exact: true }).fill('Keep this unsaved note');
+    const shortcut = button('Customization Studio', editor);
+    await shortcut.click();
+    const taskStudio = page.getByRole('region', { name: 'Customization Studio', exact: true });
+    await expect(taskStudio.getByRole('heading', { level: 1 })).toBeVisible();
+    await expect(review).toBeHidden();
+    await expect(editor).toBeHidden();
+    await button('Back to my task', taskStudio).click();
+    await expect(taskStudio).toHaveCount(0);
+    await expect(review).toBeVisible();
+    await expect(editor.getByLabel('Notes', { exact: true })).toHaveValue('Keep this unsaved note');
+    await expect(shortcut).toBeFocused();
+    await editor.getByLabel('Notes', { exact: true }).fill('');
     await button('Cancel', editor).click();
     await expect(task).toBeFocused();
     await expect(view).toHaveValue(chosen);
     if (currentProject !== null) await expect(project).toHaveValue(currentProject);
+    const beforeTeamVisit = snapshot();
+    const projects = page.getByRole('navigation', { name: 'Projects', exact: true });
+    const team = button('Launch team', projects);
+    await team.click();
+    await expect(team).toHaveAttribute('aria-current', 'true');
+    await button('Task view').click();
+    await expect(view).toHaveValue(chosen);
+    await task.click();
+    const notes = editor.getByLabel('Notes', { exact: true });
+    await notes.fill('Keep this note while Team is selected');
+    await expect(editor.getByText('To open Personal Studio, close task details and select a Personal project.')).toBeVisible();
+    await expect(shortcut).toHaveCount(0);
+    await expect(taskStudio).toHaveCount(0);
+    await button('Cancel', editor).click();
+    const discard = page.getByRole('dialog', { name: 'Discard your changes?' });
+    await expect(button('Keep editing', discard)).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(notes).toHaveValue('Keep this note while Team is selected');
+    await expect(button('Cancel', editor)).toBeFocused();
+    await button('Cancel', editor).click();
+    await button('Discard changes', discard).click();
+    await expect(task).toBeFocused();
+    await expect(view).toHaveValue(chosen);
+    await button('Back to Tasks', review).click();
+    await expect(team).toHaveAttribute('aria-current', 'true');
+    await button(originalProjectName, projects).click();
+    await button('Task view').click();
+    await expect(view).toHaveValue(chosen);
+    // Change the task only after Live has shown it, to exercise stale-row refusal.
+    await expect(task).toBeEnabled();
+    assert.deepEqual(snapshot(), beforeTeamVisit);
     const taskRow = host.db.prepare("SELECT id,project_id FROM tasks WHERE owner_id='maya' AND title='Dated and tagged'").get();
     const move = host.db.prepare('UPDATE tasks SET project_id=? WHERE id=?');
     move.run(someday, taskRow.id);
@@ -410,7 +481,7 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
     await button('Refresh review', review).click();
     await expect(task).toBeEnabled();
 
-    await button('Edit task view', review).click();
+    await button('Edit in Studio', review).click();
     await showConversation(page);
      await expect(page.getByText('Editing: Live v1.', { exact: true })).toBeVisible();
     await composer.fill(requests.explanation);
@@ -419,7 +490,7 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
     await expect(proposal).toContainText('Based on Live v1.', { timeout: 45_000 });
     await expect(proposal).toContainText('Excluded projects: Someday');
     await expect(proposal).toContainText('Has both a tag and a due date');
-    assert.equal(reads.get().n, 1);
+    assert.equal(viewApprovals(), 1);
     assert.equal(dispatches, 2);
     const offer = JSON.parse(host.db.prepare('SELECT view FROM authoring_conversations ORDER BY updated_at DESC LIMIT 1').get().view).proposal;
     assert.deepEqual(offer.source.params, { excludedProjects: [someday] });
@@ -527,7 +598,7 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
     assert.equal(saves, 1);
     await expect(review.getByRole('combobox', { name: 'Review version', exact: true }).locator('option:checked'))
       .toHaveText('Draft v2 · Checked · Off');
-     assert.equal(reads.get().n, 1);
+     assert.equal(viewApprovals(), 1);
      const { decisionReceipt, beforeWitness } = JSON.parse(host.db.prepare(`SELECT m.payload FROM authoring_messages m
       JOIN authoring_conversations c ON c.id=m.conversation_id AND c.owner_id=m.owner_id
       WHERE json_extract(c.state,'$.definitionId')='daymark.review-settings/1'`).get().payload);
@@ -579,7 +650,7 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
     await versions.selectOption({ label: 'Draft v2 · Checked · Off' }, { timeout: 10_000 });
      await button('Use this view', review).click({ timeout: 10_000 });
      await expect(versions.getByRole('option', { name: 'Live v2', exact: true })).toBeAttached();
-     assert.equal(reads.get().n, 2);
+     assert.equal(viewApprovals(), 2);
      await button('Edit view settings', review).click();
      await settings.getByRole('checkbox', { name: 'Someday', exact: true }).check();
      await button('Check settings', settings).click();
@@ -603,7 +674,7 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
      assert.equal(host.db.prepare('SELECT status FROM tasks WHERE id=?').get(taskRow.id).status, 'completed');
      assert.deepEqual(snapshot().slice(1), restoredState.slice(1));
      assert.equal(dispatches, 2);
-     await button('Edit task view', review).click();
+     await button('Edit in Studio', review).click();
      await showConversation(page);
      await expect(page.getByText('Editing: Live v1.', { exact: true })).toBeVisible();
      await button('New discussion').click();
@@ -1162,7 +1233,7 @@ test('two people author Personal views and one keeps two independently approved 
     const { counts: configCounts } = await configComparison.json();
     assert.deepEqual([configCounts.newlyVisible, configCounts.newlyHidden, configCounts.unchanged], [0, 0, 6]);
     await readLive(maya, oldDraft.revisionId, 'Showing 4 of your 6 tasks.', 'Missing tags (2)');
-    await review(maya).getByRole('button', { name: 'Edit task view' }).click();
+    await review(maya).getByRole('button', { name: 'Edit in Studio' }).click();
     await showRule(maya);
     await activate(maya, 'maya', original, oldDraft.revisionId);
     const leo = await begin(phone, 'Leo');
@@ -1230,7 +1301,7 @@ test('two people author Personal views and one keeps two independently approved 
     assert.notEqual(revised, original);
     assert.equal((await readApi(leo, `/revisions/${revised}`)).status(), 404);
     await readLive(maya, original, 'Showing 4 of your 6 tasks.', 'Missing tags (2)');
-    await review(maya).getByRole('button', { name: 'Edit task view' }).click();
+    await review(maya).getByRole('button', { name: 'Edit in Studio' }).click();
     await showRule(maya);
     await activate(maya, 'maya', revised, original);
     assert.equal((await readApi(maya, `/revisions/${original}`)).status(), 404);
@@ -1271,7 +1342,7 @@ test('two people author Personal views and one keeps two independently approved 
       assert.equal((await readApi(maya, `/revisions/${revised}`)).status(), 503);
       assert.equal(live('maya'), revised);
     } finally { updateSource.run(authored.suite, revised); }
-    await review(maya).getByRole('button', { name: 'Edit task view' }).click();
+    await review(maya).getByRole('button', { name: 'Edit in Studio' }).click();
     await send(maya, requests.labels, true);
     const saved = maya.getByRole('region', { name: 'Saved draft' });
     await expect(saved.getByRole('region', { name: 'Review sections' })).toContainText('Missing tags');
@@ -1300,7 +1371,7 @@ test('two people author Personal views and one keeps two independently approved 
     const renamedSection = comparison.getByRole('listitem').filter({ hasText: 'Send proposal' });
     await expect(renamedSection).toContainText('Section name changed');
     await expect(renamedSection).toContainText('Live: Missing due date: No due date · Draft: Missing tags: No due date');
-    await review(maya).getByRole('button', { name: 'Edit task view' }).click();
+    await review(maya).getByRole('button', { name: 'Edit in Studio' }).click();
     await showRule(maya);
 
     const { extensionId } = await (await readApi(maya)).json();
@@ -1367,7 +1438,7 @@ test('two people author Personal views and one keeps two independently approved 
     await expect(editor.getByRole('checkbox', { name: 'Now (deleted)', exact: true })).toBeChecked();
     await expect(editor).toContainText('Editing Live v3.');
     await button(editor, 'Close settings').click();
-    await review(maya).getByRole('button', { name: 'Edit task view' }).click();
+    await review(maya).getByRole('button', { name: 'Edit in Studio' }).click();
     await showRule(maya);
     await expect(saved.getByText('Excluded projects: Now (deleted)', { exact: true })).toBeVisible();
     await expect(saved.getByRole('region', { name: 'Examples in short' })).toContainText('Now (deleted)');
@@ -1392,7 +1463,7 @@ test('two people author Personal views and one keeps two independently approved 
     assert.equal(live('maya'), revised);
     assert.equal(live('leo'), different);
     assert.equal(providerCalls.length, requestsBeforeProjectChanges);
-    await review(leo).getByRole('button', { name: 'Edit task view' }).click();
+    await review(leo).getByRole('button', { name: 'Edit in Studio' }).click();
     const beforeVisibilityChanges = durable(), beforeVisibilityEvidence = readEvidence();
      await ask(leo, requests.show);
      const firstCard = leo.locator('.studio-card').filter({ hasText: 'Proposed change to version' });

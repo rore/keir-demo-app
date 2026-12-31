@@ -63,6 +63,8 @@ type Comparison = { truncated: boolean; counts: Partial<Record<Change, number>>;
 export type SavedTaskView = { id: string; name: string; live: boolean };
 type ReviewPageProps = {
   ownerId: string;
+  hidden: boolean;
+  refresh: number;
   returnViewId?: string;
   appliedViewId?: string;
   request: ReviewRequest;
@@ -373,8 +375,8 @@ export function ReviewResults({ id, load, openTask, completeTask }: { id: string
     <p role="status">
       {pending ? result ? "Refreshing this review…" : "Checking your Personal tasks…" : unavailable ? "Review unavailable."
         : result && <>{result.matched !== undefined
-          ? incomplete ? `Review incomplete. Showing ${result.shown} of ${result.matched} matches found so far. The full order could not be verified.`
-            : `Showing ${result.shown} of ${result.matched} matching tasks.`
+           ? incomplete ? `Review incomplete. Showing ${result.shown} of ${result.matched} tasks found so far. The full order could not be verified.`
+             : `Showing ${result.shown} of ${result.matched} tasks in this view.`
           : incomplete ? `Review incomplete. Showing ${result.shown} of ${result.scanned} checked tasks.`
           : `Showing ${result.shown} of your ${result.scanned} tasks.`}
           {!incomplete && !!result.belowCutoff && ` ${result.belowCutoff} fell below the limit.`}
@@ -411,8 +413,8 @@ export function ReviewResults({ id, load, openTask, completeTask }: { id: string
   </>;
 }
 
-function TaskViewVersions({ view, ownerId, request, openTask, completeTask, management, heading, viewPicker, editAction }: {
-  view: SavedTaskView; ownerId: string; request: ReviewRequest; openTask: ReviewPageProps["openTask"];
+function TaskViewVersions({ view, ownerId, refresh, request, openTask, completeTask, management, heading, viewPicker, editAction }: {
+  view: SavedTaskView; ownerId: string; refresh: number; request: ReviewRequest; openTask: ReviewPageProps["openTask"];
   completeTask: ReviewPageProps["completeTask"]; management: ReactNode; heading: ReactNode; viewPicker: ReactNode; editAction: ReactNode;
 }) {
   const [listing, setListing] = useState<{ versions: PersonalReviewVersion[] } | null>();
@@ -563,7 +565,8 @@ function TaskViewVersions({ view, ownerId, request, openTask, completeTask, mana
       <div className="task-view-controls">
         <div className="personal-review-actions">{heading}{editAction}</div>
        <details ref={more} className="task-view-more">
-      <summary>More</summary>
+       <summary>View options</summary>
+       <div className="task-view-options">
       {(listing === null || attempt > 0) && <button type="button" className="quiet-button" aria-disabled={listing === undefined} onClick={() => {
         if (listing === undefined) return;
         setListing(undefined); setAttempt(value => value + 1);
@@ -605,8 +608,9 @@ function TaskViewVersions({ view, ownerId, request, openTask, completeTask, mana
          </> : <button ref={restoreButton} type="button" className="quiet-button" disabled={!exactSettings.restore.available}
            onClick={() => setRestoring(true)}>Restore previous view · v{exactSettings.restore.version}</button>}
         </section>}
-         {!editing && live && draft && <CompareTaskViews key={`${live.id}:${draft.id}`} liveId={live.id} draftId={draft.id} request={scoped} />}
-         </details>
+          {!editing && live && draft && <CompareTaskViews key={`${live.id}:${draft.id}`} liveId={live.id} draftId={draft.id} request={scoped} />}
+       </div>
+          </details>
       </div>
       <div className="task-view-choices">
         {viewPicker}
@@ -621,14 +625,14 @@ function TaskViewVersions({ view, ownerId, request, openTask, completeTask, mana
         <p>{version.summary}</p>
         <ul>{version.examples.map((example, index) => <li key={index}>{example}</li>)}</ul>
         </section> : version ? <>{version.kind === "draft" && <p>{versionLabel(version)}</p>}
-           <ReviewResults key={`results:${version.id}:${attempt}`} id={version.id} load={loadResult}
+            <ReviewResults key={`results:${version.id}:${attempt}:${refresh}`} id={version.id} load={loadResult}
              completeTask={!editing && version.kind === "live" ? (taskId, invoker) => completeTask(view.id, version.id, taskId, invoker) : undefined}
              openTask={!editing && version.kind === "live" ? (taskId, invoker) => openTask(view.id, version.id, taskId, invoker) : undefined} /></>
         : listing && chosen && <p role="status">The requested review version is unavailable.</p>}
   </>;
 }
 
-export default function PersonalReview({ ownerId, returnViewId, appliedViewId, request, back, edit, openTask, completeTask, projects }: ReviewPageProps) {
+export default function PersonalReview({ ownerId, hidden, refresh, returnViewId, appliedViewId, request, back, edit, openTask, completeTask, projects }: ReviewPageProps) {
   const [views, setViews] = useState<SavedTaskView[] | null>();
   const [selected, select] = useState<string>();
   const [attempt, setAttempt] = useState(0);
@@ -686,7 +690,7 @@ export default function PersonalReview({ ownerId, returnViewId, appliedViewId, r
     <button type="button" className="quiet-button task-view-back" onClick={back}><span aria-hidden="true">← </span>Back to Tasks</button>
     <h1 id="personal-review-heading" tabIndex={-1} ref={heading}>{active?.name ?? "Task view"}</h1>
   </>;
-  return <main className="task-main personal-review" aria-label="Task view">
+  return <main className="task-main personal-review" aria-label="Task view" hidden={hidden}>
     <div className="task-layout">
     {projects}
     <div className="personal-review-content">
@@ -703,7 +707,7 @@ export default function PersonalReview({ ownerId, returnViewId, appliedViewId, r
       </section>}
       {!active && <>{unfinished}{management}</>}
       {opening === "failed" && <p role="alert">Task view couldn’t open. Try the same action again to check the previous attempt.</p>}
-      {active && <TaskViewVersions key={active.id} view={active} ownerId={ownerId} request={request} openTask={openTask} completeTask={completeTask}
+      {active && <TaskViewVersions key={active.id} view={active} ownerId={ownerId} refresh={refresh} request={request} openTask={openTask} completeTask={completeTask}
         heading={title} management={management} viewPicker={<>
           <label className="personal-review-version">Task view
             <select ref={picker => {
@@ -719,7 +723,7 @@ export default function PersonalReview({ ownerId, returnViewId, appliedViewId, r
           </label>
           {active.id === appliedViewId && <p role="status">{active.name} is now in use.</p>}
         </>} editAction={<button type="button" className="quiet-button task-view-edit" disabled={busy}
-          onClick={() => void open(active.id)}>Edit task view</button>} />}
+           onClick={() => void open(active.id)}>Edit in Studio</button>} />}
     </div>
     </div>
   </main>;

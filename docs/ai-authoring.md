@@ -41,11 +41,13 @@ A Task view shows existing tasks from your Personal projects. It can group or or
 
 1. In **Tasks** in a Personal project, open **Task view**. Name your first view and choose **Set up task view**. If you already have a view, choose **New task view**.
 2. In Studio, try asking: “Show my open tasks in one section. Put titles containing the whole word renewal or proposal first, ignoring case. Sort by title within the matches and within the other tasks. Hide completed tasks. Let me change the search terms and match mode later.”
-3. Choose **Check and preview** to check the examples and see the result on your tasks. Choose **Use this view** to put the checked version in use, or **Save for later** to leave Live alone. You can also save a draft, check, and approve it separately before use. Switch among approved views with the **Task view** picker. Under **More**, **Compare Live and Draft** is available when both exist.
+3. Choose **Check and preview** to check the examples and see the result on your tasks. Choose **Use this view** to put the checked version in use, or **Save for later** to leave Live alone. You can also save a draft, check, and approve it separately before use. Switch among approved views with the **Task view** picker. Under **View options**, **Compare Live and Draft** is available when both exist.
 
-To add `contract` without AI, open **More → Edit view settings** on the rank-by-title view. Choose **Add search term**, then **Check settings**. Give the expected answers for any examples Daymark asks you to check. Review the changes before choosing **Use this view**. Change **Match mode** to **Substrings** to put `Review proposals` among the matches as well. Both edits keep the same compiled rule and check the new settings.
+Choose **Edit in Studio** to ask the assistant to change how the view works. To change an existing setting without AI, use **View options → Edit view settings**.
 
-To undo a settings change, open **More → Restore previous view** on the view in use. Check the version shown, then choose **Restore this view**. Restore reuses that exact saved version and its approval without AI. It leaves your draft saved. If a decision's reply is lost, choose **Check saved work** before trying again.
+For example, on the rank-by-title view, choose **Add search term**, enter `contract`, then choose **Check settings**. Give the expected answers for any examples Daymark asks you to check. Review the changes before choosing **Use this view**. Change **Match mode** to **Substrings** to put `Review proposals` among the matches as well. Both edits keep the same compiled rule and check the new settings.
+
+To undo a settings change, open **View options → Restore previous view** on the view in use. Check the version shown, then choose **Restore this view**. Restore reuses that exact saved version and its approval without AI. It leaves your draft saved. If a decision's reply is lost, choose **Check saved work** before trying again.
 
 ## What a new rule can do
 
