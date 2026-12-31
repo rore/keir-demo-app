@@ -32,8 +32,11 @@ import { sourceUpdateOffer } from '../fixtures/shared-task-bundle.mjs';
 function checkInstructions(request, pinned, editing) {
   assert.ok(request.instructions.startsWith(`${pinned}\n\n`));
   const guidance = request.instructions.slice(pinned.length);
-  assert.match(guidance, /describe what happens in everyday terms/);
-  assert.equal(guidance.includes('Only for an explicit change to the displayed version'), editing);
+  assert.match(guidance, /describe what happens in everyday terms/i);
+  assert.equal(guidance.includes('Only prepare an explicit change to the displayed version'), editing);
+  const change = requestTool(request)?.parameters.properties.change;
+  assert.equal(Boolean(change), editing);
+  if (change) assert.ok(['kind', 'id', 'quote', 'change', 'changeDefaults'].every(key => change.required.includes(key)));
 }
 
 async function signIn(request, host, userId) {
@@ -994,6 +997,7 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
       JSON.parse(request.input.find(item => item.role === 'user').content);
     const instructions = (await loadDaymarkPreparationPacket(preparation)).instructions;
      checkInstructions(request, instructions, Boolean(editSource));
+     assert.doesNotMatch(request.instructions.slice(instructions.length), /Daymark|includeProjects|excludeProjects/);
     assert.deepEqual(isolation.operations.map(op => op.id), ['lots.receive', 'lots.release']);
     if (phase === 'withdrawn') {
       assert.equal(prior, null);
@@ -1041,9 +1045,14 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     }
     const tool = requestTool(request);
     const args = candidateArgs(sent, tool);
-    if (editSource) args.change = { kind: editSource.kind, id: editSource.id, quote: currentUserMessage,
-      change: 'Revise the lot workflow and its example for the requested check.',
-      includeProjects: [], excludeProjects: [], changeDefaults: false };
+    if (editSource) {
+      const { properties, required } = tool.parameters.properties.change;
+      assert.deepEqual(properties.kind.enum, [editSource.kind]);
+      assert.deepEqual(properties.id.enum, [editSource.id]);
+      assert.deepEqual([...required].sort(), ['change', 'changeDefaults', 'id', 'kind', 'quote']);
+      args.change = { kind: editSource.kind, id: editSource.id, quote: currentUserMessage,
+        change: 'Revise the lot workflow and its example for the requested check.', changeDefaults: false };
+    }
     return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [
       { type: 'function_call', name: 'prepare_candidate', call_id: `lot-proposal-${requests.length}`, arguments: JSON.stringify(args) },
     ] });

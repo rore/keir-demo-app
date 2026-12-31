@@ -196,7 +196,14 @@ test('authoring SDK archive, lock integrity and installed bytes match release pr
           assert.equal(safety.retainedPreparationPacket, run.retainedPreparationPacket);
           const builtAssets = ({ files }) => files.filter(({ path }) => path.startsWith('dist/')).toSorted((a, b) => a.path.localeCompare(b.path));
           assert.deepEqual(builtAssets(safety), builtAssets(run));
-          checkPackageArchive('@keir/authoring', '0.1.3-boundary-safety', safety);
+           assert.equal('sha256:' + hash('sha256', readFileSync(`vendor/${safety.archive}`), 'hex'), safety.sha256);
+           const wording = JSON.parse(readFileSync('vendor/keir-authoring-0.1.3-bounded-wording.1-provenance.json'));
+           assert.equal(wording.revision, '7b0762b95c49ec521fcab8127366c14182026d1e');
+           assert.equal(wording.compilerAndRuntimeRevision, safety.compilerAndRuntimeRevision);
+           assert.equal(wording.preparationPacket, safety.preparationPacket);
+           assert.equal(wording.retainedPreparationPacket, safety.retainedPreparationPacket);
+           assert.deepEqual(builtAssets(wording), builtAssets(safety));
+           checkPackageArchive('@keir/authoring', '0.1.3-bounded-wording.1', wording);
 });
 
 test('the retained 0.5.1 runtime archive still matches its original release provenance', () => {
