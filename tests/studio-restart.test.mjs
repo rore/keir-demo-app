@@ -28,9 +28,9 @@ function notesCandidate({ snapshot, base, entries }) {
 }
 const proposals = { 'either tag': tagged('||'), 'both tags': tagged('&&'), 'follow up': context => followUpCandidate(context, 'Initial check'), 'linked review': linkedReviewCandidate, 'require notes': notesCandidate, 'two events': twoEventCandidate };
 
-async function open(t, scope, { preparation = preparingPacket, fetchImpl } = {}) {
+async function open(t, scope, { preparation = preparingPacket, fetchImpl, exampleClock } = {}) {
   const db = openData(':memory:'), contexts = [];
-  const { app, login } = await openStudio(db, { authoring: { config, preparation, fetchImpl: fetchImpl ?? (async (_, { body }) => {
+  const { app, login } = await openStudio(db, { authoring: { config, preparation, exampleClock, fetchImpl: fetchImpl ?? (async (_, { body }) => {
     const { currentContext, currentUserMessage } = JSON.parse(JSON.parse(body).input.find(item => item.role === 'user').content);
     contexts.push(currentContext);
     if (!proposals[currentUserMessage]) return textReply('Which tasks?');
@@ -143,8 +143,11 @@ test('a fresh Team discussion leaves a never-used draft alone and can propose a 
 test('one Team Send can correct a declared link and check the three-part task rule before saving', async t => {
   const title = 'Prepare the label', date = '2027-03-09T08:35:00.000Z';
   const refused = 'Add a due date for this exhibit.';
+  const separateRequest = 'Check the linked task separately before saving it.';
+  const matchingRequest = 'Revise the linked-task save check and keep the completion dependency.';
+  const nearMissRequest = 'Revise the linked-task save check without the completion dependency.';
   let calls = 0;
-  const f = await open(t, 'TEAM', { preparation: await readDaymarkPreparationPacket(), async fetchImpl(_, { body }) {
+  const f = await open(t, 'TEAM', { preparation: await readDaymarkPreparationPacket(), exampleClock: () => 0, async fetchImpl(_, { body }) {
     calls++;
     const request = JSON.parse(body);
     assert.match(request.instructions, /name only the events needed for that outcome/);
@@ -187,7 +190,8 @@ test('one Team Send can correct a declared link and check the three-part task ru
     candidate.agreement.exclusions.push('If the due date has been removed before the after-save read, no linked task is created.');
     const links = candidate.agreement.dependencies;
     links.push({ outcome: 2, hooks: ['TaskBeforeCreate'], mode: 'independent', links: [] });
-    if (currentUserMessage === 'Check the linked task separately before saving it.') {
+    const replacement = [matchingRequest, nearMissRequest].includes(currentUserMessage);
+    if (currentUserMessage === separateRequest || replacement) {
       const relationship = context.semantics.relationships.findIndex(({ from, to, during }) =>
         from === 'tasks.create' && to === 'TaskBeforeCreate' && during === 'TaskCreated');
       assert.ok(relationship >= 0);
@@ -214,10 +218,25 @@ test('one Team Send can correct a declared link and check the three-part task ru
      candidate.cases.push(add('OtherTask', [], null, { ...quiet, status: 'OPEN', statusCode: 201 }));
      candidate.cases.push(add('DatedNonExhibit', [], date, { ...quiet, status: 'OPEN', statusCode: 201, dueAt: date }));
      candidate.cases.push(add('DateClearedBeforeRule', ['exhibit'], date,
-       { ...quiet, status: 'OPEN', statusCode: 201, tags: ['exhibit'] }, 'tasks.saveThenClearDue'));
+     { ...quiet, status: 'OPEN', statusCode: 201, tags: ['exhibit'] }, 'tasks.saveThenClearDue'));
+    const args = candidateArgs(candidate, requestTool(request));
+    if (replacement) {
+      if (currentUserMessage === nearMissRequest) Object.assign(args.candidate.agreement.dependencies[0], { mode: 'independent', links: [] });
+      const correction = request.input.findLast(item => item.type === 'function_call_output');
+      if (correction) {
+        const result = JSON.parse(correction.output);
+        assert.equal(result.remainingAttempts, 1);
+        assert.deepEqual(result.diagnostics, [{ code: 'LINK_UNAVAILABLE', path: '/agreement/dependencies/1/links/0' }]);
+        assert.ok(!Object.hasOwn(result, 'linkClaims'));
+        args.candidate.agreement.exclusions.push('An unrelated change during correction.');
+      } else args.candidate.agreement.dependencies[1].links[0].from.step = 'MissingSaveStep';
+      const { kind, id } = context.editSource;
+      args.change = { kind, id, quote: currentUserMessage, change: currentUserMessage,
+        includeProjects: [], excludeProjects: [], changeDefaults: false };
+    }
     return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
       output: [{ type: 'function_call', call_id: randomUUID(), name: 'prepare_candidate',
-        arguments: JSON.stringify(candidateArgs(candidate, requestTool(request))) }] });
+        arguments: JSON.stringify(args) }] });
   } });
   const before = snapshot(f.db);
   const offer = await f.send('Require an exhibit due date, assign a linked label task to Leo on the same date, and wait for it before completing the exhibit.', 'new');
@@ -234,7 +253,7 @@ test('one Team Send can correct a declared link and check the three-part task ru
    assert.deepEqual(preview.outcomes.map(({ status }) => status), Array(6).fill('PASS'));
   assert.equal(preview.canApply, exact.review.gaps.length === 0);
   assert.equal(exact.review.dependencies[0].links[0].example, 'Order');
-  const separate = await f.send('Check the linked task separately before saving it.', 'new');
+  const separate = await f.send(separateRequest, 'new');
   assert.equal(calls, 3);
   assert.equal(separate.status, 'AWAITING_USER', JSON.stringify(separate));
   assert.equal(separate.offer.miniApp.review.dependencies[1].links[0].from.step, 'make');
@@ -247,7 +266,30 @@ test('one Team Send can correct a declared link and check the three-part task ru
   assert.deepEqual(snapshot(f.db), before);
   assert.equal(f.db.prepare('SELECT count(*) AS count FROM tasks WHERE project_id=?').get(f.project).count, 0);
 
-  const { conversation: { confirmation } } = await f.ok(f.at('confirm', separate.id), f.offered(separate));
+  const evidence = () => f.db.prepare('SELECT * FROM team_evidence').all();
+  const beforeEvidence = evidence();
+  let current = separate;
+  // The near miss runs second to catch retention of the specific explanation across Sends.
+  for (const [text, expected] of [
+    [matchingRequest, /^The before-save rule would also check the linked task, but these examples couldn’t show that check separately\./],
+    [nearMissRequest, /^Daymark couldn’t check a revised version of the rule\./],
+  ]) {
+    const callsBefore = calls;
+    current = await f.send(text, separate.id, {
+      shown: { kind: 'proposal', id: separate.offer.digest, offerDigest: separate.offer.digest },
+    });
+    assert.equal(calls - callsBefore, 2);
+    assert.equal(current.offer.digest, separate.offer.digest);
+    assert.match(current.messages.at(-1).text, expected);
+    assert.match(current.messages.at(-1).text, /No draft was saved by this request\./);
+    const { lastPreparationRejection } = JSON.parse(f.db.prepare('SELECT state FROM authoring_conversations WHERE id=?').get(separate.id).state);
+    assert.deepEqual(lastPreparationRejection.rejections.map(({ code }) => code), ['LINK_UNAVAILABLE', 'REPAIR_CHANGED_CANDIDATE']);
+    assert.deepEqual(snapshot(f.db), before);
+    assert.deepEqual(evidence(), beforeEvidence);
+    assert.equal(f.db.prepare('SELECT count(*) AS count FROM tasks WHERE project_id=?').get(f.project).count, 0);
+  }
+
+  const { conversation: { confirmation } } = await f.ok(f.at('confirm', separate.id), f.offered(current));
   assert.equal(confirmation.status, 'CHECKED', JSON.stringify(confirmation));
   const { source_bundle, artifacts, manifest } = f.db.prepare(
     'SELECT source_bundle, artifacts, manifest FROM team_revisions WHERE revision_id=?').get(confirmation.revisionId);

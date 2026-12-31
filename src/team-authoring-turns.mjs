@@ -705,17 +705,12 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
             if (displayedEdit) checkedProposal = result.event?.terminal?.proposal;
             return result;
           } catch (error) {
-             const issue = error.diagnostics?.[0];
-             const at = issue?.code === 'LINK_UNAVAILABLE' && /^\/agreement\/dependencies\/(\d+)\/links\/(\d+)$/.exec(issue.path);
-             if (at && adapter.tasks && projectId.startsWith('TEAM:')) {
-               const dependencies = args.candidate?.agreement?.dependencies;
-               const link = dependencies?.[at[1]]?.links?.[at[2]];
-               const relationships = describedAtDiscovery?.semantics?.relationships;
-               const relation = relationships?.[link?.relationship];
-               linkedTaskSaveUnverified ||= relation?.from === 'tasks.create' && relation.to === 'TaskBeforeCreate'
-                 && link.from?.hook === 'TaskCreated' && link.to?.hook === 'TaskBeforeCreate'
-                 && dependencies.some(({ links }) => links.some(({ relationship, to }) =>
-                   relationships[relationship]?.to === 'tasks.linkedTask.status' && to.hook === 'TaskBeforeComplete'));
+             const { linkClaims } = error;
+             if (linkClaims && adapter.tasks && projectId.startsWith('TEAM:')) {
+               const { failed, siblings } = linkClaims;
+               linkedTaskSaveUnverified ||= failed.from === 'tasks.create' && failed.to === 'TaskBeforeCreate'
+                 && failed.fromHook === 'TaskCreated' && failed.toHook === 'TaskBeforeCreate'
+                 && siblings.some(({ to, toHook }) => to === 'tasks.linkedTask.status' && toHook === 'TaskBeforeComplete');
              }
              throw error;
           }
