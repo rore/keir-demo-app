@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AppError, USERS, acquireDataLock, openData, resetData, schemaVersion, taskService } from '../src/data.mjs';
 import { DatabaseSync, backup } from 'node:sqlite';
-import { restoreEventSelectionSchema, seedTaskEffectBinding } from './fixtures/task-effect-schema.mjs';
+import { removeTaskImpactSchema, restoreEventSelectionSchema, seedTaskEffectBinding } from './fixtures/task-effect-schema.mjs';
 
 function sandbox() {
   const dir = mkdtempSync(join(tmpdir(), 'keir-native-data-'));
@@ -163,6 +163,7 @@ test('v26 moves exact Task view pins, including Off, without changing draft head
   const v26 = openData(path);
   const pins = ' { "approvedEvidenceId": "évidence" } ';
   try {
+    removeTaskImpactSchema(v26);
     v26.exec('DROP TABLE personal_review_selections; PRAGMA user_version=26');
     const view = v26.prepare("INSERT INTO extensions(id,owner_id,hook_id,name,created_at,draft_version) VALUES (?,?,'PersonalReview',?,0,0)");
     view.run('weekly', 'maya', 'Weekly review');

@@ -86,7 +86,8 @@ export function invokeTaskImpact(program, target, params, { requestKey, eventId,
 
 export function createTaskImpactPreview({ db, remember }) {
   const keys = new WeakMap();
-  const binding = bindTaskImpact('simulation', async ({ tag }, _protected, remaining, { requestKey, event }) => {
+  let binding;
+  async function simulateTag({ tag }, _protected, remaining, { requestKey, event }) {
     const intent = keys.get(requestKey);
     if (!intent || intent.target.id !== event.source || intent.eventId !== event.id || remaining <= 0)
       return { kind: 'TRANSIENT_FAILURE', effect: 'NONE' };
@@ -102,7 +103,7 @@ export function createTaskImpactPreview({ db, remember }) {
     const changed = json(target.tags) !== json(next);
     target.tags = next;
     return { kind: 'SUCCESS', value: { changed }, effect: 'CONFIRMED' };
-  });
+  }
 
   return async function preview(owner, input, authorize, signal) {
     authorize();
@@ -118,7 +119,7 @@ export function createTaskImpactPreview({ db, remember }) {
     appendTaskTag([], params.tag);
     const ids = [...new Set(input.taskIds)];
     const read = id => readTaskImpactTarget(db, owner, id);
-    const program = prepareTaskImpact(binding, params);
+    const program = prepareTaskImpact(binding ??= bindTaskImpact('simulation', simulateTag), params);
     authorize();
     const logicalTime = Date.now();
     const clock = { nowMs: () => Math.floor(performance.now()) };

@@ -105,7 +105,13 @@ test('safe direct argv, immutable byte snapshots and minimal JVM environment', a
   const prior = process.env.COMPILER_TEST_CREDENTIAL;
   process.env.COMPILER_TEST_CREDENTIAL = 'secret';
   t.after(() => { if (prior === undefined) delete process.env.COMPILER_TEST_CREDENTIAL; else process.env.COMPILER_TEST_CREDENTIAL = prior; });
-  const compiler = createCompiler({ modelBytes: hostModel, javaExecutable: 'operator path with spaces;&' }, { launch: f.launch });
+  let inputs;
+  const compiler = createCompiler({ modelBytes: hostModel, javaExecutable: 'operator path with spaces;&' }, {
+    launch(java, args, options) {
+      inputs = args.slice(5).map(path => readFileSync(path));
+      return f.launch(java, args, options);
+    },
+  });
   hostModel.fill(0);
   const pending = compiler.compile(bytes);
   bytes.fill(0);
@@ -117,9 +123,7 @@ test('safe direct argv, immutable byte snapshots and minimal JVM environment', a
   assert.equal(call.args[0], '-Xmx256m');
   assert.equal(call.args[1], '-XX:-UsePerfData');
   assert.equal(call.args.length, 8);
-  assert.deepEqual(await readFile(call.args[5]), await readFile(join(dist, jarName)));
-  assert.deepEqual(await readFile(call.args[6]), Buffer.from('submitted bytes'));
-  assert.deepEqual(await readFile(call.args[7]), model);
+  assert.deepEqual(inputs, [await readFile(join(dist, jarName)), Buffer.from('submitted bytes'), model]);
   assert.deepEqual(Object.keys(call.options.env).filter(key => call.options.env[key] !== undefined && !['PATH', 'SystemRoot', 'WINDIR', 'SystemDrive', 'TEMP', 'TMP'].includes(key)), []);
   assert.equal(call.options.env.NODE_V8_COVERAGE, undefined);
   assert.equal(call.options.env.TEMP, call.options.cwd);

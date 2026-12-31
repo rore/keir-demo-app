@@ -79,7 +79,6 @@ export function createTaskImpactRuns({ db, dispatchEnabled = false, now = Date.n
     });
   }
   function assertDispatch(plan, program) {
-    if (!dispatchEnabled) throw new AppError(409, 'This build can reconcile receipts but cannot dispatch tag changes.');
     if (plan.expiresAt <= now() || !same(plan.approval, manualTaskTagApproval)
         || program.configDigest !== plan.configDigest)
       throw new AppError(409, 'This reviewed plan is no longer current. Preview the tasks again.');
@@ -93,7 +92,8 @@ export function createTaskImpactRuns({ db, dispatchEnabled = false, now = Date.n
     if (updateTarget.run(json(outcome), intent.id, intent.position, intent.key).changes !== 1) throw paused();
   }
 
-  const binding = bindTaskImpact('real', async ({ tag }, _protected, remaining, { requestKey, event }) => {
+  let binding;
+  async function dispatchTag({ tag }, _protected, remaining, { requestKey, event }) {
     const call = invocationKeys.get(requestKey);
     if (!call || call.intent.key !== event.id || call.intent.target.record.id !== event.source || remaining <= 0)
       return { kind: 'TRANSIENT_FAILURE', effect: 'NONE' };
@@ -123,7 +123,7 @@ export function createTaskImpactRuns({ db, dispatchEnabled = false, now = Date.n
       return { kind: 'SUCCESS', value: { changed: true }, effect: 'CONFIRMED' };
     });
     return writeReply && result.effect === 'CONFIRMED' ? writeReply(result) : result;
-  });
+  }
 
   async function start(owner, id, authorize, signal, confirmation) {
     check(authorize);
@@ -134,7 +134,8 @@ export function createTaskImpactRuns({ db, dispatchEnabled = false, now = Date.n
     if (!plan || plan.owner !== owner || !existing && !confirmation) throw missing();
     let program;
     try {
-      program = prepareTaskImpact(binding, plan.params);
+      if (!dispatchEnabled) throw new AppError(409, 'This build can reconcile receipts but cannot dispatch tag changes.');
+      program = prepareTaskImpact(binding ??= bindTaskImpact('real', dispatchTag), plan.params);
       assertDispatch(plan, program);
     } catch (error) {
       if (!existing && error instanceof AppError) error.code = 'TAG_RUN_NOT_ADMITTED';

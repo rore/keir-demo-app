@@ -91,7 +91,11 @@ test('a database from the previous version gains deletion without changing saved
   const before = tables(db), projects = db.prepare('SELECT * FROM projects').all();
   db.close(); db = openData(path);
   assert.equal(db.prepare('PRAGMA user_version').get().user_version, schemaVersion);
-  assert.deepEqual(tables(db), { ...before, personal_review_selections: [] });
+  const { task_impact_versions: versions, ...saved } = tables(db);
+  assert.deepEqual(saved, { ...before, personal_review_selections: [],
+    task_impact_receipts: [], task_impact_runs: [], task_impact_targets: [] });
+  assert.deepEqual(new Map(versions.map(row => [row.task_id, row.version])),
+    new Map(before.tasks.map(row => [row.id, 1])));
   assert.deepEqual(db.prepare('SELECT * FROM projects').all().map(row => ({ ...row })), projects.map(row => ({ ...row, deleted_at: null })));
 });
 

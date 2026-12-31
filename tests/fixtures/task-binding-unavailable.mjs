@@ -68,6 +68,11 @@ try {
   const created = await request('POST', '/api/tasks', { ...auth, body: { projectId: projects.json()[0].id, title: 'Native tasks remain available' } });
   assert.equal(created.statusCode, 201, created.body);
   const taskId = created.json().id;
+  const preview = await request('POST', '/api/task-impact/preview', { ...auth, body: {
+    kind: 'MANUAL', taskIds: [taskId], criteria: { tag: 'review', terms: [], mode: 'WHOLE_WORD', ignoreCase: true },
+  } });
+  assert.equal(preview.statusCode, 503, preview.body);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM task_impact_receipts').get().n, 0);
   const read = await request('GET', `/api/tasks/${taskId}`, auth);
   assert.equal(read.statusCode, 200, read.body);
   assert.equal(read.json().title, 'Native tasks remain available');

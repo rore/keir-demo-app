@@ -20,6 +20,7 @@ import { login } from '../fixtures/retained-work.mjs';
 import { candidateArgs, programSource, requestTool } from '../fixtures/candidate-wire.mjs';
 import { showConversation, showRule } from '../fixtures/studio-review.mjs';
 import { rankedReply, rankedRequest, rankedTitles } from '../fixtures/ranked-review.mjs';
+import { removeTaskImpactSchema } from '../fixtures/task-effect-schema.mjs';
 
 const requests = {
   tags: 'Exclude completed tasks and Someday. Group by missing tags first, missing due date second, then Ready.',
@@ -1471,8 +1472,9 @@ test('two people author Personal views and one keeps two independently approved 
     await host.close();
     const v26 = new DatabaseSync(database);
     try {
-      v26.exec(`BEGIN IMMEDIATE;
-        INSERT INTO extension_selections(owner_id,hook_id,revision_id,generation,binding_pins)
+      v26.exec('BEGIN IMMEDIATE');
+      removeTaskImpactSchema(v26);
+      v26.exec(`INSERT INTO extension_selections(owner_id,hook_id,revision_id,generation,binding_pins)
           SELECT owner_id,'PersonalReview',revision_id,generation,binding_pins FROM personal_review_selections;
         DROP TABLE personal_review_selections; PRAGMA user_version=26; COMMIT`);
     } finally { v26.close(); }

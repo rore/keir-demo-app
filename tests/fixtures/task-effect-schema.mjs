@@ -3,12 +3,21 @@ import { readFileSync } from 'node:fs';
 import { taskEffectService } from '../../src/data.mjs';
 import { digest, json, definitionForPins, TASK_HOOK, TASK_DEFINITION } from '../../src/extension-catalog.mjs';
 import { taskEffectSyntax, taskEffectScenarioExamples, taskEffectVersions } from '../../src/task-effect-simulation.mjs';
+import { taskImpactTables } from '../../src/task-impact-schema.mjs';
 
 // Retain the original Keir 2 source, artifact and proof when qualifying the new runtime.
 const artifact = readFileSync(new URL('./current-task-workflow-artifact.json', import.meta.url));
 const reports = JSON.parse(readFileSync(new URL('./current-task-workflow-reports.json', import.meta.url), 'utf8'));
 const original = JSON.parse(artifact), priorPackage = JSON.parse(readFileSync(new URL('../../vendor/keir-0.2.0-provenance.json', import.meta.url)));
+
+// Reconstruct historical test databases only. Schema 28 is not downgradable.
+export function removeTaskImpactSchema(db) {
+  db.exec(`DROP TRIGGER task_impact_version_on_insert; DROP TRIGGER task_impact_version_on_update;
+    ${taskImpactTables.map(table => `DROP TABLE ${table};`).join('\n')}`);
+}
+
 export function restoreEventSelectionSchema(db) {
+  removeTaskImpactSchema(db);
   db.exec('DROP TABLE personal_review_selections');
   const { sql } = db.prepare("SELECT sql FROM sqlite_schema WHERE name='extension_selections'").get();
   db.exec(`ALTER TABLE extension_selections RENAME TO current_selections;
