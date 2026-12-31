@@ -13,6 +13,13 @@ export const rankedFacts = rank => ({ visible: true, sectionId: 'open', reason: 
 export const hiddenRankedFacts = { visible: false, sectionId: '', reason: '', clientRank: '1' };
 
 export function rankedReply(request, currentContext) {
+  const tool = requestTool(request);
+  const scenarios = tool.parameters.properties.candidate.properties.cases.items;
+  const collection = (scenarios.anyOf?.[0] ?? scenarios).properties.actions.items.anyOf
+    .find(({ properties }) => properties.operation.enum.includes('tasks.reviewCollection'));
+  const facts = collection.properties.facts;
+  assert.equal(facts.type, 'object');
+  assert.deepEqual(facts.properties.clientRank.anyOf.map(part => part.type), ['null', 'string']);
   const { entries, base, snapshot } = currentContext;
   const entry = entries.find(({ format }) => format === 'keir-dcm/6');
   assert.ok(entry);
@@ -43,5 +50,5 @@ export function rankedReply(request, currentContext) {
         shown: ['Proposal', 'Renewal', 'Supplies', 'Plural', 'Contract'] }] } }],
   };
   return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [{ type: 'function_call',
-    name: 'prepare_candidate', call_id: randomUUID(), arguments: JSON.stringify(candidateArgs(candidate, requestTool(request))) }] });
+    name: 'prepare_candidate', call_id: randomUUID(), arguments: JSON.stringify(candidateArgs(candidate, tool)) }] });
 }
