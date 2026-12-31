@@ -9,7 +9,7 @@ import { createApp } from '../../src/app.mjs';
 import { createCompiler } from '../../src/compiler.mjs';
 import { loadHost } from '../../src/extension-catalog.mjs';
 import { readAuthoringConfig } from '../../src/authoring-config.mjs';
-import { syntheticPacket } from './scoped-studio.mjs';
+import { syntheticGuide } from './scoped-studio.mjs';
 import { acceptEarlierWork } from './earlier-work.mjs';
 import { taskCustomizationFixture } from './task-customization.mjs';
 import { conditionalFollowUpFixture } from './task-conditional-follow-up.mjs';
@@ -65,7 +65,7 @@ export async function startAuthoringFixture({ provider = 'openai', port, unconfi
       explanation: 'Your saved changes are kept. Review them when you are ready, or continue discussing the request.' });
     const compiler = createCompiler({ javaExecutable: process.env.KEIR_JAVA_BIN });
     app = await createApp({ db, origin, staticRoot: resolve(staticRoot), compiler,
-      authoringSettingsFile: join(directory, 'ai-authoring.json'), authoring: { config, preparation: syntheticPacket, async fetchImpl(url) { requests.push(url); throw new Error('This fixture has no assistant.'); }, ...authoringOverride } });
+      authoringSettingsFile: join(directory, 'ai-authoring.json'), authoring: { config, preparation: syntheticGuide, async fetchImpl(url) { requests.push(url); throw new Error('This fixture has no assistant.'); }, ...authoringOverride } });
     await app.ready();
     acceptEarlierWork(app, db);
     await app.listen({ host: '127.0.0.1', port });

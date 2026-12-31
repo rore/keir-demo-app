@@ -9,7 +9,7 @@ import { openData, taskService, resetData, schemaVersion } from '../src/data.mjs
 import { addTeamProjects, addTeamCapabilities, addTeamLifecycle, addTeamControls, teamProjectService } from '../src/team-native.mjs';
 import { createTeamCapability } from '../src/team-capability.mjs';
 import { createTeamRuntime, installTeamRevision } from '../src/team-runtime.mjs';
-import { restoreSavedCore } from './fixtures/saved-core-0.3.0.mjs';
+import { restoreSavedRules, savedRules } from './fixtures/saved-rules.mjs';
 
 let legacyRows, legacyRows17, projectId, proposal, cases, evidenceId, activation17;
 const inventory = db => db.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all().map(({ name }) => {
@@ -27,7 +27,7 @@ function schema16(db) {
 }
 before(async () => {
   const db = openData(':memory:'), api = createTeamCapability(db);
-  restoreSavedCore(db, JSON.parse(readFileSync(new URL('./fixtures/saved-core-0.4.0.json', import.meta.url))));
+  restoreSavedRules(db, await savedRules());
   projectId = taskService(db).createProject('maya', { name: 'Saved Team', mode: 'TEAM' }).id;
   teamProjectService(db).addMember('maya', projectId, { userId: 'leo' });
   const runtime = createTeamRuntime({ db });

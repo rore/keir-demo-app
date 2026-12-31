@@ -10,7 +10,7 @@ import { teamProjectService } from '../src/team-native.mjs';
 export async function compileTeamProgram(program) {
   const compiler = createCompiler({ modelBytes: teamModelBytes, javaExecutable: process.env.KEIR_JAVA_BIN });
   const domain = { ...teamModel.domain, fingerprint: digest(json(teamModel)) };
-  const { artifact, diagnostics } = await compiler.compile(Buffer.from(JSON.stringify({ language: 'keir/3', domain, ...program })));
+  const { artifact, diagnostics } = await compiler.compile(Buffer.from(JSON.stringify({ language: 'keir/5', domain, ...program })));
   if (!artifact || diagnostics.length) throw new Error('Team fixture compilation failed: ' + JSON.stringify(diagnostics));
   return artifact;
 }

@@ -13,10 +13,9 @@ import { digest, json, personalReviewDefinition, TASK_HOOK } from '../../src/ext
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
 import { daymarkSemantics } from '../../src/host-semantics.mjs';
 import { readPersonalMiniApp } from '../../src/mini-app-native-check.mjs';
-import { CONFIGURED_REVIEW_PACKET_PIN, CURRENT_EVALUATION_PACKET_PIN, EVALUATION_PACKET_PIN, SETTINGS_PACKET_PIN,
-  SHARED_V8_PACKET_PIN } from '@keir/authoring/preparation-packet';
+import { PREPARATION_PIN } from '@keir/authoring/preparation-packet';
 import { start } from '../../src/server.mjs';
-import { login } from '../fixtures/retained-work.mjs';
+import { login } from '../fixtures/saved-rows.mjs';
 import { candidateArgs, programSource, requestTool } from '../fixtures/candidate-wire.mjs';
 import { showConversation, showRule } from '../fixtures/studio-review.mjs';
 import { rankedReply, rankedRequest, rankedTitles } from '../fixtures/ranked-review.mjs';
@@ -49,7 +48,7 @@ const entrypoint = 'PersonalReview';
 
 function makeCandidate({ currentContext, currentUserMessage }) {
   const { entries: published, snapshot, base, isolation, prior = currentContext.editSource, projectReferences } = currentContext;
-  const entries = published.filter(({ format }) => format !== 'keir-dcm/6');
+  const entries = published.filter(({ domain }) => domain.version !== '3');
   assert.deepEqual(isolation.operations.map(op => op.id), entries[0].params
     ? ['tasks.review', 'tasks.reviewCollection'] : ['tasks.review']);
   assert.equal(entries.length, 1);
@@ -114,7 +113,7 @@ function makeCandidate({ currentContext, currentUserMessage }) {
       entrypoint, name: priority ? 'priority-review' : dueFirst ? 'due-review' : 'tags-review', steps,
       return: { record: { visible: { cel: 'visible' }, sectionId: { cel: `visible ? (${bySection}) : ""` },
         reason: { cel: `visible ? (${reason}) : ""` } } },
-    })), language: 'keir/4', params: { type: entries[0].params, defaults: { excludedProjects: priority ? [] : [someday] } } }) }],
+    })), language: 'keir/5', params: { type: entries[0].params, defaults: { excludedProjects: priority ? [] : [someday] } } }) }],
     cases: rows.filter(([id]) => !incomplete || id !== 'Completed').map(([id, projectId, status, taskTags, hasDueDate, priority, expected]) => ({
       id, initial: {},
       actions: [{ id: 'Evaluate', operation: 'tasks.review', args: { projectId, status, tags: taskTags, hasDueDate, priority } }],
@@ -649,7 +648,6 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
      const blocked = lifecycle.reviewSettings('maya', chosen);
      assert.equal(blocked.revisionId, historical.revisionId);
      assert.equal(blocked.canActivate, false);
-     assert.equal(blocked.editable, true);
      const use = { operationId: randomUUID(), revisionId: saved.revisionId, evidenceId: saved.evidenceId,
        generation: saved.generation, draftVersion: saved.draftVersion };
      const receiptUrl = `${settingsUrl}/settings-operations/${use.operationId}`;
@@ -1093,28 +1091,26 @@ test('two people author Personal views and one keeps two independently approved 
 
     const maya = await begin(desktop, 'Maya');
     const { extensionId: reviewId } = await (await readApi(maya)).json();
-    const retained = personalReviewDefinition(), { modelDigest } = retained.pins;
-    const retainedDoc = JSON.parse(retained.dcmBytes);
-    const retainedCandidate = makeCandidate({
-      currentUserMessage: requests.tags, currentContext: { entries: [{ ...retainedDoc, model: { digest: modelDigest } }],
+    const definition = personalReviewDefinition(), { modelDigest } = definition.pins;
+    const earlierModel = JSON.parse(definition.dcmBytes);
+    const earlierCandidate = makeCandidate({
+      currentUserMessage: requests.tags, currentContext: { entries: [{ ...earlierModel, model: { digest: modelDigest } }],
         isolation: { operations: [{ id: 'tasks.review' }] }, prior: { view: { sections: [tags, due, ready] } },
         projectReferences: { matched: [{ name: 'Someday', projectId: seeded.maya.someday }], ambiguous: [] },
       },
     });
-    const retainedProgram = JSON.parse(retainedCandidate.programs[0].source);
-    retainedProgram.language = 'keir/3';
-    delete retainedProgram.params;
-    retainedProgram.steps[0].let.cel = 'input.status == "OPEN" && input.projectId != excluded';
-    retainedProgram.steps.unshift({ id: 'excluded', let: { type: 'ProjectId', literal: seeded.maya.someday } });
-    const program = { model: modelDigest, entrypoint, source: JSON.stringify(retainedProgram) };
+    const earlierProgram = JSON.parse(earlierCandidate.programs[0].source);
+    earlierProgram.steps[0].let.cel = 'input.status == "OPEN" && input.projectId != excluded';
+    earlierProgram.steps.unshift({ id: 'excluded', let: { type: 'ProjectId', literal: seeded.maya.someday } });
+    const program = { model: modelDigest, entrypoint, source: JSON.stringify(earlierProgram) };
     const compiler = createCompiler();
-    const compiled = await compiler.compile(Buffer.from(program.source), { definition: retained });
+    const compiled = await compiler.compile(Buffer.from(program.source), { definition });
     assert.ok(compiled.artifact, JSON.stringify(compiled.diagnostics));
     const artifacts = { [entrypoint]: compiled.artifact };
     const source = { parameters: { kind: 'daymark.prepared-mini-app/1' }, programs: [program],
-      cases: retainedCandidate.cases, view: retainedCandidate.view, agreement: retainedCandidate.agreement,
-      preparation: EVALUATION_PACKET_PIN, semantics: { version: 1 } };
-    const fixtures = createLifecycle(host.db, { compiler, semantics: scope => daymarkSemantics({ ...scope, personalReview: true, retainedReview: true }) });
+      cases: earlierCandidate.cases, view: earlierCandidate.view, agreement: earlierCandidate.agreement,
+      preparation: PREPARATION_PIN, semantics: { version: 1 } };
+    const fixtures = createLifecycle(host.db, { compiler, semantics: scope => daymarkSemantics({ ...scope, personalReview: true }) });
     const oldSelection = fixtures.preparedSelection('maya', entrypoint, reviewId);
     const oldDraft = await fixtures.confirmPreparedMiniApp('maya', reviewId, { source, artifacts,
       bundleDigest: readPersonalMiniApp(reviewId, source, artifacts).bundleDigest,
@@ -1203,7 +1199,7 @@ test('two people author Personal views and one keeps two independently approved 
     const { payload } = host.db.prepare('SELECT payload FROM authoring_messages WHERE conversation_id=? AND message_id=?')
       .get(current.id, current.offer.messageId);
     const savedView = JSON.parse(currentView);
-    assert.equal(savedView.proposal.source.preparation, CONFIGURED_REVIEW_PACKET_PIN);
+    assert.equal(savedView.proposal.source.preparation, PREPARATION_PIN);
     assert.equal(digest(json(savedView.proposal)), current.offer.digest);
     const asDiscussion = command => `${viewStudio}/${command}?discussion=${current.id}`;
     const requestHeaders = await sessionHeaders(maya);
@@ -1212,15 +1208,7 @@ test('two people author Personal views and one keeps two independently approved 
     const { token } = await binding.json();
     const beforeStale = durable(), callsBeforeStale = providerCalls.length;
     try {
-      for (const preparation of [
-         EVALUATION_PACKET_PIN,
-        SETTINGS_PACKET_PIN,
-        'sha256:b8385b0288a8847c16ffd2c65222c510b0f650d76d20377ce273f57526723290',
-        'sha256:d570d49e3f6909574f602a5f771d4989c68d354788ed154a751f8d6fc92565ac',
-         CURRENT_EVALUATION_PACKET_PIN,
-         'sha256:3d85a3e5061133cae7408f958561ad168e180674dcd7996f1e3a8d30868d48b1',
-         SHARED_V8_PACKET_PIN,
-      ]) {
+      for (const preparation of [`sha256:${'0'.repeat(64)}`]) {
         const proposal = { ...savedView.proposal, source: { ...savedView.proposal.source, preparation } };
         setView.run(JSON.stringify({ ...savedView, proposal }), current.id);
         setMessage.run(JSON.stringify({ ...JSON.parse(payload), offer: proposal }), current.id, current.offer.messageId);
@@ -1237,7 +1225,7 @@ test('two people author Personal views and one keeps two independently approved 
         setState.run(JSON.stringify(state), current.id);
         const unsupported = await maya.request.post(asDiscussion('prepare-again'), { headers: requestHeaders,
           data: { discussionId: current.id, messageId: current.offer.messageId, expectedVersion, offerDigest, token } });
-        assert.equal(unsupported.status(), 422, 'An exact historical offer still needs an admissible packet');
+        assert.equal(unsupported.status(), 422, 'An exact offer from another guide cannot be prepared again');
         setState.run(currentState, current.id);
       }
     } finally {

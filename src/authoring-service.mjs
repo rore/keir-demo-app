@@ -49,10 +49,10 @@ const readableDefinition = id => id === TASK_DEFINITION || id === 'daymark.task-
 
 // One app/data owner. The database journals work; the map contains only live cancellation/settlement handles.
 export function createAuthoringService({ db, lifecycle, teamCapability, config = readAuthoringConfig(), fetchImpl,
-  checkpointFault = () => {}, sharedCompletionCompiler, preparationPacket, preparationFor = () => preparationPacket, preparationAdapter, exampleClock }) {
+  checkpointFault = () => {}, sharedCompletionCompiler, preparationPacket, preparationAdapter, exampleClock }) {
   // New work uses only the pinned Core packet. Without it, saved work stays readable and Send is unavailable.
   const ready = !!preparationPacket && typeof preparationAdapter?.discover === 'function';
-  const authoring = { instructions: ready ? preparationPacket.instructions : null, preparationPacket, preparationFor,
+  const authoring = { instructions: ready ? preparationPacket.instructions : null, preparationPacket,
     compiler: sharedCompletionCompiler, adapter: preparationAdapter, exampleClock };
   const live = new Map(); let closing = false;
   const rowFor = (owner, id) => db.prepare('SELECT * FROM authoring_conversations WHERE id=? AND owner_id=?').get(id, owner);
@@ -338,7 +338,7 @@ export function createAuthoringService({ db, lifecycle, teamCapability, config =
     },
   });
    const shared = sharedCompletionCompiler !== undefined && sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
-     preparationFor, preparationAdapter: ready && sharedCompletionCompiler ? preparationAdapter : undefined,
+     preparationPacket, preparationAdapter: ready && sharedCompletionCompiler ? preparationAdapter : undefined,
     assertLease: lease => { if (closing) stop('STALE_CONTEXT'); assertLease(lease); }, fault: checkpointFault });
   const sharedTurns = shared ? createScopedAuthoringTurns({ ...scopedTurns, access: shared.access, shared, authoring,
     availability: () => ({ ...availability(), ...(preparationAdapter?.tasks && { tasks: true }) }) }) : null;

@@ -184,7 +184,7 @@ export const usesReviewSettings = bytes => usedReviewSettings(bytes).has('exclud
 
 export function preparePersonalReview(artifactBytes, options) {
   const invoke = preparePersonalReviewInvocation(artifactBytes, options);
-  const ranked = JSON.parse(artifactBytes).format === 'keir-artifact/6';
+  const ranked = JSON.parse(options?.model ?? reviewModel).domain.version === '3';
   return async (id, { title, ...input }, deadline, signal) => {
     const { result, configDigest } = await invoke(id, ranked ? { ...input, title } : input, deadline, signal);
     return configDigest === options?.configDigest ? result : undefined;

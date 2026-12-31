@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import Ajv from 'ajv';
 import { compareMiniApp } from '@keir/runtime-node/mini-app';
-import { isCollectionPreparationPin, isSharedPreparationPin } from '@keir/authoring/preparation-packet';
 import { checkCollectionRows } from '@keir/authoring/review-collection';
 import { linkWitness, observeHost, validInvocations, witnessesLink } from '@keir/authoring/verification';
 import { AppError, normalizeCreate, openData, prepareSequenceTaskCreate, taskService, transaction } from './data.mjs';
-import { BEFORE_COMPLETE, BEFORE_CREATE, TASK_CREATED, TASK_HOOK, digest, json } from './extension-catalog.mjs';
+import { BEFORE_COMPLETE, BEFORE_CREATE, TASK_CREATED, TASK_HOOK, digest, isRankedReview, json } from './extension-catalog.mjs';
 import { daymarkPublishedDefinition, TEAM_SAVE_THEN_CLEAR_DUE } from './feasibility-catalog.mjs';
 import { admitPublishedMiniApp, PREPARED_MINI_APP, PreparationError } from './mini-app-preparation.mjs';
 import { createTaskCreateGuard } from './task-create-guard.mjs';
@@ -13,7 +12,6 @@ import { CHECK_ADDED_AT, CHECK_COMPLETED_AT, createSharedCompletion, observeNati
 import { PERSONAL_REVIEW, personalCollectionDeclaration, rankedCollectionDeclaration, preparePersonalReviewInvocation,
   validPersonalReviewResult, validPersonalReviewView, validRankingSettings } from './personal-review.mjs';
 import { normalizeTaskTags } from './task-workflow-values.mjs';
-import { personalReviewPreparationMatches } from './preparation-packet.mjs';
 
 const record = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
 const taskCreate = {
@@ -279,7 +277,7 @@ function readMiniApp(scope, subject, source, artifacts, savedManifest, adapter) 
     : (model, hook) => daymarkPublishedDefinition(target, model, hook);
   const miniApp = admitPublishedMiniApp(programs, bytes, resolveDefinition, !!hostId, source.params);
   const { configDigest } = miniApp;
-  const ranked = miniApp.bindings[PERSONAL_REVIEW]?.host.pins.modelRef.format === 'keir-dcm/6';
+  const ranked = isRankedReview(miniApp.bindings[PERSONAL_REVIEW]?.host.pins);
   if (ranked && !validPersonalReviewView(view, true)) throw new PreparationError('INVALID_EVALUATION_VIEW', '/view');
   if (ranked) {
     const { excludedProjects, ...criteria } = miniApp.params;
@@ -288,8 +286,6 @@ function readMiniApp(scope, subject, source, artifacts, savedManifest, adapter) 
   const collectionDeclaration = ranked ? rankedCollectionDeclaration : personalCollectionDeclaration;
   const versionedProof = Object.hasOwn(source, 'proofVersion');
   if (versionedProof && source.proofVersion !== 2 && !nestedProof) throw new PreparationError('ARTIFACT_MISMATCH', '/programs');
-  if (view && !personalReviewPreparationMatches(source, configDigest !== undefined, ranked))
-    throw new PreparationError('ARTIFACT_MISMATCH', '/preparation');
   const manifest = { format: PREPARED_MINI_APP, harness: PREPARED_MINI_APP, scope, subject,
      ...(hostId && { hostId }),
      ...(configDigest !== undefined && { configDigest }),
@@ -303,7 +299,7 @@ function readMiniApp(scope, subject, source, artifacts, savedManifest, adapter) 
   return { ...miniApp, manifest, executableIdentity: digest(json(manifest)), cases, ...(view && { view }),
     ...(ranked && { ranked }),
     ...(nestedProof && { nestedProof }),
-    ...(isSharedPreparationPin(source.preparation) && programs.length > 1 && { dependencies: source.review?.dependencies ?? null }),
+    ...(source.preparation !== undefined && programs.length > 1 && { dependencies: source.review?.dependencies ?? null }),
     // Preserve both the scalar-base correction marker and already-saved per-hook proofs.
     requiresInvocations: versionedProof || scope === 'PERSONAL' && !!source.selectionBase
       && !Object.hasOwn(source.selectionBase, 'generation') };
@@ -392,11 +388,11 @@ function verifiedDependencies(bundle, report, isolation) {
   });
 }
 
-// New Daymark decisions need checked coverage. Historical evidence and runtime pins have their own readers.
+// A decision on an assistant's proposal needs checked coverage.
 export function completeNativeExamples(source, manifest) {
   if (manifest.hostId) return true;
   const gaps = source.review?.gaps;
-   return gaps === undefined ? !isSharedPreparationPin(source.preparation) && !isCollectionPreparationPin(source.preparation)
+   return gaps === undefined ? source.preparation === undefined
      : Array.isArray(gaps) && gaps.length === 0;
 }
 

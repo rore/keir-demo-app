@@ -31,7 +31,7 @@ function guardProgram(projectId, otherProjectId) {
   // Reauthor the same rule shape for the discovered numeric contract; never mutate the captured fixture.
   return { ...program, source: capturedGuard.source.replaceAll('project2', 'chosenProject')
     .replaceAll('needsPriority', 'restricted').replaceAll('summary-project', projectId)
-    .replace('language: keir/2', 'language: keir/3').replace("version: '5'", "version: '6'")
+    .replace('language: keir/5', 'language: keir/5').replace("version: '5'", "version: '6'")
     .replace(JSON.parse(capturedGuard.artifact).modelRef.digest, host.pins.modelDigest) };
 }
 

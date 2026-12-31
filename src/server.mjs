@@ -3,10 +3,8 @@ import { pathToFileURL } from 'node:url';
 import { acquireDataLock, openData } from './data.mjs';
 import { createApp } from './app.mjs';
 import { assertAuthoringSettingsLocation } from './authoring-settings.mjs';
-import { readDaymarkPreparationPacket } from './preparation-packet.mjs';
 
-export async function start({ directory = resolve('.data'), port = 3000, staticRoot = resolve('dist'),
-  preparationDirectory = process.env.KEIR_PREPARATION_PACKET, authoring = {}, taskImpactDispatch = false } = {}) {
+export async function start({ directory = resolve('.data'), port = 3000, staticRoot = resolve('dist'), authoring = {}, taskImpactDispatch = false } = {}) {
   const authoringSettingsFile = join(resolve(directory), 'ai-authoring.json');
   assertAuthoringSettingsLocation(authoringSettingsFile, staticRoot);
   const release = acquireDataLock(directory);
@@ -16,9 +14,8 @@ export async function start({ directory = resolve('.data'), port = 3000, staticR
     // A test-owned OS port is selected before app creation so Host checks stay exact.
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Choose a port between 1 and 65535.');
     const origin = `http://127.0.0.1:${port}`;
-    const preparation = await readDaymarkPreparationPacket(preparationDirectory);
     app = await createApp({ db, origin, staticRoot, authoringSettingsFile, taskImpactDispatch,
-      authoring: { config: authoring.config, fetchImpl: authoring.fetchImpl, preparation } });
+      authoring: { config: authoring.config, fetchImpl: authoring.fetchImpl } });
     await app.listen({ host: '127.0.0.1', port });
     // Reported, not enforced: the person releasing a change decides what happens to customizations already in use.
     const undecided = app.semanticsInUse().filter(({ status }) => ['INCOMPATIBLE', 'UNKNOWN'].includes(status));

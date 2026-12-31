@@ -22,11 +22,7 @@ async function simulate(hook, workflow, options) {
   return { reports: result.reports.map(row => row.report), run, cases };
 }
 
-test('scenario reader keeps /1, /2 and /3 history and admits current /4 event scenarios', async () => {
-  const path = name => new URL('../vendor/keir-verification/' + name, import.meta.url);
-  assert.equal(digest(readFileSync(path('scenario-v2.schema.json'))),
-    'sha256:04f7a3d00eb02bc3fdcf7a6387ae84a9995430d9b7b8165eccc204384e9cd9e2');
-  assert.equal(decodeKeirScenario(readFileSync(path('scenarios/main/normal.json'))).format, 'keir-scenario/1');
+test('event scenarios run for their own hook and no other scenario format is read', async () => {
   for (const hook of TASK_EVENT_HOOKS) {
     const host = loadHost(hook);
     const { diagnostics, artifact } = await compiler.compile(Buffer.from(taskEffectSyntax(host)), { definition: host });
@@ -37,11 +33,11 @@ test('scenario reader keeps /1, /2 and /3 history and admits current /4 event sc
     assert.equal(result.reports.length, 6);
     const wrongHost = loadHost(TASK_EVENT_HOOKS.find(other => other !== hook));
     assert.equal((await runTaskEffectSimulation({ host: wrongHost, artifactBytes: artifact, scenarios })).status, 'FAIL');
-    assert.equal(decodeKeirScenario(Buffer.from(scenarios[0])).format, 'keir-scenario/4');
-    for (const format of ['keir-scenario/1', 'keir-scenario/2', 'keir-scenario/3']) {
-      const historical = scenarios[0].replace('keir-scenario/4', format);
-      assert.equal(decodeKeirScenario(Buffer.from(historical)).format, format);
-      assert.equal((await runTaskEffectSimulation({ host, artifactBytes: artifact, scenarios: [historical] })).status, 'FAIL');
+    assert.equal(decodeKeirScenario(Buffer.from(scenarios[0])).format, 'keir-scenario/6');
+    for (const format of ['keir-scenario/1', 'keir-scenario/5']) {
+      const unknown = scenarios[0].replace('keir-scenario/6', format);
+      assert.throws(() => decodeKeirScenario(Buffer.from(unknown)));
+      assert.equal((await runTaskEffectSimulation({ host, artifactBytes: artifact, scenarios: [unknown] })).status, 'FAIL');
     }
   }
 });

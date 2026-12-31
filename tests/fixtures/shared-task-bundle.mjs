@@ -43,7 +43,7 @@ export function personalCompletionScenarios(model, mode) {
   const hook = 'TaskCompleted', tag = '"shift-change" in task.tags', dated = 'has(task.dueAt)';
   const both = mode === 'both' || mode === 'due-only';
   const expression = both ? `${tag} && ${dated}` : { equivalent: `${dated} || (${tag})`, dropped: tag }[mode] ?? `${tag} || ${dated}`;
-  const source = { language: 'keir/3', name: 'relay-handover', entrypoint: hook, domain: { ...model.domain, fingerprint: model.fingerprint },
+  const source = { language: 'keir/5', name: 'relay-handover', entrypoint: hook, domain: { ...model.domain, fingerprint: model.fingerprint },
     steps: [
       { id: 'task', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
       { id: 'applies', let: cel(expression) },
@@ -71,7 +71,7 @@ export const ownedProjectRequest = 'When I finish a task tagged invoices, create
 export const ownedProjectTitle = 'Ledger packet';
 export function ownedProjectOffer(model, hook, sourceProject, destination, lookupProject = destination) {
   const { domain, fingerprint } = model;
-  const source = { language: 'keir/3', name: 'route-ledger-packet', domain: { ...domain, fingerprint }, entrypoint: hook, steps: [
+  const source = { language: 'keir/5', name: 'route-ledger-packet', domain: { ...domain, fingerprint }, entrypoint: hook, steps: [
     { id: 'source', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
     { id: 'existing', call: 'tasks.openMatch', args: { projectId: { literal: lookupProject, type: 'ProjectId' }, title: { literal: ownedProjectTitle } } },
     { id: 'match', let: cel('"invoices" in source.tags && !existing.matches') },
@@ -156,7 +156,7 @@ export function exactReadOffer(projectId, reference, model, hook, lookupId) {
       args: { projectId: { literal: lookupId, type: 'ProjectId' }, title: { literal: ownedUpdateTitle } } });
     steps.push({ id: 'blocked', let: cel(`reference.priority == "high"${lookupId ? ' && lookup.matches' : ''}`) });
     const message = 'Resolve the reference first.';
-    const source = JSON.stringify({ language: 'keir/3', domain: { ...model.domain, fingerprint: model.fingerprint },
+    const source = JSON.stringify({ language: 'keir/5', domain: { ...model.domain, fingerprint: model.fingerprint },
       entrypoint: hook, name: 'check-reference', steps, return: { record: {
         decision: cel('blocked ? "DENY" : "ALLOW"'), message: cel(`blocked ? "${message}" : ""`),
       } } });
@@ -181,7 +181,7 @@ export function exactReadOffer(projectId, reference, model, hook, lookupId) {
 export function sourceUpdateOffer(projectId, model, hook, dueAt = null) {
   const { domain, fingerprint } = model;
   const source = {
-    language: 'keir/3', domain: { ...domain, fingerprint }, entrypoint: hook, name: 'prepare-intake',
+    language: 'keir/5', domain: { ...domain, fingerprint }, entrypoint: hook, name: 'prepare-intake',
     steps: [{ id: 'source', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
       { id: 'applies', let: cel('"intake" in source.tags') },
       { id: 'update', call: 'tasks.update', when: 'applies',
@@ -207,7 +207,7 @@ export function teamGateOffer(projectId, models, linked = false, suffix = '') {
     args: { parentTaskId: cel('input.taskId'), originEventId: cel('input.creationEventId') } }] : [];
   steps.push({ id: 'hold', let: cel(linked ? '"receipt" in input.tags && checkTask.status != "COMPLETED"'
     : 'input.priority == "high" && !input.hasNotes') });
-  const source = JSON.stringify({ language: 'keir/3', domain: { ...domain, fingerprint }, entrypoint: 'TaskBeforeComplete', name: 'completion-check',
+  const source = JSON.stringify({ language: 'keir/5', domain: { ...domain, fingerprint }, entrypoint: 'TaskBeforeComplete', name: 'completion-check',
     steps, return: { record: { decision: cel('hold ? "DENY" : "ALLOW"'), message: cel(`hold ? ${JSON.stringify(message)} : ""`) } } });
   const proposal = linked ? authoredTaskBundle(projectId, models, suffix) : {
     bindings: { TaskBeforeCreate: null, TaskCreated: null, TaskCompleted: null }, cases: {},
@@ -241,7 +241,7 @@ export function authoredTaskBundle(projectId, models, suffix = '') {
     ['TaskCompleted', 'COMPLETED', 'Archive receipt' + suffix],
   ]) {
     const { domain, fingerprint } = models[hook];
-    bindings[hook] = JSON.stringify({ language: 'keir/3', domain: { ...domain, fingerprint }, entrypoint: hook, name: 'receipt-check',
+    bindings[hook] = JSON.stringify({ language: 'keir/5', domain: { ...domain, fingerprint }, entrypoint: hook, name: 'receipt-check',
       steps: [{ id: 'source', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
         { id: 'matches', let: cel(`source.status == "${status}" && "receipt" in source.tags`) },
         { id: 'followup', call: 'tasks.create', when: 'matches', args: { projectId: cel('source.projectId'), title: { literal: prefix },

@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openData, schemaVersion } from '../src/data.mjs';
 import { addTeamProjects } from '../src/team-native.mjs';
-import { restoreSavedCore } from './fixtures/saved-core-0.3.0.mjs';
+import { restoreSavedRules, savedRules } from './fixtures/saved-rules.mjs';
+
+const fixture = await savedRules();
 
 function populated14(t) {
   const directory = mkdtempSync(join(tmpdir(), 'team-v14-upgrade-')), path = join(directory, 'app.sqlite');
@@ -25,8 +27,7 @@ function populated14(t) {
       db.prepare('INSERT INTO extension_selections(owner_id,hook_id,generation) VALUES (?,?,0)').run(owner, hook);
   }
   db.exec('INSERT INTO authoring_budget VALUES (1,321); PRAGMA user_version=14');
-  const fixture = JSON.parse(readFileSync(new URL('./fixtures/saved-core-0.4.0.json', import.meta.url)));
-  restoreSavedCore(db, fixture);
+  restoreSavedRules(db, fixture);
   const taskId = 'saved-operation-task', now = '2026-01-02T03:04:05.678Z';
   db.prepare(`INSERT INTO tasks(id,owner_id,project_id,title,notes,status,created_at,updated_at)
     VALUES (?,'maya',?,'Saved work','Draft notes','open',?,?)`).run(taskId, fixture.projectId, now, now);

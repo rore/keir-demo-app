@@ -107,7 +107,7 @@ Set `KEIR_AI_PROVIDER`, `KEIR_AI_MODEL`, the key from the table and, optionally,
 
 Settings saved in the app win over environment variables. If the saved file is damaged, the assistant stays off; Daymark doesn't fall back to the environment.
 
-The assistant's instructions come with Daymark. To load the same files from another folder, set `KEIR_PREPARATION_PACKET` to it. If the files there differ, the assistant stays off. Tasks and existing customizations keep working.
+The assistant's instructions come with Daymark. If a file of theirs is missing or changed, the assistant stays off. Tasks and existing customizations keep working.
 
 ## What is sent to the provider
 

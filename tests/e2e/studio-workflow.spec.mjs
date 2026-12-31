@@ -126,7 +126,7 @@ test('Studio reads the four admitted rules from pinned source and falls back aft
 test('Studio summarizes the current YAML follow-up and keeps forged or unsupported summaries conservative', async ({ page }, testInfo) => {
   const captured = JSON.parse(readFileSync(new URL('../fixtures/task-follow-up-summary.json', import.meta.url)));
   const currentHost = loadHost('TaskCompleted'), originalArtifact = JSON.parse(captured.artifact);
-  const currentSource = captured.source.replace('language: keir/2', 'language: keir/3').replace("version: '4'", "version: '6'")
+  const currentSource = captured.source.replace('language: keir/5', 'language: keir/5').replace("version: '4'", "version: '6'")
     .replace(originalArtifact.modelRef.digest, currentHost.pins.modelDigest);
   const fixture = await startAuthoringFixture({ unconfigured: true });
   try {
@@ -141,7 +141,7 @@ test('Studio summarizes the current YAML follow-up and keeps forged or unsupport
     });
     expect(compiled.ok(), await compiled.text()).toBe(true);
     const state = await compiled.json();
-    expect(state.draft.pins.modelRef.format).toBe('keir-dcm/4');
+    expect(state.draft.pins.modelRef.format).toBe('keir-dcm/6');
     expect(state.draft.pins.artifactDigest).not.toBe(captured.pins.artifactDigest);
     expect(state.draft.pins.rawSourceDigest).toBe('sha256:' + createHash('sha256').update(currentSource).digest('hex'));
     const studio = page.getByRole('region', { name: 'Customization Studio', exact: true });
@@ -204,7 +204,7 @@ test('workflow review keeps native outcomes and the two decisions distinct', asy
     await expect(page.locator('.user-tools button[aria-pressed="true"]')).toHaveAttribute('value', 'maya');
     const { user: owner } = await (await page.request.get(fixture.origin + '/api/session')).json();
     const extension = { id: 'new-rule', name: 'Intake priority', hookId: 'TaskCreated' };
-    const artifact = JSON.stringify({ format: 'keir-artifact/2', entrypoint: extension.hookId,
+    const artifact = JSON.stringify({ format: 'keir-artifact/6', entrypoint: extension.hookId,
       steps: [{ id: 'set-priority', op: 'CALL', capability: 'tasks.update', when: 'eligible', args: { priority: { literal: 'high' } } }] });
     const source = 'Synthetic source for a host-projected rule';
     const pins = { artifactDigest: `sha256:${createHash('sha256').update(artifact).digest('hex')}`,

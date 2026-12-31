@@ -1,6 +1,6 @@
 import { fromBinary } from '@bufbuild/protobuf';
 import { CheckedExprSchema } from '@bufbuild/cel-spec/cel/expr/checked_pb.js';
-import { digest, json, definitionFormats, exactLookupUpdate, exactOwnedCreate, exactSourceUpdate, OWNED_GUARD_DEFINITION, ownedProjectDefinitionId, ownedSourceUpdate, TASK_DEFINITION, SHARED_COMPLETION_DEFINITION, SHARED_CREATED_DEFINITION, SHARED_COMPLETED_UPDATE, SHARED_LOOKUP_DEFINITION, SHARED_DUE_DEFINITION, SHARED_TAG_DEFINITION, combinedSourceUpdate, sharedSourceUpdate } from './extension-catalog.mjs';
+import { digest, json, ARTIFACT_FORMAT, exactLookupUpdate, exactOwnedCreate, exactSourceUpdate, OWNED_GUARD_DEFINITION, ownedProjectDefinitionId, ownedSourceUpdate, TASK_DEFINITION, SHARED_COMPLETION_DEFINITION, SHARED_CREATED_DEFINITION, SHARED_COMPLETED_UPDATE, SHARED_LOOKUP_DEFINITION, SHARED_DUE_DEFINITION, SHARED_TAG_DEFINITION, combinedSourceUpdate, sharedSourceUpdate } from './extension-catalog.mjs';
 import { taskDueAt } from './data.mjs';
 import { normalizeTaskTag, normalizeWorkflowTitle, parseWorkflowTagsText, validOpenMatchInput } from './task-workflow-values.mjs';
 
@@ -47,7 +47,7 @@ export function taskRuleDescription(artifact, definition, { positiveSameProjectL
     const scopedLookup = owned || sourceUpdate || [SHARED_LOOKUP_DEFINITION, SHARED_CREATED_DEFINITION].includes(pins.definitionId);
     const shared = scopedLookup || pins.definitionId === SHARED_COMPLETION_DEFINITION;
     if (digest(definition.dcmBytes) !== pins.modelDigest || !artifact
-      || artifact.format !== definitionFormats(pins).artifact
+      || artifact.format !== ARTIFACT_FORMAT
       || artifact.entrypoint !== hook || artifact.compiler !== pins.compiler
       || json(artifact.environment) !== json(pins.environment) || json(artifact.modelRef) !== json(pins.modelRef)
       || !/^sha256:[0-9a-f]{64}$/.test(artifact.sourceDigest ?? '')) return unavailable('The checked rule does not match its host definition.');
@@ -65,7 +65,7 @@ export function taskRuleDescription(artifact, definition, { positiveSameProjectL
       if (depth >= 32 || !keys(value, ['literal', 'expr', 'type'])) return;
       if (Object.hasOwn(value, 'literal')) {
         if (Object.hasOwn(value, 'expr')) return;
-        if (model.format === 'keir-dcm/4' && value.type === 'Integer' && typeof value.literal === 'string'
+        if (value.type === 'Integer' && typeof value.literal === 'string'
           && /^(?:0|-[1-9][0-9]*|[1-9][0-9]*)$/.test(value.literal) && Number.isSafeInteger(Number(value.literal)))
           return literal(Number(value.literal));
         return literal(value.literal);
@@ -210,7 +210,7 @@ export function taskRuleDescription(artifact, definition, { positiveSameProjectL
           const left = guardConditions(expr.args[0]), right = guardConditions(expr.args[1]);
           return left && right ? [...left, ...right] : undefined;
         }
-        if (model.format === 'keir-dcm/4' && call(expr, '_>_', 2)
+        if (call(expr, '_>_', 2)
           && json(expr.overloads) === json(['greater_int64']) && call(expr.args[0], 'size', 1)
           && json(expr.args[0].overloads) === json(['size_list']) && field(expr.args[0].args[0], 'input', 'tags')
           && expr.args[1]?.kind === 'literal' && Number.isSafeInteger(expr.args[1].value)

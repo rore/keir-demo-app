@@ -53,7 +53,7 @@ function schema13Fixture(t) {
       const binding = seedTaskEffectBinding(db, owner);
       bindings.set(owner, binding);
       const artifact = JSON.parse(Buffer.from(db.prepare('SELECT artifact FROM extension_authored WHERE revision_id=?').get(binding.revisionId).artifact));
-      assert.equal(artifact.format, 'keir-artifact/2');
+      assert.equal(artifact.format, 'keir-artifact/6');
       assert.ok(artifact.steps.some(step => step.capability === 'tasks.create' && step.version === '2'));
       db.prepare("UPDATE extension_selections SET revision_id=?,generation=?,binding_pins=? WHERE owner_id=? AND hook_id='TaskCompleted'")
         .run(binding.revisionId, generation, JSON.stringify(binding.pins, null, 2), owner);
@@ -94,7 +94,7 @@ function schema13Fixture(t) {
   return { directory, path };
 }
 
-test('v13 upgrade retains selected /2 rules, pending events and exact saved bytes without recutover or reseeding', async t => {
+test('v13 upgrade retains selected rules, pending events and exact saved bytes without recutover or reseeding', async t => {
   const { directory, path } = schema13Fixture(t);
   const bytes = readFileSync(path);
   await assert.rejects(resetData(directory, true, () => assert.fail('v13 reset attempted a backup')), /Unsupported database version/);

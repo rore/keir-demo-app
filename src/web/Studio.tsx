@@ -11,7 +11,6 @@ type History = { id: number; generation: number; operation: string; revisionId: 
 export type State = {
   sharedStudio?: boolean;
   retired?: boolean;
-  legacySelection?: { generation: number; revision: Revision; eligible: false };
   executionAvailability?: { available: boolean; message: string | null; tasks?: boolean };
   requestExcerpt?: string;
   owner: { id: string; name: string };
@@ -712,7 +711,7 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
   const workflowHost = !catalogError && ["TaskCreated", "TaskCompleted"].every(id => hostCatalog?.hooks.some(hook => hook.id === id));
   const workflowRevision = state?.draft ?? state?.selection.revision;
   const beforeCreate = state?.extension?.hookId === "TaskBeforeCreate";
-  const trigger = !retired && (workflowHost || ["keir-dcm/2", "keir-dcm/3", "keir-dcm/4"].includes(workflowRevision?.pins.modelRef?.format ?? "") || beforeCreate || state?.extension?.hookId === "TaskCreated")
+  const trigger = !retired && (workflowHost || workflowRevision?.pins.modelRef || beforeCreate || state?.extension?.hookId === "TaskCreated")
     ? taskTrigger(state?.extension?.hookId) : null;
   const { capabilities, taskFields } = hostFeatures(workflowHost ? hostCatalog : null);
   const conditions = Object.entries({ projectId: "project", title: "exact title", tags: "tags", priority: "priority", dueAt: "due date" })
@@ -2256,7 +2255,7 @@ export default function Studio({ request, changed, beforeSelectionChange, back, 
               {latestExplanation && <button className="rs-link" onClick={() => void openReview()}>Show example checks</button>}
             </article>;
           })}
-          {retired && <article className="rs-message rs-decision" aria-label="Retired customization"><h3>This earlier customization is retired</h3>{state?.legacySelection && <p>Previously selected · unavailable to run</p>}<p>Its source, examples, discussion and history remain available to read. A new customization needs its own checks and approval.</p><button className="rs-primary" disabled={!!busy} onClick={createNew}>Start a new customization</button></article>}
+          {retired && <article className="rs-message rs-decision" aria-label="Retired customization"><h3>This earlier customization is retired</h3><p>Its source, examples, discussion and history remain available to read. A new customization needs its own checks and approval.</p><button className="rs-primary" disabled={!!busy} onClick={createNew}>Start a new customization</button></article>}
            {historyView && !activeAuthoring && <article className="rs-message rs-decision"><p>Earlier discussion · read-only. These messages and examples cannot change or approve your current proposal.</p>
             <button disabled={!!busy || !!pendingTurn} onClick={returnToCurrent}>Return to current changes</button></article>}
           {conversation?.review && !eligibleOffer && <article className="rs-message"><p>These saved examples do not support approval of the current changes.</p>

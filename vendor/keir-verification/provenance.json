@@ -1,46 +1,42 @@
 {
   "repository": "https://github.com/rore/keir-core",
-  "revision": "e5e2eb7f4bc4cc6ccd2817511793605eef88a384",
+  "revision": "9080d3e9f7a648041c214882787aa841758b723c",
   "files": {
     "LICENSE": {
       "source": "LICENSE",
       "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
     },
     "scenario.schema.json": {
-      "source": "schemas/scenario-1/scenario.schema.json",
-      "sha256": "ee1b47571829e5c2dff40f8e399f224ee69984b07dbec0d1c535c0374b965562"
+      "source": "schemas/scenario.schema.json",
+      "sha256": "4565705acb07e18ffab9920f20c2e6772a1c019fc216b750995771805f11ca28"
     },
     "scenario-lexical.mjs": {
       "source": "runtime-node/test/scenario-lexical.mjs",
       "sha256": "e141559baef7b54e4ca939e2f0073cabdb7f8721c483e715e836a66630d25d3a"
     },
     "scenario-vectors.json": {
-      "source": "conformance/keir-1/scenario-vectors.json",
-      "sha256": "bc8c69218fb30b4cbef6735d61d3e96ad39a03bd4c3132ad490557156160e084"
+      "source": "conformance/core/scenario-vectors.json",
+      "sha256": "978af221ff608311377342377b43cc15346a4b4a2f48a899ffcbe93ea9dd5f71"
     },
     "scenarios/no-call/no-call.json": {
-      "source": "conformance/keir-1/scenarios/no-call/no-call.json",
-      "sha256": "9ac3ba9a866dcd919c2e510175b9238ee6de99d1bc22cd9699fd79be05cb9ff2"
+      "source": "conformance/core/scenarios/no-call/no-call.json",
+      "sha256": "fcfea71a4ad243e6994ff78e966f4b7048fc64a53c55c5f8c5d0365507b51cfb"
     },
     "scenarios/main/normal.json": {
-      "source": "conformance/keir-1/scenarios/main/normal.json",
-      "sha256": "895504c5e15676fea0209466b776c4372a3a88747f9cb73d058a212c8bdb3cb4"
+      "source": "conformance/core/scenarios/main/normal.json",
+      "sha256": "d78d20e3561143054075d48e8512a63f847ed315c6d76a6cfd4279501aaae81e"
     },
     "scenarios/main/write-rejected.json": {
-      "source": "conformance/keir-1/scenarios/main/write-rejected.json",
-      "sha256": "73bb915cd23e724fe3eae28a0a4243c056b075617ae5f5c1e64e42c1ed80e9ba"
+      "source": "conformance/core/scenarios/main/write-rejected.json",
+      "sha256": "52abc3b4aca2bd6559c7cf23429213e82c0e62468f566ee9b2afcdb07404f5df"
     },
-    "scenario-v4.schema.json": {
-      "source": "schemas/scenario-4/scenario.schema.json",
-      "status": "verified-source",
-      "revision": "3a383c2d0c6227eedc9c03927c2dd1910360d5b9",
-      "sha256": "886f98d9ee5367e4649ef8469558b20ebf20426ff6cceae9a95aa7230e6c5dc4"
+    "scenarios/inventory/inventory-adjusted.json": {
+      "source": "conformance/core/scenarios/inventory/inventory-adjusted.json",
+      "sha256": "fc21c03161bb6a28a228caca3a632f32db9fedb7bf4647a180ee5e9539f3e40e"
     },
-    "scenario-v3.schema.json": {
-      "source": "schemas/scenario-3/scenario.schema.json",
-      "status": "verified-source",
-      "revision": "f988c2b147933fcdd8b8f74ce7920f78acd4eca5",
-      "sha256": "80761a26039bcf8f33fdc3b16da624f665c855eba48c37fa59f4584f66609161"
+    "scenarios/inventory/inventory-optional-false.json": {
+      "source": "conformance/core/scenarios/inventory/inventory-optional-false.json",
+      "sha256": "a448814b48522b6bef65c9df8fbcfade5315f0fb234883367ffccad461ee8003"
     }
   }
 }

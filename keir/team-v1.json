@@ -1,5 +1,5 @@
 {
-  "format": "keir-dcm/4",
+  "format": "keir-dcm/6",
   "domain": { "id": "daymark.team", "version": "1" },
   "hostKey": { "source": "requestKey", "type": "DaymarkTeamAttempt/1" },
   "types": {

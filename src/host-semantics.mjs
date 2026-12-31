@@ -53,11 +53,10 @@ function domainsFor(target) {
   return publishedDomains.get(scope);
 }
 
-export function daymarkSemantics({ target, personalReview, retainedReview, rankedReview }) {
-  const offersRanking = !retainedReview && rankedReview !== false;
+export function daymarkSemantics({ target, personalReview }) {
   if (personalReview) return {
-    format: 'keir-host-semantics/1', version: offersRanking ? 3 : 2, compatibleWith: offersRanking ? [VERSION, 2] : [VERSION], incompatibleWith: [],
-    domains: daymarkFeasibilityCatalog({ target, personalReview, retainedReview, rankedReview }).entries.map(({ domain }) => domain),
+    format: 'keir-host-semantics/1', version: 3, compatibleWith: [VERSION, 2], incompatibleWith: [],
+    domains: daymarkFeasibilityCatalog({ target, personalReview }).entries.map(({ domain }) => domain),
     events: { [PERSONAL_REVIEW]: {
        label: reviewLabel, when: 'Evaluates each available Personal task when the person opens the review.',
       startedBy: 'A person reading their Personal review.', failure: 'The task is counted as failed.',
@@ -70,15 +69,13 @@ export function daymarkSemantics({ target, personalReview, retainedReview, ranke
       'PersonalReview.status': { label: 'the task’s status', values: { OPEN: 'open', COMPLETED: 'completed' } },
       'PersonalReview.tags': { ...tags, means: `An empty tags list means the task has no tags. ${tags.means}` },
       'PersonalReview.hasDueDate': presence.hasDueDate,
-      ...(!retainedReview && { 'PersonalReview.params.excludedProjects': { label: 'excluded Personal projects',
-         means: 'Make visibility use the editable exclusion list, even when it starts empty. Hide every task in an excluded project, including completed tasks. Leave other projects unchanged. Declaring an empty default alone does not make settings editable.' } }),
-      ...(offersRanking && {
+      'PersonalReview.params.excludedProjects': { label: 'excluded Personal projects',
+         means: 'Make visibility use the editable exclusion list, even when it starts empty. Hide every task in an excluded project, including completed tasks. Leave other projects unchanged. Declaring an empty default alone does not make settings editable.' },
         'PersonalReview.title': { label: 'the task’s title', means: 'Only the ranked model receives a title. An oversize title is unavailable for ranking.' },
         'PersonalReview.clientRank': { label: 'client-work rank' },
         'PersonalReview.params.terms': { label: 'search terms' },
         'PersonalReview.params.mode': { label: 'match mode' },
         'PersonalReview.params.ignoreCase': { label: 'case handling', values: { true: 'case is ignored', false: 'case matters' } },
-      }),
       'PersonalReview.priority': { label: 'the task’s priority', ...priorities },
       'PersonalReview.visible': { label: 'shown', values: { true: 'shown', false: 'hidden' } },
       'PersonalReview.sectionId': { label: 'section' }, 'PersonalReview.reason': { label: 'reason' },
@@ -92,9 +89,8 @@ export function daymarkSemantics({ target, personalReview, retainedReview, ranke
       'Fixed sections appear in the order you list them. Sort keys order tasks only within a section or project group. Leave out a key already fixed there. For priority and due-date order, either list High, Normal and Low sections in that order and sort by due date within each, or use one section sorted by priority rank then due date.',
       'When all requested collection sort keys tie, Daymark automatically uses ascending task ID. Use this default without asking for another sort key unless the person requests one.',
       'Collection views check up to 250 available Personal tasks, including completed tasks. When the scan is incomplete, the view cannot confirm the full order or which tasks make the cutoff.',
-      ...(offersRanking ? ['Use the version 3 Personal review model only when the person asks to order by text matches. Include clientRank (ascending for matches first) within the requested sections. Use the projected title and declared terms, mode and ignoreCase. Return the Integer 0 for a visible match and 1 otherwise, including when hidden. The checked example sees that exact output as "0" or "1". Supply the example title as collection.keys.title only; do not supply clientRank in collection.keys. For other reviews use the version 2 model.'] : []),
+      'Use the version 3 Personal review model only when the person asks to order by text matches. Include clientRank (ascending for matches first) within the requested sections. Use the projected title and declared terms, mode and ignoreCase. Return the Integer 0 for a visible match and 1 otherwise, including when hidden. The checked example sees that exact output as "0" or "1". Supply the example title as collection.keys.title only; do not supply clientRank in collection.keys. For other reviews use the version 2 model.',
       'For named projects, projectReferences contains only authorized matches to the current request. Ambiguous names have no resolved ID; tooMany means the request exceeded the named-project lookup limit.',
-      ...(!retainedReview ? ['A retainedTaskView in prior is an older saved view. To make its exclusions editable, use the current configured model and retain its behavior and examples except where the person asks for changes.'] : []),
     ],
   };
   const team = target.startsWith('TEAM:'), domains = domainsFor(target);

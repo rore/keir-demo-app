@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { readAuthoringConfig } from '../src/authoring-config.mjs';
 import { openData, taskService } from '../src/data.mjs';
-import { openStudio, preparingPacket, settled, studioInput, studioPath, textReply } from './fixtures/scoped-studio.mjs';
+import { openStudio, preparingGuide, settled, studioInput, studioPath, textReply } from './fixtures/scoped-studio.mjs';
 import { followUpCandidate } from './fixtures/shared-studio-host.mjs';
 
 // Confirm commits three times: the admission, the saved draft, then the checked result.
@@ -16,8 +16,8 @@ const context = body => JSON.parse(JSON.parse(body).input.find(item => item.role
 const prepare = (user, title, change = candidate => candidate) => Response.json({ status: 'completed',
   usage: { input_tokens: 20, output_tokens: 10 }, output: [{ type: 'function_call', call_id: randomUUID(),
     name: 'prepare_candidate', arguments: JSON.stringify({ candidate: JSON.stringify(change(followUpCandidate(user.currentContext, title))) }) }] });
-const authoring = { config, preparation: preparingPacket, fetchImpl: async (_, { body }) => prepare(context(body), 'Initial check') };
-const offline = { config, preparation: preparingPacket, fetchImpl() { assert.fail('Recovery must not contact the assistant.'); } };
+const authoring = { config, preparation: preparingGuide, fetchImpl: async (_, { body }) => prepare(context(body), 'Initial check') };
+const offline = { config, preparation: preparingGuide, fetchImpl() { assert.fail('Recovery must not contact the assistant.'); } };
 
 async function proposal(db, scope) {
   const team = scope === 'TEAM' ? taskService(db).createProject('maya', { name: 'Confirm team', mode: 'TEAM' }).id : null;

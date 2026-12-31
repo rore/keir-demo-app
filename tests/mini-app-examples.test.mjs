@@ -5,18 +5,16 @@ import { readAuthoringConfig } from '../src/authoring-config.mjs';
 import { openData, taskService } from '../src/data.mjs';
 import { daymarkExampleWords, daymarkFeasibilityCatalog } from '../src/feasibility-catalog.mjs';
 import { daymarkSemantics } from '../src/host-semantics.mjs';
-import { loadDaymarkPreparationPacket, readDaymarkPreparationPacket } from '../src/preparation-packet.mjs';
 import { ruleChanges } from '../src/web/rule-changes.ts';
 import { followUpCandidate } from './fixtures/shared-studio-host.mjs';
 import { personalMiniAppIsolation, teamEventIsolation } from '../src/mini-app-native-check.mjs';
 import { createCompiler } from '../src/compiler.mjs';
 import { compileInTurn } from '../src/mini-app-preparation.mjs';
 import { candidateArgs, requestTool } from './fixtures/candidate-wire.mjs';
-import { openStudio, studioInput, studioPath, until } from './fixtures/scoped-studio.mjs';
+import { guide, openStudio, studioInput, studioPath, until } from './fixtures/scoped-studio.mjs';
 
 // The published packet, compiler, isolated checks and database are real. Only the assistant's replies are scripted.
-const preparation = await readDaymarkPreparationPacket();
-assert.ok(preparation, 'The installed authoring SDK must supply the preparation packet.');
+const preparation = guide;
 const cel = text => ({ cel: text }), refusal = 'Add notes for a rush order.';
 
 function reply({ snapshot, base, entries }, projectId, { rule = 'input.priority == "high" && "order" in input.tags && !input.hasNotes', project, inline, examples }) {
@@ -119,7 +117,7 @@ test('the assistant is told once what the examples do not show, and may only add
 });
 
 test('negating either tag leaves two separate negative conditions in both scopes', async () => {
-  const packet = await loadDaymarkPreparationPacket(preparation);
+  const packet = preparation;
   for (const [target, isolation] of [['PERSONAL:x', personalMiniAppIsolation], ['TEAM:x', teamEventIsolation]]) {
     const { entries, semantics } = packet.readHostSemantics(daymarkSemantics({ target }), daymarkFeasibilityCatalog({ target }).entries);
     const { programs } = followUpCandidate({ entries, isolation }, 'Follow up');

@@ -9,7 +9,7 @@ const yes = { outcome: 'COMPLETED', children: 1, receipt: 'CONFIRMED', childTitl
 const no = { outcome: 'COMPLETED', children: 0, receipt: 'NONE', reportStatus: 'NO_OP' };
 
 export function triageProposal() {
-  const program = { language: 'keir/3', domain: domain(), name: 'priority-triage', entrypoint: 'TaskCreated', steps: [
+  const program = { language: 'keir/5', domain: domain(), name: 'priority-triage', entrypoint: 'TaskCreated', steps: [
     { id: 'task', call: 'tasks.get', args: { taskId: { cel: 'input.taskId' } } },
     { id: 'matches', let: { cel: 'task.priority == "high"' } },
     { id: 'followUp', call: 'tasks.create', when: 'matches', args: {
@@ -31,12 +31,12 @@ export function triageProposal() {
 }
 
 export function linkedProposal() {
-  const added = { language: 'keir/3', domain: domain(), name: 'linked-check', entrypoint: 'TaskCreated', steps: [
+  const added = { language: 'keir/5', domain: domain(), name: 'linked-check', entrypoint: 'TaskCreated', steps: [
     { id: 'task', call: 'tasks.get', args: { taskId: { cel: 'input.taskId' } } },
     { id: 'review', call: 'tasks.create', args: { projectId: { cel: 'task.projectId' }, parentTaskId: { cel: 'task.id' },
       assigneeId: { literal: 'leo', type: 'UserId' }, title: { literal: 'Review the deliverable' } } },
   ], return: { record: { status: { literal: 'CREATED' } } } };
-  const gate = { language: 'keir/3', domain: domain(), name: 'hold-for-linked-check', entrypoint: 'TaskBeforeComplete', steps: [
+  const gate = { language: 'keir/5', domain: domain(), name: 'hold-for-linked-check', entrypoint: 'TaskBeforeComplete', steps: [
     { id: 'linked', call: 'tasks.childrenSummary', args: { parentTaskId: { cel: 'input.taskId' }, originEventId: { cel: 'input.creationEventId' } } },
     { id: 'ready', let: { cel: 'linked.exists && !linked.anyIncomplete' } },
   ], return: { record: { decision: { cel: 'ready ? "ALLOW" : "DENY"' },

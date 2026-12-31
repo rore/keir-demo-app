@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { openData, taskService, taskEffectService } from '../src/data.mjs';
 import { createCompiler } from '../src/compiler.mjs';
 import { createLifecycle } from '../src/extension-lifecycle.mjs';
-import { loadHost, definitionForPins, definitionFormats } from '../src/extension-catalog.mjs';
+import { loadHost, definitionForPins, SOURCE_FORMAT, SCENARIO_FORMAT } from '../src/extension-catalog.mjs';
 import { createTaskCreateGuard } from '../src/task-create-guard.mjs';
 import { createTaskDispatcher } from '../src/task-effects.mjs';
 import { createApp } from '../src/app.mjs';
@@ -44,8 +44,8 @@ async function activate(f, fixture) {
   const { extensionId } = admitTaskDraft(f.db, f.lifecycle, { owner, name: 'Runtime guard' });
   let state = await f.lifecycle.compile(owner, { extensionId, hookId: 'TaskBeforeCreate', draftVersion: 0, source: fixture.source }, () => {});
   const artifact = JSON.parse(f.lifecycle.execution(owner, state.draft.id, extensionId).artifactBytes);
-  assert.equal(artifact.format, 'keir-artifact/4');
-  assert.equal(artifact.compiler, 'keir-compiler-java/0.5.0');
+  assert.equal(artifact.format, 'keir-artifact/6');
+  assert.equal(artifact.compiler, 'keir-compiler-java/0.9.0');
   const input = value => ({ extensionId, revisionId: value.draft.id, draftVersion: value.draftVersion });
   state = await f.lifecycle.proposeScenarios(owner, { ...input(state), cases: fixture.cases }, () => {});
   state = await f.lifecycle.simulate(owner, input(state), () => {});
@@ -155,7 +155,7 @@ function readFixture(f) {
   const anchor = f.native.listTasks(owner, f.projectId).find(task => task.status === 'open');
   const value = { id: anchor.id, projectId: anchor.projectId, status: 'OPEN', title: anchor.title, tags: anchor.tags,
     priority: anchor.priority, ...(anchor.dueAt === null ? {} : { dueAt: anchor.dueAt }) };
-  const source = JSON.stringify({ language: definitionFormats(host.pins).source, name: 'native-read-consistency-guard', entrypoint: 'TaskBeforeCreate',
+  const source = JSON.stringify({ language: SOURCE_FORMAT, name: 'native-read-consistency-guard', entrypoint: 'TaskBeforeCreate',
     domain: { ...model.domain, fingerprint: host.pins.modelDigest }, steps: [
       { id: 'anchorId', let: { literal: anchor.id, type: 'TaskId' } },
       { id: 'anchor', call: 'tasks.get', args: { taskId: { cel: 'anchorId' } } },
@@ -170,7 +170,7 @@ function readFixture(f) {
     const events = [{ event: 'INVOCATION_START' }, { event: 'STEP_START', step: 'anchorId' }, { event: 'VALUE_BOUND', step: 'anchorId' },
       ...calls.flatMap(item => [{ event: 'STEP_START', step: item.step }, { event: 'CALL_DISPATCHED', step: item.step, capability: item.capability },
         { event: 'CALL_SUCCEEDED', step: item.step, capability: item.capability }]), { event: 'RETURNED' }, { event: 'TERMINATED' }];
-    return JSON.stringify({ format: definitionFormats(host.pins).scenario, id: matches ? 'existing-match' : 'absent-match', given: { input, fixture: 'normal' },
+    return JSON.stringify({ format: SCENARIO_FORMAT, id: matches ? 'existing-match' : 'absent-match', given: { input, fixture: 'normal' },
       stubs: calls.map((item, index) => ({ ...item, response: { kind: 'SUCCESS', value: index ? { matches } : value } })),
       expect: { outcome: { classification: 'COMPLETED', result, effects: [], trace: events.map((event, sequence) => ({ sequence, ...event })) },
         calls, consumption: { status: matches ? 'DENIED' : 'ALLOWED', result } } });
@@ -267,7 +267,7 @@ test('real guard permission, selection, cancellation and parent deadline changes
   });
 });
 
-test('original approved /2 event bytes coexist with a real /4 guard under runtime 0.5', async t => {
+test('an approved event rule and a separate before-create rule keep their own bytes and receipts', async t => {
   const f = setup(t), old = seedTaskEffectBinding(f.db, owner);
   f.db.prepare("UPDATE extension_selections SET revision_id=?,generation=generation+1,binding_pins=? WHERE owner_id=? AND hook_id='TaskCompleted'")
     .run(old.revisionId, JSON.stringify(old.pins), owner);
@@ -276,9 +276,6 @@ test('original approved /2 event bytes coexist with a real /4 guard under runtim
     proof: f.db.prepare('SELECT * FROM extension_evidence WHERE id=?').get(old.pins.approvedEvidenceId),
     approval: f.db.prepare('SELECT * FROM extension_approvals WHERE owner_id=? AND revision_id=?').get(owner, old.revisionId) });
   const original = oldRows(), modelBytes = Buffer.from(definitionForPins(old.pins).dcmBytes);
-  assert.equal(JSON.parse(Buffer.from(original.authored.artifact)).format, 'keir-artifact/2');
-  assert.equal(JSON.parse(Buffer.from(original.authored.artifact)).compiler, 'keir-compiler-java/0.2.0');
-  assert.deepEqual(Buffer.from(original.authored.artifact), readFileSync(new URL('./fixtures/current-task-workflow-artifact.json', import.meta.url)));
   const oldProjectId = JSON.parse(Buffer.from(original.authored.artifact)).steps.find(step => step.id === 'eligibleProject').value.literal;
   const now = new Date().toISOString();
   f.db.prepare('INSERT INTO projects(id,owner_id,name,created_at,updated_at) VALUES (?,?,?,?,?)')

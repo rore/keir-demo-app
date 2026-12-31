@@ -7,12 +7,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openData, schemaVersion, taskService } from '../src/data.mjs';
 import { createCompiler } from '../src/compiler.mjs';
-import { definitionForPins, sharedBeforeCreateDefinition, sharedCompletionDefinition, loadHost, authoringDefinition, digest } from '../src/extension-catalog.mjs';
+import { definitionForPins, sharedBeforeCreateDefinition, sharedCompletionDefinition, loadHost, digest } from '../src/extension-catalog.mjs';
 import { checkSharedCompletion, createSharedCompletion } from '../src/shared-completion.mjs';
 import { sharedBundleTables, sharedCompletionTables, sharedPersonalAdmissionTable } from '../src/shared-completion-schema.mjs';
 import { createTeamRuntime, installTeamRevision, teamModelBytes } from '../src/team-runtime.mjs';
 import { teamProjectService } from '../src/team-native.mjs';
-import { restoreSavedCore } from './fixtures/saved-core-0.3.0.mjs';
+import { restoreSavedRules, savedRules } from './fixtures/saved-rules.mjs';
 import { linkedProposal } from './fixtures/team-authored.mjs';
 import { restoreEventSelectionSchema, seedTaskEffectBinding } from './fixtures/task-effect-schema.mjs';
 import { createLifecycle } from '../src/extension-lifecycle.mjs';
@@ -28,7 +28,7 @@ const cel = value => ({ cel: value });
 const compiler = createCompiler(), artifacts = {}, sources = new Map();
 async function compile(scope, change = () => {}, version) {
   const definition = sharedCompletionDefinition(scope, version), model = JSON.parse(definition.dcmBytes);
-  const program = { language: 'keir/3', domain: { ...model.domain, fingerprint: definition.pins.modelDigest },
+  const program = { language: 'keir/5', domain: { ...model.domain, fingerprint: definition.pins.modelDigest },
     entrypoint: 'TaskCompleted', name: 'customer-follow-up',
     steps: [
       { id: 'source', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
@@ -304,7 +304,6 @@ test('pinned compiler accepts common parity and Team composition; absent capabil
   assert.deepEqual(definitionForPins(t.pins).dcmBytes, t.dcmBytes);
   assert.throws(() => definitionForPins({ ...t.pins, modelDigest: p.pins.modelDigest }), /mismatch/);
   assert.notEqual(loadHost().pins.modelDigest, p.pins.modelDigest);
-  assert.throws(() => authoringDefinition('TaskCompleted', p.pins.modelDigest), /Unsupported authoring model/);
   const a = JSON.parse(p.dcmBytes), b = JSON.parse(t.dcmBytes);
   assert.deepEqual(a.capabilities['tasks.get'], b.capabilities['tasks.get']);
   const { parentTaskId, assigneeId, ...common } = b.capabilities['tasks.create'].parameters;
@@ -1270,7 +1269,7 @@ test('populated schema 19 upgrades additively; saved Personal proofs and Team PI
   t.after(() => { if (!managed) { db?.close(); cleanup(); } });
   let db = openData(path);
   const oldTeam = createTeamRuntime({ db }), oldTasks = taskService(db, { team: oldTeam });
-  restoreSavedCore(db, JSON.parse(readFileSync(new URL('./fixtures/saved-core-0.4.0.json', import.meta.url))));
+  restoreSavedRules(db, await savedRules());
   const oldPersonal = seedTaskEffectBinding(db, 'leo');
   db.prepare("UPDATE extension_selections SET generation=1,revision_id=?,binding_pins=? WHERE owner_id='leo' AND hook_id='TaskCompleted'")
     .run(oldPersonal.revisionId, JSON.stringify(oldPersonal.pins));

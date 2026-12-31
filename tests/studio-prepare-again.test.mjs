@@ -5,15 +5,14 @@ import { readAuthoringConfig } from '../src/authoring-config.mjs';
 import { createCompiler } from '../src/compiler.mjs';
 import { openData, taskService } from '../src/data.mjs';
 import { digest, json } from '../src/extension-catalog.mjs';
-import { readDaymarkPreparationPacket } from '../src/preparation-packet.mjs';
 import { candidateArgs, requestTool } from './fixtures/candidate-wire.mjs';
 import { followUpCandidate } from './fixtures/shared-studio-host.mjs';
-import { openStudio, settled, studioInput, studioPath, textReply } from './fixtures/scoped-studio.mjs';
+import { guide, openStudio, settled, studioInput, studioPath, textReply } from './fixtures/scoped-studio.mjs';
 
 const config = readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra', KEIR_AI_MAX_USD: '2', OPENAI_API_KEY: 'synthetic' });
 
 test('Shown Send and single-use Undo preserve the original Live base through recovery and replay', async t => {
-  const db = openData(':memory:'), compiler = createCompiler(), preparation = await readDaymarkPreparationPacket();
+  const db = openData(':memory:'), compiler = createCompiler(), preparation = guide;
   const key = `TEAM:${taskService(db).createProject('maya', { name: 'Shown Team', mode: 'TEAM' }).id}`;
   const path = studioPath(key);
   let app, actor, discussion, providerCalls = 0, correctionCalls = 0, offline = false;
@@ -196,7 +195,7 @@ test('Shown Send and single-use Undo preserve the original Live base through rec
 });
 
 async function fixture(t, personal = false) {
-  const db = openData(':memory:'), compiler = createCompiler(), preparation = await readDaymarkPreparationPacket();
+  const db = openData(':memory:'), compiler = createCompiler(), preparation = guide;
   const authoringApp = await openStudio(db, { compiler, authoring: { config, preparation, async fetchImpl(_, { body }) {
     const request = JSON.parse(body), { currentContext } = JSON.parse(request.input.find(item => item.role === 'user').content);
     const args = candidateArgs(followUpCandidate(currentContext, 'Check intake'), requestTool(request));

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { CONFIGURED_REVIEW_PACKET_PIN, REVIEW_TEXT_PACKET_PIN } from '@keir/authoring/preparation-packet';
+import { PREPARATION_PIN } from '@keir/authoring/preparation-packet';
 import { readAuthoringConfig, readSetupConfig, LEGACY_OPENAI_RESERVE_MICROS, REPRICED_OPENAI_RESERVE_MICROS } from '../src/authoring-config.mjs';
 import { createAuthoringSettings } from '../src/authoring-settings.mjs';
 import { createAuthoringProvider } from '../src/authoring-provider.mjs';
@@ -12,7 +12,7 @@ import { openData, resetData, taskService } from '../src/data.mjs';
 import { PERSONAL_REVIEW_SAMPLE_PROJECT, PERSONAL_REVIEW_SECOND_SAMPLE_PROJECT } from '../src/personal-review.mjs';
 import { teamProjectService } from '../src/team-native.mjs';
 import { candidateArgs, requestTool } from './fixtures/candidate-wire.mjs';
-import { openStudio, settled, studioInput, studioPath, textReply, until } from './fixtures/scoped-studio.mjs';
+import { guide, openStudio, settled, studioInput, studioPath, textReply, until } from './fixtures/scoped-studio.mjs';
 import { hiddenRankedFacts, rankedFacts, rankedReply, rankedRequest, rankedTitles, rankingCriteria } from './fixtures/ranked-review.mjs';
 
 const config = (maxUsd = '2', key = 'synthetic-key') => readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
@@ -232,7 +232,7 @@ test('Studio checks and applies latest completions, and Tasks only opens display
   const openId = await add(home, 'Open task');
   let dispatches = 0;
   let ignoreExclusions = true;
-  const { app, login } = await openStudio(db, { authoring: { config: config(), async fetchImpl(_url, { body }) {
+  const { app, login } = await openStudio(db, { authoring: { preparation: guide, config: config(), async fetchImpl(_url, { body }) {
     dispatches++;
     const request = JSON.parse(body);
     const { currentUserMessage, currentContext: { entries: [entry], base, snapshot, isolation, semantics } } =
@@ -276,7 +276,7 @@ test('Studio checks and applies latest completions, and Tasks only opens display
       ...[1, 2, 3].map(day => action(`Home${day}`, PERSONAL_REVIEW_SAMPLE_PROJECT, 'Home', day)),
       action('Open', PERSONAL_REVIEW_SAMPLE_PROJECT, 'Home')];
     const model = entry.model.digest;
-    const source = JSON.stringify({ language: 'keir/4', domain: { ...entry.domain, fingerprint: model }, entrypoint,
+    const source = JSON.stringify({ language: 'keir/5', domain: { ...entry.domain, fingerprint: model }, entrypoint,
       name: next ? 'next-tasks' : 'latest-completions', params: { type: entry.params, defaults: { excludedProjects: [] } },
       steps: [...(ignoreExclusions ? [] : [{ id: 'included', let: { cel: '!(input.projectId in params.excludedProjects)' } }]),
         { id: 'shown', let: { cel: `input.status == "${next ? 'OPEN' : 'COMPLETED'}"${ignoreExclusions ? '' : ' && included'}` } }],
@@ -352,7 +352,7 @@ test('Studio checks and applies latest completions, and Tasks only opens display
   const { versions: [{ id, kind }] } = await get(review);
   assert.equal(kind, 'live');
   const { sourceBundle, artifacts } = await get(`/api/extensions/${extensionId}/revisions/${id}`);
-  assert.equal(sourceBundle.preparation, CONFIGURED_REVIEW_PACKET_PIN);
+  assert.equal(sourceBundle.preparation, PREPARATION_PIN);
   const live = `${review}/revisions/${id}`;
   assert.deepEqual(ids(await get(live)), expected);
   assert.equal((await get(`${live}/tasks/${workIds[2]}`)).id, workIds[2]);
@@ -380,7 +380,7 @@ test('Studio checks and applies latest completions, and Tasks only opens display
   const draftId = saved.find(item => item.kind === 'draft').id;
   const draft = await get(`/api/extensions/${extensionId}/revisions/${draftId}`);
   assert.deepEqual(draft.artifacts, artifacts);
-  assert.equal(draft.sourceBundle.preparation, CONFIGURED_REVIEW_PACKET_PIN);
+  assert.equal(draft.sourceBundle.preparation, PREPARATION_PIN);
   assert.ok(draft.sourceBundle.cases.some(scenario => scenario.actions.some(action =>
     action.args.projectId === home && scenario.expected.some(row => row.step === action.id && row.facts.visible === false))));
   const comparison = await get(`${review}/compare/${id}/${draftId}`);
@@ -526,7 +526,7 @@ test('Studio ranks checked title matches and saves new terms and match mode with
   const criteria = rankingCriteria;
   const privateTerm = 'privatesubstringfixture\nlocal';
   let calls = 0;
-  const { app, login } = await openStudio(db, { authoring: { config: config(), async fetchImpl(_url, { body }) {
+  const { app, login } = await openStudio(db, { authoring: { preparation: guide, config: config(), async fetchImpl(_url, { body }) {
     const request = JSON.parse(body);
     const { currentContext, currentUserMessage } = JSON.parse(request.input.find(message => message.role === 'user').content);
     calls++;
@@ -568,7 +568,7 @@ test('Studio ranks checked title matches and saves new terms and match mode with
   const live = await revision(id);
   const approval = id => db.prepare('SELECT * FROM extension_approvals WHERE revision_id=?').get(id);
   const originalApproval = approval(id);
-  assert.equal(live.sourceBundle.preparation, REVIEW_TEXT_PACKET_PIN);
+  assert.equal(live.sourceBundle.preparation, PREPARATION_PIN);
   const settings = await request(`${review}/settings`);
   assert.deepEqual(settings.criteria, criteria);
   const input = { revisionId: id, draftVersion: settings.draftVersion, generation: settings.generation, excludedProjects: [],
@@ -623,7 +623,7 @@ test('Personal Task view inspection names the authorized view and keeps the exac
   const legacyText = 'It would create a Weekly review section called **Needs a date**. No Tasks have changed.';
   const providerText = 'This view would get a section called **Needs a date**. No Tasks have changed.';
   const inspect = studioInput({ text: 'What will this do, and has it changed my Tasks yet?', explainOnly: true });
-  const { app, login } = await openStudio(db, { authoring: { config: config(), async fetchImpl(_url, { body }) {
+  const { app, login } = await openStudio(db, { authoring: { preparation: guide, config: config(), async fetchImpl(_url, { body }) {
     const request = JSON.parse(body);
     requests.push(request);
     const { currentContext, currentUserMessage } = JSON.parse(request.input.find(message => message.role === 'user').content);
@@ -631,7 +631,7 @@ test('Personal Task view inspection names the authorized view and keeps the exac
     if (!prepare) return textReply(currentUserMessage === inspect.text ? legacyText : explanation);
     const { entries: [{ domain, model, params }], base, snapshot } = currentContext;
     const entrypoint = 'PersonalReview';
-    const source = JSON.stringify({ language: 'keir/4', domain: { ...domain, fingerprint: model.digest },
+    const source = JSON.stringify({ language: 'keir/5', domain: { ...domain, fingerprint: model.digest },
       entrypoint, name: 'needs-date', steps: [{ id: 'show', let: { cel: 'input.status == "OPEN" && !input.hasDueDate' } }],
       return: { record: { visible: { cel: 'show' }, sectionId: { cel: 'show ? "needs-date" : ""' }, reason: { cel: 'show ? "No due date" : ""' } } },
       params: { type: params, defaults: { excludedProjects: [] } } });

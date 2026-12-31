@@ -26,8 +26,8 @@ test('tag/notes rule reaches saved review and every native create entry', async 
     const current = { review: { evidenceId: proposal.evidence.id, revisionId: proposal.draft.id } };
     const proof = await read(`extensions/${id}/evidence/${current.review.evidenceId}`);
     const saved = await read(`extensions/${id}/revisions/${current.review.revisionId}`);
-    expect(JSON.parse(saved.artifact).format).toBe('keir-artifact/4');
-    expect(saved.pins.modelRef.format).toBe('keir-dcm/4');
+    expect(JSON.parse(saved.artifact).format).toBe('keir-artifact/6');
+    expect(saved.pins.modelRef.format).toBe('keir-dcm/6');
     expect(saved.ruleDescription.coverage).toBe('complete');
     expect(proof.passed).toBe(true); expect(proof.reports).toHaveLength(8);
     expect(proof.reports.every(row => row.report.calls.length === 0 && row.report.native.effects.length === 0)).toBe(true);

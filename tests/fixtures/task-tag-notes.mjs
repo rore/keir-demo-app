@@ -1,12 +1,12 @@
-import { loadHost, definitionFormats, digest, json } from '../../src/extension-catalog.mjs';
-import { taskEffectVersions } from '../../src/task-effect-simulation.mjs';
+import { loadHost, digest, json, SOURCE_FORMAT, SCENARIO_FORMAT } from '../../src/extension-catalog.mjs';
+import { TASK_EFFECT_VERSIONS } from '../../src/task-effect-simulation.mjs';
 
 // Test-authored choices and independent expectations, never a production evaluator/template.
 export function taskTagNotesFixture({ projectId = 'project1', otherProjectId = 'project2' } = {}) {
   const host = loadHost('TaskBeforeCreate');
   const threshold = 3;
   const message = `Add notes for tasks with more than ${threshold} tags.`;
-  const source = JSON.stringify({ language: definitionFormats(host.pins).source,
+  const source = JSON.stringify({ language: SOURCE_FORMAT,
     domain: { id: host.pins.modelRef.domainId, version: host.pins.modelRef.domainVersion, fingerprint: host.pins.modelDigest },
     entrypoint: 'TaskBeforeCreate', name: 'notes-for-tagged-tasks',
     steps: [{ id: 'restricted', let: { cel: `size(input.tags) > ${threshold} && !input.hasNotes` } }],
@@ -28,7 +28,7 @@ export function taskTagNotesFixture({ projectId = 'project1', otherProjectId = '
     const trace = decision ? [{ event: 'INVOCATION_START' }, { event: 'STEP_START', step: 'restricted' },
       { event: 'VALUE_BOUND', step: 'restricted' }, { event: 'RETURNED' }, { event: 'TERMINATED' }]
       : [{ event: 'INVOCATION_START' }, { event: 'TERMINATED', code: 'HOST_CONTEXT_INVALID' }];
-    return JSON.stringify({ format: definitionFormats(host.pins).scenario, id,
+    return JSON.stringify({ format: SCENARIO_FORMAT, id,
       given: { input: { projectId, priority: 'normal', tags: values, hasNotes, hasDueDate: false }, fixture: decision ? 'normal' : 'invalid-key' },
       stubs: [], expect: { outcome: { classification: decision ? 'COMPLETED' : 'FAILED', effects: [],
         ...(decision ? { result } : { error: { code: 'HOST_CONTEXT_INVALID', path: '' } }),
@@ -42,7 +42,7 @@ export function taskTagNotesFixture({ projectId = 'project1', otherProjectId = '
 export function seedHistoricalTagVariants(db, host, saved, evidenceId, original, changed) {
   const suite = saved.cases.map(text => text === original ? changed : text);
   const suiteBytes = json(suite), pins = { ...saved.pins, suiteDigest: digest(suiteBytes) }, identity = json(pins);
-  const versions = taskEffectVersions(host);
+  const versions = TASK_EFFECT_VERSIONS;
   const suiteIdentity = digest(json({ ...versions, simulator: identity,
     cases: suite.map(text => ({ id: JSON.parse(text).id, digest: digest(text) })) }));
   const old = db.prepare('SELECT * FROM extension_evidence WHERE id=?').get(evidenceId);

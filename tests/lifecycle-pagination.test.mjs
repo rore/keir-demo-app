@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openData } from '../src/data.mjs';
 import { createLifecycle } from '../src/extension-lifecycle.mjs';
-import { authoringDefinition, digest, TASK_HOOK } from '../src/extension-catalog.mjs';
+import { digest, TASK_HOOK, loadHost } from '../src/extension-catalog.mjs';
 import { createCompiler } from '../src/compiler.mjs';
 import { taskCustomizationFixture } from './fixtures/task-customization.mjs';
 import { admitTaskDraft } from './fixtures/task-authoring.mjs';
@@ -19,7 +19,7 @@ function sourceFor(name) {
   return JSON.stringify(source);
 }
 async function batchCompiler(t, names) {
-  const definition = authoringDefinition(TASK_HOOK);
+  const definition = loadHost(TASK_HOOK);
   const jobs = names.map(name => ({ source: Buffer.from(sourceFor(name)), definition }));
   const results = await installedCompiler().compileBatch(jobs);
   assert.equal(results.length, jobs.length);

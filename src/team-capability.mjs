@@ -6,7 +6,8 @@ import { projectAccess } from './team-native.mjs';
 import { teamModel, teamModelBytes, validateTeamBundle } from './team-runtime.mjs';
 import { createCompiler } from './compiler.mjs';
 import { checkReceipt } from '@keir/authoring/verification';
-import { BEFORE_CREATE, digest, json } from './extension-catalog.mjs';
+import { ENVIRONMENT } from '@keir/runtime-node';
+import { BEFORE_CREATE, COMPILER, SOURCE_FORMAT, digest, json } from './extension-catalog.mjs';
 import { normalizeTeamCases, simulateTeam, TEAM_HARNESS } from './team-simulation.mjs';
 import { normalizeTeamAgreement, qualifyAuthoredTeam, teamAgreementUsers, TEAM_BINDINGS, TEAM_QUALIFICATION } from './team-qualification.mjs';
 import { scopedCompletionManifest, readCompletionManifest, completionOffer, completionCases, completionHarness, completionProofMatches, SHARED_MANIFEST, sharedHook, sharedHost } from './shared-completion-contract.mjs';
@@ -25,7 +26,11 @@ import { checkMiniApp, completeNativeExamples, observePreparedCase, readTeamMini
 const hooks = ['TaskCreated', 'TaskBeforeComplete'];
 const template = readFileSync(new URL('../keir/team-review-v1.json', import.meta.url), 'utf8');
 const examples = readFileSync(new URL('../keir/team-review-examples-v1.json', import.meta.url), 'utf8');
-const load = name => JSON.parse(readFileSync(new URL('../vendor/' + name, import.meta.url), 'utf8'));
+const load = name => JSON.parse(readFileSync(new URL(`../vendor/keir-${name}-provenance.json`, import.meta.url), 'utf8'));
+const { package: runtimePackage, version: runtimeVersion, sha256, integrity } = load('runtime');
+// Every Team revision records the installed packages that compiled and checked it.
+const runtimePins = { package: runtimePackage, version: runtimeVersion, sha256, integrity };
+const compilerPins = { compiler: COMPILER, environment: ENVIRONMENT, artifact: load('authoring').files.find(({ path }) => /keir-compiler-java-.*\.jar$/.test(path)) };
 const conflict = () => new AppError(409, 'The Team draft or access changed. Read saved state before trying again.');
 const bounded = (value, limit, label) => {
   const text = json(value);
@@ -189,11 +194,8 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
          Buffer.from(artifacts[manifest.hooks[sharedHook(manifest)].artifactDigest]), source.cases);
       return { source, manifest, binding };
     }
-    const compilerPins = load('compiler-provenance.json'), runtimePins = load('provenance.json');
-    const runtime = { package: runtimePins.package, version: runtimePins.version, sha256: runtimePins.sha256, integrity: runtimePins.integrity };
-    if (!['scripted-review/1', 'authored-team/1'].includes(source.parameters?.kind) || json(source.runtime) !== json(runtime)
-        || source.compiler?.compiler !== compilerPins.compiler || source.compiler?.artifact?.sha256 !== compilerPins.artifact.sha256
-        || json(source.compiler?.environment) !== json(compilerPins.environment)) throw conflict();
+    if (!['scripted-review/1', 'authored-team/1'].includes(source.parameters?.kind) || json(source.runtime) !== json(runtimePins)
+        || json(source.compiler) !== json(compilerPins)) throw conflict();
     if (source.parameters.kind === 'authored-team/1') {
       fields(source.sources, hooks); fields(source.hooks, hooks);
       if (source.parameters.qualificationPolicy !== TEAM_QUALIFICATION) throw conflict();
@@ -544,7 +546,6 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
       const check = () => { lease.check(); access(actor, projectId, authorize); reviewer(projectId, params); current(projectId, expected, undefined, true); };
       check();
       const compiled = {};
-      const compilerPins = load('compiler-provenance.json'), runtimePins = load('provenance.json');
       for (const hook of hooks) {
         if (sources[hook] === null) { compiled[hook] = null; continue; }
         const result = await compiler.compile(Buffer.from(sources[hook]), { signal: lease.signal });
@@ -553,13 +554,11 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
             || !Array.isArray(result.diagnostics) || result.diagnostics.length) throw new AppError(422, 'Every present Team program must compile.');
         const artifact = JSON.parse(Buffer.from(result.artifact).toString('utf8'));
         if (artifact.compiler !== compilerPins.compiler || artifact.sourceDigest !== digest(sources[hook])
-            || artifact.modelRef?.digest !== digest(json(teamModel)) || json(artifact.environment) !== json(compilerPins.environment)
-            || runtimePins.version !== '0.5.0' || runtimePins.package !== '@keir/runtime-node') throw new AppError(503, 'The Team compiler identity does not match.');
+            || artifact.modelRef?.digest !== digest(json(teamModel)) || json(artifact.environment) !== json(compilerPins.environment)) throw new AppError(503, 'The Team compiler identity does not match.');
         compiled[hook] = result.artifact;
       }
       const bundle = validateTeamBundle(compiled);
-      const sourceBundle = { parameters: params, sources, compiler: compilerPins, runtime: {
-        package: runtimePins.package, version: runtimePins.version, sha256: runtimePins.sha256, integrity: runtimePins.integrity },
+      const sourceBundle = { parameters: params, sources, compiler: compilerPins, runtime: runtimePins,
         hooks: Object.fromEntries(hooks.map(hook => [hook, compiled[hook] === null
           ? { present: false, rawSourceDigest: null, sourceDigest: null, artifactDigest: null, modelRef: null }
           : { present: true, rawSourceDigest: digest(sources[hook]),
@@ -957,7 +956,7 @@ export function createTeamCapability(db, { compiler = createCompiler({ modelByte
       const programs = JSON.parse(template), domain = { ...teamModel.domain, fingerprint: digest(json(teamModel)) };
       programs[0].steps[1].args.assigneeId.literal = params.reviewerId;
       programs[0].steps[1].args.title.literal = params.title;
-      const sources = Object.fromEntries(programs.map(p => [p.entrypoint, json({ language: 'keir/3', domain, ...p })]));
+      const sources = Object.fromEntries(programs.map(p => [p.entrypoint, json({ language: SOURCE_FORMAT, domain, ...p })]));
       return compileSources(actor, projectId, params, sources, expected, authorize, { signal });
     },
     async simulate(actor, projectId, input, authorize, { signal } = {}) {

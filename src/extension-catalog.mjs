@@ -28,13 +28,14 @@ export const ownedProjectDefinitionId = (hook, version = '1') => `daymark.person
 const SHARED_GUARD_DEFINITION = 'daymark.shared-before-create/1';
 export const OWNED_GUARD_DEFINITION = 'daymark.shared-before-create/2';
 const SHARED_COMPLETION_GATE = 'daymark.shared-before-complete/1';
+const taskModelDigest = 'sha256:8625b03345541d8042f02097a61684f5d7a9cd2f99b3642931e43478f3fbcaf8';
 const createdDigests = {
-  PERSONAL: 'sha256:ae794465b9d34b9b2cc032f324da5d4bbd441e21c155f807b013f7942a410ab0',
-  TEAM: 'sha256:6844df703bbce089f0679d569d81f02990080cffd169a214bf1677e98db65232',
+  PERSONAL: 'sha256:1df983ef48df61bef6ec650ad2181807c3d7b1b6e6ed8bd72293808151d99f6f',
+  TEAM: 'sha256:1037bdda0d4767c39ffd108e6f34047fcedb5c3fc1cb762754147481e96b03d4',
 };
 const guardDigests = {
-  PERSONAL: 'sha256:0d91f4ee7e5be7c9f5da20b6002e0ba4919e77330634764f97f25d9985261ea5',
-  TEAM: 'sha256:54d56811aecc2a303a79eff58d4b5b741d9a1c20213d83d454b8099e084d6844',
+  PERSONAL: 'sha256:fedbdaef4efcd5f5e437d289e25df1ba2d55f8e8d4358d5ebe48163e459d7229',
+  TEAM: 'sha256:917bb650979e33ea4671f5475c36ce7fe42ee96eb0ab741af134437f7c20ec68',
 };
 export const ownedSourceUpdate = definitionId => TASK_EVENT_HOOKS.some(hook => definitionId === ownedProjectDefinitionId(hook, '2'));
 export const exactLookupUpdate = definitionId => TASK_EVENT_HOOKS.some(hook => definitionId === ownedProjectDefinitionId(hook, '5'));
@@ -47,34 +48,20 @@ export const createdSourceUpdate = definitionId => [SHARED_CREATED_UPDATE,
 export const combinedSourceUpdate = definitionId => createdSourceUpdate(definitionId) || definitionId === SHARED_COMPLETED_UPDATE
   || ownedSourceUpdate(definitionId) || exactSourceUpdate(definitionId);
 
-// Persisted definitions retain the original runtime identity.
-const packageIntegrity = 'sha512-tntrT/85XmNV0wmTyW0qG+4BREvsKaBGQt+CF16KssvhhD1sa9TM5I2dzm3TZjJXQ01sdYiPZgnHKFWt4PQ/hA==';
-const installedArchive = 'keir-runtime-node-0.6.0-review-text.tgz';
-const core060Integrity = 'sha512-m1S/wrcyvceS7vINTIXp+Dpo7yVIr08Dx9WBy7/i42EvkxvDJSApvO1oNbQMRhDD5sWgNfZbKCNl/eVnFZgVsw==';
-const configuredIntegrity = 'sha512-f+eSUAXAAjn1zz3wu9MaWh8IfsXxw14Cb32EqPpqTRanwN+xX6I11KUdjnuwBZRj2teVMyf2x0KUlyNLRET30A==';
-const installedIntegrity = 'sha512-eNubIRGOA0yysodhzQ+bX7JLhdpBbmPwRI7AIn5F553GuGlyzNqEoBjSYCrUZ3X5A7gOwT1SyQmbkIuSp64l8g==';
-const installedFilesDigest = 'sha256:6ad05c5ed0d800f61d9aaed616852e9cc0bfe288352df72e52c6f755ebc95953';
-const core040Integrity = 'sha512-BmA7SC7gIYHFmqVlDPcG4Cv51OYRsGRNAImh3AraBZQ2BVhE7YpKIQbkTTSz/wTiZDpIrl1EV9aYxdZ2anDmTw==';
-const core031Integrity = 'sha512-LZZjmNa3zeKE+BDqOzFPPXlQcIzeN/Ah8wohvaRjIc1rGh46hPFriL4E4z8sVNvHlYaAlVMd2yffjLR2qTs90g==';
-const previousIntegrity = 'sha512-9MJu5RronOfAW78xZ/uj7Y28/1ZkKEz8pNUgqn7O+AsqL/Z3q9tGfbF00q8OUEiD78Ot/HiMhPPhpVuRtAR84w==';
-const compiler = 'keir-compiler-java/0.5.0';
-const earlierIntegrity = 'sha512-4Rxkk3sbguL7B8e438xEAZiQhmIYul2wvn3ZAAPaKtZsm/6Bpom9UhQGW9IA/zu4VHrtMaX5fM/kWNNeKx6nJg==';
-const environment = Object.freeze({ celJava: '0.14.0', celNode: '0.6.1', protobufJava: '4.35.1', protobufNode: '2.6.2' });
+export const COMPILER = 'keir-compiler-java/0.9.0';
+export const SOURCE_FORMAT = 'keir/5', ARTIFACT_FORMAT = 'keir-artifact/6', SCENARIO_FORMAT = 'keir-scenario/6';
+// Every definition runs on the installed runtime. Its file list is part of the reviewed source.
+const packageIntegrity = 'sha512-7cvbHZfLZhZ+jFvpBK2QmFzQz39aRsF9BNtAiYA6pSqJoztmMNYCI7d9bnXZlE2ejWbPvCA9wQgT/IJk5f7gng==';
+const installedFilesDigest = 'sha256:967b1b4028b4bfbdeb116a41fdcb377b4aebfe1d241ad5835e5c27a05dd94e67';
 const load = path => readFileSync(new URL('../' + path, import.meta.url));
-const reviewDefinitionId = 'daymark.personal-review/1';
-const configuredReviewDefinitionId = 'daymark.personal-review/2';
+const reviewDefinitionId = 'daymark.personal-review/2';
 const rankedReviewDefinitionId = 'daymark.personal-review/3';
-export function personalReviewDefinition(configured = false, ranked = false) {
+export const isRankedReview = pins => pins?.definitionId === rankedReviewDefinitionId;
+export function personalReviewDefinition(ranked = false) {
   const model = JSON.parse(load('extensions/personal-review/dcm.json'));
-  const definitionId = ranked ? rankedReviewDefinitionId : configured ? configuredReviewDefinitionId : reviewDefinitionId;
-  if (configured || ranked) {
-    model.format = ranked ? 'keir-dcm/6' : 'keir-dcm/5';
-    model.domain.version = ranked ? '3' : '2';
-    model.params = 'TaskViewSettings';
-    model.types.ProjectIds = { kind: 'list', element: 'ProjectId', maxItems: 8 };
-    model.types.TaskViewSettings = { kind: 'record', fields: { excludedProjects: 'ProjectIds' } };
-  }
+  const definitionId = ranked ? rankedReviewDefinitionId : reviewDefinitionId;
   if (ranked) {
+    model.domain.version = '3';
     const { input, output } = model.entrypoints[PERSONAL_REVIEW];
     model.types[input].fields.title = 'String';
     model.types[output].fields.clientRank = 'Integer';
@@ -86,32 +73,29 @@ export function personalReviewDefinition(configured = false, ranked = false) {
   const modelRef = { domainId: model.domain.id, domainVersion: model.domain.version, format: model.format,
     digest: modelDigest, descriptorRecipe: 'keir-record-descriptors/3' };
   return { definitionId, dcmBytes,
-    pins: { modelDigest, modelRef, definitionId, compiler: ranked ? 'keir-compiler-java/0.8.0'
-      : configured ? 'keir-compiler-java/0.7.0' : 'keir-compiler-java/0.6.0', environment,
-       packageIntegrity: ranked ? installedIntegrity : configured ? configuredIntegrity : core060Integrity,
+    pins: { modelDigest, modelRef, definitionId, compiler: COMPILER, environment: ENVIRONMENT, packageIntegrity,
       hook: PERSONAL_REVIEW, consumer: model.entrypoints[PERSONAL_REVIEW].consumer, adapter: 'native-personal-review/1' } };
 }
 const sharedDigests = { 1: {
-  PERSONAL: 'sha256:90ae369e3a21d64faeade0399eaae0821f054995116b10623f0dac2757f5d0f1',
-  TEAM: 'sha256:35408cadd8df110ad64a5684c400d23eaf70fb6b4ee540a7428c5e855b1f6805',
+  PERSONAL: 'sha256:decb399c436822e896d1044504e83cdae2ebaac412bd1297fdf6029a6cc87beb',
+  TEAM: 'sha256:04282f3e35655892691a92c6d47c4dfeb6ddcf40c42e53c8185d55b2ec2513dc',
 }, 2: {
-  PERSONAL: 'sha256:f18d57dfd93058d0d68966743d48d646cd2a4999257bda6df0e1a16d122352aa',
-  TEAM: 'sha256:c6926b4951a6605da3f7e4e505f46bcb3521ae7aff8a9977a4d1202d52923987',
+  PERSONAL: 'sha256:571121e24f01f32aed6f039a78418342cee15dcefd6a9c6834e8c067653a602d',
+  TEAM: 'sha256:53cdbaa371e684ca7c56c48d291fe3e928d28328aa71a2ea9650b65b5df58d33',
 }, 3: {
-  PERSONAL: 'sha256:c4016f61aa4125f61ebcedf353524a58cce4816dd682093a62116b31adc31568',
-  TEAM: 'sha256:af1f6f240654c5d4e3aeb3c0a69f29bb6a444ac407f8324246ae7ff0ab5a51c8',
+  PERSONAL: 'sha256:f0df8e0b2ce6105790f6e74457209c40f8af0d4f48fb7b3b95f221da687a552c',
+  TEAM: 'sha256:ff63005b43daa9c67ac33143a19544c62ee8b02775727869ed101f58af5680fe',
 }, 4: {
-  PERSONAL: 'sha256:3e9fad410462a276f2f76afdcd7adcabb9bd858b61e16c9920e7868119267e7c',
-  TEAM: 'sha256:627533e8463a133f518e81d939088d1f41c717cd2a1a511bc43095e3bb7d94b5',
+  PERSONAL: 'sha256:170c2e65cbf71979230198960736360f91eacdfbacf8c88ec56ec848fee76d6f',
+  TEAM: 'sha256:4b0586354fd376001a72b3f0ce7a493823497df181e182d8ae93c0b581fab146',
 }, 5: {
-  PERSONAL: 'sha256:0fd725f40672c5477a2cc35a0a2d437a517a83e53532b5b1a50077a154cfa4ae',
-  TEAM: 'sha256:f2682493350329205e8581cca3491f0b3790de4838f9ab7853e7d3d200d298c2',
+  PERSONAL: 'sha256:2648a883abfefcd850669e891f6f47c494b49d4bce80a63b2b500df4037482c0',
+  TEAM: 'sha256:af2f669c7acaa13ffffcf3d1044238a4c6742d0ab97e02cd8d64d769c6cdb2ef',
 }, 6: {
-  PERSONAL: 'sha256:3a5b46da28018a1a8f2ac90061f39f4a261e55a5455c4c2cbd26789ce706a629',
-  TEAM: 'sha256:e8a2e57d59c3f58fc4096987340b7b7d09729a9ac10470b900f29fd82724c3dd',
+  PERSONAL: 'sha256:81449669d82e6c889df17cdfc73ad63ee6b2e1addaf8931c67b194fbc52f550e',
+  TEAM: 'sha256:becddf1c38693b91a895df0bf44b422128b8e9aa77de9fcc077aaf8736f08f0a',
 } };
 
-// Shared definitions do not replace the pinned definitions in the compatibility catalog.
 export function sharedCompletionDefinition(scope, version = '5') {
   if (!Object.hasOwn(sharedDigests, version) || !Object.hasOwn(sharedDigests[version], scope)) throw new Error('Unsupported shared task scope');
   const combined = version === '6', tags = combined || version === '5', due = tags || version === '4', priority = due || version === '3', lookup = version !== '1';
@@ -126,7 +110,7 @@ export function sharedCompletionDefinition(scope, version = '5') {
     assigneeId: { type: 'UserId', binding, optional: true },
   });
   const entrypoint = { ...base.entrypoints[TASK_HOOK], effectGrant: 1 };
-  const model = { format: 'keir-dcm/4', domain: { id: `daymark.shared-task.${scope.toLowerCase()}`, version },
+  const model = { format: base.format, domain: { id: `daymark.shared-task.${scope.toLowerCase()}`, version },
     hostKey: { source: 'requestKey', type: 'daymark.SharedTaskEventKey/1' },
     types: { Task, TaskId, ProjectId, UserId, EventId, Priority, TaskStatus, TaskEvent, Report, WorkflowStatus, TaskReference, Tags,
       ...(lookup && { OpenMatch: base.types.OpenMatch }) },
@@ -142,12 +126,8 @@ export function sharedCompletionDefinition(scope, version = '5') {
   const modelRef = { domainId: model.domain.id, domainVersion: model.domain.version, format: model.format,
     digest: modelDigest, descriptorRecipe: 'keir-record-descriptors/3' };
   return { definitionId, dcmBytes,
-    pins: { modelDigest, modelRef, definitionId, compiler, environment, packageIntegrity,
+    pins: { modelDigest, modelRef, definitionId, compiler: COMPILER, environment: ENVIRONMENT, packageIntegrity,
       hook: TASK_HOOK, consumer: entrypoint.consumer, adapter: 'native-shared-completion/1' } };
-}
-
-export function readCurrentDefinition(hookId = TASK_HOOK) {
-  return readDefinition(hookId, 'numeric');
 }
 
 export function sharedCreatedDefinition(scope, version = '1') {
@@ -226,61 +206,26 @@ export function sharedBeforeCompleteDefinition(scope) {
     definitionId: SHARED_COMPLETION_GATE, hook: BEFORE_COMPLETE, consumer: entry.consumer, adapter: 'native-shared-before-complete/1' } };
 }
 
-function readDefinition(hookId, generation = 'current') {
-  const earlier = generation === 'workflow', previous = generation === 'core-0.3.0', core031 = generation === 'core-0.3.1';
-  const numeric = generation === 'numeric', retained = generation === 'retained';
-  const hooks = earlier ? TASK_EVENT_HOOKS : TASK_HOOKS;
-  if (!hooks.includes(hookId)) throw new Error('Unsupported host definition');
-  const directory = 'extensions/task-effect/' + generation;
-  const selectedCompiler = earlier ? 'keir-compiler-java/0.2.0' : previous ? 'keir-compiler-java/0.3.0' : core031 ? 'keir-compiler-java/0.3.1'
-    : numeric || retained ? compiler : 'keir-compiler-java/0.4.0';
-  const selection = JSON.parse(load(directory + '/selection.json'));
-  const dcmBytes = load(directory + '/dcm.json'), modelDigest = digest(dcmBytes);
-  if (modelDigest !== selection.modelDigest || selectedCompiler !== selection.compiler) throw new Error('Invalid model or compiler selection');
+export function readCurrentDefinition(hookId = TASK_HOOK) {
+  if (!TASK_HOOKS.includes(hookId)) throw new Error('Unsupported host definition');
+  const dcmBytes = load('extensions/task-effect/dcm.json'), modelDigest = digest(dcmBytes);
+  if (modelDigest !== taskModelDigest) throw new Error('Invalid model selection');
   const model = JSON.parse(dcmBytes), entrypoint = model.entrypoints[hookId];
-  if (model.format !== (numeric ? 'keir-dcm/4' : earlier ? 'keir-dcm/2' : 'keir-dcm/3') || Object.hasOwn(model, 'assurance') || model.domain.id !== 'demo.tasks' || model.domain.version !== (numeric ? '6' : earlier ? '4' : '5')
-      || Object.keys(model.entrypoints).length !== hooks.length || hooks.some(id => {
-        const entry = model.entrypoints[id];
-        if (id === 'TaskBeforeCreate') return entry?.trigger !== 'REQUEST' || entry.placement !== 'BEFORE_COMMIT' || entry.consumer.kind !== 'DECISION' || entry.effectGrant !== 0;
-        return entry?.trigger !== 'EVENT' || entry.placement !== 'AFTER_COMMIT' || entry.consumer.kind !== 'EVENT_REPORT';
-      }) || model.hostKey.type !== 'demo.TaskWorkflowKey/1') throw new Error('Invalid host hook');
-
   const modelRef = { domainId: model.domain.id, domainVersion: model.domain.version, format: model.format,
-    digest: modelDigest, descriptorRecipe: numeric ? 'keir-record-descriptors/3' : 'keir-record-descriptors/2' };
+    digest: modelDigest, descriptorRecipe: 'keir-record-descriptors/3' };
   return { definitionId: TASK_DEFINITION, dcmBytes, catalog: { hooks: [
     { id: 'TaskCreated', label: 'Task added', description: 'React after a task is added', effect: 'WRITE', trigger: 'EVENT' },
     { id: TASK_HOOK, label: 'Task completed', description: 'React after a task is completed', effect: 'WRITE', trigger: 'EVENT' },
-    ...(earlier ? [] : [{ id: 'TaskBeforeCreate', label: 'Before a new task is saved', description: 'Check a new task before it is added', effect: 'READ', trigger: 'REQUEST' }]),
+    { id: BEFORE_CREATE, label: 'Before a new task is saved', description: 'Check a new task before it is added', effect: 'READ', trigger: 'REQUEST' },
   ] },
-    pins: { modelDigest, modelRef, definitionId: TASK_DEFINITION, compiler: selectedCompiler, environment,
-      packageIntegrity: earlier ? earlierIntegrity : previous ? previousIntegrity : core031 ? core031Integrity : numeric || retained ? packageIntegrity : core040Integrity,
-      hook: hookId, consumer: entrypoint.consumer, adapter: earlier ? 'native-task-effect/2' : 'native-task-effect/3' } };
+    pins: { modelDigest, modelRef, definitionId: TASK_DEFINITION, compiler: COMPILER, environment: ENVIRONMENT, packageIntegrity,
+      hook: hookId, consumer: entrypoint.consumer, adapter: 'native-task-effect/3' } };
 }
 
 export function loadHost(hookId = TASK_HOOK) {
   if (!TASK_HOOKS.includes(hookId) || arguments.length > 1) throw new Error('Unsupported host definition');
   verifyRuntimePackage();
   return readCurrentDefinition(hookId);
-}
-
-// Only these two server-owned definitions may produce new revisions. Old pins remain execution-only.
-export function authoringDefinition(hookId, modelDigest) {
-  verifyRuntimePackage();
-  const candidates = ['numeric', 'retained'].map(generation => readDefinition(hookId, generation));
-  const host = modelDigest === undefined ? candidates[0] : candidates.find(item => item.pins.modelDigest === modelDigest);
-  if (!host) throw new Error('Unsupported authoring model');
-  return host;
-}
-
-// Pure format selection from already admitted pins. Never reread deployment files in a native guard.
-export function definitionFormats(pins) {
-  const format = pins?.modelRef?.format, numeric = format === 'keir-dcm/4';
-  const version = pins?.compiler === compiler && ['keir-dcm/3', 'keir-dcm/4'].includes(format) ? '4'
-    : pins?.compiler === 'keir-compiler-java/0.2.0' && format === 'keir-dcm/2' ? '2'
-      : ['keir-compiler-java/0.3.0', 'keir-compiler-java/0.3.1', 'keir-compiler-java/0.4.0'].includes(pins?.compiler)
-        && format === 'keir-dcm/3' ? '3' : null;
-  if (!version) throw new Error('Unsupported host format tuple');
-  return { source: numeric ? 'keir/3' : 'keir/2', artifact: 'keir-artifact/' + version, scenario: 'keir-scenario/' + version };
 }
 
 let runtimeCheck;
@@ -302,14 +247,13 @@ export function verifyRuntimePackage() {
 }
 
 function checkRuntimePackage() {
-  const runtime = JSON.parse(load('vendor/keir-0.6.0-review-text-provenance.json'));
+  const runtime = JSON.parse(load('vendor/keir-runtime-provenance.json'));
   const installedRoot = new URL('../', import.meta.resolve('@keir/runtime-node'));
   const installed = JSON.parse(readFileSync(new URL('package.json', installedRoot)));
-  if (runtime.archive !== installedArchive || runtime.integrity !== installedIntegrity
-      || installed.name !== '@keir/runtime-node' || installed.version !== '0.6.0'
-      || 'sha512-' + createHash('sha512').update(load('vendor/' + installedArchive)).digest('base64') !== installedIntegrity
+  if (runtime.integrity !== packageIntegrity || installed.name !== runtime.package || installed.version !== runtime.version
+      || 'sha512-' + createHash('sha512').update(load('vendor/' + runtime.archive)).digest('base64') !== packageIntegrity
       || digest(json(runtime.files ?? null)) !== installedFilesDigest
-      || json(environment) !== json(runtime.environment) || json(environment) !== json(ENVIRONMENT)) throw new Error('Invalid runtime package');
+      || json(runtime.environment) !== json(ENVIRONMENT)) throw new Error('Invalid runtime package');
   for (const file of runtime.files) {
     if (!/^(?:LICENSE|README\.md|package\.json|src\/(?:[a-z-]+\.js|UNICODE-LICENSE\.txt|unicode-15\.1\.json))$/.test(file.path)
         || digest(readFileSync(new URL(file.path, installedRoot))) !== file.sha256) throw new Error('Invalid installed runtime files');
@@ -317,8 +261,8 @@ function checkRuntimePackage() {
 }
 
 export function readDefinitionForPins(pins) {
-  if ([reviewDefinitionId, configuredReviewDefinitionId, rankedReviewDefinitionId].includes(pins?.definitionId)) {
-    const trusted = personalReviewDefinition(pins.definitionId !== reviewDefinitionId, pins.definitionId === rankedReviewDefinitionId);
+  if ([reviewDefinitionId, rankedReviewDefinitionId].includes(pins?.definitionId)) {
+    const trusted = personalReviewDefinition(isRankedReview(pins));
     if (definitionKey(trusted.pins) !== definitionKey(pins) || Object.hasOwn(pins, 'profile')) throw new Error('Host definition mismatch');
     return trusted;
   }
@@ -358,15 +302,7 @@ export function readDefinitionForPins(pins) {
   }
   if (!pins || !TASK_HOOKS.includes(pins.hook) || pins.definitionId !== TASK_DEFINITION || Object.hasOwn(pins, 'profile'))
     throw new Error('Unsupported host definition');
-  if (!['keir-dcm/2', 'keir-dcm/3', 'keir-dcm/4'].includes(pins.modelRef?.format)) throw new Error('Unsupported host definition');
-  const generation = pins.modelRef.format === 'keir-dcm/2' && pins.compiler === 'keir-compiler-java/0.2.0' ? 'workflow'
-    : pins.modelRef.format === 'keir-dcm/3' && pins.compiler === 'keir-compiler-java/0.3.0' ? 'core-0.3.0'
-      : pins.modelRef.format === 'keir-dcm/3' && pins.compiler === 'keir-compiler-java/0.3.1' ? 'core-0.3.1'
-        : pins.modelRef.format === 'keir-dcm/3' && pins.compiler === 'keir-compiler-java/0.4.0' ? 'current'
-          : pins.modelRef.format === 'keir-dcm/3' && pins.compiler === compiler ? 'retained'
-            : pins.modelRef.format === 'keir-dcm/4' && pins.compiler === compiler ? 'numeric' : null;
-  if (!generation) throw new Error('Unsupported host definition');
-  const host = readDefinition(pins.hook, generation);
+  const host = readCurrentDefinition(pins.hook);
   for (const [name, expected] of Object.entries(host.pins)) {
     if (json(pins[name]) !== json(expected)) throw new Error('Host definition mismatch');
   }

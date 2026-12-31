@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
-import { registerHooks } from 'node:module';
 import model from '../extensions/personal-review/dcm.json' with { type: 'json' };
 import { comparePersonalReviewCollections, evaluatePersonalReview, evaluatePersonalReviewCollection, evaluatePersonalReviewPair,
   personalReviewReader, unavailableReviewProject } from '../src/personal-review.mjs';
@@ -241,27 +239,6 @@ test('review authoring resolves only uniquely named, available owned Personal pr
     assert.equal(unavailableReviewProject(db, 'maya', [], cases(id)), '/cases/0/actions/0/args/projectId');
   }
   assert.equal(unavailableReviewProject(db, 'maya', programs('example-personal-project'), []), '/programs/0/source/steps/0/let/literal');
-});
-
-test('saved review pins survive a compatible installed runtime metadata change', async () => {
-  const saved = personalReviewDefinition();
-  const savedPins = JSON.parse(JSON.stringify(saved.pins));
-  const url = new URL('../src/extension-catalog.mjs?runtime-metadata-upgrade', import.meta.url);
-  const before = readFileSync(url, 'utf8');
-  const upgradedIntegrity = `sha512-${Buffer.alloc(64, 1).toString('base64')}`;
-  const source = before.replace(/^const installedIntegrity = .*;$/m, `const installedIntegrity = '${upgradedIntegrity}';`);
-  assert.notEqual(source, before);
-  const hook = registerHooks({
-    load(location, context, next) {
-      return location === url.href ? { format: 'module', source, shortCircuit: true } : next(location, context);
-    },
-  });
-  try {
-    const catalog = await import(url.href);
-    const reopened = catalog.readDefinitionForPins(savedPins);
-    assert.deepEqual(reopened, saved);
-    assert.throws(() => catalog.readDefinitionForPins({ ...saved.pins, packageIntegrity: upgradedIntegrity }), /Host definition mismatch/);
-  } finally { hook.deregister(); }
 });
 
 test('review routes only admit the signed-in person’s own review and never create a selection by reading', async t => {

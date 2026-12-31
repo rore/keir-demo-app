@@ -6,7 +6,7 @@ import { createCompiler } from '../../src/compiler.mjs';
 import { openData, taskService } from '../../src/data.mjs';
 import { teamProjectService } from '../../src/team-native.mjs';
 import { candidateArgs, requestTool } from './candidate-wire.mjs';
-import { preparingPacket } from './scoped-studio.mjs';
+import { preparingGuide } from './scoped-studio.mjs';
 
 export const followUpRequest = 'Propose a follow-up.', editRequest = 'Use the same behavior, but title the new task Queue check.';
 export const otherRequest = 'Propose a stock count.', invalidRequest = 'Propose something this app does not declare.';
@@ -17,7 +17,7 @@ const hook = 'TaskCompleted', cel = value => ({ cel: value });
 // One completed-task rule for the published Daymark model, with independent expected results.
 export function followUpCandidate({ snapshot, base, entries, isolation }, title, { expectedTitle = title, declared = true } = {}) {
   const { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, hook));
-  const source = { language: 'keir/3', name: 'follow-up', entrypoint: hook, domain: { ...domain, fingerprint: model.digest },
+  const source = { language: 'keir/5', name: 'follow-up', entrypoint: hook, domain: { ...domain, fingerprint: model.digest },
     steps: [{ id: 'source', call: 'tasks.get', args: { taskId: cel('input.taskId') } },
       { id: 'matches', let: cel('"ready" in source.tags') },
       { id: 'followup', call: 'tasks.create', when: 'matches', args: { projectId: cel('source.projectId'), title: { literal: title } } }],
@@ -53,7 +53,7 @@ export const tagged = (operator, { complete = false } = {}) => context => {
 
 const program = ({ entries }, entrypoint, steps, record) => {
   const { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
-  return { entrypoint, model: model.digest, source: JSON.stringify({ language: 'keir/3', entrypoint, name: 'scripted-rule',
+  return { entrypoint, model: model.digest, source: JSON.stringify({ language: 'keir/5', entrypoint, name: 'scripted-rule',
     domain: { ...domain, fingerprint: model.digest }, steps, return: { record } }) };
 };
 const taskArgs = (title, tags) => ({ title, notes: '', priority: 'normal', tags, dueAt: null });
@@ -96,7 +96,7 @@ export function twoEventCandidate(context) {
 }
 
 // The app, compiler, checks and database are real. Only the assistant's replies are scripted.
-export async function sharedStudioHost({ lost = false, loseWrite = false, providerOff = false, wrongExpectation = false, preparation = preparingPacket, proposals = {}, replies = {}, repairReplies = {}, semantics } = {}) {
+export async function sharedStudioHost({ lost = false, loseWrite = false, providerOff = false, wrongExpectation = false, preparation = preparingGuide, proposals = {}, replies = {}, repairReplies = {}, semantics } = {}) {
   const db = openData(':memory:'), team = taskService(db).createProject('maya', { name: 'Fulfillment Team', mode: 'TEAM' });
   teamProjectService(db).addMember('maya', team.id, { userId: 'leo' });
   const socket = createServer();
@@ -133,7 +133,7 @@ export async function sharedStudioHost({ lost = false, loseWrite = false, provid
           }
            return { type: 'function_call', call_id: randomUUID(), name, arguments: JSON.stringify(args) };
          };
-         const prepare = candidate => call('prepare_candidate', preparation === preparingPacket
+         const prepare = candidate => call('prepare_candidate', preparation === preparingGuide
            ? { candidate: JSON.stringify(candidate) } : candidateArgs(candidate, requestTool(request)));
           const repairReply = (user.renewedContext || request.input.some(item => item.type === 'function_call_output')) && repairReplies[text];
           const say = text => ({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] });

@@ -18,10 +18,9 @@ function definitionsFor(target, legacyPrepared) {
 
 // Publish a bounded subset of the native definitions. The scoped turn authorizes
 // the target before every read; the catalog contains declarations, not task data.
-export function daymarkFeasibilityCatalog({ target, legacyPrepared, personalReview, retainedReview = false, rankedReview }) {
+export function daymarkFeasibilityCatalog({ target, legacyPrepared, personalReview }) {
   const definitions = personalReview
-    ? [...(rankedReview === true ? [] : [personalReviewDefinition(!retainedReview)]),
-      ...(!retainedReview && rankedReview !== false ? [personalReviewDefinition(true, true)] : [])]
+    ? [personalReviewDefinition(), personalReviewDefinition(true)]
     : definitionsFor(target, legacyPrepared);
   const entries = definitions.map(({ dcmBytes, pins }) => {
     const { format, domain, types, entrypoints, capabilities, params } = JSON.parse(dcmBytes);
@@ -32,7 +31,7 @@ export function daymarkFeasibilityCatalog({ target, legacyPrepared, personalRevi
 
 export function daymarkPublishedDefinition(target, model, entrypoint) {
   if (target.startsWith('PERSONAL:')) {
-    if (entrypoint === PERSONAL_REVIEW) return [personalReviewDefinition(), personalReviewDefinition(true), personalReviewDefinition(true, true)]
+    if (entrypoint === PERSONAL_REVIEW) return [personalReviewDefinition(), personalReviewDefinition(true)]
       .find(({ pins }) => pins.modelRef.digest === model);
   }
   return definitionsFor(target).find(({ pins }) => pins.modelRef.digest === model && pins.hook === entrypoint);

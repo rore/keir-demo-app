@@ -14,8 +14,7 @@ import { daymarkCaseFacts, daymarkFeasibilityCatalog, daymarkPublishedDefinition
 import { PREPARED_MINI_APP, PreparationError, preparePublishedMiniApp, validateScopedOperations } from '../src/mini-app-preparation.mjs';
 import { checkMiniApp, miniAppEligible, observeTeamMiniAppCase, personalMiniAppIsolation, readPersonalMiniApp, readTeamMiniApp, teamEventIsolation, teamMiniAppIsolation,
   validatePersonalMiniAppPlan, validateTeamMiniAppPlan } from '../src/mini-app-native-check.mjs';
-import { DAYMARK_PACKET_PIN, loadDaymarkPreparationPacket, loadPreparationPacket, readDaymarkPreparationPacket,
-  readPackagedPreparationPacket, SHARED_PACKET_PIN } from '../src/preparation-packet.mjs';
+import { loadPreparationPacket, PREPARATION_PIN, readPackagedPreparationPacket } from '@keir/authoring/preparation-packet';
 import { beforeCreateOffer, correction } from './fixtures/shared-before-create.mjs';
 import { createApp } from '../src/app.mjs';
 import { createAuthoringService } from '../src/authoring-service.mjs';
@@ -70,7 +69,7 @@ test('ordinary cutover fails closed and reopens only exact legacy Send operation
   const config = readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
     KEIR_AI_MAX_USD: '2', OPENAI_API_KEY: 'offline-fixture' });
   let calls = 0;
-  for (const preparation of [undefined, { manifestDigest: `sha256:${'0'.repeat(64)}`, manifestBytes: Buffer.from('{}') }]) {
+  for (const preparation of [null]) {
     const app = await createApp({ db, origin, authoring: { preparation, config, fetchImpl() { calls++; } } });
     try {
       const headers = { origin, host: new URL(origin).host };
@@ -109,50 +108,10 @@ async function preparationInput() {
   return packet;
 }
 
-test('Daymark defaults to the installed packet and honors a pinned explicit override without fallback', async t => {
-  const installed = await readDaymarkPreparationPacket();
-  assert.equal((await loadDaymarkPreparationPacket(installed)).manifestDigest, SHARED_PACKET_PIN);
-  assert.equal(installed.manifestDigest, DAYMARK_PACKET_PIN);
-  assert.equal(DAYMARK_PACKET_PIN, 'sha256:31eb1773c3aeda291d7c7fa06eccb13336886fafc8edda3f3425b5c1ed831d7d');
-
-  const directory = mkdtempSync(join(tmpdir(), 'daymark-packet-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  for (const folder of ['docs/agents', 'docs/specs', 'authoring']) mkdirSync(join(directory, folder), { recursive: true });
-  const skill = join(directory, 'docs/agents/keir-authoring-skill-v3.md');
-  for (const [path, bytes] of [
-    [skill, installed.skillBytes],
-    [join(directory, 'docs/agents/keir-authoring-conversation-v1.md'), installed.conversationInstructions],
-    [join(directory, 'docs/agents/keir-authoring-skill-v3.json'), installed.manifestBytes],
-    [join(directory, 'docs/specs/language.md'), installed.referenceBytes],
-     [join(directory, 'authoring/prepare-candidate-v3.mjs'), installed.toolBytes],
-     [join(directory, 'authoring/host-semantics.mjs'), installed.semanticsBytes],
-     [join(directory, 'authoring/review.mjs'), installed.reviewBytes],
-    [join(directory, 'docs/agents/keir-authoring-skill-v4.json'), installed.evaluationManifest],
-    [join(directory, 'docs/agents/keir-evaluation.md'), installed.evaluationInstructions],
-    [join(directory, 'authoring/evaluation-packet.mjs'), installed.evaluationTools],
-    [join(directory, 'authoring/review-evaluation.mjs'), installed.evaluationReview],
-    [join(directory, 'docs/agents/keir-authoring-skill-v5-current.json'), installed.settingsManifest],
-    [join(directory, 'docs/agents/keir-settings.md'), installed.settingsInstructions],
-    [join(directory, 'authoring/configured-packet.mjs'), installed.settingsTools],
-    [join(directory, 'authoring/review-configured.mjs'), installed.settingsReview],
-    [join(directory, 'docs/agents/keir-authoring-skill-v6.json'), installed.currentEvaluationManifest],
-    [join(directory, 'docs/agents/keir-evaluation-v6.md'), installed.currentEvaluationInstructions],
-    [join(directory, 'authoring/review-evaluation-v6.mjs'), installed.currentEvaluationReview],
-    [join(directory, 'docs/agents/keir-authoring-skill-v7.json'), installed.evaluationV7Manifest],
-    [join(directory, 'docs/agents/keir-evaluation-v7.md'), installed.evaluationV7Instructions],
-    [join(directory, 'authoring/review-evaluation-v7.mjs'), installed.evaluationV7Review],
-    [join(directory, 'docs/agents/keir-authoring-loop-v8.json'), installed.sharedManifest],
-    [join(directory, 'docs/agents/keir-authoring-loop-v8.md'), installed.sharedInstructions],
-     [join(directory, 'authoring/shared-loop-v8.mjs'), installed.sharedTools],
-     [join(directory, 'docs/agents/keir-authoring-loop-v9.json'), installed.sharedV9Manifest],
-     [join(directory, 'authoring/review-configured-v9.mjs'), installed.sharedV9Review],
-  ]) writeFileSync(path, bytes);
-  assert.deepEqual(await readDaymarkPreparationPacket(directory), installed);
-  assert.equal((await loadDaymarkPreparationPacket(await readDaymarkPreparationPacket(directory))).manifestDigest, SHARED_PACKET_PIN);
-  writeFileSync(skill, 'corrupt skill');
-  assert.equal(await loadDaymarkPreparationPacket(await readDaymarkPreparationPacket(directory)), null);
-  assert.equal(await readDaymarkPreparationPacket(''), null);
-  assert.equal(await readDaymarkPreparationPacket(join(directory, 'missing')), null);
+test('the installed guide loads only when every file is exact', async () => {
+  const files = await preparationInput();
+  assert.equal((await loadPreparationPacket(files)).manifestDigest, PREPARATION_PIN);
+  for (const name of Object.keys(files)) assert.equal(await loadPreparationPacket({ ...files, [name]: Buffer.concat([files[name], Buffer.from(' ')]) }), null, name);
 });
 
 test('Personal selection diagnostics use captured and current native catalog keys', async t => {
@@ -275,7 +234,7 @@ test('Personal proof readers keep the scalar and per-hook formats distinct', asy
 });
 
 test('prepared Personal lifecycle events settle exact V1 and V2 admissions through Shared Studio and native Tasks', async t => {
-  const preparation = await readDaymarkPreparationPacket();
+  const preparation = await loadPreparationPacket(await preparationInput());
   const db = openData(':memory:'), actor = 'maya', origin = 'http://127.0.0.1:32089';
   const projectId = taskService(db).listProjects(actor).find(item => item.mode === 'PERSONAL').id;
   const hooks = ['TaskCreated', 'TaskCompleted'], candidates = [];
@@ -453,7 +412,7 @@ test('standalone prepared Personal hooks keep independent selection timing', asy
     assert.ok(artifact);
     const artifacts = { [hook]: artifact };
     const source = { programs, cases, parameters: { kind: PREPARED_MINI_APP }, agreement: { outcomes: [hook], exclusions: [] },
-      ...(gaps && { preparation: SHARED_PACKET_PIN, review: { gaps } }) };
+      ...(gaps && { preparation: PREPARATION_PIN, review: { gaps } }) };
     const { bundleDigest } = readPersonalMiniApp(extensionId, source, artifacts);
     const selected = lifecycle.preparedSelection(actor, hook);
     const base = { draftVersion: 0, revisionId: null, hookSelections: { [hook]: selected } };
@@ -491,15 +450,11 @@ test('standalone prepared Personal hooks keep independent selection timing', asy
   assert.equal(shared.reaction(actor, saved.id).receipt.effect, 'CONFIRMED');
 });
 
-test('loads the exact Core preparation tool only with the independently pinned edition-3 packet', async () => {
+test('the guide rejects a malformed candidate and names the exact place', async () => {
   const input = await preparationInput();
   const packet = await loadPreparationPacket(input);
-  assert.equal(packet.instructions, `${input.skillBytes.toString('utf8')}\n\n${input.referenceBytes.toString('utf8')}`);
   assert.deepEqual(packet.prepareCandidateTool(teamMiniAppIsolation).parameters.required, ['candidate']);
   assert.equal(packet.readCandidate({ candidate: '{}' }, teamMiniAppIsolation).problem.path, '/candidate');
-  for (const part of ['manifestBytes', 'skillBytes', 'referenceBytes', 'toolBytes', 'semanticsBytes', 'reviewBytes'])
-    assert.equal(await loadPreparationPacket({ ...input, [part]: Buffer.concat([input[part], Buffer.from('\n')]) }), null);
-  assert.equal(await loadPreparationPacket({ ...input, manifestDigest: `sha256:${'0'.repeat(64)}` }), null);
 
   const handler = miniAppAuthoringHandler(packet, { described: () => ({ entries: [{ model: { digest: `sha256:${'0'.repeat(64)}` }, entrypoints: { TaskBeforeCreate: {} }, capabilities: {} }] }),
     check() {}, isolation: teamMiniAppIsolation, validatePlan: validateTeamMiniAppPlan });
@@ -516,7 +471,7 @@ test('loads the exact Core preparation tool only with the independently pinned e
 });
 
 test('the shared packet rejects malformed and unknown calls without another dispatch', async t => {
-  const preparation = await readDaymarkPreparationPacket();
+  const preparation = await loadPreparationPacket(await preparationInput());
   const db = openData(':memory:');
   const { id } = taskService(db).createProject('maya', { name: 'Preparation Team', mode: 'TEAM' });
   const origin = 'http://127.0.0.1:32089', base = `/api/shared-studio/${encodeURIComponent(`TEAM:${id}`)}`;
@@ -859,11 +814,11 @@ test('prepared Team linked work checks native ordering and recovers only confirm
     const { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
     const gate = entrypoint === 'TaskBeforeComplete';
     if (entrypoint === 'TaskBeforeCreate') return { entrypoint, model: model.digest,
-      source: JSON.stringify({ language: 'keir/3', entrypoint, name: 'receipt-check-before-save',
+      source: JSON.stringify({ language: 'keir/5', entrypoint, name: 'receipt-check-before-save',
         domain: { ...domain, fingerprint: model.digest }, steps: [{ id: 'blocked', let: { cel: '"blocked" in input.tags' } }],
         return: { record: { decision: { cel: 'blocked ? "DENY" : "ALLOW"' }, message: { cel: 'blocked ? "Remove the blocked tag." : ""' } } },
       }) };
-    return { entrypoint, model: model.digest, source: JSON.stringify({ language: 'keir/3', entrypoint, name: 'receipt-check',
+    return { entrypoint, model: model.digest, source: JSON.stringify({ language: 'keir/5', entrypoint, name: 'receipt-check',
       domain: { ...domain, fingerprint: model.digest },
       steps: gate ? [{ id: 'linked', call: 'tasks.linkedTask', args: { parentTaskId: { cel: 'input.taskId' }, originEventId: { cel: 'input.creationEventId' } } }]
         : [{ id: 'task', call: 'tasks.get', args: { taskId: { cel: 'input.taskId' } } },
@@ -890,7 +845,7 @@ test('prepared Team linked work checks native ordering and recovers only confirm
     ...['Child', 'Done'].map(step => ({ step, facts: { ...fact, status: 'COMPLETED', statusCode: 200 } })),
   ] }];
   const candidate = { snapshot, base: 'fixture', programs, cases, agreement: { outcomes: ['Finish linked work first.'], exclusions: [] } };
-  const packet = await loadDaymarkPreparationPacket(await readDaymarkPreparationPacket());
+  const packet = await loadPreparationPacket(await preparationInput());
   const { artifacts, bundleDigest } = await preparePublishedMiniApp(candidate, { compiler, packet, check() {}, resolveDefinition: resolve,
      validatePlan: (programs, cases) => capability.validatePreparedPlan(actor, projectId, programs, cases, base) });
   const described = describedBy(packet, target)();
@@ -906,7 +861,7 @@ test('prepared Team linked work checks native ordering and recovers only confirm
   assert.ok(resolveLinks({ ...described.semantics, relationships: relationships.filter((_, index) => index !== relationship) }).problem);
   const authorize = () => actor;
   const { evidenceId, eligible, draftVersion, revisionId } = await capability.confirmPreparedMiniApp(actor, projectId,
-     { base, source: { programs, cases, agreement: candidate.agreement, preparation: SHARED_PACKET_PIN,
+     { base, source: { programs, cases, agreement: candidate.agreement, preparation: PREPARATION_PIN,
        semantics: { version: 1 }, review: { dependencies, gaps: [] } }, artifacts, bundleDigest }, authorize);
   const { report } = capability.evidence(actor, projectId, evidenceId, authorize);
   assert.equal(eligible, true, JSON.stringify(report));
@@ -1026,7 +981,7 @@ test('a Team linked-work rule leaves tasks it does not cover free to complete', 
   const target = `TEAM:${projectId}`, { entries, snapshot } = daymarkFeasibilityCatalog({ target });
   const program = (entrypoint, steps, record) => {
     const { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
-    return { entrypoint, model: model.digest, source: JSON.stringify({ language: 'keir/3', entrypoint, name: 'selective-check',
+    return { entrypoint, model: model.digest, source: JSON.stringify({ language: 'keir/5', entrypoint, name: 'selective-check',
       domain: { ...domain, fingerprint: model.digest }, steps, return: { record } }) };
   };
   const programs = [

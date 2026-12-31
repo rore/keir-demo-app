@@ -36,8 +36,7 @@ const exampleWords = {
 };
 const ajv = new Ajv(), initialValid = ajv.compile(isolation.initial), factsValid = ajv.compile(observations);
 const validArgs = new Map(isolation.operations.map(operation => [operation.id, ajv.compile(operation.input)]));
-const compilerJar = fileURLToPath(new URL('../../vendor/keir-compiler-java-0.5.0-cli.jar', import.meta.url));
-const runtimeDigest = 'sha256:7cbc9bb2eddcbf760ce5ab7a2bd714f1e7d3fd9ba7cdb641ca3c103fd9b0fee5';
+const compilerJar = fileURLToPath(new URL('./dist/keir-compiler-java-0.6.0-cli.jar', import.meta.resolve('@keir/authoring/compiler')));
 
 const javaExecutable = () => process.env.KEIR_JAVA_BIN ?? 'java';
 const execute = promisify(execFile);
@@ -60,13 +59,12 @@ export async function compileJvmLotHost({ directory, runtimeJar, java = javaExec
 }
 
 export function jvmLotHost({ directory, runtimeJar, java = javaExecutable(), mode = 'normal', classes }) {
-  if (digest(readFileSync(runtimeJar)) !== runtimeDigest) throw new Error('Expected the packaged Keir Java runtime 0.5.1.');
   const definitions = ['receive', 'release'].map(name => {
     const dcm = JSON.parse(readFileSync(join(directory, `${name}-dcm.json`)));
     const dcmBytes = Buffer.from(json(dcm)), modelDigest = digest(dcmBytes);
     const [hook] = Object.keys(dcm.entrypoints);
     const definitionId = `example.jvm-lot.${name}`;
-    return { definitionId, dcmBytes, pins: { definitionId, hook, compiler: 'keir-compiler-java/0.5.0', modelDigest,
+    return { definitionId, dcmBytes, pins: { definitionId, hook, compiler: 'keir-compiler-java/0.9.0', modelDigest,
       modelRef: { digest: modelDigest, domainId: dcm.domain.id, domainVersion: dcm.domain.version } } };
   });
   const entries = definitions.map(({ dcmBytes, pins }) => {

@@ -8,7 +8,7 @@ import { createCompiler } from '../src/compiler.mjs';
 import { createLifecycle } from '../src/extension-lifecycle.mjs';
 import { createTaskCreateGuard } from '../src/task-create-guard.mjs';
 import { taskRuleDescription } from '../src/task-rule-description.mjs';
-import { authoringDefinition } from '../src/extension-catalog.mjs';
+import { loadHost } from '../src/extension-catalog.mjs';
 import { preflightTaskEffectScenarios, runTaskEffectSimulation } from '../src/task-effect-simulation.mjs';
 import { seedHistoricalTagVariants, taskTagNotesFixture } from './fixtures/task-tag-notes.mjs';
 import { taskCreateGuardFixture } from './fixtures/task-create-guard.mjs';
@@ -43,8 +43,8 @@ async function setup(t) {
   assert.deepEqual(proof.reports.at(-1).report.consumption, { status: 'BLOCKED' });
   assert.equal(proof.summary.cases.at(-1).simulatedFailure, 'invalid-host-context');
   const saved = lifecycle.source(owner, state.draft.id, extensionId);
-  assert.equal(saved.pins.compiler, 'keir-compiler-java/0.5.0');
-  assert.equal(JSON.parse(saved.artifact).format, 'keir-artifact/4');
+  assert.equal(saved.pins.compiler, 'keir-compiler-java/0.9.0');
+  assert.equal(JSON.parse(saved.artifact).format, 'keir-artifact/6');
   assert.equal(saved.ruleDescription.coverage, 'complete');
   assert.deepEqual(saved.ruleDescription.guard.conditions, [{ field: 'tagCount', value: 3 }, { field: 'hasNotes', value: false }]);
   state = lifecycle.approve(owner, { ...input(state), evidenceId: proof.id }, () => {});
@@ -197,42 +197,39 @@ test('checked numeric summaries fail closed on unsupported comparisons, overload
   assert.notEqual(taskRuleDescription(artifact, fixture.host).coverage, 'complete');
 });
 
-test('retained authoring and numeric profiles switch both ways without approval transfer', { timeout: 60_000 }, async t => {
+test('two rules switch both ways without approval transfer', { timeout: 60_000 }, async t => {
   const f = await setup(t), extensionId = f.state.extension.id;
-  const numericId = f.state.draft.id, numericProof = f.proof.id;
+  const tagCountId = f.state.draft.id, tagCountProof = f.proof.id;
   for (const modelDigest of ['sha256:' + '0'.repeat(64), null, {}]) {
     await assert.rejects(() => f.lifecycle.compile(owner, { extensionId, hookId: 'TaskBeforeCreate', source: f.fixture.source,
       modelDigest, draftVersion: f.state.draftVersion }, () => {}), { status: 400 });
-    assert.equal(f.lifecycle.state(owner, extensionId).draft.id, numericId);
-    assert.equal(f.lifecycle.state(owner, extensionId).selection.revision.id, numericId);
+    assert.equal(f.lifecycle.state(owner, extensionId).draft.id, tagCountId);
+    assert.equal(f.lifecycle.state(owner, extensionId).selection.revision.id, tagCountId);
   }
-  const retained = authoringDefinition('TaskBeforeCreate', 'sha256:e7e250a249ea72f3261d7e52ac24a45fe42542ccf5fc5eb5de754069ca26f119');
-  await assert.rejects(() => f.lifecycle.compile(owner, { extensionId, hookId: 'TaskBeforeCreate', source: f.fixture.source,
-    modelDigest: retained.pins.modelDigest, draftVersion: f.state.draftVersion }, () => {}), { status: 422 });
-  assert.equal(f.lifecycle.state(owner, extensionId).draft.id, numericId, 'Mismatched source/model never retries another profile.');
-  const fixture = taskCreateGuardFixture({ host: retained, rule: 'priority-note', projectId: f.projectId });
+  const host = loadHost('TaskBeforeCreate');
+  const fixture = taskCreateGuardFixture({ host, rule: 'priority-note', projectId: f.projectId });
   let state = await f.lifecycle.compile(owner, { extensionId, hookId: 'TaskBeforeCreate', source: fixture.source,
-    modelDigest: retained.pins.modelDigest, draftVersion: f.state.draftVersion }, () => {});
-  assert.equal(state.selection.revision.id, numericId);
+    modelDigest: host.pins.modelDigest, draftVersion: f.state.draftVersion }, () => {});
+  assert.equal(state.selection.revision.id, tagCountId);
   assert.equal(state.approved, false);
-  assert.equal(state.draft.pins.modelRef.format, 'keir-dcm/3');
-  assert.equal(state.draft.pins.compiler, 'keir-compiler-java/0.5.0');
+  assert.equal(state.draft.pins.modelRef.format, 'keir-dcm/6');
+  assert.equal(state.draft.pins.compiler, 'keir-compiler-java/0.9.0');
   state = await f.lifecycle.proposeScenarios(owner, { ...input(state), cases: fixture.cases }, () => {});
   state = await f.lifecycle.simulate(owner, input(state), () => {});
   assert.equal(state.evidence.passed, true);
   state = f.lifecycle.approve(owner, { ...input(state), evidenceId: state.evidence.id }, () => {});
-  assert.equal(state.selection.revision.id, numericId);
+  assert.equal(state.selection.revision.id, tagCountId);
   state = f.lifecycle.activate(owner, { ...input(state), evidenceId: state.approvedEvidenceId, generation: state.selection.generation }, () => {});
-  const retainedId = state.selection.revision.id;
-  // The retained model's high-priority rule, not the numeric rule, is now selected.
+  const priorityId = state.selection.revision.id;
+  // The high-priority rule, not the tag-count rule, is now selected.
   await assert.rejects(() => f.create({ priority: 'high' }), { code: 'RULE_DENIED' });
   await f.create({ tags: four });
-  for (const revisionId of [numericId, retainedId, numericId]) {
+  for (const revisionId of [tagCountId, priorityId, tagCountId]) {
     state = f.lifecycle.rollback(owner, { extensionId, revisionId, generation: state.selection.generation }, () => {});
     assert.equal(state.selection.revision.id, revisionId);
-    if (revisionId === numericId) await assert.rejects(() => f.create({ tags: four }), { code: 'RULE_DENIED' });
+    if (revisionId === tagCountId) await assert.rejects(() => f.create({ tags: four }), { code: 'RULE_DENIED' });
     else await f.create({ tags: four });
   }
-  assert.equal(f.lifecycle.evidence(owner, numericProof, extensionId).passed, true);
-  assert.equal(f.lifecycle.source(owner, numericId, extensionId).artifact, f.saved.artifact);
+  assert.equal(f.lifecycle.evidence(owner, tagCountProof, extensionId).passed, true);
+  assert.equal(f.lifecycle.source(owner, tagCountId, extensionId).artifact, f.saved.artifact);
 });

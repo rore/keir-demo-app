@@ -21,7 +21,7 @@ import { completeNativeExamples } from './mini-app-native-check.mjs';
 import { comparePersonalReviewCollections, evaluatePersonalReviewPresentation, personalCollectionPresentation, PERSONAL_REVIEW,
   preparePersonalReview, reviewProjectPresentation, validPersonalReviewResult } from './personal-review.mjs';
 import { taskViewDisplaySemantics } from './host-semantics.mjs';
-import { currentReviewSettings, proposalPreparationMatches } from './preparation-packet.mjs';
+import { PREPARATION_PIN } from '@keir/authoring/preparation-packet';
 import { authorizedSelectionHook, canPrepareWith, readAuthoringCatalog, resolvePublishedDefinition } from './mini-app-authoring.mjs';
 
 import { savedReceipt } from '@keir/authoring/verification';
@@ -67,7 +67,7 @@ function offerProblem(code, inUse) {
   }
 }
 
-export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live, assertLease, fault, preparationAdapter, preparationPacket, preparationFor = () => preparationPacket }) {
+export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live, assertLease, fault, preparationAdapter, preparationPacket }) {
   const previews = new Map(), settingsDecisions = new Map(), tasks = taskService(db);
   const target = key => {
     const parts = typeof key === 'string' && /^(PERSONAL|TEAM):([A-Za-z0-9_-]{1,128})$/.exec(key);
@@ -289,7 +289,6 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         const rules = currentPersonalReview(scope, prior, reviewProjectPresentation(db, scope.actor, prior).labels);
         return rules ? { version, rules } : null;
       }
-       const preparationPacket = preparationFor(scope);
        const { entries, semantics, problem } = preparationPacket.readHostSemantics(preparationAdapter.semantics(scope), catalog);
        if (problem || !semantics) return null;
        const names = preparationAdapter.names?.(scope);
@@ -326,8 +325,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const scope = { actor, target: key, authorize, legacyPrepared };
      let comparisonRules, liveComparison;
     try {
-       const preparationPacket = preparationFor(scope);
-       if (!preparationPacket || preparationPacket.reviewDependencies && !proposalPreparationMatches(preparationPacket, proposal.source)) return null;
+       if (proposal.source.preparation !== preparationPacket?.manifestDigest) return null;
        let catalog = readAuthoringCatalog(preparationAdapter, scope);
        let isolation = preparationAdapter.isolation(scope);
        if (!proposal.hostId && target(key).scope === 'TEAM' && proposal.isolationDigest !== digest(json(isolation))) {
@@ -338,10 +336,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
           || proposal.hostId && !proposal.isolationDigest
           || proposal.isolationDigest && proposal.isolationDigest !== digest(json(isolation))) return null;
       const { entries } = JSON.parse(catalog);
-       if (proposal.recoveryId || preparationPacket.reviewDependencies) {
-        const { semantics, problem } = preparationPacket.readHostSemantics(preparationAdapter.semantics?.(scope) ?? null, entries);
-        if (problem || proposal.source.semantics?.digest !== (semantics ? hash(semantics) : undefined)) return null;
-      }
+      const { semantics, problem } = preparationPacket.readHostSemantics(preparationAdapter.semantics?.(scope) ?? null, entries);
+      if (problem || proposal.source.semantics?.digest !== (semantics ? hash(semantics) : undefined)) return null;
       if (!proposal.source.programs.every(({ model, entrypoint }) =>
         resolvePublishedDefinition(preparationAdapter, scope, entries, model, entrypoint))) return null;
       validateScopedOperations(proposal.source.cases, isolation, entries);
@@ -401,13 +397,10 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
   }
   function currentPersonalReview(scope, source, labels) {
     try {
-      const packet = preparationFor(scope);
-      const reviewScope = { ...scope, retainedReview: source.params === undefined,
-        rankedReview: source.programs.some(({ source }) => JSON.parse(source).language === 'keir/5') };
-      const declarations = JSON.parse(readAuthoringCatalog(preparationAdapter, reviewScope)).entries;
-      const { entries, semantics, problem } = packet.readHostSemantics(preparationAdapter.semantics(reviewScope), declarations);
+      const declarations = JSON.parse(readAuthoringCatalog(preparationAdapter, scope)).entries;
+      const { entries, semantics, problem } = preparationPacket.readHostSemantics(preparationAdapter.semantics(scope), declarations);
       if (problem || !semantics) return null;
-       return packet.reviewPrograms(source.programs, entries, taskViewDisplaySemantics(semantics), { ProjectId: labels }, source.view).rules ?? null;
+      return preparationPacket.reviewPrograms(source.programs, entries, taskViewDisplaySemantics(semantics), { ProjectId: labels }, source.view).rules ?? null;
     } catch { return null; }
   }
    function miniAppPresentation(actor, key, source, report, projects) {
@@ -983,7 +976,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
        && (team ? state.eligibility.eligible : showingLiveReview ? state.selection.eligible : state.evidence.eligible === true)
       : !!checked && (team ? state.eligibility.eligible : state.evidence.eligible === true);
     const eligible = checkedEligible && !reviewBlocked;
-    const canIssue = prepared?.params === undefined || currentReviewSettings(prepared);
+    const canIssue = prepared?.params === undefined || prepared.preparation === PREPARATION_PIN;
      const allSelections = !team && saved?.bundle && lifecycle.bundleSelection(actor);
      const selections = allSelections && Object.fromEntries(presentHooks(saved.bundle.manifest).map(hook => [hook, allSelections[hook]]));
     const selectionBase = prepared && prepared.selectionBase;

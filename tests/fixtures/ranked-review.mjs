@@ -25,7 +25,7 @@ export function rankedReply(request, currentContext, sectionId = 'open') {
   assert.deepEqual(facts.properties.clientRank.anyOf.map(part => part.type), ['null', 'string']);
   assert.match(currentContext.isolation.facts.facts, /Every hidden task has rank "1", even if its title matches/);
   const { entries, base, snapshot } = currentContext;
-  const entry = entries.find(({ format }) => format === 'keir-dcm/6');
+  const entry = entries.find(({ domain }) => domain.version === '3');
   assert.ok(entry);
   const entrypoint = 'PersonalReview', model = entry.model.digest, sample = PERSONAL_REVIEW_SAMPLE_PROJECT;
   const source = JSON.stringify({ language: 'keir/5', domain: { ...entry.domain, fingerprint: model }, entrypoint,

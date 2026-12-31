@@ -53,7 +53,7 @@ async function publicStudio(page, { mismatch = false, unavailable = false, unava
         createdTasks: unknownEffect ? null : failed || unavailableRead ? [] : [effect(title)], updatedTasks: unknownEffect ? null : [] },
       mismatches: failed ? [{ code: 'EXPECTED_TASK_MISSING' }] : [] },
   }] });
-  const a = { id: 'active-revision', templateId: 'authored', kind: 'authored', suiteDigest: 'suite-a', label: 'Untrusted active label', pins: { modelRef: { format: 'keir-dcm/2' } }, provenance: 'customer', extensionId: 'task-customization', extensionName: 'My follow-up' };
+  const a = { id: 'active-revision', templateId: 'authored', kind: 'authored', suiteDigest: 'suite-a', label: 'Untrusted active label', pins: { modelRef: { format: 'keir-dcm/6' } }, provenance: 'customer', extensionId: 'task-customization', extensionName: 'My follow-up' };
   const b = { ...a, id: 'draft-revision', suiteDigest: 'suite-b', label: 'Source says CREATED but this is not effect evidence' };
   let state = { owner: { id: 'maya', name: 'Maya' }, extension: { id: 'task-customization', name: 'My follow-up', hookId: 'TaskCompleted' }, retired: false,
     executionAvailability: unavailable ? { available: false, message: 'Task customizations cannot run in this installation yet. Your tasks still work.' } : undefined, catalog: [], draftVersion: 2, draft: b, evidence: { id: 'proof-b', revisionId: b.id, passed: !mismatch }, approved: false, approvedEvidenceId: null,
@@ -70,7 +70,7 @@ async function publicStudio(page, { mismatch = false, unavailable = false, unava
     else if (path.endsWith('/catalog')) return route.continue();
     else if (path.endsWith('/evidence/proof-a')) body = proofs['proof-a'];
     else if (path.endsWith('/evidence/proof-b')) body = proofs['proof-b'];
-    else if (path.endsWith('/revisions/' + b.id)) body = { revisionId: b.id, source: '{"entrypoint":"TaskCompleted"}', artifact: '{"format":"keir-artifact/2"}', pins: b.pins, cases: ['independent example'], suiteDigest: b.suiteDigest };
+    else if (path.endsWith('/revisions/' + b.id)) body = { revisionId: b.id, source: '{"entrypoint":"TaskCompleted"}', artifact: '{"format":"keir-artifact/6"}', pins: b.pins, cases: ['independent example'], suiteDigest: b.suiteDigest };
     else if (path.endsWith('/approve')) { mutations.push({ path, body: route.request().postDataJSON() }); state = { ...state, approved: true, approvedEvidenceId: 'proof-b' }; body = state; }
     else if (path.endsWith('/activate')) { mutations.push({ path, body: route.request().postDataJSON() }); state = { ...state, selection: { generation: 8, revision: b, eligible: true, approvedEvidenceId: 'proof-b' } }; body = state; }
     else if (path === '/api/extensions/task-customization') body = state;

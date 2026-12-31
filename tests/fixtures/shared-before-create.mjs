@@ -4,7 +4,7 @@ export const guardRequest = 'Before saving a new task with normal priority and n
 export function beforeCreateOffer(model, projectId, message = correction) {
   const { domain, fingerprint } = model;
   const source = {
-    language: 'keir/3', name: 'intake-notes-check', entrypoint: 'TaskBeforeCreate', domain: { ...domain, fingerprint },
+    language: 'keir/5', name: 'intake-notes-check', entrypoint: 'TaskBeforeCreate', domain: { ...domain, fingerprint },
     steps: [{ id: 'blocked', let: { cel: 'input.priority == "normal" && !input.hasDueDate && !input.hasNotes' } }],
     return: { record: { decision: { cel: 'blocked ? "DENY" : "ALLOW"' }, message: { cel: `blocked ? ${JSON.stringify(correction)} : ""` } } },
   };

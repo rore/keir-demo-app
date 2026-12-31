@@ -6,12 +6,12 @@ Customizations use the packaged [Keir runtime and authoring SDK](../docs/package
 
 | Responsibility | Implementation |
 | --- | --- |
-| Host model, hook catalog and exact package pins | [extension-catalog.mjs](extension-catalog.mjs), [model for new rules](../extensions/task-effect/numeric/dcm.json) |
+| Host model, hook catalog and exact package pins | [extension-catalog.mjs](extension-catalog.mjs), [task rule model](../extensions/task-effect/dcm.json) |
 | Before-save decision and native continuation | [task-create-guard.mjs](task-create-guard.mjs), [app.mjs](app.mjs) |
 | After-save binding, dispatch and native effects | [task-effects.mjs](task-effects.mjs), [data.mjs](data.mjs) |
 | Exact-artifact simulation and decision consumption | [task-effect-simulation.mjs](task-effect-simulation.mjs) |
 | Source compilation, from the SDK | [compiler.mjs](compiler.mjs) |
-| The SDK's instructions and proposal tool, and the published operations | [preparation-packet.mjs](preparation-packet.mjs), [feasibility-catalog.mjs](feasibility-catalog.mjs), [mini-app-authoring.mjs](mini-app-authoring.mjs), [mini-app-preparation.mjs](mini-app-preparation.mjs) |
+| The SDK's instructions and proposal tool, and the published operations | [feasibility-catalog.mjs](feasibility-catalog.mjs), [mini-app-authoring.mjs](mini-app-authoring.mjs), [mini-app-preparation.mjs](mini-app-preparation.mjs) |
 | What Daymark's events and operations mean, its version, and the saved versions a change affects | [host-semantics.mjs](host-semantics.mjs) |
 | What an example may do, and how it runs against isolated tasks | [mini-app-native-check.mjs](mini-app-native-check.mjs) |
 | Runs a proposal and its altered copies for [Core's verifier](https://github.com/rore/keir-core/blob/main/docs/specs/host-semantics.md#check-what-the-examples-show) | [mini-app-examples.mjs](mini-app-examples.mjs) |

@@ -1,5 +1,5 @@
 {
-  "format": "keir-scenario/1",
+  "format": "keir-scenario/6",
   "id": "write-rejected",
   "given": {
     "input": {

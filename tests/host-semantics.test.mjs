@@ -8,11 +8,10 @@ import { daymarkSemantics, requireCompatibleSemantics, semanticsStatus } from '.
 import { createCompiler } from '../src/compiler.mjs';
 import { readTeamMiniApp } from '../src/mini-app-native-check.mjs';
 import { PREPARED_MINI_APP, preparePublishedMiniApp } from '../src/mini-app-preparation.mjs';
-import { loadDaymarkPreparationPacket, loadPreparationPacket, readDaymarkPreparationPacket, readPackagedPreparationPacket } from '../src/preparation-packet.mjs';
 import { candidateArgs, requestTool } from './fixtures/candidate-wire.mjs';
 import { jvmLotHost } from './fixtures/jvm-lot-host.mjs';
-import { savedRows } from './fixtures/retained-work.mjs';
-import { openStudio, preparingPacket, settled, studioInput, studioPath, until } from './fixtures/scoped-studio.mjs';
+import { savedRows } from './fixtures/saved-rows.mjs';
+import { guide, openStudio, preparingGuide, settled, studioInput, studioPath, until } from './fixtures/scoped-studio.mjs';
 
 // Every relationship Daymark declares to the assistant is checked here against the real compiler, runtime, services and database.
 // Only the assistant's reply is scripted. Each failure case shows what is left when the guarantee does not hold.
@@ -28,7 +27,7 @@ function candidate({ snapshot, base, entries, isolation }, programs) {
   return { snapshot, base, agreement: { outcomes: ['Exercise the declared guarantees.'], exclusions: ['Other tasks stay as they are.'] },
     programs: programs.map(([entrypoint, steps, record]) => {
       const { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
-      return { entrypoint, model: model.digest, source: JSON.stringify({ language: 'keir/3', entrypoint, name: 'guarantee',
+      return { entrypoint, model: model.digest, source: JSON.stringify({ language: 'keir/5', entrypoint, name: 'guarantee',
         domain: { ...domain, fingerprint: model.digest }, steps, return: { record } }) };
     }),
     cases: [{ id: 'Plain', initial: {}, ...(only ? { actions: [{ id: 'Save', operation: isolation.operations[0].id, args }],
@@ -42,7 +41,7 @@ async function daymark(t, mode) {
   const projectId = mode === 'TEAM' ? service.createProject('maya', { name: 'Guarantees', mode }).id : service.listProjects('maya').find(project => project.mode === mode).id;
   let programs, current = daymarkSemantics;
   const open = authoring => openStudio(db, { semantics: scope => current(scope), authoring: { config, ...authoring } });
-  let { app, login } = await open({ preparation: preparingPacket, async fetchImpl(_, { body }) {
+  let { app, login } = await open({ preparation: preparingGuide, async fetchImpl(_, { body }) {
     const { currentContext } = JSON.parse(JSON.parse(body).input.find(item => item.role === 'user').content);
     return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [{ type: 'function_call', call_id: randomUUID(),
       name: 'prepare_candidate', arguments: JSON.stringify({ candidate: JSON.stringify(candidate(currentContext, programs)) }) }] });
@@ -99,35 +98,12 @@ async function daymark(t, mode) {
 }
 
 test('Daymark describes everything it offers in both scopes', async () => {
-  const { readHostSemantics } = await loadPreparationPacket(await readPackagedPreparationPacket());
+  const { readHostSemantics } = guide;
   for (const target of ['TEAM:x', 'PERSONAL:x']) {
     const { entries } = daymarkFeasibilityCatalog({ target }), described = readHostSemantics(daymarkSemantics({ target }), entries);
     assert.equal(described.problem, undefined, JSON.stringify(described.problem));
     assert.deepEqual(described.undescribed, { events: [], operations: [], fields: [] });
     assert.deepEqual(described.entries, entries);
-  }
-});
-
-test('Daymark shows a later effect only for a later event and the same task title and project', async () => {
-  const { reviewPrograms } = await loadPreparationPacket(await readPackagedPreparationPacket());
-  const project = value => ({ literal: value, type: 'ProjectId' }), status = { status: quote('NO_OP') };
-  for (const target of ['TEAM:x', 'PERSONAL:x']) {
-    const { entries } = daymarkFeasibilityCatalog({ target }), semantics = daymarkSemantics({ target });
-    const later = programs => {
-      const { rules, problem } = reviewPrograms(programs.map(([entrypoint, steps, record]) => {
-        const { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
-        return { entrypoint, model: model.digest, source: JSON.stringify({ domain, name: 'later', steps, return: { record } }) };
-      }), entries, semantics);
-      assert.equal(problem, undefined, JSON.stringify(problem));
-      return Object.fromEntries(rules.map(rule => [rule.entrypoint, rule.actions.flatMap(action => action.later.map(item => item.in))]));
-    };
-    const update = { id: 'set', call: 'tasks.update', args: { addTag: quote('seen') } }, saved = ['TaskCreated', [source, update], status], done = ['TaskCompleted', [source, update], status];
-    for (const programs of [[saved, done], [done, saved]]) assert.deepEqual(later(programs), { TaskCreated: ['After a task is completed'], TaskCompleted: [] });
-    const decision = { decision: cel("open.matches ? 'DENY' : 'ALLOW'"), message: quote('') };
-    const create = (title, from) => ['TaskCompleted', [source, { id: 'next', call: 'tasks.create', args: { projectId: from, title: quote(title) } }], status];
-    const check = ['TaskBeforeCreate', [{ id: 'open', call: 'tasks.openMatch', args: { projectId: project('one'), title: quote('Next') } }], decision];
-    const effects = (title, from) => later([create(title, from), check]).TaskCompleted.length;
-    assert.deepEqual([effects('Next', project('one')), effects('Other', project('one')), effects('Next', project('two')), effects('Next', cel('task.projectId'))], [1, 0, 0, 0]);
   }
 });
 
@@ -355,8 +331,8 @@ for (const mode of ['TEAM', 'PERSONAL']) test(`${mode}: saved task rules honor s
 });
 
 test('an operation Daymark has not described is not offered to the assistant and cannot be used', async t => {
-  const packet = await readDaymarkPreparationPacket();
-  assert.ok(await loadDaymarkPreparationPacket(packet));
+  const packet = guide;
+  assert.ok(packet);
   const db = openData(':memory:'), requests = [], projectId = taskService(db).createProject('maya', { name: 'Partial', mode: 'TEAM' }).id;
   const uses = [['TaskCreated', [source, { id: 'open', call: 'tasks.openMatch', args: { projectId: cel('task.projectId'), title: quote('Shared') } }],
     { status: cel("open.matches ? 'NO_OP' : 'NO_OP'") }]];
@@ -384,7 +360,7 @@ test('an operation Daymark has not described is not offered to the assistant and
   assert.equal(JSON.stringify(requests[0].entries).includes('tasks.openMatch'), false);
   assert.ok(requests[0].entries.length > 0);
   assert.equal(requests.length, 1, 'A forbidden operation is not a repairable mistake.');
-  const { readHostSemantics, undescribedUse } = await loadDaymarkPreparationPacket(packet), scope = { target: `TEAM:${projectId}` }, { entries } = daymarkFeasibilityCatalog(scope);
+  const { readHostSemantics, undescribedUse } = packet, scope = { target: `TEAM:${projectId}` }, { entries } = daymarkFeasibilityCatalog(scope);
   const visible = readHostSemantics(undescribed(scope), entries).entries, all = readHostSemantics(daymarkSemantics(scope), entries).entries;
   const { programs } = candidate({ entries, isolation: {} }, uses);
   assert.equal(undescribedUse(programs, visible), '/programs/0/source/steps');
@@ -399,7 +375,7 @@ test('the inventory host blocks a marked lot, and a lot whose mark is missing le
   const release = lot => ({ id: `Release${lot}`, operation: 'lots.release', args: { lot } });
   const program = (entrypoint, steps, record) => {
     const { domain, model } = entries.find(entry => Object.hasOwn(entry.entrypoints, entrypoint));
-    return { entrypoint, model: model.digest, source: JSON.stringify({ language: 'keir/3', entrypoint, name: 'hold-damaged',
+    return { entrypoint, model: model.digest, source: JSON.stringify({ language: 'keir/5', entrypoint, name: 'hold-damaged',
       domain: { ...domain, fingerprint: model.digest }, steps, return: { record } }) };
   };
   const programs = [

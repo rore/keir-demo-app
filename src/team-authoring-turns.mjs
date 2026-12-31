@@ -7,7 +7,6 @@ import { checkEditOffer, clarificationTool, createAuthoringState, describedCatal
 import { authoringTranscript } from './authoring-transcript.mjs';
 import { examineExamples } from './mini-app-examples.mjs';
 import { authorizedSelectionHook, candidateArgs, canPrepareWith, displayedCandidateEdit, miniAppAuthoringHandler, readAuthoringCatalog, resolvePublishedDefinition } from './mini-app-authoring.mjs';
-import { proposalPreparationMatches } from './preparation-packet.mjs';
 import { PREPARED_MINI_APP, validateScopedOperations } from './mini-app-preparation.mjs';
 import { taskViewDisplaySemantics } from './host-semantics.mjs';
 import { reviewProjectPresentation, unavailableReviewProject } from './personal-review.mjs';
@@ -328,9 +327,8 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     const { row, base, offer } = entry, runId = randomUUID();
     if (!version(row.version + 1) || preparingAgain.has(actor)) throw conflict();
     const hostScope = { actor, target: key, authorize };
-    const packet = authoring.preparationFor?.(hostScope) ?? (authoring.preparationFor ? null : authoring.preparationPacket);
-     if (!packet || (packet.reviewDependencies || offer.source.view || offer.source.preparation !== undefined)
-          && !proposalPreparationMatches(packet, offer.source)) throw unusableSource();
+    const packet = authoring.preparationPacket;
+    if (offer.source.preparation !== packet?.manifestDigest) throw unusableSource();
     const environment = () => {
       const catalog = readAuthoringCatalog(adapter, hostScope), { entries, snapshot } = JSON.parse(catalog);
       const isolation = adapter.isolation(hostScope), described = packet.readHostSemantics(adapter.semantics?.(hostScope) ?? null, entries);
@@ -478,7 +476,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
     const { adapter } = authoring;
     const authorize = () => { access(actor, projectId, lease); return actor; };
     const hostScope = { actor, target: projectId, authorize };
-    const preparationPacket = authoring.preparationFor?.(hostScope) ?? (authoring.preparationFor ? null : authoring.preparationPacket);
+    const preparationPacket = authoring.preparationPacket;
     const instructions = preparationPacket?.instructions;
     const available = availability(Boolean(instructions));
     if (!available.available) throw new AppError(503, safeMessage(available.code));
@@ -502,14 +500,12 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
       const { kind, id } = options.edit;
       const source = kind === 'proposal' ? pending.proposal.source : shared.editVersion(actor, projectId, lease, options.edit);
       if (!source?.programs || !Array.isArray(source.cases)) throw conflict();
-       const { programs, agreement, cases, view, params, retainedTaskView } = source;
-       return { kind, id, programs, agreement, cases, view: view ?? null, params: params ?? null,
-         ...(retainedTaskView === true && { retainedTaskView }) };
+       const { programs, agreement, cases, view, params } = source;
+       return { kind, id, programs, agreement, cases, view: view ?? null, params: params ?? null };
     };
      if (options.edit && !packet) throw conflict();
      const editSource = readEditSource();
-     if (options.edit?.wording && (providerReviewSource(editSource) !== editSource
-         || editSource.retainedTaskView && editSource.params === null)) throw conflict();
+     if (options.edit?.wording && providerReviewSource(editSource) !== editSource) throw conflict();
     const editCurrent = () => {
       try { return !editSource || json(readEditSource()) === json(editSource); }
       catch { return false; }
@@ -576,13 +572,11 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
          const projectReferences = adapter.projectReferences?.(hostScope, input.text);
         if (describedAtDiscovery && meaningOf(describedAtDiscovery) !== meaningOf(described)) throw new AuthoringError('STALE_CONTEXT');
         describedAtDiscovery = described || undefined;
-           // An exactly selected retained view is an input for a checked successor, not a declaration in today's catalog.
-           if (editSource && !editSource.retainedTaskView
-               && (!canExport(editSource, described.entries) || packet.undescribedUse(editSource.programs, described.entries)))
+           if (editSource && (!canExport(editSource, described.entries) || packet.undescribedUse(editSource.programs, described.entries)))
             throw new AuthoringError('STALE_CONTEXT');
           const saved = !editSource && packet && !base.fresh && adapter.readPrior?.(hostScope);
         // The examples of an older draft can lack facts that are observed now. Its rules are still the base to revise.
-         const prior = !saved || saved.unavailable === true ? null : saved.retainedTaskView ? saved : [saved, { ...saved, cases: [], casesUnavailable: true }]
+         const prior = !saved || saved.unavailable === true ? null : [saved, { ...saved, cases: [], casesUnavailable: true }]
           .find(item => canExport(item, declarations.entries)) ?? null, priorUnavailable = !!saved && !prior;
           savedExamples = editSource?.kind === 'proposal' ? [] : editSource?.cases ?? prior?.cases ?? [];
           const status = packet ? shared.authoringContext(actor, projectId, lease, base) : {};
@@ -666,7 +660,6 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
      const displayedEdit = (shownTarget || options.edit?.wording) && displayedCandidateEdit(editSource, input.text, {
        ...(resolveProjectChange && { fields: { includeProjects: projects, excludeProjects: projects }, resolveParams: resolveProjectChange }),
        checkedGap: pending?.proposal.source.review.gaps?.some(gap => gap.checked),
-       retainedSettings: editSource.retainedTaskView,
      });
      let claimedChange, claimedParams;
      const changeCurrent = () => !claimedChange || isDeepStrictEqual(claimedParams,

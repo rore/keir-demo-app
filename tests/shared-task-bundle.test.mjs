@@ -658,7 +658,7 @@ for (const hook of ['TaskCreated', 'TaskCompleted']) test(`Personal ${hook}: own
   offer.bindings[hook] = JSON.stringify(program);
   offer.cases[hook].forEach(c => { c.priority = 'low'; if (c.expect) c.expect.priority = 'low'; });
   const guardModel = sharedHost('PERSONAL', GUARD_CHECK), { domain } = JSON.parse(guardModel.dcmBytes);
-  offer.bindings.TaskBeforeCreate = JSON.stringify({ language: 'keir/3', name: 'destination-check',
+  offer.bindings.TaskBeforeCreate = JSON.stringify({ language: 'keir/5', name: 'destination-check',
     domain: { ...domain, fingerprint: guardModel.pins.modelDigest }, entrypoint: 'TaskBeforeCreate',
     steps: [{ id: 'destination', let: { literal: destination, type: 'ProjectId' } },
       { id: 'hold', let: { cel: 'input.projectId == destination && input.priority == "high"' } }],
@@ -1020,7 +1020,7 @@ for (const hook of ['TaskCreated', 'TaskCompleted']) test(`Personal ${hook}: exa
   const offer = exactCreateOffer(model, hook, source, destination, referenceInput, lookup);
   const guardModel = sharedHost('PERSONAL', GUARD_CHECK), { domain } = JSON.parse(guardModel.dcmBytes);
   const blockedTitle = 'Hold ledger';
-  offer.bindings.TaskBeforeCreate = JSON.stringify({ language: 'keir/3', name: 'destination-check',
+  offer.bindings.TaskBeforeCreate = JSON.stringify({ language: 'keir/5', name: 'destination-check',
     domain: { ...domain, fingerprint: guardModel.pins.modelDigest }, entrypoint: 'TaskBeforeCreate',
     steps: [{ id: 'marker', call: 'tasks.openMatch', args: { projectId: { cel: 'input.projectId' }, title: { literal: blockedTitle } } },
       { id: 'block', let: { cel: 'marker.matches' } }],

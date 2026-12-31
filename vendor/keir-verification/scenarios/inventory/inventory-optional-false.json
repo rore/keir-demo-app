@@ -1,0 +1,139 @@
+{
+  "format": "keir-scenario/6",
+  "id": "inventory-optional-false",
+  "given": {
+    "input": {
+      "itemId": "item1",
+      "warehouseId": "warehouse1",
+      "targetLabel": "fragile",
+      "labels": [
+        "fragile"
+      ],
+      "occurredAt": "2026-03-07T12:34:56.789Z",
+      "enabled": false,
+      "note": "",
+      "expiresAt": "2026-03-06T12:34:56.789Z"
+    },
+    "fixture": "normal"
+  },
+  "stubs": [
+    {
+      "step": "open",
+      "capability": "inventory.findOpen",
+      "version": "1",
+      "args": {
+        "warehouseId": "warehouse1",
+        "label": "fragile"
+      },
+      "protectedArgs": {
+        "actorId": "user1"
+      },
+      "response": {
+        "kind": "SUCCESS",
+        "value": {
+          "matches": false
+        }
+      }
+    }
+  ],
+  "expect": {
+    "outcome": {
+      "classification": "COMPLETED",
+      "effects": [],
+      "result": {
+        "eligible": false,
+        "dueAt": "2026-03-13T12:34:56.789Z"
+      },
+      "trace": [
+        {
+          "sequence": 0,
+          "event": "INVOCATION_START"
+        },
+        {
+          "sequence": 1,
+          "event": "STEP_START",
+          "step": "open"
+        },
+        {
+          "sequence": 2,
+          "event": "CALL_DISPATCHED",
+          "step": "open",
+          "capability": "inventory.findOpen"
+        },
+        {
+          "sequence": 3,
+          "event": "CALL_SUCCEEDED",
+          "step": "open",
+          "capability": "inventory.findOpen"
+        },
+        {
+          "sequence": 4,
+          "event": "STEP_START",
+          "step": "eligible"
+        },
+        {
+          "sequence": 5,
+          "event": "VALUE_BOUND",
+          "step": "eligible"
+        },
+        {
+          "sequence": 6,
+          "event": "STEP_START",
+          "step": "due"
+        },
+        {
+          "sequence": 7,
+          "event": "VALUE_BOUND",
+          "step": "due"
+        },
+        {
+          "sequence": 8,
+          "event": "STEP_START",
+          "step": "adjusted"
+        },
+        {
+          "sequence": 9,
+          "event": "GUARD_EVALUATED",
+          "step": "adjusted",
+          "taken": false
+        },
+        {
+          "sequence": 10,
+          "event": "STEP_SKIPPED",
+          "step": "adjusted"
+        },
+        {
+          "sequence": 11,
+          "event": "RETURNED"
+        },
+        {
+          "sequence": 12,
+          "event": "TERMINATED"
+        }
+      ]
+    },
+    "calls": [
+      {
+        "step": "open",
+        "capability": "inventory.findOpen",
+        "version": "1",
+        "args": {
+          "warehouseId": "warehouse1",
+          "label": "fragile"
+        },
+        "protectedArgs": {
+          "actorId": "user1"
+        }
+      }
+    ],
+    "consumption": {
+      "status": "REPORTED",
+      "classification": "COMPLETED",
+      "effects": [],
+      "result": {
+        "eligible": false,
+        "dueAt": "2026-03-13T12:34:56.789Z"
+      }
+    }
+  }
+}

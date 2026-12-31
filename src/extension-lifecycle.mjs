@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { AppError, notFound, transaction, revokeTaskAdmissions } from './data.mjs';
-import { loadHost, readCurrentDefinition, readDefinitionForPins, definitionForPins, authoringDefinition, personalReviewDefinition, admitArtifact, verifyRuntimePackage, withRuntimePackageCheck, digest, json, definitionKey, BEFORE_CREATE, TASK_CREATED, TASK_HOOK, TASK_HOOKS, TASK_DEFINITION } from './extension-catalog.mjs';
-import { runTaskEffectSimulation, taskEffectProofMatches, preflightTaskEffectScenarios, taskEffectExpected, taskEffectVersions, noncanonicalTagScenarios } from './task-effect-simulation.mjs';
+import { loadHost, readCurrentDefinition, readDefinitionForPins, definitionForPins, admitArtifact, verifyRuntimePackage, withRuntimePackageCheck, digest, json, definitionKey, BEFORE_CREATE, TASK_CREATED, TASK_HOOK, TASK_HOOKS, TASK_DEFINITION } from './extension-catalog.mjs';
+import { runTaskEffectSimulation, taskEffectProofMatches, preflightTaskEffectScenarios, taskEffectExpected, TASK_EFFECT_VERSIONS, noncanonicalTagScenarios } from './task-effect-simulation.mjs';
 import { taskRuleDescription } from './task-rule-description.mjs';
 import { evidenceSummary } from './authoring-example.mjs';
 import { SHARED_MANIFEST, completionOffer, completionProofMatches, completionReportMatches, readCompletionManifest, scopedCompletionManifest, sharedHook, sharedHost } from './shared-completion-contract.mjs';
 import { checkSharedCompletion } from './shared-completion.mjs';
 import { BUNDLE_MANIFEST, COMPOSED_MANIFEST, isTaskBundle, bundleDescriptionOptions, bundleHooks, presentHooks, primaryHook, cachedBundleProof, cachedTaskBundle, checkTaskBundle, compileTaskBundle } from './shared-task-bundle.mjs';
 import { checkMiniApp, completeNativeExamples, miniAppEligible, miniAppReportMatches, preparedPersonalPins, readPersonalMiniApp, validatePersonalMiniAppPlan } from './mini-app-native-check.mjs';
-import { canForkReviewSettings, currentReviewSettings, SHARED_PACKET_PIN } from './preparation-packet.mjs';
+import { PREPARATION_PIN } from '@keir/authoring/preparation-packet';
 import { PREPARED_MINI_APP, PreparationError } from './mini-app-preparation.mjs';
 import { checkReceipt } from '@keir/authoring/verification';
 import { collectionExampleFacts } from '@keir/authoring/review-collection';
@@ -79,7 +79,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     if (!/^sha256:[0-9a-f]{64}$/.test(artifact.sourceDigest)) throw new Error('Invalid source identity');
     return { ...definition.pins, rawSourceDigest: digest(value.source), compiledSourceDigest: artifact.sourceDigest,
       artifactDigest: digest(value.artifact), suiteDigest: value.suite === null ? null : digest(value.suite),
-      fixture: taskEffectVersions(definition).fixtureVersion };
+      fixture: TASK_EFFECT_VERSIONS.fixtureVersion };
   }
   function matchesHost(candidate, pins) {
     return candidate && pins?.hook === candidate.pins.hook && !Object.hasOwn(pins, 'profile')
@@ -122,7 +122,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     try {
       const value = content(row);
       if (!value) return null;
-      const savedPins = JSON.parse(row.identity), legacy = savedPins.modelRef?.format === 'keir-dcm/1';
+      const savedPins = JSON.parse(row.identity);
       if (savedPins.format === PREPARED_MINI_APP) {
         const extension = db.prepare('SELECT extension_id FROM extension_revision_links WHERE owner_id=? AND revision_id=?').get(row.owner_id, row.id);
         const primary = preparedPrimary(savedPins);
@@ -163,15 +163,10 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
           artifactBytes: Buffer.from(value.artifact), source: Buffer.from(value.source).toString('utf8'), suite: value.suite };
       }
       if (Object.hasOwn(savedPins, 'format')) return null;
-      const pins = legacy ? savedPins : authoredPins(value, definition(row));
-      if (legacy) {
-        const artifact = JSON.parse(Buffer.from(value.artifact).toString('utf8'));
-        if (artifact.format !== 'keir-artifact/1' || artifact.entrypoint !== pins.hook
-            || pins.rawSourceDigest !== digest(value.source) || pins.artifactDigest !== digest(value.artifact)
-            || pins.compiledSourceDigest !== artifact.sourceDigest || pins.suiteDigest !== (value.suite === null ? null : digest(value.suite))) return null;
-      } else if (row.identity !== json(pins)) return null;
+      const pins = authoredPins(value, definition(row));
+      if (row.identity !== json(pins)) return null;
       return { id: row.id, kind: 'authored', label: value.label, identity: row.identity, pins,
-        artifactBytes: Buffer.from(value.artifact), source: Buffer.from(value.source).toString('utf8'), suite: value.suite, legacy };
+        artifactBytes: Buffer.from(value.artifact), source: Buffer.from(value.source).toString('utf8'), suite: value.suite };
     } catch { return null; }
   }
   function revision(owner, id, extensionId) {
@@ -182,11 +177,10 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     return row;
   }
   function valid(row) {
-    try { const item = stored(row); return !!item && !item.legacy && (!!item.miniApp || availableDefinitions.has(definitionKey(item.pins))); }
+    try { const item = stored(row); return !!item && (!!item.miniApp || availableDefinitions.has(definitionKey(item.pins))); }
     catch { return false; }
   }
   function description(row, item) {
-    if (item?.legacy) return undefined;
     try {
       if (item) {
         const manifest = item.bundle?.manifest;
@@ -269,7 +263,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         if (pins.format === SHARED_MANIFEST && item.hook_id === sharedHook(pins)
             || isTaskBundle(pins.format) && item.hook_id === primaryHook(pins)
             || pins.format === PREPARED_MINI_APP && item.hook_id === preparedPrimary(pins)) return true;
-        if (pins.hook === item.hook_id && pins.definitionId === TASK_DEFINITION && ['keir-dcm/2', 'keir-dcm/3', 'keir-dcm/4'].includes(pins.modelRef?.format)) return true;
+        if (pins.hook === item.hook_id && pins.definitionId === TASK_DEFINITION) return true;
       } catch { /* The original conversation can still identify a repairable current draft. */ }
     }
     return !!db.prepare(`SELECT 1 FROM extension_conversation_links l JOIN authoring_conversations c ON c.id=l.conversation_id AND c.owner_id=l.owner_id
@@ -305,7 +299,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     });
   }
   function suiteIdentity(row) {
-    return digest(json({ ...taskEffectVersions(definition(row)), simulator: row.identity, cases: cases(row).map(item => ({ id: item.id, digest: digest(item.bytes) })) }));
+    return digest(json({ ...TASK_EFFECT_VERSIONS, simulator: row.identity, cases: cases(row).map(item => ({ id: item.id, digest: digest(item.bytes) })) }));
   }
   function evidence(owner, id, extensionId) {
     const row = db.prepare('SELECT * FROM extension_evidence WHERE owner_id=? AND id=?').get(owner, id);
@@ -354,7 +348,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
   }
   function outdatedTagExamples(row) {
     const item = stored(row);
-    return item && !item.binding && !item.legacy && item.pins.hook === BEFORE_CREATE
+    return item && !item.binding && item.pins.hook === BEFORE_CREATE
       ? noncanonicalTagScenarios(item.suite, definition(row)) : [];
   }
   function eligible(row) {
@@ -572,7 +566,8 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
     const label = input.label ?? 'Authored extension';
     if (typeof label !== 'string' || !label.trim() || label.length > 80) throw new AppError(400, 'Use a label of 1–80 characters.');
     let chosenHost;
-    try { chosenHost = internalHost ?? (hosts.has(input.hookId) ? authoringDefinition(input.hookId, input.modelDigest) : null); }
+    try { chosenHost = internalHost ?? (hosts.has(input.hookId) ? loadHost(input.hookId) : null);
+      if (chosenHost && input.modelDigest !== undefined && input.modelDigest !== chosenHost.pins.modelDigest) throw new Error('Unsupported authoring model'); }
     catch { throw new AppError(400, 'Choose a discovered authoring model.'); }
     if (!compiler || !chosenHost) throw new AppError(503, 'Source compilation is unavailable. Native tasks and saved extensions still work.');
     let result;
@@ -683,8 +678,8 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       } : null;
       return { revisionId: row.id, draftVersion: state.draft_version, generation: active.generation,
         version: row.id === state.draft_id ? state.draft_version : reviewVersion(owner, extensionId, row.id),
-        isLive: row.id === active.revision_id, evidenceId: latest?.id, editable: canForkReviewSettings(item.sourceBundle),
-         canActivate: row.id !== active.revision_id && currentReviewSettings(item.sourceBundle) && completeDraftExamples(item)
+        isLive: row.id === active.revision_id, evidenceId: latest?.id,
+         canActivate: row.id !== active.revision_id && item.sourceBundle.preparation === PREPARATION_PIN && completeDraftExamples(item)
           && api.semanticsCurrent(extensionId, item.sourceBundle)
           && !unavailableReviewProject(db, owner, item.sourceBundle.programs, item.sourceBundle.cases, item.sourceBundle.params)
           && json(item.sourceBundle.selectionBase?.[PERSONAL_REVIEW]) === json(api.preparedSelection(owner, PERSONAL_REVIEW, extensionId)),
@@ -704,7 +699,6 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       const settings = api.reviewSettings(owner, extensionId, revisionId);
       if (!settings || settings.draftVersion !== draftVersion || settings.generation !== generation) conflict();
       const item = stored(revision(owner, revisionId, extensionId));
-      if (!canForkReviewSettings(item.sourceBundle)) conflict();
       const ranked = !!item.miniApp.ranked;
        if (ranked && Array.isArray(criteria?.terms) && criteria.terms.length <= 8) {
          const index = criteria.terms.findIndex(term => !validRankingSettings({ ...criteria, terms: [term] }));
@@ -819,7 +813,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         }
       }
       const source = { parameters, programs, view, params, cases,
-        preparation: currentReviewSettings(original) ? original.preparation : SHARED_PACKET_PIN, semantics: pinnedSemantics,
+        preparation: PREPARATION_PIN, semantics: pinnedSemantics,
         agreement, review: { rules: review.rules, gaps: review.gaps } };
       if (Buffer.byteLength(json(cases)) > 32768) throw new AppError(422, 'The checked examples are too large.');
       let beforeWitness;
@@ -869,13 +863,11 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       if (item?.miniApp?.configDigest === undefined || !passing(row, latestEvidence(row)) || !usesReviewSettings(item.artifactBytes)) conflict();
       if (item.miniApp.view?.collection)
         throw new AppError(409, 'Preview settings in Studio before saving changes to this collection.');
-       if (!canForkReviewSettings(item.sourceBundle)) throw new AppError(409, 'Check a current draft before editing this earlier view’s settings.');
       const selectionBase = api.preparedSelections(owner, extensionId);
       if (selectionBase[PERSONAL_REVIEW].generation !== generation) conflict();
       const params = { excludedProjects };
       if (json(params) === json(item.miniApp.params)) throw new AppError(400, 'Choose a different set of excluded projects.');
-       const preparation = currentReviewSettings(item.sourceBundle) ? item.sourceBundle.preparation : SHARED_PACKET_PIN;
-       const initial = { ...item.sourceBundle, params, selectionBase, preparation };
+       const initial = { ...item.sourceBundle, params, selectionBase, preparation: PREPARATION_PIN };
       const { programs, cases, view } = initial;
       requireCompatibleSemantics(initial, semantics({ target: `PERSONAL:${extensionId}` }));
       const artifacts = { [PERSONAL_REVIEW]: item.artifactBytes };
@@ -1061,13 +1053,9 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
           evidenceHistory: proofs.rows, evidenceHistoryNext: proofs.next };
       };
       const first = state.creation_operation_id && db.prepare('SELECT revision_id FROM extension_revision_links WHERE owner_id=? AND extension_id=? ORDER BY rowid LIMIT 1').get(owner, extensionId);
-      const legacy = db.prepare(`SELECT s.revision_id,s.generation FROM legacy_extension_selections s
-        JOIN extension_revision_links l ON l.owner_id=s.owner_id AND l.revision_id=s.revision_id
-        WHERE s.owner_id=? AND s.hook_id=? AND l.extension_id=?`).get(owner, state.hook_id ?? TASK_HOOK, extensionId);
        const sharedStudio = sharedStudioItem(state, candidate);
        return { retired: !sharedStudio && !taskItem(owner, state.id), ...(sharedStudio && { sharedStudio }),
          executionAvailability: api.executionAvailability(), owner: ownerView(owner), extension: { id: state.id, name: state.name, hookId: state.hook_id, creationOperationId: state.creation_operation_id },
-        ...(legacy ? { legacySelection: { generation: legacy.generation, revision: view(revision(owner, legacy.revision_id, extensionId)), eligible: false } } : {}),
         creationRevisionId: first?.revision_id ?? null, creationReceipt: first ? { extensionId, revisionId: first.revision_id, draftVersion: 1 } : null,
         catalog: choices(), hostCatalog: host?.catalog ?? { hooks: [] }, draftVersion: state.draft_version,
         revisionId: candidate?.id ?? null, suiteDigest: candidate?.template_id === 'authored' ? stored(candidate)?.pins.suiteDigest ?? null : null,
@@ -1288,10 +1276,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         const original = prior?.miniApp
           ? Object.fromEntries(prior.sourceBundle.programs.map(({ entrypoint, model }) => [entrypoint, model]))
           : prior && !prior.bundle ? { [prior.pins.hook]: prior.pins.modelRef?.digest } : null;
-        const configuredSuccessor = primary === PERSONAL_REVIEW
-          && original?.[PERSONAL_REVIEW] === personalReviewDefinition().pins.modelDigest
-          && models[PERSONAL_REVIEW] === personalReviewDefinition(true).pins.modelDigest;
-        if (!configuredSuccessor && json(original) !== json(models))
+        if (json(original) !== json(models))
           throw new PreparationError('BASE_MODEL_UNSUPPORTED', '/programs/0/model');
       }
        const active = Object.fromEntries(Object.keys(models).map(hook => [hook, api.preparedSelection(owner, hook, extensionId)]));
@@ -1334,7 +1319,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       requireCompatibleSemantics(source, semantics({ target: `PERSONAL:${extensionId}` }));
       const sourceBundle = { ...source, selectionBase, proofVersion: 2 };
       const miniApp = readPersonalMiniApp(extensionId, sourceBundle, artifacts);
-      if (miniApp.bundleDigest !== bundleDigest || miniApp.configDigest !== undefined && !currentReviewSettings(sourceBundle)) conflict();
+      if (miniApp.bundleDigest !== bundleDigest || miniApp.configDigest !== undefined && sourceBundle.preparation !== PREPARATION_PIN) conflict();
       const { programs, ...metadata } = sourceBundle;
       const primary = preparedPrimary(miniApp.manifest), binding = miniApp.bindings[primary];
        const save = () => {
@@ -1452,7 +1437,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         authorize(); abort(signal);
         const { reports } = result;
         const suiteDigest = suiteIdentity(row);
-        const payload = json({ identity: { dependencies: item.pins, ...taskEffectVersions(definition(row)), suiteDigest }, reports });
+        const payload = json({ identity: { dependencies: item.pins, ...TASK_EFFECT_VERSIONS, suiteDigest }, reports });
         if (Buffer.byteLength(payload) > 131072) throw new AppError(413, 'Sample evidence exceeds the host limit.');
         commit(owner, input.extensionId, authorize, () => {
           abort(signal); currentDraft(owner, input);
@@ -1468,7 +1453,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
          const row = currentDraft(owner, input), proof = evidence(owner, input.evidenceId, input.extensionId);
           const item = stored(row);
           requireCompleteExamples(item);
-         if (item?.miniApp?.configDigest !== undefined && !currentReviewSettings(item.sourceBundle)) conflict();
+         if (item?.miniApp?.configDigest !== undefined && item.sourceBundle.preparation !== PREPARATION_PIN) conflict();
          if (item.miniApp) {
            if (item.pins.hook === PERSONAL_REVIEW && unavailableReviewProject(db, owner, item.sourceBundle.programs, item.sourceBundle.cases, item.sourceBundle.params)) conflict();
           requireCompatibleSemantics(item.sourceBundle, semantics({ target: `PERSONAL:${input.extensionId}` }));
@@ -1486,7 +1471,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
          const row = currentDraft(owner, input);
           const item = stored(row);
           requireCompleteExamples(item);
-         if (item?.miniApp?.configDigest !== undefined && !currentReviewSettings(item.sourceBundle)) conflict();
+         if (item?.miniApp?.configDigest !== undefined && item.sourceBundle.preparation !== PREPARATION_PIN) conflict();
          if (item.binding && latestEvidence(row)?.id !== input.evidenceId) conflict();
         if (item.miniApp) {
            if (item.pins.hook === PERSONAL_REVIEW && unavailableReviewProject(db, owner, item.sourceBundle.programs, item.sourceBundle.cases, item.sourceBundle.params)) conflict();
@@ -1522,7 +1507,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         const row = revision(owner, input.revisionId, input.extensionId);
         if (!db.prepare("SELECT 1 FROM extension_history WHERE owner_id=? AND revision_id=? AND operation IN ('operator','activate','rollback')").get(owner, row.id)) conflict();
         const item = stored(row);
-        if (!item || item.legacy || item.binding) conflict();
+        if (!item || item.binding) conflict();
         change(owner, input.generation, row, 'rollback', item.pins.hook);
       }); return api.state(owner, input.extensionId);
     },
@@ -1533,7 +1518,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       if (!proof || proof.identity !== row.identity || proof.suite_identity !== suiteIdentity(row) || Buffer.byteLength(proof.payload) > 131072) return null;
       const view = api.evidence(owner, proof.id, input.extensionId);
       return view.id === proof.id && view.revisionId === row.id
-        && json(view.identity) === json({ dependencies: pins, ...taskEffectVersions(definition(row)), suiteDigest: proof.suite_identity }) ? view : null;
+        && json(view.identity) === json({ dependencies: pins, ...TASK_EFFECT_VERSIONS, suiteDigest: proof.suite_identity }) ? view : null;
     },
     evidence(owner, id, extensionId) {
       draft(owner, extensionId);
@@ -1545,8 +1530,8 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       let originals = [], affectedCases = [], associated = false;
       try {
         const item = stored(row);
-        if (item && !item.legacy && proof.identity === row.identity && proof.suite_identity === suiteIdentity(row)
-            && json(payload.identity) === json({ dependencies: item.pins, ...taskEffectVersions(definition(row)), suiteDigest: proof.suite_identity })) {
+        if (item && proof.identity === row.identity && proof.suite_identity === suiteIdentity(row)
+            && json(payload.identity) === json({ dependencies: item.pins, ...TASK_EFFECT_VERSIONS, suiteDigest: proof.suite_identity })) {
           originals = cases(row); affectedCases = outdatedTagExamples(row); associated = true;
         }
       }
@@ -1563,12 +1548,10 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
             projectName: projectName(scenario.task.projectId) } } : scenario,
             observed: item.report.observed ? { ...item.report.observed, createdTasks: decorate(item.report.observed.createdTasks) } : undefined } };
       });
-      const historical = stored(row)?.legacy === true;
       return { id: proof.id, revisionId: proof.revision_id, kind: row.template_id === 'authored' ? 'authored' : 'prepared',
         ...payload, reports, summary: associated && !affectedCases.length ? evidenceSummary({ reports }, originals.map(item => item.bytes.toString('utf8'))) : null,
-        passed: !affectedCases.length && (historical ? proof.passed === 1 : passing(row, proof)),
-        ...(affectedCases.length && { outdatedTags: { cases: affectedCases, recordedPassed: proof.passed === 1 } }),
-        ...(historical ? { historical: true } : {}) };
+        passed: !affectedCases.length && passing(row, proof),
+        ...(affectedCases.length && { outdatedTags: { cases: affectedCases, recordedPassed: proof.passed === 1 } }) };
     },
     history(owner, before, extensionId) {
       ownerView(owner);
@@ -1602,7 +1585,7 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       const row = revision(owner, revisionId, extensionId);
       requireTask(owner, extensionId);
       const item = stored(row);
-      if (!item || item.legacy) throw new AppError(503, 'The exact saved execution dependencies are unavailable.');
+      if (!item) throw new AppError(503, 'The exact saved execution dependencies are unavailable.');
       if (!availableDefinitions.has(definitionKey(item.pins))) throw new AppError(503, 'The exact saved execution dependencies are unavailable.');
       return { artifactBytes: item.artifactBytes, host: definition(row), pins: item.pins };
     },

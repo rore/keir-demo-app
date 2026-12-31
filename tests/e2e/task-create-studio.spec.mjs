@@ -27,9 +27,9 @@ async function fixture(page, demo, { mismatch = false, corruptPass = false, prop
   await page.getByRole('button', { name: 'Continue as Maya' }).click();
   await expect(page.getByRole('heading', { name: 'The spring collection', exact: true })).toBeVisible();
   const owner = { id: 'maya', name: 'Maya' }, projectId = demo.db.prepare("SELECT id FROM projects WHERE owner_id='maya'").get().id;
-  const source = JSON.stringify({ language: 'keir/2', entrypoint: 'TaskBeforeCreate', steps: [{ id: 'condition', let: { cel: 'arbitraryExpressionThatMustNotBecomeASummary' } }] });
-  const artifact = JSON.stringify({ format: 'keir-artifact/3', entrypoint: 'TaskBeforeCreate', steps: [], sourceDigest: 'synthetic-projection' });
-  const pins = { modelRef: { format: 'keir-dcm/3' }, artifactDigest: digest(artifact), rawSourceDigest: digest(source) };
+  const source = JSON.stringify({ language: 'keir/5', entrypoint: 'TaskBeforeCreate', steps: [{ id: 'condition', let: { cel: 'arbitraryExpressionThatMustNotBecomeASummary' } }] });
+  const artifact = JSON.stringify({ format: 'keir-artifact/6', entrypoint: 'TaskBeforeCreate', steps: [], sourceDigest: 'synthetic-projection' });
+  const pins = { modelRef: { format: 'keir-dcm/6' }, artifactDigest: digest(artifact), rawSourceDigest: digest(source) };
   const revision = id => ({ id, templateId: 'authored', kind: 'authored', suiteDigest: 'suite-' + id, label: 'Unverified label is not rule behavior', pins, provenance: 'customer', extensionId: 'new-task-check', extensionName: 'Client task check' });
   const active = { ...revision('guard-active'), extensionId: 'earlier-check', extensionName: 'Earlier client check' }, draft = revision('guard-draft'), historical = revision('guard-history');
   const selection = { generation: 7, revision: active, eligible: true, approvedEvidenceId: 'proof-active' };

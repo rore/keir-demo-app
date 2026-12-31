@@ -47,7 +47,7 @@ type RelationshipWords = { fact: string; sameObject: string; condition: string; 
 type MiniAppReview = {
   rules: { entrypoint: string; event: string; startedBy?: string; refuses?: Refusal; ifFails: string; notes: string[];
     returns?: { label: string; value: string }[];
-    actions: { does: string; when: Phrase; values: Labelled; unset: string[]; ifNot: string; ifUnknown: string; later: { in: string; sees: string }[] }[];
+    actions: { does: string; when: Phrase; values: Labelled; unset: string[]; ifNot: string; ifUnknown: string; }[];
     handled: { does: string; code: string }[] }[];
   gaps: { kind?: string; rule: string; what: string; checked: boolean }[];
   dependencies?: { outcome: number; mode: "independent" | "linked"; hooks: string[];
@@ -473,7 +473,6 @@ function RuleLimits({ rules }: { rules: MiniAppReview["rules"] }) {
         {rule.actions.map((action, index) => <Fragment key={index}>
           <li>If “{action.does}” does not happen: {action.ifNot}</li>
           <li>If nobody can tell whether “{action.does}” happened: {action.ifUnknown}</li>
-          {action.later.map((link, at) => <li key={at}>{link.in}, if “{action.does}” did not happen: {link.sees}</li>)}
         </Fragment>)}
       </ul></section>)}
     <h4>Good to know</h4>

@@ -7,7 +7,6 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { backup } from 'node:sqlite';
 import { start } from '../../src/server.mjs';
-import { loadDaymarkPreparationPacket, readDaymarkPreparationPacket } from '../../src/preparation-packet.mjs';
 import { createCompiler } from '../../src/compiler.mjs';
 import { readAuthoringConfig } from '../../src/authoring-config.mjs';
 import { createLifecycle } from '../../src/extension-lifecycle.mjs';
@@ -28,6 +27,7 @@ import { createSharedCompletion } from '../../src/shared-completion.mjs';
 import { candidateArgs, programSource, requestTool } from '../fixtures/candidate-wire.mjs';
 import { digest, json, sharedCompletionDefinition, sharedCreatedDefinition } from '../../src/extension-catalog.mjs';
 import { sourceUpdateOffer } from '../fixtures/shared-task-bundle.mjs';
+import { guide } from '../fixtures/scoped-studio.mjs';
 
 function checkInstructions(request, pinned, editing) {
   assert.ok(request.instructions.startsWith(`${pinned}\n\n`));
@@ -77,18 +77,12 @@ function padDiscussion(db, conversationId) {
   }
 }
 
-async function studioPreparationPacket() {
-  const packet = await readDaymarkPreparationPacket();
-  assert.ok(packet, 'The installed authoring SDK must supply the preparation packet.');
-  return packet;
-}
-
 test('missing examples return to the exact proposal without submitting', async ({ page }) => {
   test.setTimeout(120_000);
   const first = 'Create a follow-up when a completed task has both tags.';
   const appended = 'Keep this rule and add the missing examples.';
   const candidate = tagged('&&', { complete: true });
-  const host = await sharedStudioHost({ preparation: await studioPreparationPacket(), proposals: {
+  const host = await sharedStudioHost({ preparation: guide, proposals: {
     [first]: context => {
       const proposal = candidate(context);
       proposal.cases = proposal.cases.filter(({ id }) => id === 'Both' || id === 'Other');
@@ -166,7 +160,7 @@ test('a proposal at the example limit offers revision instead of an impossible a
   test.setTimeout(90_000);
   const request = 'Create a follow-up when a completed task has both tags.';
   const candidate = tagged('&&', { complete: true });
-  const host = await sharedStudioHost({ preparation: await studioPreparationPacket(), proposals: {
+  const host = await sharedStudioHost({ preparation: guide, proposals: {
     [request]: context => {
       const proposal = candidate(context);
       const both = proposal.cases.find(({ id }) => id === 'Both');
@@ -239,7 +233,7 @@ test('unchecked error handling explains the limit and returns to editing without
       program.source = JSON.stringify(source);
       return candidate;
   };
-  const host = await sharedStudioHost({ preparation: await studioPreparationPacket(),
+  const host = await sharedStudioHost({ preparation: guide,
     repairReplies: { [request]: explanation, [edit]: editExplanation },
     proposals: { [request]: linkedWithHandlers('Intake follow-up'), [edit]: linkedWithHandlers('Intake review') } });
   try {
@@ -319,7 +313,7 @@ test('unchecked error handling explains the limit and returns to editing without
 
 test('Personal Studio checks and replaces a native task save rule from the pinned Core packet', async ({ page }) => {
   test.setTimeout(120_000);
-  const preparation = await studioPreparationPacket();
+  const preparation = guide;
   const requests = [], candidates = [], receipts = [];
   const message = 'Add intake notes before saving.';
   const entrypoint = 'TaskBeforeCreate';
@@ -335,7 +329,7 @@ test('Personal Studio checks and replaces a native task save rule from the pinne
       const occupied = currentUserMessage === occupiedRequest;
       const index = occupied ? 0 : texts.indexOf(currentUserMessage);
       assert.ok(index >= 0);
-      const instructions = (await loadDaymarkPreparationPacket(preparation)).instructions;
+      const instructions = preparation.instructions;
        checkInstructions(request, instructions, Boolean(index));
       assert.deepEqual(request.tools.map(tool => tool.name), ['ask_clarification', 'prepare_candidate']);
       const { entries, snapshot, base, isolation, prior, editSource } = currentContext;
@@ -509,8 +503,8 @@ test('Personal Studio checks and replaces a native task save rule from the pinne
 
 test('Studio prepares, checks, and replaces a Team mini-app from the pinned Core packet', async ({ page, browser }) => {
   test.setTimeout(120_000);
-  const preparation = await studioPreparationPacket();
-  const { instructions } = await loadDaymarkPreparationPacket(preparation);
+  const preparation = guide;
+  const { instructions } = preparation;
   const first = 'In this Team project, require notes when someone adds a high-priority task. If the notes are blank, don’t save the task and show “Add handoff notes before saving.” Leave other priorities alone.';
   const second = 'Require those handoff notes for normal-priority tasks too. Keep the same message and leave low-priority tasks alone.';
   const message = 'Add handoff notes before saving.';
@@ -540,7 +534,7 @@ test('Studio prepares, checks, and replaces a Team mini-app from the pinned Core
       const model = declaration.model.digest;
       const unchanged = revision ? JSON.parse(prior.programs[0].source) : null;
       const source = {
-        language: 'keir/3', name: 'handoff-notes', entrypoint, domain: { ...declaration.domain, fingerprint: model },
+        language: 'keir/5', name: 'handoff-notes', entrypoint, domain: { ...declaration.domain, fingerprint: model },
         steps: [{ id: 'blocked', let: { cel: revision
           ? '(input.priority == "high" || input.priority == "normal") && !input.hasNotes'
           : 'input.priority == "high" && !input.hasNotes' } }],
@@ -699,8 +693,8 @@ test('Studio prepares, checks, and replaces a Team mini-app from the pinned Core
 test('ordinary Team Studio checks and replaces an event workflow from the pinned Core packet', async ({ page }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 390, height: 844 });
-  const preparation = await studioPreparationPacket();
-  const { instructions } = await loadDaymarkPreparationPacket(preparation);
+  const preparation = guide;
+  const { instructions } = preparation;
   const hooks = ['TaskCreated', 'TaskCompleted'], authored = [], receipts = [];
   let historical, dispatches = 0;
   const texts = ['Tag intake tasks after save and completion.', 'Use the revised tags for new intake tasks.'];
@@ -948,7 +942,7 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
   const { KEIR_JVM_LOT_FIXTURE: directory, KEIR_JVM_RUNTIME_JAR: runtimeJar } = process.env;
   test.skip(!directory && !runtimeJar, 'Stage the Core JVM lot fixture and runtime JAR.');
   assert.ok(directory && runtimeJar);
-  const preparation = await studioPreparationPacket();
+  const preparation = guide;
   await using adapter = await compileJvmLotHost({ directory, runtimeJar });
   const discover = adapter.discover;
   const isolation = adapter.isolation;
@@ -995,7 +989,7 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
     const { currentContext: { snapshot, base, entries, isolation, prior, priorUnavailable, editSource, semantics: publishedSemantics },
       currentUserMessage, transcript } =
       JSON.parse(request.input.find(item => item.role === 'user').content);
-    const instructions = (await loadDaymarkPreparationPacket(preparation)).instructions;
+    const instructions = preparation.instructions;
      checkInstructions(request, instructions, Boolean(editSource));
      assert.doesNotMatch(request.instructions.slice(instructions.length), /Daymark|includeProjects|excludeProjects/);
     assert.deepEqual(isolation.operations.map(op => op.id), ['lots.receive', 'lots.release']);
@@ -1323,8 +1317,8 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
 test('edition-3 Studio receives the real JVM catalog without a preparation lifecycle', async ({ page }) => {
   const fixture = process.env.KEIR_JVM_FIXTURE;
   test.skip(!fixture, 'Set KEIR_JVM_FIXTURE to the JVM fixture source root.');
-  const preparation = await studioPreparationPacket();
-  const entries = ['conformance/keir-3/dcm-inventory.json', 'examples/node-host/pre-operation/dcm.json'].map(path => {
+  const preparation = guide;
+  const entries = ['conformance/core/dcm-inventory.json', 'examples/node-host/pre-operation/dcm.json'].map(path => {
     const bytes = readFileSync(join(fixture, path));
     const { format, domain, types, entrypoints, capabilities } = JSON.parse(bytes);
     return { format, domain, types, entrypoints, capabilities,
@@ -1355,7 +1349,7 @@ test('edition-3 Studio receives the real JVM catalog without a preparation lifec
       await send(page, `What can ${snapshot} observe?`);
       await expect(page.getByText(`Saw ${snapshot}.`, { exact: true })).toBeVisible();
       const request = requests[index];
-       checkInstructions(request, (await loadDaymarkPreparationPacket(preparation)).instructions, false);
+       checkInstructions(request, preparation.instructions, false);
       expect(JSON.parse(request.input.at(-1).content).currentContext).toEqual({
         snapshot, status: 'COMPLETE', entries: currentEntries, semantics: describeCatalog(currentEntries), preparation: 'UNAVAILABLE',
       });
@@ -2401,7 +2395,7 @@ for (const width of [1440, 390]) test(`Team late pre-Confirm snapshot cannot reo
   await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
   let dropReply = false, releaseCompile;
   const staleHeld = Promise.withResolvers(), staleRelease = Promise.withResolvers();
-  const host = await sharedStudioHost({ preparation: await studioPreparationPacket(), lost: () => dropReply });
+  const host = await sharedStudioHost({ preparation: guide, lost: () => dropReply });
   const studio = `${host.origin}/api/shared-studio/${encodeURIComponent(`TEAM:${host.team.id}`)}`;
   const saved = page.getByRole('region', { name: 'Saved draft' });
   const confirm = page.getByRole('button', { name: 'Confirm and check' });
@@ -2557,7 +2551,7 @@ test('an unrelated later receipt cannot settle a lost Confirm; exact paged histo
 for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390]) {
   test(`${scope} at ${width}: shared Studio exact offer, separate activation and native effect`, async ({ browser }, testInfo) => {
     const lost = scope === 'PERSONAL' && width === 1440;
-    const host = await sharedStudioHost({ ...(lost && { preparation: await studioPreparationPacket() }), lost, loseWrite: true });
+    const host = await sharedStudioHost({ ...(lost && { preparation: guide }), lost, loseWrite: true });
     const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 1000 }, hasTouch: width === 390 });
     const page = await context.newPage();
     try {
@@ -2984,7 +2978,7 @@ test('a refused read while a draft is being saved still warns against confirming
 for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: switch between the live rule and a pending proposal after text replies`, async ({ page }) => {
   test.setTimeout(90_000);
   const falseSave = 'I saved and checked the renamed rule.';
-  const host = await sharedStudioHost({ preparation: await studioPreparationPacket(), replies: { ok: falseSave } });
+  const host = await sharedStudioHost({ preparation: guide, replies: { ok: falseSave } });
   try {
     await enter(page, host, scope);
     const proposal = page.getByRole('region', { name: 'Current proposal' });
@@ -3156,7 +3150,7 @@ for (const scope of ['PERSONAL', 'TEAM']) test(`${scope}: switch between the liv
 });
 
 test('older messages keep their anchor and typed offer facts support a scoped edit', async ({ page }) => {
-  const host = await sharedStudioHost({ preparation: await studioPreparationPacket() });
+  const host = await sharedStudioHost({ preparation: guide });
   try {
     await enter(page, host, 'TEAM');
     await send(page, followUpRequest);
@@ -3310,7 +3304,7 @@ test('Task view distinguishes failed changes from an earlier proposal and puts r
       return: { record: { visible: { cel: 'shown' }, sectionId: { cel: 'shown ? "open-tasks" : ""' },
         reason: { cel: 'shown ? "Still open" : ""' } } },
     });
-    const source = JSON.stringify({ ...JSON.parse(program), language: 'keir/4', params: { type: params, defaults: { excludedProjects: [] } } });
+    const source = JSON.stringify({ ...JSON.parse(program), language: 'keir/5', params: { type: params, defaults: { excludedProjects: [] } } });
     return { snapshot, base, programs: [{ model: model.digest, entrypoint, source }],
       agreement: { outcomes: [ask], exclusions: [] },
       view: { entrypoint, sectionField: 'sectionId', sections: [{ id: 'open-tasks', label: 'Open tasks' }] },
@@ -3324,7 +3318,7 @@ test('Task view distinguishes failed changes from an earlier proposal and puts r
       })),
     };
   }
-  const host = await sharedStudioHost({ preparation: await studioPreparationPacket(),
+  const host = await sharedStudioHost({ preparation: guide,
     proposals: { [ask]: candidate, [mismatch]: context => candidate(context, true), [malformed]: context => ({ ...candidate(context), cases: [] }) },
     replies: { [unsupported]: refusal, [explore]: suggestion, [question]: explanation } });
   try {

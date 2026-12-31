@@ -21,13 +21,13 @@ function vectorBytes(vector) {
   return bytes;
 }
 
-test('exact Core assets produce the expected shared preflight dispositions for all 45 raw vectors', () => {
+test('exact Core assets produce the expected shared preflight dispositions for every raw vector', () => {
   const { files } = JSON.parse(read('provenance.json'));
   for (const [file, { sha256 }] of Object.entries(files)) {
     assert.equal(createHash('sha256').update(read(file)).digest('hex'), sha256, file);
   }
   const { vectors } = JSON.parse(read('scenario-vectors.json'));
-  assert.equal(vectors.length, 45);
+  assert.equal(vectors.length, 51);
   for (const vector of vectors) {
     const bytes = vectorBytes(vector);
     if (['lexical', 'structural', 'byte-fields'].includes(vector.expect)) {

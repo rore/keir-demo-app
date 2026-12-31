@@ -6,10 +6,9 @@ import { openData, taskService } from '../src/data.mjs';
 import { ruleName } from '../src/extension-lifecycle.mjs';
 import { teamProjectService } from '../src/team-native.mjs';
 import { beforeCreateOffer, correction } from './fixtures/shared-before-create.mjs';
-import { openStudio, preparingPacket, studioInput, studioPath, textReply, until } from './fixtures/scoped-studio.mjs';
+import { guide, openStudio, preparingGuide, studioInput, studioPath, textReply, until } from './fixtures/scoped-studio.mjs';
 import { followUpCandidate, linkedReviewCandidate, tagged, twoEventCandidate } from './fixtures/shared-studio-host.mjs';
 import { candidateArgs, requestTool } from './fixtures/candidate-wire.mjs';
-import { readDaymarkPreparationPacket } from '../src/preparation-packet.mjs';
 import { digest, json } from '../src/extension-catalog.mjs';
 import { miniAppEligible, readTeamMiniApp } from '../src/mini-app-native-check.mjs';
 
@@ -28,7 +27,7 @@ function notesCandidate({ snapshot, base, entries }) {
 }
 const proposals = { 'either tag': tagged('||'), 'both tags': tagged('&&'), 'follow up': context => followUpCandidate(context, 'Initial check'), 'linked review': linkedReviewCandidate, 'require notes': notesCandidate, 'two events': twoEventCandidate };
 
-async function open(t, scope, { preparation = preparingPacket, fetchImpl, exampleClock } = {}) {
+async function open(t, scope, { preparation = preparingGuide, fetchImpl, exampleClock } = {}) {
   const db = openData(':memory:'), contexts = [];
   const { app, login } = await openStudio(db, { authoring: { config, preparation, exampleClock, fetchImpl: fetchImpl ?? (async (_, { body }) => {
     const { currentContext, currentUserMessage } = JSON.parse(JSON.parse(body).input.find(item => item.role === 'user').content);
@@ -147,7 +146,7 @@ test('one Team Send can correct a declared link and check the three-part task ru
   const matchingRequest = 'Revise the linked-task save check and keep the completion dependency.';
   const nearMissRequest = 'Revise the linked-task save check without the completion dependency.';
   let calls = 0;
-  const f = await open(t, 'TEAM', { preparation: await readDaymarkPreparationPacket(), exampleClock: () => 0, async fetchImpl(_, { body }) {
+  const f = await open(t, 'TEAM', { preparation: guide, exampleClock: () => 0, async fetchImpl(_, { body }) {
     calls++;
     const request = JSON.parse(body);
     assert.match(request.instructions, /name only the events needed for that outcome/);
@@ -182,7 +181,7 @@ test('one Team Send can correct a declared link and check the three-part task ru
     completion.source = JSON.stringify(gate);
     const model = context.entries.find(entry => entry.entrypoints.TaskBeforeCreate);
     candidate.programs.unshift({ entrypoint: 'TaskBeforeCreate', model: model.model.digest,
-      source: JSON.stringify({ language: 'keir/3', name: 'exhibit-due', entrypoint: 'TaskBeforeCreate',
+      source: JSON.stringify({ language: 'keir/5', name: 'exhibit-due', entrypoint: 'TaskBeforeCreate',
         domain: { ...model.domain, fingerprint: model.model.digest },
         steps: [{ id: 'blocked', let: { cel: '"exhibit" in input.tags && !input.hasDueDate' } }],
         return: { record: { decision: { cel: 'blocked ? "DENY" : "ALLOW"' }, message: { literal: refused } } } }) });

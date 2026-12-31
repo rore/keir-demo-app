@@ -5,7 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync,
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-test('a forced-autocrlf checkout preserves the retained byte pins', async t => {
+test('a forced-autocrlf checkout preserves the byte-pinned files', async t => {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const tools = join(root, '.tools');
   mkdirSync(tools, { recursive: true });
@@ -21,8 +21,8 @@ test('a forced-autocrlf checkout preserves the retained byte pins', async t => {
     assert.equal(result.status, 0, result.stderr?.toString() || result.error?.message);
     return result.stdout;
   };
-  const bytePinned = ['extensions/task-effect/numeric/dcm.json', 'extensions/task-effect/retained/dcm.json',
-    'vendor/keir-verification/scenario-v4.schema.json', 'vendor/compiler-0.5.0-notices/THIRD-PARTY.txt'];
+  const bytePinned = ['extensions/task-effect/dcm.json', 'extensions/task-impact/artifact.json',
+    'vendor/keir-verification/scenario.schema.json', 'vendor/keir-verification/scenario-lexical.mjs'];
   const originals = new Map(bytePinned.map(path => [path, git(root, 'show', 'HEAD:' + path)]));
   for (const [path, bytes] of originals) {
     mkdirSync(dirname(join(checkout, path)), { recursive: true });

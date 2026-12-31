@@ -1,12 +1,13 @@
 # Package versions
 
-Daymark installs these independently packaged Keir builds from `vendor/`. They are builds of Keir's `main` branch, not [releases](https://github.com/rore/keir-core/releases). They contain features that aren't released yet, such as Task views' read-only rules and settings.
+Daymark installs these independently packaged Keir builds from `vendor/`. They are builds of Keir's `main` branch, not [releases](https://github.com/rore/keir-core/releases) yet.
 
 | Installed package | Provenance and checksums |
 | --- | --- |
-| `keir-runtime-node-0.6.0-review-text.tgz` | [Runtime](../vendor/keir-0.6.0-review-text-provenance.json) |
-| `keir-authoring-0.1.3-semantics-compatibility.tgz` | [SDK, compiler and assistant instructions](../vendor/keir-authoring-0.1.3-semantics-compatibility-provenance.json) |
+| `keir-runtime-node-0.6.0.tgz` | [Runtime](../vendor/keir-runtime-provenance.json) |
+| `keir-runtime-java-0.6.0.jar` | Used only by the tests of a Java host. `scripts/stage-ci-jvm-fixtures.sh` checks its digest. |
+| `keir-authoring-0.2.0.tgz` | [SDK, compiler and assistant instructions](../vendor/keir-authoring-provenance.json) |
 
-The assistant's instructions and the compiler come with the SDK package. Task views use the `keir-dcm/6` model format if they rank tasks, and `keir-dcm/5` otherwise. In your own application, use [the formats that Keir recommends](https://github.com/rore/keir-core/blob/main/docs/specs/compiler-artifact.md#source-and-artifact-identity). Saved rules keep the versions they were approved with.
+The assistant's instructions and the compiler come with the SDK package. Rules use [the formats that Keir specifies](https://github.com/rore/keir-core/blob/main/docs/specs/compiler-artifact.md#source-and-artifact-identity).
 
 See [Run Daymark](running.md) for setup and the [test guide](../tests/README.md) to verify the installed packages.

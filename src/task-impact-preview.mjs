@@ -43,7 +43,7 @@ const source = Buffer.from(json({
 export const manualTaskTagSource = () => ({ modelBytes: Buffer.from(model), sourceBytes: Buffer.from(source) });
 
 export const manualTaskTagApproval = Object.freeze({
-  revision: 'daymark.manualTaskTag/1', artifactDigest: 'sha256:68f4f0cf580a569062de2d4999700b1cc17ac0ee18616f104c8d7a593ce11d51',
+  revision: 'daymark.manualTaskTag/1', artifactDigest: 'sha256:3c0ec366650a3e826bfe15b927bfa4315db138ebdd0a2342dbe301bc07f5aed2',
   modelDigest: 'sha256:edfb718e1145babdccfd22657db488869ae7849b9415dd5dfdcf7ef4b4917d6a',
   consumer: 'daymark.manualTaskTag/1', capability, version, semantics: 'daymark.selected-task-native-tags/1',
 });

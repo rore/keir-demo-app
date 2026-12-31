@@ -10,7 +10,7 @@ import { addProjectDeletion, addTeamProjects, addTeamCapabilities, teamProjectSe
 import { createTeamRuntime, installTeamRevision } from '../src/team-runtime.mjs';
 import { compileTeamFixture } from '../scripts/team-native-fixture.mjs';
 import { createTeamCapability } from '../src/team-capability.mjs';
-import { restoreSavedCore } from './fixtures/saved-core-0.3.0.mjs';
+import { restoreSavedRules, savedRules } from './fixtures/saved-rules.mjs';
 
 let assets;
 before(async () => { assets = await compileTeamFixture(); });
@@ -36,7 +36,7 @@ async function populated15(t) {
       db.prepare('INSERT INTO extension_selections(owner_id,hook_id,generation) VALUES (?,?,0)').run(id, hook);
   }
   db.exec('INSERT INTO authoring_budget VALUES (1,321); PRAGMA user_version=15');
-  restoreSavedCore(db, JSON.parse(readFileSync(new URL('./fixtures/saved-core-0.4.0.json', import.meta.url))));
+  restoreSavedRules(db, await savedRules());
   const projectId = randomUUID(), empty = randomUUID(), now = '2026-01-02T03:04:05.678Z';
   for (const id of [projectId, empty]) {
     db.prepare("INSERT INTO projects(id,owner_id,name,created_at,updated_at,mode) VALUES (?,'maya','Saved Team',?,?,'TEAM')").run(id, now, now);

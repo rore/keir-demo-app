@@ -26,14 +26,13 @@ function comparison(source) {
       + (after && name === 'extension_selections' ? 'legacy_extension_selections' : name) + ' ORDER BY rowid').all();
   });
 }
-test('Stage A cutover preserves old rows, historical proof, and the definitive receipt', async t => {
+test('Stage A cutover preserves old rows and the definitive receipt', async t => {
   const path = disposable(t), old = new DatabaseSync(path, { readOnly: true });
   assert.equal(old.prepare('PRAGMA user_version').get().user_version, 12);
   const queries = comparison(old), prior = queries.map(query => query(old));
   const selections = old.prepare('SELECT * FROM extension_selections ORDER BY rowid').all();
-  const selected = selections.find(row => row.revision_id), identity = JSON.parse(selected.binding_pins);
+  const selected = selections.find(row => row.revision_id);
   const { extension_id: extensionId } = old.prepare('SELECT extension_id FROM extension_revision_links WHERE revision_id=?').get(selected.revision_id);
-  const legacyArtifact = old.prepare('SELECT artifact FROM extension_authored WHERE revision_id=?').get(selected.revision_id).artifact;
   old.close();
 
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -50,15 +49,8 @@ test('Stage A cutover preserves old rows, historical proof, and the definitive r
         ['leo', 'maya', 'sam'].map(owner => [owner, null, 0, null]));
       const item = lifecycle.state(selected.owner_id, extensionId);
       assert.equal(item.retired, true);
-      assert.equal(item.legacySelection.eligible, false);
-      assert.equal(item.legacySelection.revision.id, selected.revision_id);
       assert.equal(item.selection.revision, null);
-      const source = lifecycle.source(selected.owner_id, selected.revision_id, extensionId);
-      assert.deepEqual(Buffer.from(source.artifact), Buffer.from(legacyArtifact));
-      const proof = lifecycle.evidence(selected.owner_id, identity.approvedEvidenceId, extensionId);
-      assert.equal(proof.historical, true);
-      assert.equal(proof.passed, true);
-      assert.throws(() => lifecycle.execution(selected.owner_id, selected.revision_id, extensionId), { status: 410 });
+      assert.throws(() => lifecycle.execution(selected.owner_id, selected.revision_id, extensionId));
       const effect = taskEffectService(db);
       const receipts = db.prepare('SELECT * FROM task_effect_receipts ORDER BY rowid').all();
       assert.deepEqual(receipts.map(row => row.effect), ['CONFIRMED', 'CONFIRMED', 'NONE']);

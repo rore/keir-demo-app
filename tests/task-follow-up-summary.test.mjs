@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { createCompiler } from '../src/compiler.mjs';
-import { loadHost, readDefinitionForPins } from '../src/extension-catalog.mjs';
+import { loadHost } from '../src/extension-catalog.mjs';
 import { taskEffectSyntax } from '../src/task-effect-simulation.mjs';
 import { taskRuleDescription } from '../src/task-rule-description.mjs';
 
@@ -15,10 +15,6 @@ const expected = { coverage: 'complete', hook: 'TaskCompleted',
     projectId: { kind: 'taskField', step: 'source', field: 'projectId' },
     title: { kind: 'title', step: 'source', suffix: ' - follow up' },
   } } };
-const capturedArtifact = JSON.parse(fixture.artifact);
-const capturedHost = readDefinitionForPins({ ...host.pins, compiler: capturedArtifact.compiler,
-  modelDigest: capturedArtifact.modelRef.digest, modelRef: capturedArtifact.modelRef, adapter: 'native-task-effect/2',
-  packageIntegrity: 'sha512-4Rxkk3sbguL7B8e438xEAZiQhmIYul2wvn3ZAAPaKtZsm/6Bpom9UhQGW9IA/zu4VHrtMaX5fM/kWNNeKx6nJg==' });
 const digest = value => 'sha256:' + createHash('sha256').update(value).digest('hex');
 function jsonRule() {
   const source = JSON.parse(taskEffectSyntax(host));
@@ -38,16 +34,14 @@ async function compile(source) {
   return JSON.parse(Buffer.from(result.artifact).toString());
 }
 
-test('captured YAML retains its original proof while current YAML and JSON produce the same follow-up facts', async () => {
+test('saved YAML matches its digests, and YAML and JSON produce the same follow-up facts', async () => {
   assert.equal(digest(fixture.source), fixture.pins.rawSourceDigest);
   assert.equal(digest(fixture.artifact), fixture.pins.artifactDigest);
   const captured = JSON.parse(fixture.artifact);
   assert.equal(captured.sourceDigest, fixture.pins.compiledSourceDigest);
-  assert.deepEqual(taskRuleDescription(captured, capturedHost), expected);
-  const currentSource = fixture.source.replace('language: keir/2', 'language: keir/3').replace("version: '4'", "version: '6'")
-    .replace(captured.modelRef.digest, host.pins.modelDigest);
-  const artifact = await compile(currentSource);
-  assert.equal(artifact.format, 'keir-artifact/4');
+  assert.deepEqual(taskRuleDescription(captured, host), expected);
+  const artifact = await compile(fixture.source);
+  assert.deepEqual(artifact, captured);
   assert.deepEqual(await compile(jsonRule()), artifact);
   assert.deepEqual(taskRuleDescription(artifact, host), expected);
 });
@@ -73,6 +67,6 @@ test('the follow-up recognizer resolves prior let aliases and rejects unsupporte
   ]) {
     const artifact = JSON.parse(fixture.artifact);
     change(artifact);
-    assert.notEqual(taskRuleDescription(artifact, capturedHost).coverage, 'complete');
+    assert.notEqual(taskRuleDescription(artifact, host).coverage, 'complete');
   }
 });

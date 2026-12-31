@@ -34,7 +34,7 @@ export function searchOrder(criteria: SearchCriteria, first = true) {
 }
 type Settings = {
   revisionId: string; version: number; draftVersion: number; generation: number; isLive: boolean; excludedProjects: string[];
-  evidenceId?: string; canUseSaved: boolean; editable: boolean;
+  evidenceId?: string; canUseSaved: boolean;
   criteria?: SearchCriteria;
   rankDirection?: "asc" | "desc";
   projects: { id: string; name: string; available: boolean }[];
@@ -600,7 +600,7 @@ function TaskViewVersions({ view, ownerId, refresh, request, openTask, completeT
            path: "settings-use", apply: true, body: { revisionId: exactSettings.revisionId, evidenceId: exactSettings.evidenceId,
              draftVersion: exactSettings.draftVersion, generation: exactSettings.generation },
          })}>Use this view</button>}
-        {exactSettings?.editable && <button ref={settingsButton} type="button" className="quiet-button" aria-expanded={editing} disabled={editing || restoring || restoreBusy || !!savedOperation}
+        {exactSettings && <button ref={settingsButton} type="button" className="quiet-button" aria-expanded={editing} disabled={editing || restoring || restoreBusy || !!savedOperation}
           onClick={() => setEditing(true)}>Edit view settings</button>}
          {status && !savedOperation && <p ref={actionStatus} tabIndex={-1} role="status">{status}</p>}
          {editing && exactSettings && <TaskViewSettings key={`settings:${exactSettings.revisionId}:${exactSettings.generation}`} settings={exactSettings}

@@ -1,19 +1,19 @@
 import { test, expect } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { daymarkSemantics } from '../../src/host-semantics.mjs';
-import { readDaymarkPreparationPacket } from '../../src/preparation-packet.mjs';
 import { teamProjectService } from '../../src/team-native.mjs';
+import { guide } from '../fixtures/scoped-studio.mjs';
 import { clickConfirm, openTechnicalDetails, showConversation, showRule } from '../fixtures/studio-review.mjs';
 import { followUpCandidate, followUpRequest, linkedReviewCandidate, sharedStudioHost, tagged } from '../fixtures/shared-studio-host.mjs';
 
 // A person who has never seen Daymark's customizations: what they read, and what each action leaves behind.
-// The host-written review comes from the pinned Core packet; only the assistant's replies are scripted.
+// The host-written review comes from Keir's installed guide; only the assistant's replies are scripted.
 const either = 'When I complete a task tagged client or due-soon, add a thank-you note.', both = 'Only when a task has both tags.';
 const linked = 'Add a linked intake check and keep the task open until it is done.', toLeo = 'Assign the intake check to Leo.';
 async function open(page, width) {
   test.setTimeout(120_000);
   await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
-  const host = await sharedStudioHost({ preparation: await readDaymarkPreparationPacket(),
+  const host = await sharedStudioHost({ preparation: guide,
     proposals: { [either]: tagged('||', { complete: true }), [both]: tagged('&&', { complete: true }),
       [linked]: linkedReviewCandidate, [toLeo]: context => linkedReviewCandidate(context, { assignee: 'leo', extraTask: false }) } });
   await page.goto(host.origin);
@@ -53,7 +53,7 @@ test('an admin can recover a refused linked task without replaying the rule', as
   test.setTimeout(90_000);
   const request = 'Add a linked review with the original title, prefixed by Review, and wait for it before completing.';
   let retained = true;
-  const host = await sharedStudioHost({ preparation: await readDaymarkPreparationPacket(),
+  const host = await sharedStudioHost({ preparation: guide,
     semantics(scope) {
       const current = daymarkSemantics(scope);
       return retained && scope.target.startsWith('TEAM:') ? { ...current, version: 1, compatibleWith: [0] } : current;
@@ -197,7 +197,7 @@ test('Team due-date comparison names the field and the missing prior value in bo
     expected.find(result => result.step === 'Child').facts.dueAt = dueAt;
     return next;
   };
-  const host = await sharedStudioHost({ preparation: await readDaymarkPreparationPacket(),
+  const host = await sharedStudioHost({ preparation: guide,
     proposals: { [linked]: context => {
       const candidate = linkedReviewCandidate(context);
       const facts = candidate.cases[0].expected.find(result => result.step === 'Save').facts;

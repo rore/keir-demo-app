@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { mock } from 'node:test';
+import { deserialize } from 'node:v8';
 
 const runtime = await import('@keir/runtime-node');
 const boundModels = [];
@@ -16,7 +18,7 @@ const { openData } = await import('../../src/data.mjs');
 const { createLifecycle } = await import('../../src/extension-lifecycle.mjs');
 const { admitTaskDraft } = await import('./task-authoring.mjs');
 const { seedTaskEffectBinding } = await import('./task-effect-schema.mjs');
-const { restoreSavedCore } = await import('./saved-core-0.3.0.mjs');
+const { restoreSavedRules } = await import('./saved-rules.mjs');
 const db = openData(':memory:');
 let app;
 try {
@@ -85,15 +87,15 @@ try {
   assert.equal(outcome.statusCode, 200, outcome.body);
   assert.equal(outcome.json().state, 'NO_BINDING');
   assert.equal(db.prepare('SELECT count(*) AS n FROM task_effect_receipts').get().n, 0);
-  // Selected guards bind lazily to their own model, not eagerly to the new authoring default.
-  restoreSavedCore(db, JSON.parse(readFileSync(new URL('./saved-core-0.4.0.json', import.meta.url))));
+  // A selected rule binds its own model when it is first used.
+  restoreSavedRules(db, deserialize(readFileSync(join(process.argv[2], 'rules.bin'))));
   const beforeGuard = Object.fromEntries(['tasks', 'task_events', 'task_effect_receipts'].map(table =>
     [table, db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()]));
   const blocked = await request('POST', '/api/tasks', { ...auth, body: { projectId: projects.json()[0].id, title: 'Unavailable selected guard' } });
   assert.equal(blocked.statusCode, 503, blocked.body);
   assert.equal(blocked.json().code, 'CHECK_UNAVAILABLE');
   assert.equal(blocked.json().state, 'NOT_CREATED');
-  assert.deepEqual(personalVersions(), ['6', '5'], 'both Personal bindings reject; the guard uses its exact retained selection');
+  assert.deepEqual(personalVersions(), ['6', '6'], 'both Personal bindings reject');
   for (const [table, rows] of Object.entries(beforeGuard)) assert.deepEqual(db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all(), rows);
   console.log('binding unavailable: review visible; activation and rollback refused; disable and native CRUD available');
 } finally {

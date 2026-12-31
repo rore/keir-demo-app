@@ -1,0 +1,71 @@
+{
+  "repository": "https://github.com/rore/keir-core",
+  "revision": "9080d3e9f7a648041c214882787aa841758b723c",
+  "sourceTree": "3c7bac43ff3f37bdf908323cdabd032be39953e0",
+  "release": null,
+  "package": "@keir/runtime-node",
+  "version": "0.6.0",
+  "archive": "keir-runtime-node-0.6.0.tgz",
+  "sha256": "sha256:a5fe62c08ad09629c0d3249546c4c3ebe6564c8c9f3d80e9a4be858adcba0ea1",
+  "integrity": "sha512-7cvbHZfLZhZ+jFvpBK2QmFzQz39aRsF9BNtAiYA6pSqJoztmMNYCI7d9bnXZlE2ejWbPvCA9wQgT/IJk5f7gng==",
+  "files": [
+    {
+      "path": "LICENSE",
+      "sha256": "sha256:1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6"
+    },
+    {
+      "path": "README.md",
+      "sha256": "sha256:70a4a439fffae223c292aaad9344b0ee509e3b10b3af5a5da1aca236504ba6c8"
+    },
+    {
+      "path": "package.json",
+      "sha256": "sha256:0b7254018485e71d0c84c74bd50205cf18d4ab734c16e55f3d83d797a4a90cfe"
+    },
+    {
+      "path": "src/UNICODE-LICENSE.txt",
+      "sha256": "sha256:8437ba5f4e4c8ae0268c3df5cf106006f2d045ff3452eedd1f27e8eb26c5f327"
+    },
+    {
+      "path": "src/canonical.js",
+      "sha256": "sha256:4789fa540125f571fb586a95f3c564d78a8364e6a091d6e1608c001c377cf4f7"
+    },
+    {
+      "path": "src/cel.js",
+      "sha256": "sha256:1944fa39c3c151499c7327c12cc0f7bb01404ca023fb853e1c816d7057e19aca"
+    },
+    {
+      "path": "src/index.js",
+      "sha256": "sha256:bfe82a23b73bc1593c752b59ebc3b4eb6c7a08c8b7d56090d9e3bf5339cb926c"
+    },
+    {
+      "path": "src/mini-app.js",
+      "sha256": "sha256:c8e4b210e1291740c952df26ea06ddaeab5fb880be7209084213b3b28db7d12e"
+    },
+    {
+      "path": "src/model.js",
+      "sha256": "sha256:e7a654cb27fee4efb4fa291114e091da24a93f8d7ffc9b09fd5119f12e260981"
+    },
+    {
+      "path": "src/numeric.js",
+      "sha256": "sha256:d4cfa0c3e38c368546d6274d02ce19901f55b058ce6d7120c91ae46bf5e82a53"
+    },
+    {
+      "path": "src/review-text.js",
+      "sha256": "sha256:b73c14593daa3b2a1bc246700fcce30b62e8a7279d17a3c48825245e6c6c7ab9"
+    },
+    {
+      "path": "src/unicode-15.1.json",
+      "sha256": "sha256:5964cd2cb329734d554c970b691e6795ce3bc9963c163ee3ac93514884ee5ac3"
+    },
+    {
+      "path": "src/validation.js",
+      "sha256": "sha256:685cd66df627b5016f6d53ea3be551d01beacbf6308719125cbe91e151d00b4e"
+    }
+  ],
+  "environment": {
+    "celJava": "0.14.0",
+    "celNode": "0.6.1",
+    "protobufJava": "4.35.1",
+    "protobufNode": "2.6.2"
+  }
+}

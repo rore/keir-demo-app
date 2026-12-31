@@ -10,14 +10,14 @@ import { createTaskCreateGuard } from './task-create-guard.mjs';
 import { createTeamRuntime } from './team-runtime.mjs';
 import { taskAccess, teamProjectService } from './team-native.mjs';
 import { createTeamCapability } from './team-capability.mjs';
-import { TASK_HOOK, TASK_EVENT_HOOKS, personalReviewDefinition } from './extension-catalog.mjs';
+import { TASK_HOOK, TASK_EVENT_HOOKS } from './extension-catalog.mjs';
 import { createLifecycle, sharedStudioCreationHash, UNNAMED } from './extension-lifecycle.mjs';
 import { createAuthoringService, AUTHORING_CODES } from './authoring-service.mjs';
 import { authoringChoices } from './authoring-config.mjs';
 import { assertAuthoringSettingsLocation, createAuthoringSettings } from './authoring-settings.mjs';
 import { createSharedCompletion } from './shared-completion.mjs';
 import { BUNDLE_MANIFEST, COMPOSED_MANIFEST } from './shared-task-bundle.mjs';
-import { loadDaymarkPreparationPacket, loadPersonalReviewPacket } from './preparation-packet.mjs';
+import { loadPreparationPacket, readPackagedPreparationPacket } from '@keir/authoring/preparation-packet';
 import { daymarkCaseFacts, daymarkFeasibilityCatalog, daymarkExampleWords, daymarkNames, daymarkPublishedDefinition, daymarkTeamMembers,
   mentionedPersonalReviewProjects } from './feasibility-catalog.mjs';
 import { rankedCollectionIsolation, personalGuardIsolation, personalMiniAppIsolation, teamNestedIsolation, teamMiniAppIsolation, validateTeamMiniAppSize } from './mini-app-native-check.mjs';
@@ -68,9 +68,8 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
   const effects = createTaskDispatcher({ db, lifecycle, guard });
   app.decorate('semanticsInUse', () => semanticsInUse(db, scopedSemantics, miniAppHost));
   const settings = createAuthoringSettings({ file: authoringSettingsFile, config: authoring.config });
-  const preparationPacket = await loadDaymarkPreparationPacket(authoring.preparation);
-  const reviewPacket = await loadPersonalReviewPacket();
-  const preparationFor = scope => reviewScope(scope).personalReview ? reviewPacket : preparationPacket;
+  const preparationPacket = authoring.preparation === undefined
+    ? await loadPreparationPacket(await readPackagedPreparationPacket() ?? {}) : authoring.preparation;
   const confirmMiniApp = ({ actor, target, proposal, authorize, controls }) => target.startsWith('TEAM:')
     ? capability.confirmPreparedMiniApp(actor, target.slice('TEAM:'.length), proposal, authorize, controls)
     : lifecycle.confirmPreparedMiniApp(actor, target.slice('PERSONAL:'.length), proposal, authorize, controls);
@@ -81,10 +80,8 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
       const selected = revisionId ? lifecycle.source(actor, revisionId, id) : null;
       if ((selected?.pins ?? state.draft?.pins)?.format !== PREPARED_MINI_APP) return { unavailable: true };
       const { agreement, programs, cases, view, params } = (selected ?? lifecycle.source(actor, state.draft.id, id)).sourceBundle;
-      const retainedTaskView = view?.entrypoint === PERSONAL_REVIEW && programs.length === 1
-        && programs[0].model === personalReviewDefinition().pins.modelDigest;
       return { draftVersion: state.draftVersion, agreement, programs, cases, ...(view && { view }),
-        ...(params !== undefined && { params }), ...(retainedTaskView && { retainedTaskView: true }) };
+        ...(params !== undefined && { params }) };
     }
     return capability.preparedPrior(actor, target.slice('TEAM:'.length), authorize, revisionId);
   };
@@ -123,7 +120,7 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     } }),
   };
   const ai = createAuthoringService({ db, lifecycle, ...authoring, config: settings.config, teamCapability: capability,
-    sharedCompletionCompiler: compiler ?? null, preparationPacket, preparationFor, preparationAdapter });
+    sharedCompletionCompiler: compiler ?? null, preparationPacket, preparationAdapter });
   const closedLegacyIssuance = () => { throw new AppError(409, 'Start or revise a customization in Shared Studio. Earlier work is still available to read.'); };
   let sharedDrain, sharedAfter = 0, createdAfter = 0, sharedRequested = false, closing = false;
   function wakeShared() {
