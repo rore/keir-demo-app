@@ -19,6 +19,9 @@ export function createTaskImpactRuns({ db, dispatchEnabled = false, now = Date.n
   const receiptByKey = db.prepare('SELECT facts FROM task_impact_receipts WHERE operation_key=?');
   const setStatus = db.prepare('UPDATE task_impact_runs SET status=? WHERE id=?');
   const currentClaim = id => targetWithStatus.get(id, 'CLAIMED');
+  function check(authorize) {
+    if (authorize() === false) throw new AppError(403, 'Tag run access is unavailable.');
+  }
 
   function find(owner, id) {
     if (typeof id !== 'string' || !runIdPattern.test(id)) throw missing();
@@ -34,18 +37,20 @@ export function createTaskImpactRuns({ db, dispatchEnabled = false, now = Date.n
     catch (error) { if (error instanceof AppError && error.status === 404) return null; throw error; }
   }
   function read(owner, id, authorize) {
-    authorize();
+    check(authorize);
     const { plan, status } = load(owner, id);
     return {
       id, status: status === 'RUNNING' && !active.has(id) ? 'PAUSED' : status, expiresAt: plan.expiresAt,
-      canDispatch: dispatchEnabled && plan.expiresAt > now() && same(plan.approval, manualTaskTagApproval),
+      canDispatch: dispatchEnabled && !!targetWithStatus.get(id, 'WAITING') && plan.expiresAt > now()
+        && same(plan.approval, manualTaskTagApproval),
       canReconcile: !active.has(id) && !!currentClaim(id),
       targets: targetsFor.all(id).map(({ position, status, outcome }) => {
         const reviewed = plan.targets[position];
         const task = readTarget(owner, reviewed.record.id);
         const result = outcome && JSON.parse(outcome);
-        return { position, status, ...(task && { title: task.title, before: reviewed.record.tags, after: reviewed.after }), result: result?.result ?? null,
-          effect: result?.effect ?? null };
+        return { position, status, ...(task && { title: task.title, before: reviewed.record.tags, after: reviewed.after }),
+          result: result?.result ?? (status === 'CLAIMED' ? 'UNKNOWN' : null),
+          effect: result?.effect ?? (status === 'CLAIMED' ? 'UNKNOWN' : null) };
       }),
     };
   }
@@ -60,6 +65,18 @@ export function createTaskImpactRuns({ db, dispatchEnabled = false, now = Date.n
     ));
     previews.set(id, structuredClone({ ...preview, expiresAt: now() + 5 * 60 * 1000, targets }));
     return id;
+  }
+  function checkConfirmation(owner, id, authorize) {
+    check(authorize);
+    return transaction(db, () => {
+      check(authorize);
+      const run = find(owner, id);
+      if (run) return read(owner, id, authorize);
+      // A confirmation can start only while this private preview still exists.
+      // Revoke it before saying no run was admitted.
+      if (previews.get(id)?.owner === owner) previews.delete(id);
+      return { id, status: 'NOT_ADMITTED' };
+    });
   }
   function assertDispatch(plan, program) {
     if (!dispatchEnabled) throw new AppError(409, 'This build can reconcile receipts but cannot dispatch tag changes.');
@@ -84,7 +101,7 @@ export function createTaskImpactRuns({ db, dispatchEnabled = false, now = Date.n
     const { id, key, position, target, worker } = intent;
     if (beforeWrite) await beforeWrite();
     const result = transaction(db, () => {
-      authorize();
+      check(authorize);
       const run = load(owner, id);
       assertDispatch(run.plan, program);
       const claim = currentClaim(id);
@@ -109,17 +126,23 @@ export function createTaskImpactRuns({ db, dispatchEnabled = false, now = Date.n
   });
 
   async function start(owner, id, authorize, signal, confirmation) {
-    authorize();
+    check(authorize);
     const existing = find(owner, id);
     if (existing && confirmation) return read(owner, id, authorize);
     if (existing && active.has(id)) return read(owner, id, authorize);
     const plan = existing ? JSON.parse(existing.plan) : previews.get(id);
     if (!plan || plan.owner !== owner || !existing && !confirmation) throw missing();
-    const program = prepareTaskImpact(binding, plan.params);
-    assertDispatch(plan, program);
+    let program;
+    try {
+      program = prepareTaskImpact(binding, plan.params);
+      assertDispatch(plan, program);
+    } catch (error) {
+      if (!existing && error instanceof AppError) error.code = 'TAG_RUN_NOT_ADMITTED';
+      throw error;
+    }
     const worker = randomUUID();
     transaction(db, () => {
-      authorize();
+      check(authorize);
       if (!existing) {
         db.prepare("INSERT INTO task_impact_runs(id,owner_id,plan,status) VALUES (?,?,?,'READY')").run(id, owner, json(plan));
         const insert = db.prepare("INSERT INTO task_impact_targets(run_id,position,status) VALUES (?,?,'WAITING')");
@@ -135,10 +158,10 @@ export function createTaskImpactRuns({ db, dispatchEnabled = false, now = Date.n
     try {
       const deadline = { clock, expiresAtMs: clock.nowMs() + 30_000 };
       await runReviewedEffects({
-        deadline, maxTargets: plan.targets.length, intervalMs: 250, signal, authorize,
+        deadline, maxTargets: plan.targets.length, intervalMs: 250, signal, authorize: () => check(authorize),
         claim() {
           return transaction(db, () => {
-            authorize();
+            check(authorize);
             const saved = load(owner, id);
             if (saved.status !== 'RUNNING' || saved.worker_token !== worker || currentClaim(id)) return null;
             assertDispatch(plan, program);
@@ -196,10 +219,10 @@ export function createTaskImpactRuns({ db, dispatchEnabled = false, now = Date.n
   }
 
   function reconcile(owner, id, authorize) {
-    authorize();
+    check(authorize);
     if (active.has(id)) throw paused();
     transaction(db, () => {
-      authorize();
+      check(authorize);
       const { plan } = load(owner, id);
       const row = currentClaim(id);
       if (!row) return;
@@ -214,7 +237,7 @@ export function createTaskImpactRuns({ db, dispatchEnabled = false, now = Date.n
     return read(owner, id, authorize);
   }
   function cancel(owner, id, authorize) {
-    authorize();
+    check(authorize);
     transaction(db, () => {
       if (load(owner, id).status !== 'DONE') setStatus.run('PAUSED', id);
     });
@@ -222,13 +245,12 @@ export function createTaskImpactRuns({ db, dispatchEnabled = false, now = Date.n
   }
 
   function list(owner, authorize) {
-    authorize();
-    return db.prepare(`SELECT r.id,r.status FROM task_impact_runs r WHERE r.owner_id=?
-      ORDER BY EXISTS(SELECT 1 FROM task_impact_targets t WHERE t.run_id=r.id AND t.status='CLAIMED') DESC,r.rowid DESC LIMIT 20`)
-      .all(owner)
+    check(authorize);
+    return db.prepare(`SELECT id,status FROM task_impact_runs WHERE owner_id=? AND status!='DONE' ORDER BY rowid DESC`)
+      .all(owner).concat(db.prepare("SELECT id,status FROM task_impact_runs WHERE owner_id=? AND status='DONE' ORDER BY rowid DESC LIMIT 20").all(owner))
       .map(({ id, status }) => ({ id, status: status === 'RUNNING' && !active.has(id) ? 'PAUSED' : status }));
   }
-  return { remember, read, list, cancel, reconcile,
+  return { remember, read, list, cancel, reconcile, checkConfirmation,
     confirm: (owner, id, authorize, signal) => start(owner, id, authorize, signal, true),
     resume: (owner, id, authorize, signal) => start(owner, id, authorize, signal, false) };
 }

@@ -586,6 +586,8 @@ function Workspace({
     serverGeneration.current = next;
   }
   const project = projects.find((item) => item.id === projectId);
+  const impactProject = useRef(projectId);
+  impactProject.current = projectId;
   useEffect(
     () => () => {
       lifetime.current.abort();
@@ -1659,12 +1661,19 @@ function Workspace({
           ) : project ? (
             <>
               {project.mode !== "TEAM" && <TaskImpactPreview key={session.contextToken + project.id} tasks={tasks}
-                request={(path, method, body, signal) => request(`task-impact/${path}`, method, body,
-                  signal ? AbortSignal.any([signal, lifetime.current.signal]) : lifetime.current.signal)}
+                request={async (path, method, body, signal) => {
+                  const current = signal ? AbortSignal.any([signal, lifetime.current.signal]) : lifetime.current.signal;
+                  try { return await request(`task-impact/${path}`, method, body, current); }
+                  catch (error) {
+                    if (!current.aborted && error instanceof ApiError && error.status === 401) expired();
+                    throw error;
+                  }
+                }}
                 refresh={() => {
+                  if (impactProject.current !== project.id) return;
                   const latest = generation.current;
                   void request<Task[]>(`projects/${project.id}/tasks`).then(data => {
-                    if (latest === generation.current && !lifetime.current.signal.aborted) setTasks(data);
+                    if (latest === generation.current && impactProject.current === project.id && !lifetime.current.signal.aborted) setTasks(data);
                   }).catch(error => { if (latest === generation.current) handleError(error); });
                 }} />}
               <div className="list-heading">

@@ -121,7 +121,7 @@ function makeCandidate({ currentContext, currentUserMessage }) {
   };
 }
 
-test('ranked title settings change the task order without another Send', async ({ page }, info) => {
+test('ranked title settings and reviewed tag changes work in the same Tasks workspace', async ({ page }, info) => {
   test.setTimeout(90_000);
   const socket = createServer();
   await new Promise((resolve, reject) => { socket.once('error', reject); socket.listen(0, '127.0.0.1', resolve); });
@@ -129,7 +129,7 @@ test('ranked title settings change the task order without another Send', async (
   await new Promise(resolve => socket.close(resolve));
   const directory = mkdtempSync(join(tmpdir(), 'daymark-ranked-review-'));
   let sends = 0;
-  const host = await start({ directory, port, authoring: {
+  const host = await start({ directory, port, taskImpactDispatch: true, authoring: {
     config: readAuthoringConfig({ KEIR_AI_PROVIDER: 'openai', KEIR_AI_MODEL: 'gpt-5.6-terra',
       KEIR_AI_MAX_USD: '5', OPENAI_API_KEY: 'offline-fixture' }),
     async fetchImpl(_, { body }) {
@@ -198,6 +198,35 @@ test('ranked title settings change the task order without another Send', async (
     const substring = ['Review proposals', ...whole, 'Buy supplies'];
     await expect(taskTitles()).toHaveText(substring);
     await page.reload();
+    await button('Task view').click();
+    await expect(taskTitles()).toHaveText(substring);
+
+    const selections = host.db.prepare('SELECT * FROM personal_review_selections ORDER BY rowid');
+    const approvals = host.db.prepare('SELECT * FROM extension_approvals ORDER BY rowid');
+    const before = { selections: selections.all(), approvals: approvals.all() };
+    await button('Tasks', page.getByRole('navigation', { name: 'Main navigation' })).click();
+    await page.getByText('Preview adding a tag', { exact: true }).click();
+    await page.getByRole('checkbox', { name: 'Send proposal', exact: true }).check();
+    await page.getByRole('checkbox', { name: 'Review proposals', exact: true }).check();
+    await page.getByRole('textbox', { name: 'Tag to add' }).fill('Evidence');
+    await page.getByRole('textbox', { name: 'Filter titles by a term (optional)' }).fill('proposal');
+    await button('Preview tag changes').click();
+    const impact = page.getByRole('region', { name: 'Tag impact preview' });
+    await expect(impact.getByText('Will add a tag: 1', { exact: true })).toBeVisible();
+    for (const [width, height] of [[390, 664], [844, 390], [1280, 720]]) {
+      await page.setViewportSize({ width, height });
+      await impact.getByRole('status').scrollIntoViewIfNeeded();
+      await page.screenshot({ path: info.outputPath(`tag-impact-${width}x${height}.png`) });
+    }
+    await button('Apply once…').click();
+    await button('Confirm tag changes').click();
+    const run = page.getByRole('region', { name: 'Tag run' });
+    await expect(run.getByRole('status')).toHaveText('Run finished.');
+    await expect(run.getByRole('listitem')).toContainText('Send proposal · Tag added');
+    const tags = host.db.prepare('SELECT tags FROM tasks WHERE project_id=? AND title=?');
+    assert.equal(tags.get(projectId, 'Send proposal').tags, '["evidence"]');
+    assert.equal(tags.get(projectId, 'Review proposals').tags, '[]');
+    assert.deepEqual({ selections: selections.all(), approvals: approvals.all() }, before);
     await button('Task view').click();
     await expect(taskTitles()).toHaveText(substring);
     assert.equal(sends, 1);

@@ -41,9 +41,11 @@ export function TaskImpactPreview({ tasks, request, refresh }: {
   const [running, setRunning] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [uncertain, setUncertain] = useState(false);
+  const [confirmUncertain, setConfirmUncertain] = useState(false);
+  const readSequence = useRef(0);
   const pending = useRef<{ controller: AbortController; snapshot: string } | null>(null);
   const runBusy = useRef(false);
-  useEffect(() => () => pending.current?.controller.abort(), []);
+  useEffect(() => () => { pending.current?.controller.abort(); readSequence.current++; }, []);
   const available = new Map(tasks.map(task => [task.id, task]));
   const ids = selected.filter(id => available.has(id));
   const snapshot = JSON.stringify(ids.map(id => {
@@ -82,20 +84,37 @@ export function TaskImpactPreview({ tasks, request, refresh }: {
     }
   }
   async function readRun(id = runId) {
+    const sequence = ++readSequence.current;
+    if (id) setRunId(id);
+    if (id !== run?.id) setRun(undefined);
     try {
       const { runs } = await request<{ runs: Pick<Run, "id" | "status">[] }>("runs", "GET");
+      if (sequence !== readSequence.current) return;
       setSaved(runs);
       const selected = id ?? runs[0]?.id;
       if (selected) {
         setRunId(selected);
-        const current = await request<Run>(`runs/${selected}`, "GET");
+        const current = confirmUncertain
+          ? await request<Run | { id: string; status: "NOT_ADMITTED" }>(`runs/${selected}/checkConfirmation`, "POST", {})
+          : await request<Run>(`runs/${selected}`, "GET");
+        if (sequence !== readSequence.current) return;
+        setConfirmUncertain(false);
+        if (current.status === "NOT_ADMITTED") {
+          setRun(undefined); setRunId(undefined); setUncertain(false);
+          setError("No run was started. Preview the tasks again.");
+          return;
+        }
         setRun(current);
         setUncertain(false);
         if (current.targets.some(({ result }) => result === "CHANGED" || result === "CHANGED_WITH_ERROR")) refresh();
       }
-    } catch { setError("The saved run is unavailable. Check saved run before starting another."); }
+    } catch (failure) {
+      if (sequence !== readSequence.current) return;
+      setError("The saved run is unavailable. Check saved run before starting another.");
+    }
   }
   async function act(id: string, action: "confirm" | "resume" | "cancel" | "reconcile") {
+    readSequence.current++;
     setRunId(id);
     setError("");
     const dispatch = action === "confirm" || action === "resume";
@@ -104,12 +123,23 @@ export function TaskImpactPreview({ tasks, request, refresh }: {
       runBusy.current = true;
       setRunning(true); setConfirming(false); setChecked(undefined);
     }
+    const sequence = readSequence.current;
     try {
       const current = await request<Run>(`runs/${id}/${action}`, "POST", {});
+      if (sequence !== readSequence.current && !dispatch) return;
       setRun(current);
       if (current.targets.some(({ result }) => result === "CHANGED" || result === "CHANGED_WITH_ERROR")) refresh();
     }
-    catch { setUncertain(true); setError("The run could not be verified. Check saved run before trying another action."); }
+    catch (failure) {
+      if ((failure as { code?: string }).code === "TAG_RUN_NOT_ADMITTED") {
+        setRunId(run?.id); setUncertain(false);
+        setError("No run was started. Preview the tasks again.");
+      } else {
+        setRun(undefined); setUncertain(true);
+        if (action === "confirm") setConfirmUncertain(true);
+        setError("The run could not be verified. Check saved run before trying another action.");
+      }
+    }
     finally { if (dispatch) { runBusy.current = false; setRunning(false); } }
   }
   return <details className="more-row" onToggle={event => {
@@ -154,14 +184,14 @@ export function TaskImpactPreview({ tasks, request, refresh }: {
       <p role="status">{running || run?.status === "RUNNING" ? "Applying reviewed tag changes…" : run?.status === "DONE" ? "Run finished."
         : run ? "Run paused. No further changes will start until you resume." : "Check the saved run."}</p>
       <button type="button" onClick={() => void readRun()}>Check saved run</button>
-      {saved.length > 1 && <label>Recent tag runs <select value={runId} disabled={running}
+      {saved.length > 1 && <label>Recent tag runs <select value={runId} disabled={running || uncertain}
         onChange={event => void readRun(event.target.value)}>
         {saved.map(({ id, status }, index) => <option key={id} value={id}>{index === 0 ? "Latest" : `Earlier ${index}`} · {status.toLowerCase()}</option>)}
       </select></label>}
       {(running || run?.status === "RUNNING") && <button type="button" onClick={() => void act(runId, "cancel")}>Cancel remaining changes</button>}
-      {!running && !uncertain && run?.canReconcile && <button type="button" onClick={() => void act(runId, "reconcile")}>Reconcile interrupted change</button>}
+      {!running && !uncertain && run?.canReconcile && <button type="button" onClick={() => void act(run.id, "reconcile")}>Reconcile interrupted change</button>}
       {!running && !uncertain && run?.canDispatch && run.status === "PAUSED" && !run.canReconcile &&
-        <button type="button" onClick={() => void act(runId, "resume")}>Resume remaining changes</button>}
+        <button type="button" onClick={() => void act(run.id, "resume")}>Resume remaining changes</button>}
       {run && <ol>{run.targets.map(({ position, title, result, before, after }) => <li key={position}>
         {title ?? "Task unavailable"} · {result ? results[result] : "Not yet applied"}
         {before && after && <p>Reviewed: {before.join(", ") || "No tags"} → {after.join(", ")}</p>}

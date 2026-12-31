@@ -3,12 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:net';
 import test from 'node:test';
 import { createCompiler } from '@keir/authoring/compiler';
 import { openData, resetData, taskService } from '../src/data.mjs';
 import { digest } from '../src/extension-catalog.mjs';
 import { createTaskImpactPreview, manualTaskTagApproval, manualTaskTagSource } from '../src/task-impact-preview.mjs';
 import { createTaskImpactRuns } from '../src/task-impact-run.mjs';
+import { start } from '../src/server.mjs';
 import { openStudio } from './fixtures/scoped-studio.mjs';
 
 test('the manual rule rebuilds to the exact approved artifact', async () => {
@@ -146,8 +148,12 @@ test('expiry and access revocation block tag changes and preserve original-key r
   const input = { kind: 'MANUAL', taskIds: [task.id], criteria: { tag: 'evidence', terms: [], mode: 'WHOLE_WORD', ignoreCase: true } };
   const expired = await preview(owner, input, authorize);
   now += 5 * 60 * 1000;
-  await assert.rejects(runs.confirm(owner, expired.planId, authorize), /no longer current/);
+  await assert.rejects(runs.confirm(owner, expired.planId, authorize), { code: 'TAG_RUN_NOT_ADMITTED' });
   assert.equal(db.prepare('SELECT count(*) n FROM task_impact_runs').get().n, 0);
+  const abandoned = await preview(owner, input, authorize);
+  await assert.rejects(runs.confirm(owner, abandoned.planId, () => false), /access is unavailable/);
+  assert.equal(runs.checkConfirmation(owner, abandoned.planId, authorize).status, 'NOT_ADMITTED');
+  await assert.rejects(runs.confirm(owner, abandoned.planId, authorize), /unavailable/);
   const revoked = await preview(owner, input, authorize);
   await assert.rejects(runs.confirm(owner, revoked.planId, authorize), /Access revoked/);
   assert.throws(() => runs.reconcile(owner, revoked.planId, authorize), /Access revoked/);
@@ -174,4 +180,37 @@ test('a confirmed tag write remains a change when the runtime rejects its malfor
   assert.equal(targets[0].effect, 'CONFIRMED');
   assert.equal(db.prepare('SELECT count(*) n FROM task_impact_receipts').get().n, 1);
   assert.equal(db.prepare('SELECT tags FROM tasks WHERE id=?').get(task.id).tags, '["evidence"]');
+});
+
+test('a reviewed run exceeding ten seconds completes over real HTTP', { timeout: 25_000 }, async t => {
+  const socket = createServer();
+  await new Promise((resolve, reject) => { socket.once('error', reject); socket.listen(0, '127.0.0.1', resolve); });
+  const { port } = socket.address();
+  await new Promise(resolve => socket.close(resolve));
+  const directory = mkdtempSync(join(tmpdir(), 'daymark-impact-http-'));
+  const host = await start({ directory, port, taskImpactDispatch: true });
+  t.after(async () => { await host.close(); rmSync(directory, { recursive: true, force: true }); });
+  const owner = 'maya', tasks = taskService(host.db), projectId = tasks.createProject(owner, { name: 'HTTP run' }).id;
+  const taskIds = [];
+  for (let index = 0; index < 43; index++) taskIds.push((await tasks.createTask(owner,
+    { projectId, title: `Selected task ${index}` }, { operationId: randomUUID() })).id);
+  const session = await (await fetch(`${host.origin}/api/session`)).json();
+  const headers = { origin: host.origin, 'X-Session-Context': session.contextToken, 'Content-Type': 'application/json' };
+  const login = await fetch(`${host.origin}/api/session`, { method: 'POST', headers, body: JSON.stringify({ userId: owner }) });
+  assert.equal(login.status, 200);
+  headers.cookie = login.headers.get('set-cookie').split(';')[0];
+  headers['X-Session-Context'] = (await login.json()).contextToken;
+  async function post(path, body) {
+    const response = await fetch(`${host.origin}/api/task-impact/${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
+    const data = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(data));
+    return data;
+  }
+  const { planId } = await post('preview', { kind: 'MANUAL', taskIds,
+    criteria: { tag: 'evidence', terms: [], mode: 'WHOLE_WORD', ignoreCase: true } });
+  const started = performance.now();
+  const run = await post(`runs/${planId}/confirm`, {});
+  assert.ok(performance.now() - started > 10_000);
+  assert.equal(run.status, 'DONE');
+  assert.equal(run.targets.filter(({ result }) => result === 'CHANGED').length, 43);
 });

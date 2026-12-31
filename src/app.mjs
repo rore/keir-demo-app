@@ -198,7 +198,7 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
       && error instanceof AppError && error.code === 'CHECK_UNAVAILABLE';
     reply.code(status).send({ message: status >= 500 && !(error instanceof AppError) ? 'Something could not be saved. Please try again.' : error.message,
        ...(diagnostics ? { diagnostics } : {}), ...(completionHold || [...AUTHORING_CODES, 'CUSTOMIZATION_DELETED', 'CUSTOMIZATION_BUSY',
-         'CREATE_PAYLOAD_MISMATCH', 'DISCUSSION_UNAVAILABLE', 'STUDIO_VERSION_CHANGED'].includes(error.code) ? { code: error.code } : {}) });
+         'CREATE_PAYLOAD_MISMATCH', 'DISCUSSION_UNAVAILABLE', 'STUDIO_VERSION_CHANGED', 'TAG_RUN_NOT_ADMITTED'].includes(error.code) ? { code: error.code } : {}) });
   });
   app.get('/api/session', request => {
     const session = current(request);
@@ -423,13 +423,17 @@ export async function createApp({ db, origin, staticRoot = resolve('dist'), comp
     noQuery(request);
     return taskImpact.read(authorize(request).userId, request.params.id, () => authorize(request));
   });
-  for (const action of ['confirm', 'resume', 'cancel', 'reconcile']) {
+  for (const action of ['confirm', 'resume', 'cancel', 'reconcile', 'checkConfirmation']) {
     app.post(`/api/task-impact/runs/:id/${action}`, (request, reply) => {
       noQuery(request);
       if (!request.body || Array.isArray(request.body) || typeof request.body !== 'object' || Object.keys(request.body).length)
         throw new AppError(400, 'Use the exact reviewed run.');
       const { userId } = authorize(request);
-      return withSignal(request, reply, signal => taskImpact[action](userId, request.params.id, () => authorize(request), signal));
+      const socket = request.raw.socket, originalTimeout = socket?.timeout;
+      const dispatch = typeof socket?.setTimeout === 'function' && (action === 'confirm' || action === 'resume');
+      if (dispatch) socket.setTimeout(35_000);
+      return withSignal(request, reply, signal => taskImpact[action](userId, request.params.id, () => authorize(request), signal))
+        .finally(() => { if (dispatch && !socket.destroyed) socket.setTimeout(originalTimeout ?? 10_000); });
     });
   }
   app.get('/api/personal-review/:extensionId/revisions/:revisionId', async (request, reply) => {

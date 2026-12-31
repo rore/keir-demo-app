@@ -114,6 +114,20 @@ test('Task impact confirms an exact change and human readback survives restart',
   await page.getByText('Preview adding a tag', { exact: true }).click();
   await expect(run.getByRole('status')).toHaveText('Run finished.');
   expect(demo.db.prepare('SELECT count(*) n FROM task_impact_receipts').get().n).toBe(1);
+  const delayed = Promise.withResolvers(), release = Promise.withResolvers();
+  await page.route(/\/api\/task-impact\/runs\/[a-f0-9-]+$/, async route => {
+    const response = await route.fetch();
+    delayed.resolve();
+    await release.promise;
+    await route.fulfill({ response }).catch(() => {});
+  });
+  await taskButton(page, 'Check saved run').click();
+  try {
+    await delayed.promise;
+    await newProject(page, 'Destination project');
+  } finally { release.resolve(); }
+  await expect(page.getByRole('heading', { name: 'Destination project', level: 1 })).toBeVisible();
+  await expect(taskButton(page, 'Gather material references')).toHaveCount(0);
 });
 async function search(page, text, tag = '') {
   await page.getByLabel('Search tasks', { exact: true }).fill(text);
