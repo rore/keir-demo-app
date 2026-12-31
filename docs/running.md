@@ -24,7 +24,7 @@ Open the exact address it prints. Use the same `--data-dir` in every command for
 
 ## Your data
 
-Everything is saved in `.data/app.sqlite`, or in the folder you chose. It can contain your task text and your provider key, so keep it private and out of Git.
+Tasks, saved rules and receipts are in `app.sqlite` inside `.data` or the folder you chose. If you saved provider settings in Daymark, `ai-authoring.json` in that folder holds the key separately. Keep both files private and out of Git.
 
 A new database gets sample people, projects and tasks. Restarting keeps your changes and asks you to sign in again. Daymark refuses a database that it doesn't recognize. Keep that database with the app version that created it.
 
@@ -79,7 +79,7 @@ To go back, open the backup with the old app in a separate folder. Anything save
 
 In a Personal project's **Tasks**, open **Preview adding a tag**. Select the tasks, enter a tag and, optionally, a title filter. The preview shows the exact tag additions and tasks that already have the tag, don't match, or couldn't be checked. It leaves tasks unchanged.
 
-To exercise Apply once, start this build with a new disposable directory:
+The default launch leaves Apply once off. To exercise it, first build as shown in the [quick start](../README.md#run-locally), then start Daymark with a new disposable directory:
 
 ```sh
 node src/server.mjs --port 3004 --data-dir ./disposable-tag-demo --task-impact-apply

@@ -15,6 +15,8 @@ Both show real sessions with a real AI assistant.
 
 - [Run Daymark](../README.md#run-locally)
 - [Create and change customizations](ai-authoring.md), and set up the AI provider
+- [Use a saved Task view](ai-authoring.md#use-a-saved-task-view): check what it shows, change its settings, and restore a version
+- [Preview and apply tag changes](running.md#preview-and-apply-tag-changes-on-disposable-data): test a reviewed action on disposable data
 - [Manage your local data](running.md): backups, reset and problems
 
 ## 3. See how it uses Keir

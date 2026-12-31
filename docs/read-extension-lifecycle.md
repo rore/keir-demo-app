@@ -141,6 +141,14 @@ Turning the same rule on again needs the exact version, passing evidence and app
 
 Passing the examples and being approved don't prove that Daymark's real services work. Those guarantees have their own [tests](../tests/README.md).
 
+## Reading reviews and previewing changes
+
+A [saved Task view](ai-authoring.md#use-a-saved-task-view) runs a read-only rule for each authorized task. Keir checks the result's shape. Daymark supplies the snapshot, applies the checked grouping and ordering, and reports what it could not read. A failed result is different from a rule choosing to hide a task. An incomplete scan can't prove the final top results.
+
+A settings edit keeps the compiled rule. Daymark rechecks the new values against explicit expected results, records new evidence for the revised view, and binds approval to that evidence. Restoring an earlier approved view reuses its revision and approval.
+
+[Tag preview](running.md#preview-and-apply-tag-changes-on-disposable-data) runs the admitted action against an isolated copy of the selected task facts. It makes no native writes or real receipts. A partial, stale or hypothetical preview can't be applied. On a disposable copy with dispatch enabled, a separate confirmation binds the exact reviewed targets and their versions. Daymark records each native change and its receipt in one transaction. If a reply is lost, recovery looks up the original receipt or closes that attempt; resuming never retries it.
+
 <a id="team-projects"></a>
 ## Team rules: several rules as one mini-app
 

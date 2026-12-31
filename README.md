@@ -39,6 +39,8 @@ A business request becomes a Keir extension, using only the capabilities Daymark
 ## More
 
 - [Team walkthrough](docs/team-walkthrough.md): several rules that work together
+- [Try a saved Task view](docs/ai-authoring.md#use-a-saved-task-view): rank titles, change settings without AI, and restore an approved version
+- [Preview and apply tags](docs/running.md#preview-and-apply-tag-changes-on-disposable-data): see exact changes, then try recovery on a disposable copy
 - [All Daymark documentation](docs/README.md)
 - [Keir](https://github.com/rore/keir-core): the language, compiler and runtime
 - [Contributing](CONTRIBUTING.md)

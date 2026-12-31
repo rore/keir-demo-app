@@ -13,7 +13,7 @@ You need [Java 21 and a provider key](../README.md#turn-on-the-ai-assistant). Ta
 5. If the examples match, choose **Approve this draft**.
 6. Choose **Turn on** when you want the rule to run.
 
-These are separate decisions. A draft that fails its check can't be approved.
+These are the separate decisions for a task-event rule. A draft that fails its check can't be approved. A saved Task view also offers a shortcut to use a checked version right away.
 
 To stop a rule, choose **Turn off**. To use the same version later, choose **Turn on again**. If something it depends on changed in between, choose **Check this version again** first, then approve it again. Neither step uses the assistant.
 
@@ -34,6 +34,18 @@ A Team rule applies to everyone's tasks in the project. One request can produce 
 - **To block a rule for existing tasks too, revoke it:** in Studio, open **More → Advanced: emergency revocation**. Match the version with **Rule version for this task** in an affected task's details.
 
 > **Revoking can't be undone.** Unfinished tasks that use that version can no longer be completed.
+
+## Use a saved Task view
+
+A Task view shows existing tasks from your Personal projects. It can group or order them, or leave some out. It doesn't edit them.
+
+1. In **Tasks** in a Personal project, open **Task view**. Name your first view and choose **Set up task view**. If you already have a view, choose **New task view**.
+2. In Studio, try asking: “Show my open tasks in one section. Put titles containing the whole word renewal or proposal first, ignoring case. Sort by title within the matches and within the other tasks. Hide completed tasks. Let me change the search terms and match mode later.”
+3. Choose **Check and preview** to check the examples and see the result on your tasks. Choose **Use this view** to put the checked version in use, or **Save for later** to leave Live alone. You can also save a draft, check, and approve it separately before use. Switch among approved views with the **Task view** picker. Under **More**, **Compare Live and Draft** is available when both exist.
+
+To add `contract` without AI, open **More → Edit view settings** on the rank-by-title view. Choose **Add search term**, then **Check settings**. Give the expected answers for any examples Daymark asks you to check. Review the changes before choosing **Use this view**. Change **Match mode** to **Substrings** to put `Review proposals` among the matches as well. Both edits keep the same compiled rule and check the new settings.
+
+To undo a settings change, select the earlier approved version under **More → Review version**, choose **Restore previous view**, then **Restore this view**. Restore reuses that exact saved version and its approval without AI. It leaves your draft saved. If a decision's reply is lost, choose **Check saved work** before trying again.
 
 ## What a new rule can do
 

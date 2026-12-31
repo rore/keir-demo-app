@@ -1,6 +1,6 @@
 # Package versions
 
-The local Daymark Task view and shared Studio candidate installs these independently packaged Keir builds:
+Daymark installs these independently packaged Keir builds from `vendor/`. These are the builds pinned by this app, not new versions of the stable Keir releases.
 
 | Installed package | Provenance and checksums |
 | --- | --- |
