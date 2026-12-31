@@ -153,7 +153,7 @@ test('a paused tag run cannot be resumed while a different run is loading', asyn
   const resumes = [];
   await page.route('**/api/task-impact/runs', route => route.fulfill({ json: { runs: [
     paused(first, 'First target'), paused(second, 'Second target'),
-    { ...paused(expired, 'Expired target'), tag: 'old tag', expired: true },
+    { ...paused(expired, 'Expired target'), tag: 'old tag' },
   ] } }));
   await page.route(`**/api/task-impact/runs/${first}`, route => route.fulfill({ json: paused(first, 'First target') }));
   await page.route(`**/api/task-impact/runs/${second}`, async route => {
@@ -188,6 +188,7 @@ test('a paused tag run cannot be resumed while a different run is loading', asyn
   await expect(run.getByRole('heading', { name: 'Tag run: “old tag”' })).toBeVisible();
   await expect(run.getByRole('status')).toHaveText('Run expired. Preview any remaining tasks again.');
   await expect(run.getByText('Expired target · Not applied; preview again')).toBeVisible();
+  await expect(run.getByRole('option', { name: /old tag.*expired/ })).toBeAttached();
   await expect(resume).toHaveCount(0);
 });
 async function search(page, text, tag = '') {
@@ -300,10 +301,17 @@ test('Task view retries the same setup and guides the user when the assistant is
   await expect(taskButton(page, 'Task view')).toBeFocused();
 });
 
-test('a new tag run never displays an earlier run during confirmation or cancellation', async ({ page, demo }) => {
+for (const [width, height] of [[1280, 720], [390, 664], [844, 390]]) {
+test(`a new tag run never displays an earlier run during confirmation or cancellation at ${width}×${height}`, async ({ page, demo }) => {
+  await page.setViewportSize({ width, height });
   const first = randomUUID(), second = randomUUID(), current = randomUUID();
+  const { project_id: projectId } = demo.db.prepare("SELECT project_id FROM tasks WHERE owner_id='maya' AND title='Gather material references'").get();
+  const tasks = taskService(demo.db);
+  for (let index = 1; index <= 108; index++) {
+    await tasks.createTask('maya', { projectId, title: `Sample task ${index}` }, { operationId: randomUUID() });
+  }
   const run = (id, title, status) => ({
-    id, tag: id === current ? 'new tag' : 'old tag', expired: false, expiresAt: Date.now() + 60_000,
+    id, tag: id === current ? 'new  tag' : 'new tag', expired: false, expiresAt: Date.now() + 60_000,
     status, canReconcile: false, canDispatch: true, targets: [{ position: 0, title, result: null }],
   });
   const confirming = Promise.withResolvers(), release = Promise.withResolvers();
@@ -312,8 +320,8 @@ test('a new tag run never displays an earlier run during confirmation or cancell
   ] } }));
   await page.route(`**/api/task-impact/runs/${first}`, route => route.fulfill({ json: run(first, 'Earlier target', 'PAUSED') }));
   await page.route('**/api/task-impact/preview', route => route.fulfill({ json: {
-    planId: current, definitive: true, tag: 'new tag', counts: { CHANGE: 1 },
-    rows: [{ id: randomUUID(), title: 'Current target', state: 'CHANGE', before: [], after: ['new tag'] }],
+    planId: current, definitive: true, tag: 'new  tag', counts: { CHANGE: 1 },
+    rows: [{ id: randomUUID(), title: 'Current target', state: 'CHANGE', before: [], after: ['new  tag'] }],
   } }));
   await page.route(`**/api/task-impact/runs/${current}/confirm`, async route => {
     confirming.resolve();
@@ -326,26 +334,33 @@ test('a new tag run never displays an earlier run during confirmation or cancell
   await page.getByText('Preview adding a tag', { exact: true }).click();
   const region = page.getByRole('region', { name: 'Tag run' });
   await expect(region.getByText('Earlier target · Not yet applied')).toBeVisible();
-  await expect(taskButton(page, 'Resume remaining changes')).toBeVisible();
+  await expect(taskButton(page, 'Resume remaining changes')).toBeInViewport();
   await page.getByRole('checkbox', { name: 'Gather material references', exact: true }).check();
-  await page.getByRole('textbox', { name: 'Tag to add' }).fill('new tag');
+  await page.getByRole('textbox', { name: 'Tag to add' }).fill('new  tag');
   await taskButton(page, 'Preview tag changes').click();
+  const impact = page.getByRole('region', { name: 'Tag impact preview' });
+  expect(await impact.getByRole('heading').innerText()).toBe('Preview: add “new  tag”');
   await taskButton(page, 'Apply once…').click();
   await expect(region).toHaveCount(0);
   await expect(taskButton(page, 'Resume remaining changes')).toHaveCount(0);
-  await expect(page.getByRole('group', { name: 'Confirm exact tag changes' })).toContainText('Add “new tag”');
+  expect(await page.getByRole('group', { name: 'Confirm exact tag changes' }).innerText()).toContain('Add “new  tag”');
   await taskButton(page, 'Confirm tag changes').click();
   try {
     await confirming.promise;
-    await expect(region.getByRole('heading', { name: 'Tag run: “new tag”' })).toBeVisible();
+    expect(await region.getByRole('heading').innerText()).toBe('Tag run: “new  tag”');
+    await expect(region.getByRole('status')).toBeFocused();
+    const cancel = taskButton(page, 'Cancel remaining changes');
+    await expect(cancel).toBeInViewport({ ratio: 1 });
     await expect(region.getByText('Earlier target · Not yet applied')).toHaveCount(0);
     await expect(region.getByRole('combobox')).toHaveCount(0);
-    await taskButton(page, 'Cancel remaining changes').click();
+    await cancel.click();
     await expect(region.getByText('Current target · Not yet applied')).toBeVisible();
   } finally { release.resolve(); }
   await expect(region.getByRole('combobox', { name: 'Recent tag runs' })).toHaveValue(current);
+  expect(await region.locator('option:checked').innerText()).toContain('new\u00a0\u00a0tag');
   await expect(taskButton(page, 'Resume remaining changes')).toBeVisible();
 });
+}
 
 for (const [layout, viewport] of Object.entries({ desktop: { width: 1440, height: 1000 }, phone: { width: 390, height: 844 } })) {
   test(`native task fields persist across restart and search restores focus when a match is removed on ${layout}`, async ({ page, demo }) => {

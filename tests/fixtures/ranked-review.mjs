@@ -20,6 +20,7 @@ export function rankedReply(request, currentContext) {
   const facts = collection.properties.facts;
   assert.equal(facts.type, 'object');
   assert.deepEqual(facts.properties.clientRank.anyOf.map(part => part.type), ['null', 'string']);
+  assert.match(currentContext.isolation.facts.facts, /Every hidden task has rank "1", even if its title matches/);
   const { entries, base, snapshot } = currentContext;
   const entry = entries.find(({ format }) => format === 'keir-dcm/6');
   assert.ok(entry);

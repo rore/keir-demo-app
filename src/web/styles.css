@@ -1073,6 +1073,7 @@ p {
 .task-impact > summary { min-height:44px; align-items:center; max-width:250px; }
 .task-impact > section { margin:12px 0; padding:12px; border:1px solid var(--line); border-radius:8px; }
 .task-impact h3 { margin:0; font-size:16px; }
+.task-impact .exact-tag { white-space:pre-wrap; }
 .task-impact :is(ul, ol) li + li { margin-top:6px; }
 .task-impact .task-impact-counts { display:flex; flex-wrap:wrap; gap:4px 16px; padding:0; list-style:none; color:var(--muted); }
 .task-impact .task-impact-counts li { margin:0; }

@@ -106,7 +106,7 @@ export function daymarkExampleWords(db, scope) {
 export function daymarkCaseFacts({ target, personalReview }) {
   if (personalReview) return {
     operations: 'With view.collection, every case must include collectionExpected and every action must use tasks.reviewCollection, even for a case that only shows visibility. Without view.collection, use tasks.review and omit collectionExpected. Each action evaluates one supplied sample task without reading or changing saved tasks.',
-    facts: 'Expect the exact visible, sectionId and reason. Hidden tasks return false and two empty strings. Visible tasks return a reviewed section ID and a reason. With the ranked model also expect clientRank as a string: "0" for a text match or "1" otherwise.',
+    facts: 'Expect the exact visible, sectionId and reason. Hidden tasks return false and two empty strings. Visible tasks return a reviewed section ID and a reason. With the ranked model also expect clientRank as a string: "0" only for a visible task whose title matches, "1" otherwise. Every hidden task has rank "1", even if its title matches.',
     start: 'Use an empty initial state.',
     sampleProject: `Use ${PERSONAL_REVIEW_SAMPLE_PROJECT} for ordinary sample tasks. Use ${PERSONAL_REVIEW_SECOND_SAMPLE_PROJECT} for a second synthetic collection group. Never use these IDs as program literals or settings.`,
     completionTime: 'In collection examples, supply a completion time for every completed task. Use null only for open tasks.',
