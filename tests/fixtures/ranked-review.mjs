@@ -11,11 +11,11 @@ export const rankedTitles = [
 export const rankingCriteria = { terms: ['proposal', 'renewal'], mode: 'WHOLE_WORD', ignoreCase: true };
 const matchReason = 'Title matches a search term';
 const regularReason = 'Title does not match a search term';
-export const rankedFacts = rank => ({ visible: true, sectionId: 'open',
+export const rankedFacts = (rank, sectionId = 'open') => ({ visible: true, sectionId,
   reason: rank === '0' ? matchReason : regularReason, clientRank: rank });
 export const hiddenRankedFacts = { visible: false, sectionId: '', reason: '', clientRank: '1' };
 
-export function rankedReply(request, currentContext) {
+export function rankedReply(request, currentContext, sectionId = 'open') {
   const tool = requestTool(request);
   const scenarios = tool.parameters.properties.candidate.properties.cases.items;
   const collection = (scenarios.anyOf?.[0] ?? scenarios).properties.actions.items.anyOf
@@ -35,7 +35,7 @@ export function rankedReply(request, currentContext) {
       { id: 'shown', let: { cel: 'input.status == "OPEN" && included' } },
       { id: 'matched', let: { cel: 'matchesAny(input.title, params.terms, params.mode, params.ignoreCase)' } },
     ],
-    return: { record: { visible: { cel: 'shown' }, sectionId: { cel: 'shown ? "open" : ""' },
+    return: { record: { visible: { cel: 'shown' }, sectionId: { cel: `shown ? "${sectionId}" : ""` },
       reason: { cel: `shown ? (matched ? "${matchReason}" : "${regularReason}") : ""` },
       clientRank: { cel: 'shown && matched ? 0 : 1' } } },
   });
@@ -48,10 +48,10 @@ export function rankedReply(request, currentContext) {
   const order = ['clientRank', 'title'].map(field => ({ field, direction: 'asc', missing: 'last' }));
   const candidate = { base, snapshot, programs: [{ model, entrypoint, source }],
     agreement: { outcomes: ['Put exact client-work title matches first.'], exclusions: ['Hide completed tasks.'] },
-    view: { entrypoint, sectionField: 'sectionId', sections: [{ id: 'open', label: 'Open' }], collection: { groupBy: null, order, limit: null } },
+     view: { entrypoint, sectionField: 'sectionId', sections: [{ id: sectionId, label: 'Open' }], collection: { groupBy: null, order, limit: null } },
     cases: [{ id: 'ClientWork', initial: {}, actions,
-      expected: actions.map(({ id }) => ({ step: id, facts: id === 'Done' ? hiddenRankedFacts : rankedFacts(['Proposal', 'Renewal'].includes(id) ? '0' : '1') })),
-      collectionExpected: { hidden: 1, belowCutoff: 0, groups: [{ id: 'open', matched: 5,
+       expected: actions.map(({ id }) => ({ step: id, facts: id === 'Done' ? hiddenRankedFacts : rankedFacts(['Proposal', 'Renewal'].includes(id) ? '0' : '1', sectionId) })),
+       collectionExpected: { hidden: 1, belowCutoff: 0, groups: [{ id: sectionId, matched: 5,
         shown: ['Proposal', 'Renewal', 'Supplies', 'Plural', 'Contract'] }] } }],
   };
   return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [{ type: 'function_call',

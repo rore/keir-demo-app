@@ -137,7 +137,7 @@ test('ranked title settings and reviewed tag changes work in the same Tasks work
       sends++;
       const request = JSON.parse(body);
       const { currentContext } = JSON.parse(request.input.find(item => item.role === 'user').content);
-      return rankedReply(request, currentContext);
+      return rankedReply(request, currentContext, 'constructor');
     },
   } });
   try {

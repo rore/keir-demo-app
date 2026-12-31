@@ -195,7 +195,8 @@ function TaskViewSettings({ settings, liveVersion, request, decisionPending, dec
                setExpected(values => values.map((item, at) => {
                  if (at !== index || !item || item.clientRank === clientRank) return item;
                  const confirmed = questions.rankReasons?.find(reason => reason.sectionId === item.sectionId && reason.clientRank === clientRank);
-                 return { ...item, clientRank, reason: reasons[item.sectionId] ?? confirmed?.reason ?? "" };
+                 const reason = Object.hasOwn(reasons, item.sectionId) ? reasons[item.sectionId] : confirmed?.reason ?? "";
+                 return { ...item, clientRank, reason };
                }));
                setChecked(undefined);
             }}><option value="" disabled>Choose a result</option><option value="0">Matches</option><option value="1">Doesn’t match</option></select></label>}
