@@ -45,7 +45,7 @@ A Task view shows existing tasks from your Personal projects. It can group or or
 
 To add `contract` without AI, open **More → Edit view settings** on the rank-by-title view. Choose **Add search term**, then **Check settings**. Give the expected answers for any examples Daymark asks you to check. Review the changes before choosing **Use this view**. Change **Match mode** to **Substrings** to put `Review proposals` among the matches as well. Both edits keep the same compiled rule and check the new settings.
 
-To undo a settings change, select the earlier approved version under **More → Review version**, choose **Restore previous view**, then **Restore this view**. Restore reuses that exact saved version and its approval without AI. It leaves your draft saved. If a decision's reply is lost, choose **Check saved work** before trying again.
+To undo a settings change, open **More → Restore previous view** on the view in use. Check the version shown, then choose **Restore this view**. Restore reuses that exact saved version and its approval without AI. It leaves your draft saved. If a decision's reply is lost, choose **Check saved work** before trying again.
 
 ## What a new rule can do
 
