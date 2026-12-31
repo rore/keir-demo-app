@@ -188,14 +188,22 @@ test('Personal selection diagnostics use captured and current native catalog key
     },
     async fetchImpl(_, { body }) {
       calls++;
-      const { currentContext: { snapshot, base } } = JSON.parse(JSON.parse(body).input.find(item => item.role === 'user').content);
+      const request = JSON.parse(body);
+      const { currentContext } = JSON.parse(request.input.find(item => item.role === 'user').content);
+      const { snapshot, base } = currentContext;
+      const tool = requestTool(request);
+      assert.deepEqual(request.tools.map(({ name }) => name), ['ask_clarification', 'prepare_candidate']);
+      assert.deepEqual(currentContext.entries.flatMap(entry => Object.keys(entry.entrypoints)), [renamed]);
+      assert.deepEqual(Object.keys(tool.parameters.properties), ['candidate']);
+      assert.doesNotMatch(JSON.stringify([request.instructions, tool, currentContext]),
+        /Daymark|TaskBefore|TaskCreated|taskView|includeProjects|excludeProjects|projectReferences|excludedProjects/);
       const candidate = { snapshot, base, agreement: { outcomes: ['Save parcel'], exclusions: [] },
         programs: [{ model, entrypoint: renamed, source: JSON.stringify({ domain: { id: 'parcel', version: '1' }, name: 'fixture', steps: [{ id: 'stop', let: { literal: true } }], return: { record: {} } }) }],
         cases: [{ id: 'Example', initial: {}, actions: [{ id: 'Save', operation: 'parcel.save', args: {} }],
           expected: [{ step: 'Save', facts: { saved: true } }] }] };
       return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
         output: [{ type: 'function_call', name: 'prepare_candidate', call_id: `request-${calls}`,
-          arguments: JSON.stringify(candidateArgs(candidate, requestTool(JSON.parse(body)))) }] });
+          arguments: JSON.stringify(candidateArgs(candidate, tool)) }] });
     },
   });
   t.after(async () => { await service.close(); db.close(); });

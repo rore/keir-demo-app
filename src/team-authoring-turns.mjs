@@ -6,7 +6,7 @@ import { AuthoringError } from './authoring-provider.mjs';
 import { checkEditOffer, clarificationTool, createAuthoringState, describedCatalog, normalizeSendOptions, offerContext, runAuthoringTurn } from './keir-authoring-agent.mjs';
 import { authoringTranscript } from './authoring-transcript.mjs';
 import { examineExamples } from './mini-app-examples.mjs';
-import { authorizedSelectionHook, candidateArgs, canPrepareWith, miniAppAuthoringHandler, readAuthoringCatalog, resolvePublishedDefinition } from './mini-app-authoring.mjs';
+import { authorizedSelectionHook, candidateArgs, canPrepareWith, displayedCandidateEdit, miniAppAuthoringHandler, readAuthoringCatalog, resolvePublishedDefinition } from './mini-app-authoring.mjs';
 import { proposalPreparationMatches } from './preparation-packet.mjs';
 import { PREPARED_MINI_APP, validateScopedOperations } from './mini-app-preparation.mjs';
 import { taskViewDisplaySemantics } from './host-semantics.mjs';
@@ -37,29 +37,13 @@ function shownEdit(value) {
     throw new AppError(400, 'Use the exact displayed proposal, draft or Live version.');
   return { kind: value.kind, id: value.id, ...(value.offerDigest && { offerDigest: value.offerDigest }) };
 }
-function shownTool(tool) {
-  const text = { type: 'string' };
-  const keys = ['kind', 'id', 'quote', 'change', 'includeProjects', 'excludeProjects', 'changeDefaults'];
-  const projects = { type: 'array', maxItems: 8, items: text };
-  const change = { type: 'object', additionalProperties: false, required: keys, properties: {
-    kind: { type: 'string', enum: ['proposal', 'draft', 'live'] }, id: text, quote: text, change: text,
-    includeProjects: projects, excludeProjects: projects, changeDefaults: { type: 'boolean' },
-  } };
-  return { ...tool, parameters: { ...tool.parameters,
-    properties: { ...tool.parameters.properties, change },
-    required: [...tool.parameters.required, 'change'] } };
-}
-function shownChange(claim, source, text, references) {
+const projects = { type: 'array', maxItems: 8, items: { type: 'string' } };
+function projectChangeParams({ includeProjects, excludeProjects, quote }, source, references) {
   const reject = () => { throw new AuthoringError('INVALID_TOOL_ARGUMENTS'); };
-  if (!claim || Object.keys(claim).length !== 7 || claim.kind !== source.kind || claim.id !== source.id
-      || typeof claim.quote !== 'string' || !claim.quote.trim() || !text.includes(claim.quote)
-      || typeof claim.change !== 'string' || !claim.change.trim()
-      || Buffer.byteLength(claim.change) > 1024 || typeof claim.changeDefaults !== 'boolean'
-      || !Array.isArray(claim.includeProjects) || !Array.isArray(claim.excludeProjects)) reject();
-  const { includeProjects, excludeProjects } = claim;
+  if (!Array.isArray(includeProjects) || !Array.isArray(excludeProjects)) reject();
   const ids = [...includeProjects, ...excludeProjects], original = source.params?.excludedProjects;
   if (!ids.length) return source.params ?? undefined;
-  const matched = references?.(claim.quote);
+  const matched = references?.(quote);
   if (!original || matched?.tooMany || new Set(ids).size !== ids.length || ids.length > 8
       || ids.some(id => !matched?.matched.some(project => project.projectId === id))) reject();
   const next = [...original.filter(id => !includeProjects.includes(id)), ...excludeProjects.filter(id => !original.includes(id))];
@@ -675,9 +659,16 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
            : fresh || !rowFor(actor, projectId)) && draftMatches(start, scoped.readDraft())
            && json(base) === json(scoped.base());
     };
+     const resolveProjectChange = adapter.projectReferences && (change => projectChangeParams(change, editSource,
+       quote => adapter.projectReferences(hostScope, quote)));
+     const displayedEdit = shownTarget && displayedCandidateEdit(editSource, input.text, {
+       ...(resolveProjectChange && { fields: { includeProjects: projects, excludeProjects: projects }, resolveParams: resolveProjectChange }),
+       checkedGap: pending?.proposal.source.review.gaps?.some(gap => gap.checked),
+       retainedSettings: editSource.retainedTaskView,
+     });
      let claimedChange, claimedParams;
      const changeCurrent = () => !claimedChange || isDeepStrictEqual(claimedParams,
-       shownChange(claimedChange, editSource, input.text, quote => adapter.projectReferences?.(hostScope, quote)))
+       resolveProjectChange(claimedChange))
        && (!claimedParams || !unavailableReviewProject(db, actor, [], [], claimedParams));
      const catalogCurrent = () => {
        if (!editCurrent()) return false;
@@ -688,42 +679,30 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
       }
       catch { return false; }
     };
-     let handler, checkedProposal, frozenChange, linkedTaskSaveUnverified;
-    const prepareTool = packet && {
-      invalidOfferCode: 'SHARED_OFFER_INVALID', retainOfferDiagnostic: true,
-       async run(host, args, controls) {
-         if (!catalogAtDiscovery) throw new AuthoringError('STALE_CONTEXT');
-         let params = editSource?.params ?? undefined;
-         if (shownTarget) {
-           const { change, ...candidate } = args;
-           params = shownChange(change, editSource, input.text, quote => adapter.projectReferences?.(hostScope, quote));
-           const settings = candidate.candidate?.programs?.map(program => program.params ?? null);
-           if (!Array.isArray(settings)) throw new AuthoringError('INVALID_TOOL_ARGUMENTS');
-           const identity = json({ change, params, settings });
-           if (frozenChange !== undefined && frozenChange !== identity) throw new AuthoringError('INVALID_TOOL_ARGUMENTS');
-           if (editSource.params && !change.changeDefaults) {
-             const defaults = editSource.programs.map(program => JSON.parse(program.source).params ?? null);
-             if (!isDeepStrictEqual(defaults, settings.map(value => {
-               try { return value === null ? null : { type: value.type, defaults: JSON.parse(value.defaults) }; }
-               catch { return null; }
-             }))) throw new AuthoringError('INVALID_TOOL_ARGUMENTS');
-           }
-           frozenChange = identity;
-           claimedChange = change;
-           claimedParams = params;
-           args = candidate;
-         }
-          handler ??= preparationHandler({ packet, adapter, hostScope, catalog: catalogAtDiscovery, described: describedAtDiscovery,
-             isolation: isolationDeclarations, base, baseRef, saved: () => savedExamples, editSource, params, exampleClock: authoring.exampleClock,
-           check() {
-             if (!current() || !catalogCurrent() || json(base) !== json(scoped.base())) throw new AuthoringError('STALE_CONTEXT');
-           },
-           checkExample() { if (!current()) throw new AuthoringError('STALE_CONTEXT'); },
-         });
-           let result;
-           try {
-             result = await handler.run(host, args, controls);
-           } catch (error) {
+     let handler, checkedProposal, linkedTaskSaveUnverified;
+     const prepareTool = packet && {
+       invalidOfferCode: 'SHARED_OFFER_INVALID', retainOfferDiagnostic: true,
+        async run(host, args, controls) {
+          if (!catalogAtDiscovery) throw new AuthoringError('STALE_CONTEXT');
+          const prepare = (candidate, params, change) => {
+            if (change && resolveProjectChange) {
+              claimedChange = change;
+              claimedParams = params;
+            }
+            handler ??= preparationHandler({ packet, adapter, hostScope, catalog: catalogAtDiscovery, described: describedAtDiscovery,
+              isolation: isolationDeclarations, base, baseRef, saved: () => savedExamples, editSource, params, exampleClock: authoring.exampleClock,
+              check() {
+                if (!current() || !catalogCurrent() || json(base) !== json(scoped.base())) throw new AuthoringError('STALE_CONTEXT');
+              },
+              checkExample() { if (!current()) throw new AuthoringError('STALE_CONTEXT'); },
+            });
+            return handler.run(host, candidate, controls);
+          };
+          try {
+            const result = await (displayedEdit ? displayedEdit.run(args, prepare) : prepare(args, editSource?.params ?? undefined));
+            if (displayedEdit) checkedProposal = result.event?.terminal?.proposal;
+            return result;
+          } catch (error) {
              const issue = error.diagnostics?.[0];
              const at = issue?.code === 'LINK_UNAVAILABLE' && /^\/agreement\/dependencies\/(\d+)\/links\/(\d+)$/.exec(issue.path);
              if (at && adapter.tasks && projectId.startsWith('TEAM:')) {
@@ -737,25 +716,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
                    relationships[relationship]?.to === 'tasks.linkedTask.status' && to.hook === 'TaskBeforeComplete'));
              }
              throw error;
-           }
-            if (shownTarget && result.event?.terminal?.proposal) {
-              const proposal = result.event?.terminal?.proposal, source = proposal?.source;
-              if (!source || source.review.gaps.length
-                  || !(editSource.retainedTaskView && params === undefined) && !isDeepStrictEqual(source.params, params)
-                 || !editSource.cases.every(({ id, initial, actions }) => source.cases.some(item =>
-                   item.id === id && isDeepStrictEqual([item.initial, item.actions], [initial, actions]))))
-               throw new AuthoringError('INVALID_TOOL_ARGUMENTS');
-              const sameBehavior = isDeepStrictEqual([source.programs, source.view ?? null, source.params ?? null],
-                [editSource.programs, editSource.view, editSource.params]);
-              if (sameBehavior && !(editSource.kind === 'proposal'
-                  && pending.proposal.source.review.gaps?.some(gap => gap.checked)
-                  && isDeepStrictEqual(source.agreement, editSource.agreement)
-                  && source.cases.length > editSource.cases.length
-                  && isDeepStrictEqual(source.cases.slice(0, editSource.cases.length), editSource.cases)))
-                throw new AuthoringError('INVALID_TOOL_ARGUMENTS');
-             checkedProposal = proposal;
           }
-          return result;
        },
     };
      const context = { ownerId: actor, sessionId: lease.sessionId, conversationId: id, runId, current: () => current() && catalogCurrent(),
@@ -818,12 +779,14 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
            if (!catalogCurrent()) throw new AuthoringError('STALE_CONTEXT');
            return native.complete(value);
          }) },
-           host: scoped, tools: [clarificationTool, ...(candidateTool ? [shownTarget ? shownTool(candidateTool) : candidateTool] : [])],
+           host: scoped, tools: [clarificationTool, ...(candidateTool ? [displayedEdit ? displayedEdit.tool(candidateTool) : candidateTool] : [])],
            maxProviderCalls: 2, maxRepairs: 1, requireDiagnosedRepair: true,
            hostTools: packet ? { prepare_candidate: prepareTool } : {}, context, state,
-              instructions: `${instructions}\n\nIn replies to the person, name the task, project, rule or view and describe what happens in everyday terms. For a limit, say what Daymark can or cannot do. Keep tool labels and terms such as declared or resolved settings out of the reply. Treat fixed host behavior as a fact, not a choice. When the request and host facts settle the behavior, prepare the rule and state any material interpretation or limit in the agreement. Ask only if an unresolved business choice changes the result. Explain unsupported requirements; never silently weaken them.${adapter.tasks && projectId.startsWith('TEAM:') && packet?.reviewDependencies
-                ? '\n\nFor each outcome, name only the events needed for that outcome. Events running in sequence do not by themselves make the outcome depend on a relationship. Keep dependencies the outcome requires, and show each one in an ordered example.' : ''}${shownTarget
-              ? `\n\nAnswer questions directly. If the requested change is ambiguous, ask one question; do not prepare a replacement. Only for an explicit change to the displayed version, call prepare_candidate with change.kind and change.id matching editSource, an exact quote from the current request, and a separate description of the requested change. Keep existing example inputs and all unrelated expectations. For explicit resolved exclusion changes, use only project IDs named in that quote, in includeProjects (remove from exclusions) or excludeProjects (add to exclusions). Otherwise send empty lists. Set changeDefaults only when the user explicitly requests changing the declared defaults. Do not guess an expected example result from a run.${editSource?.view ? ' Compare a Task view with the version in use using taskView.inUse, including its resolved project exclusions. The displayed edit source and the in-use version can differ. If settings are unavailable, say so instead of inferring them from the rule or draft.' : ''}` : ''}`,
+           instructions: `${instructions}${adapter.tasks
+             ? '\n\nIn replies to the person, name the task, project, rule or view. For a limit, say what Daymark can or cannot do.' : ''}${adapter.tasks && projectId.startsWith('TEAM:') && packet?.reviewDependencies
+             ? '\n\nFor each outcome, name only the events needed for that outcome. Events running in sequence do not by themselves make the outcome depend on a relationship. Keep dependencies the outcome requires, and show each one in an ordered example.' : ''}${displayedEdit && resolveProjectChange
+             ? '\n\nFor explicit resolved exclusion changes, use only project IDs named in the quote, in includeProjects (remove from exclusions) or excludeProjects (add to exclusions). Otherwise send empty lists.' : ''}${displayedEdit && adapter.tasks && editSource.view
+             ? '\n\nCompare a Task view with the version in use using taskView.inUse, including its resolved project exclusions. The displayed edit source and the in-use version can differ. If settings are unavailable, say so instead of inferring them from the rule or draft.' : ''}`,
              discoverBeforeReply: true, transcript, pendingOfferId,
             input: { id: input.operationId, expectedVersion: input.expectedVersion, text: input.text, ...options }, signal: controller.signal });
         await Promise.allSettled([...ctx.tracked]);
