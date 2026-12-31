@@ -277,6 +277,47 @@ test('Task view retries the same setup and guides the user when the assistant is
   await expect(taskButton(page, 'Task view')).toBeFocused();
 });
 
+test('a new tag run never displays an earlier run during confirmation or cancellation', async ({ page, demo }) => {
+  const first = randomUUID(), second = randomUUID(), current = randomUUID();
+  const run = (id, title, status) => ({
+    id, status, canReconcile: false, canDispatch: true, targets: [{ position: 0, title, result: null }],
+  });
+  const confirming = Promise.withResolvers(), release = Promise.withResolvers();
+  await page.route('**/api/task-impact/runs', route => route.fulfill({ json: { runs: [
+    { id: first, status: 'DONE' }, { id: second, status: 'DONE' },
+  ] } }));
+  await page.route(`**/api/task-impact/runs/${first}`, route => route.fulfill({ json: run(first, 'Earlier target', 'DONE') }));
+  await page.route('**/api/task-impact/preview', route => route.fulfill({ json: {
+    planId: current, definitive: true, counts: { CHANGE: 1 },
+    rows: [{ id: randomUUID(), title: 'Current target', state: 'CHANGE', before: [], after: ['new tag'] }],
+  } }));
+  await page.route(`**/api/task-impact/runs/${current}/confirm`, async route => {
+    confirming.resolve();
+    await release.promise;
+    await route.fulfill({ json: run(current, 'Current target', 'PAUSED') });
+  });
+  await page.route(`**/api/task-impact/runs/${current}/cancel`, route => route.fulfill({ json: run(current, 'Current target', 'PAUSED') }));
+  await page.goto(demo.origin);
+  await signIn(page, 'Maya');
+  await page.getByText('Preview adding a tag', { exact: true }).click();
+  const region = page.getByRole('region', { name: 'Tag run' });
+  await expect(region.getByText('Earlier target · Not yet applied')).toBeVisible();
+  await page.getByRole('checkbox', { name: 'Gather material references', exact: true }).check();
+  await page.getByRole('textbox', { name: 'Tag to add' }).fill('new tag');
+  await taskButton(page, 'Preview tag changes').click();
+  await taskButton(page, 'Apply once…').click();
+  await taskButton(page, 'Confirm tag changes').click();
+  try {
+    await confirming.promise;
+    await expect(region.getByText('Earlier target · Not yet applied')).toHaveCount(0);
+    await expect(region.getByRole('combobox')).toHaveCount(0);
+    await taskButton(page, 'Cancel remaining changes').click();
+    await expect(region.getByText('Current target · Not yet applied')).toBeVisible();
+  } finally { release.resolve(); }
+  await expect(region.getByRole('combobox', { name: 'Recent tag runs' })).toHaveValue(current);
+  await expect(taskButton(page, 'Resume remaining changes')).toBeVisible();
+});
+
 for (const [layout, viewport] of Object.entries({ desktop: { width: 1440, height: 1000 }, phone: { width: 390, height: 844 } })) {
   test(`native task fields persist across restart and search restores focus when a match is removed on ${layout}`, async ({ page, demo }) => {
     await page.setViewportSize(viewport);
