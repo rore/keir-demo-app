@@ -49,8 +49,7 @@ const entrypoint = 'PersonalReview';
 function makeCandidate({ currentContext, currentUserMessage }) {
   const { entries: published, snapshot, base, isolation, prior = currentContext.editSource, projectReferences } = currentContext;
   const entries = published.filter(({ domain }) => domain.version !== '3');
-  assert.deepEqual(isolation.operations.map(op => op.id), entries[0].params
-    ? ['tasks.review', 'tasks.reviewCollection'] : ['tasks.review']);
+  assert.deepEqual(isolation.operations.map(op => op.id), ['tasks.review', 'tasks.reviewCollection']);
   assert.equal(entries.length, 1);
   assert.equal(entries[0].entrypoints[entrypoint].consumer.kind, 'EVALUATION');
   if (currentUserMessage === requests.reverseSections) {
@@ -829,16 +828,13 @@ test('two people author Personal views and one keeps two independently approved 
       }
       const repair = context.renewedContext?.lastTool.result
         ?? JSON.parse(request.input.findLast(item => item.type === 'function_call_output')?.output ?? 'null');
-      assert.match(request.instructions, /edition 5/);
-      assert.match(request.instructions, /evaluation preparation — edition 7/);
       assert.match(request.instructions, /Choose short names and IDs for new parts/);
       assert.match(request.instructions, /reuse IDs for parts carried forward/);
       assert.match(request.instructions, /Distinguish an absent field or empty collection from the absence of a particular member/);
       assert.match(request.instructions, /required member or set that the host and conversation do not identify, ask what it is/);
       assert.match(currentContext.semantics.fields['PersonalReview.tags'].means, /An empty tags list means the task has no tags/);
        const candidate = makeCandidate(turn);
-       const editedSettings = currentUserMessage === requests.incomplete && currentContext.editSource?.params
-         ? currentContext.editSource : null;
+       const editedSettings = currentContext.editSource?.params && currentContext.editSource;
        if (editedSettings) {
          const program = candidate.programs[0];
          const source = JSON.parse(program.source);
@@ -865,10 +861,11 @@ test('two people author Personal views and one keeps two independently approved 
            [requests.hideWithChangedInputs]: 'Limit this view to dated open tasks and update the examples accordingly.',
            [requests.reverseSections]: 'Put the Other open section first.',
          };
-          const includeProjects = editedSettings ? currentContext.projectReferences.matched
-            .map(({ projectId }) => projectId).filter(projectId => editedSettings.params.excludedProjects.includes(projectId)) : [];
+          const named = editedSettings ? currentContext.projectReferences.matched.map(({ projectId }) => projectId) : [];
+          const excluded = projectId => editedSettings.params.excludedProjects.includes(projectId);
           args.change = { kind, id, quote: currentUserMessage, change: changes[currentUserMessage] ?? 'Group open tasks by priority.',
-            includeProjects, excludeProjects: [], changeDefaults: false };
+            includeProjects: currentUserMessage === requests.incomplete ? named.filter(excluded) : [],
+            excludeProjects: currentUserMessage === requests.tags ? named.filter(id => !excluded(id)) : [], changeDefaults: false };
        }
        return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 },
          output: [{ type: 'function_call', name: 'prepare_candidate', call_id: randomUUID(),
@@ -1095,11 +1092,12 @@ test('two people author Personal views and one keeps two independently approved 
     const earlierModel = JSON.parse(definition.dcmBytes);
     const earlierCandidate = makeCandidate({
       currentUserMessage: requests.tags, currentContext: { entries: [{ ...earlierModel, model: { digest: modelDigest } }],
-        isolation: { operations: [{ id: 'tasks.review' }] }, prior: { view: { sections: [tags, due, ready] } },
+        isolation: { operations: [{ id: 'tasks.review' }, { id: 'tasks.reviewCollection' }] }, prior: { view: { sections: [tags, due, ready] } },
         projectReferences: { matched: [{ name: 'Someday', projectId: seeded.maya.someday }], ambiguous: [] },
       },
     });
     const earlierProgram = JSON.parse(earlierCandidate.programs[0].source);
+    earlierProgram.params.defaults.excludedProjects = [];
     earlierProgram.steps[0].let.cel = 'input.status == "OPEN" && input.projectId != excluded';
     earlierProgram.steps.unshift({ id: 'excluded', let: { type: 'ProjectId', literal: seeded.maya.someday } });
     const program = { model: modelDigest, entrypoint, source: JSON.stringify(earlierProgram) };
@@ -1109,7 +1107,7 @@ test('two people author Personal views and one keeps two independently approved 
     const artifacts = { [entrypoint]: compiled.artifact };
     const source = { parameters: { kind: 'daymark.prepared-mini-app/1' }, programs: [program],
       cases: earlierCandidate.cases, view: earlierCandidate.view, agreement: earlierCandidate.agreement,
-      preparation: PREPARATION_PIN, semantics: { version: 1 } };
+      params: { excludedProjects: [] }, preparation: PREPARATION_PIN, review: { gaps: [] }, semantics: { version: 1 } };
     const fixtures = createLifecycle(host.db, { compiler, semantics: scope => daymarkSemantics({ ...scope, personalReview: true }) });
     const oldSelection = fixtures.preparedSelection('maya', entrypoint, reviewId);
     const oldDraft = await fixtures.confirmPreparedMiniApp('maya', reviewId, { source, artifacts,

@@ -370,7 +370,7 @@ test('Personal Studio checks and replaces a native task save rule from the pinne
   const { port } = socket.address();
   await new Promise(resolve => socket.close(resolve));
   const directory = mkdtempSync(join(process.env.TEMP ?? '.', 'keir-personal-cutover-'));
-  const open = preparationDirectory => start({ directory, port, preparationDirectory, authoring });
+  const open = (ai = authoring) => start({ directory, port, authoring: ai });
   let host;
   try {
     host = await open();
@@ -468,7 +468,7 @@ test('Personal Studio checks and replaces a native task save rule from the pinne
     expect(host.db.prepare('SELECT count(*) AS n FROM team_revisions').get().n).toBe(0);
     expect(unrelated()).toEqual(otherSlots);
     await host.close();
-    host = await open(join(directory, 'missing-packet'));
+    host = await open({});
     ({ 'x-session-context': contextToken } = await signIn(page.request, host, 'maya'));
     expect(selected()).toEqual(active);
     await nativeSave('normal', '', 422);
@@ -753,7 +753,7 @@ test('ordinary Team Studio checks and replaces an event workflow from the pinned
              arguments: JSON.stringify(args) }] });
       },
     };
-    const boot = (data, preparationDirectory) => start({ directory: data, port, preparationDirectory, authoring });
+    const boot = (data, ai = authoring) => start({ directory: data, port, authoring: ai });
     host = await boot(directory);
     host.team = taskService(host.db).createProject('maya', { name: 'Fulfillment Team', mode: 'TEAM' });
     await enter(page, host, 'TEAM');
@@ -900,7 +900,7 @@ test('ordinary Team Studio checks and replaces an event workflow from the pinned
     mkdirSync(copy);
     await backup(host.db, join(copy, 'app.sqlite'));
     await host.close();
-    host = await boot(copy, null);
+    host = await boot(copy, {});
     headers = await signIn(page.request, host, 'maya');
     await checkReadback();
     const settled = await native(pending.id, hooks[0], receipts[1].revisionId);
@@ -2592,7 +2592,7 @@ for (const scope of ['PERSONAL', 'TEAM']) for (const width of [1440, 390]) {
       }
       await showRule(page);
       if (lost) await card.getByText('More about this rule', { exact: true }).click();
-      await expect(card.getByText('Create “Initial check” after a ready task is completed.')).toBeVisible();
+      await expect(card.getByRole('listitem').filter({ hasText: 'Create “Initial check” after a ready task is completed.' })).toBeVisible();
       expect(await card.evaluate(node => node.innerText)).not.toMatch(/keir\/3|sha256:/);
       await openExactExamples(card);
       await expect(card.getByRole('region', { name: 'Other' })).toContainText('Uses the task from step 1.');
