@@ -444,6 +444,7 @@ test('Studio ranks checked title matches and saves new terms and match mode with
     if (currentUserMessage === 'Is this exact view in use?') {
       assert.ok(currentContext.editSource);
       assert.ok(!Object.hasOwn(currentContext.editSource.params, 'terms'));
+      assert.match(currentContext.editSource.searchTermsNote, /defaults may be out of date/);
       assert.ok(!body.includes('privatesubstringfixture'));
       return textReply('This is the saved view in use.');
     }

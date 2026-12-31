@@ -72,7 +72,7 @@ function shownChange(claim, source, text, references) {
 function providerReviewSource(source) {
   if (!source?.params || !Object.hasOwn(source.params, 'terms')) return source;
   const { terms: _privateTerms, ...params } = source.params;
-  return { ...source, params };
+  return { ...source, params, searchTermsNote: 'Current search terms are private and omitted. The program defaults may be out of date. Do not report them as current terms.' };
 }
 function verificationWithdrawn(row, message) {
   const { withdrawnOffer, offerDiagnostic } = JSON.parse(row.state);
