@@ -506,8 +506,10 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
        return { kind, id, programs, agreement, cases, view: view ?? null, params: params ?? null,
          ...(retainedTaskView === true && { retainedTaskView }) };
     };
-    if (options.edit && !packet) throw conflict();
-    const editSource = readEditSource();
+     if (options.edit && !packet) throw conflict();
+     const editSource = readEditSource();
+     if (options.edit?.wording && (providerReviewSource(editSource) !== editSource
+         || editSource.retainedTaskView && editSource.params === null)) throw conflict();
     const editCurrent = () => {
       try { return !editSource || json(readEditSource()) === json(editSource); }
       catch { return false; }
@@ -659,9 +661,9 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
            : fresh || !rowFor(actor, projectId)) && draftMatches(start, scoped.readDraft())
            && json(base) === json(scoped.base());
     };
-     const resolveProjectChange = adapter.projectReferences && (change => projectChangeParams(change, editSource,
+     const resolveProjectChange = shownTarget && adapter.projectReferences && (change => projectChangeParams(change, editSource,
        quote => adapter.projectReferences(hostScope, quote)));
-     const displayedEdit = shownTarget && displayedCandidateEdit(editSource, input.text, {
+     const displayedEdit = (shownTarget || options.edit?.wording) && displayedCandidateEdit(editSource, input.text, {
        ...(resolveProjectChange && { fields: { includeProjects: projects, excludeProjects: projects }, resolveParams: resolveProjectChange }),
        checkedGap: pending?.proposal.source.review.gaps?.some(gap => gap.checked),
        retainedSettings: editSource.retainedTaskView,
@@ -797,7 +799,7 @@ export function createScopedAuthoringTurns({ db, capability, access, live, avail
           const cancelled = saved.cancel_requested === 1 || controller.signal.aborted;
            const accepted = !cancelled && current() && catalogCurrent() && draftMatches(state.handles, scoped.readDraft())
              && json(base) === json(scoped.base());
-            const provisional = shownTarget && result.proposal && (!checkedProposal || !isDeepStrictEqual(checkedProposal, result.proposal));
+            const provisional = displayedEdit && result.proposal && (!checkedProposal || !isDeepStrictEqual(checkedProposal, result.proposal));
             const code = cancelled ? 'CANCELLED' : !accepted ? 'STALE_CONTEXT' : provisional ? 'SHARED_OFFER_INVALID' : result.code ? codeFor(result.code) : null;
             const newProposal = accepted && packet && !provisional ? result.proposal : undefined;
              const withdrawnOffer = newProposal ? null : previousWithdrawal ?? null;
