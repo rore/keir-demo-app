@@ -11,6 +11,7 @@ import { PREPARED_MINI_APP, preparePublishedMiniApp } from '../src/mini-app-prep
 import { loadDaymarkPreparationPacket, loadPreparationPacket, readDaymarkPreparationPacket, readPackagedPreparationPacket } from '../src/preparation-packet.mjs';
 import { candidateArgs, requestTool } from './fixtures/candidate-wire.mjs';
 import { jvmLotHost } from './fixtures/jvm-lot-host.mjs';
+import { savedRows } from './fixtures/retained-work.mjs';
 import { openStudio, preparingPacket, settled, studioInput, studioPath, until } from './fixtures/scoped-studio.mjs';
 
 // Every relationship Daymark declares to the assistant is checked here against the real compiler, runtime, services and database.
@@ -40,13 +41,23 @@ async function daymark(t, mode) {
   const db = openData(':memory:'), service = taskService(db);
   const projectId = mode === 'TEAM' ? service.createProject('maya', { name: 'Guarantees', mode }).id : service.listProjects('maya').find(project => project.mode === mode).id;
   let programs, current = daymarkSemantics;
-  const { app, login } = await openStudio(db, { semantics: scope => current(scope), authoring: { config, preparation: preparingPacket, async fetchImpl(_, { body }) {
+  const open = authoring => openStudio(db, { semantics: scope => current(scope), authoring: { config, ...authoring } });
+  let { app, login } = await open({ preparation: preparingPacket, async fetchImpl(_, { body }) {
     const { currentContext } = JSON.parse(JSON.parse(body).input.find(item => item.role === 'user').content);
     return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [{ type: 'function_call', call_id: randomUUID(),
       name: 'prepare_candidate', arguments: JSON.stringify({ candidate: JSON.stringify(candidate(currentContext, programs)) }) }] });
-  } } });
+  } });
   t.after(async () => { await app.close(); db.close(); });
-  const call = await login('maya');
+  let call = await login('maya');
+  let offlineProviderCalls = 0;
+  const reopenWithoutPreparation = async () => {
+    await app.close();
+    ({ app, login } = await open({ preparation: null, fetchImpl() {
+      offlineProviderCalls++;
+      assert.fail('Saved rules do not need a provider request.');
+    } }));
+    call = await login('maya');
+  };
   const post = async (path, body, status = 200) => {
     const response = await call(path, body);
     assert.equal(response.statusCode, status, response.body);
@@ -83,7 +94,8 @@ async function daymark(t, mode) {
     if (status === 200) await settle(id, 'TaskCompleted');
     return body;
   };
-  return { db, app, call, post, check, turnOn, rows, save, complete, change: next => { current = next; } };
+  return { db, get app() { return app; }, call: (...args) => call(...args), post, check, turnOn, rows, save, complete,
+    reopenWithoutPreparation, get offlineProviderCalls() { return offlineProviderCalls; }, change: next => { current = next; } };
 }
 
 test('Daymark describes everything it offers in both scopes', async () => {
@@ -257,11 +269,14 @@ test('a semantic version is compatible only when Daymark says so', () => {
     else assert.throws(() => requireCompatibleSemantics(saved, document), { status: 409, code: 'SEMANTICS_CHANGED' });
   }
   assert.equal(semanticsStatus({}, undefined), 'UNKNOWN');
+  const malformed = { ...document, compatibleWith: '2' };
+  assert.equal(semanticsStatus({ semantics: { version: 3 } }, malformed), 'UNKNOWN');
+  assert.throws(() => requireCompatibleSemantics({ semantics: { version: 2 } }, malformed), { status: 409, code: 'SEMANTICS_CHANGED' });
   // Work saved before versions were recorded keeps running under the first version.
   assert.equal(semanticsStatus({}, daymarkSemantics({ target: 'TEAM:x' })), 'COMPATIBLE');
 });
 
-for (const mode of ['TEAM', 'PERSONAL']) test(`${mode}: a changed guarantee is reported for all work in use and stops only turning on`, async t => {
+for (const mode of ['TEAM', 'PERSONAL']) test(`${mode}: saved task rules honor semantics without the shared preparation packet`, async t => {
   const f = await daymark(t, mode);
   const rule = tag => ['TaskCreated', 'TaskCompleted'].map(entrypoint => [entrypoint, [source, { id: 'yes', let: cel("'yes' in task.tags") },
     { id: 'mark', call: 'tasks.update', when: 'yes', args: { addTag: quote(`${tag}-${entrypoint.toLowerCase()}`) } }], { status: cel("yes ? 'UPDATED' : 'NO_OP'") }]);
@@ -282,28 +297,61 @@ for (const mode of ['TEAM', 'PERSONAL']) test(`${mode}: a changed guarantee is r
     f.change(changed(version + 1, declared));
     assert.deepEqual(sorted(inUse()), states(status));
   }
-  // The older version keeps serving its open task, and it leaves the report with that task.
+  f.change(daymarkSemantics);
+  const third = await f.check(rule('third'), { ...second, draft: 2 });
+  const read = async () => {
+    const response = await f.call(third.path);
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json();
+  };
+  const beforeReopen = savedRows(f.db);
+  await f.reopenWithoutPreparation();
+  const offline = await read();
+  assert.equal(offline.availability.available, false);
+  assert.deepEqual([offline.review.draftVersion, offline.review.eligible, offline.review.approved, offline.review.on], [3, true, false, false]);
+  assert.equal(offline.review.editVersions.draft, third.revisionId);
+  assert.ok(offline.review.token);
+  assert.deepEqual(savedRows(f.db), beforeReopen);
+
+  // Tokens obtained in this session must stop working when the declaration changes.
+  const compatible = changed(version + 1, { compatibleWith: [version] });
+  const refuse = async (action, token) => {
+    const before = savedRows(f.db);
+    for (const declaration of [{}, { incompatibleWith: [version] }]) {
+      f.change(changed(version + 1, declaration));
+      const { review } = await read();
+      assert.deepEqual([review.semanticsChanged, review.eligible, review.token], [true, false, null]);
+      const refused = await f.call(`${third.path}/${action}`, { token });
+      assert.equal(refused.statusCode, 409, refused.body);
+      assert.deepEqual(savedRows(f.db), before);
+    }
+    f.change(compatible);
+  };
+  await refuse('approve', offline.review.token);
+  // The older version keeps serving its open task even while the declaration is incompatible.
   f.change(changed(version + 1, { incompatibleWith: [version] }));
   await f.complete(old.id);
   assert.deepEqual(JSON.parse(f.rows('Old work')[0].tags), ['yes', 'first-taskcreated', 'first-taskcompleted']);
   assert.deepEqual(inUse(), states('INCOMPATIBLE').slice(1));
-  // A checked version cannot be approved or turned on once the guarantee changed, even with a page opened before the change.
-  f.change(daymarkSemantics);
-  const third = await f.check(rule('third'), { ...second, draft: 2 });
-  const refuse = async (action, token) => {
-    f.change(changed(version + 1, { incompatibleWith: [version] }));
-    const { review } = (await f.call(third.path)).json();
-    assert.deepEqual([review.semanticsChanged, review.eligible, review.token], [true, false, null]);
-    const refused = await f.call(`${third.path}/${action}`, { token });
-    assert.equal(refused.statusCode, 409, refused.body);
-    f.change(daymarkSemantics);
-  };
-  await refuse('approve', third.token);
-  const { review } = await f.post(third.path + '/approve', { token: third.token });
+  f.change(compatible);
+  const { review: ready } = await read();
+  assert.ok(ready.token);
+  const { review } = await f.post(third.path + '/approve', { token: ready.token });
+  assert.ok(review.token);
   await refuse('activate', review.token);
-  // The version in use stays on throughout.
-  assert.deepEqual(inUse(), states('SAME').slice(1));
+  assert.deepEqual(inUse(), states('COMPATIBLE').slice(1));
   assert.equal((await f.post(third.path + '/activate', { token: review.token })).review.on, true);
+  assert.deepEqual(inUse(), [{ revisionId: third.revisionId, use: 'ON', version, status: 'COMPATIBLE' }]);
+  const afterDecisions = savedRows(f.db);
+  const next = await f.save('New work', ['yes']);
+  await f.complete(next.id);
+  assert.deepEqual(JSON.parse(f.rows('New work')[0].tags), ['yes', 'third-taskcreated', 'third-taskcompleted']);
+  const afterExecution = savedRows(f.db);
+  for (const table of ['extension_revisions', 'extension_evidence', 'team_revisions', 'team_evidence'])
+    assert.equal(afterExecution[table], beforeReopen[table], table);
+  for (const table of ['extension_approvals', 'extension_selections', 'team_approvals', 'team_activations', 'team_selections'])
+    assert.equal(afterExecution[table], afterDecisions[table], table);
+  assert.equal(f.offlineProviderCalls, 0);
 });
 
 test('an operation Daymark has not described is not offered to the assistant and cannot be used', async t => {

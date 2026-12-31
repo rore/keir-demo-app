@@ -1,3 +1,4 @@
+import { compareSemantics } from '@keir/authoring/identity';
 import { AppError } from './data.mjs';
 import { PREPARED_MINI_APP } from './mini-app-preparation.mjs';
 import { daymarkFeasibilityCatalog } from './feasibility-catalog.mjs';
@@ -179,11 +180,8 @@ export function taskViewDisplaySemantics(semantics) {
   return { ...semantics, events: { ...semantics.events, [PERSONAL_REVIEW]: { ...event, label: 'Show tasks in a Task view' } } };
 }
 
-// The same rule as compareSemantics in the Core packet. Turning a customization on must work without that packet.
 export function semanticsStatus(source, document) {
-  const version = source.semantics?.version ?? 0;
-  return version === document?.version ? 'SAME' : document?.compatibleWith.includes(version) ? 'COMPATIBLE'
-    : document?.incompatibleWith.includes(version) ? 'INCOMPATIBLE' : 'UNKNOWN';
+  return compareSemantics(source.semantics?.version, document);
 }
 export function requireCompatibleSemantics(source, document) {
   if (['SAME', 'COMPATIBLE'].includes(semanticsStatus(source, document))) return;
