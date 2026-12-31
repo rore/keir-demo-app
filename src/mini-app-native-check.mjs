@@ -77,7 +77,7 @@ export const personalCollectionIsolation = Object.freeze({ ...personalReviewIsol
   operations: [...personalReviewIsolation.operations, reviewCollectionTask], collection: personalCollectionDeclaration });
 const rankedObservation = record({ ...reviewTask.observation.properties, clientRank: { enum: ['0', '1'] } });
 export const rankedCollectionIsolation = Object.freeze({ ...personalReviewIsolation,
-  operations: [reviewTask, { ...reviewCollectionTask, observation: { anyOf: [reviewTask.observation, rankedObservation] } }],
+  operations: [reviewTask, { ...reviewCollectionTask, observation: { ...rankedObservation, required: reviewTask.observation.required } }],
   collection: rankedCollectionDeclaration });
 const teamEventFacts = record({ ...eventFacts.properties,
   status: { enum: ['OPEN', 'COMPLETED', 'NOT_SAVED'] }, statusCode: { enum: [200, 201, 403, 422] },

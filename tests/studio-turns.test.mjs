@@ -305,8 +305,13 @@ test('Studio checks and applies latest completions, and Tasks only opens display
       expected: [{ step: 'Open', facts: hidden }],
       collectionExpected: { hidden: 1, belowCutoff: 0, groups: [] },
     });
+    const wire = candidateArgs(candidate, requestTool(request));
+    for (const example of wire.candidate.cases) for (const action of example.actions) {
+      assert.equal(typeof action.facts, 'object');
+      action.facts = { ...action.facts, clientRank: null };
+    }
     return Response.json({ status: 'completed', usage: { input_tokens: 20, output_tokens: 10 }, output: [{ type: 'function_call',
-      name: 'prepare_candidate', call_id: randomUUID(), arguments: JSON.stringify(candidateArgs(candidate, requestTool(request))) }] });
+      name: 'prepare_candidate', call_id: randomUUID(), arguments: JSON.stringify(wire) }] });
   } } });
   t.after(async () => { await app.close(); db.close(); });
   const maya = await login('maya');
