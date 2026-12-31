@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/rore/keir-core",
-  "revision": "9080d3e9f7a648041c214882787aa841758b723c",
-  "sourceTree": "3c7bac43ff3f37bdf908323cdabd032be39953e0",
+  "revision": "13e7412e82d65d8b4f84223d10039311d572e854",
+  "sourceTree": "08e4193db83260c36d623d543f73469e36b1439e",
   "release": null,
   "package": "@keir/runtime-node",
   "version": "0.6.0",

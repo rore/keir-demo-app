@@ -1,13 +1,13 @@
 {
   "repository": "https://github.com/rore/keir-core",
-  "revision": "9080d3e9f7a648041c214882787aa841758b723c",
-  "sourceTree": "3c7bac43ff3f37bdf908323cdabd032be39953e0",
+  "revision": "13e7412e82d65d8b4f84223d10039311d572e854",
+  "sourceTree": "08e4193db83260c36d623d543f73469e36b1439e",
   "release": null,
   "package": "@keir/authoring",
   "version": "0.2.0",
   "archive": "keir-authoring-0.2.0.tgz",
-  "sha256": "sha256:d88ea96083729b256b6dcdbd5fe26a13d2a8afda49dbe287a187b9cd5e8a8707",
-  "integrity": "sha512-wrANN/ugDZncolEl1aS/kRzAFleiCU+X+zxU2GG+mrSfya05yLH35I5soH7IRHHUTSSzmB1ktzD957aBIGxoJg==",
+  "sha256": "sha256:720788574eea417493d93f43a31615d977bd133551e27c33f957abf7d2aa33b3",
+  "integrity": "sha512-CFTFr6HUoRO/iIzuBd/TPPH5pcl6O+Jy6UHdNUUUvBFNUdZO1Pfikcd+5hIGL0OGb/8boJ+qMoZacWTE0OMa6w==",
   "files": [
     {
       "path": "LICENSE",
@@ -15,7 +15,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "sha256:dbc3b43a0b3162e97c57767323b3b38d3efdc1b4251de5374810d6c12db69def"
+      "sha256": "sha256:7476802ff748975e04628d5f7d5c59a695f6ecd92ba44ded69fab274f633d059"
     },
     {
       "path": "authoring-config.d.mts",
@@ -47,7 +47,7 @@
     },
     {
       "path": "dist/compiler-batch-provenance.json",
-      "sha256": "sha256:4a6e3a206f2947d115ac08375cef716c1024e9f3d7ae97aaa4b19c247f56b53c"
+      "sha256": "sha256:ba3f94b55ea276186bf2856cbe4258ab846e2dba0b00ec4f1a2eff2989db3e59"
     },
     {
       "path": "dist/compiler-notices/LICENSE",
@@ -107,7 +107,7 @@
     },
     {
       "path": "dist/compiler-provenance.json",
-      "sha256": "sha256:295d722dacd8e587a8ebb4c8e08d805e9b03b2f60218378aae1a5f7510317f2a"
+      "sha256": "sha256:5080aa031c88b63cb2fda126e26a42619afd5580e7fdc161369bde7453937da8"
     },
     {
       "path": "dist/keir-compiler-batch-0.1.0.jar",
@@ -139,11 +139,11 @@
     },
     {
       "path": "dist/studio/index.d.ts",
-      "sha256": "sha256:0dfc7844392ef686194fc418689fd2608ee0ad2cf22af8c1d4a9f291ca7bc27f"
+      "sha256": "sha256:eb657bb2229381d42286affe8346089010bb976e4d66cc95e86c7ca488dc1656"
     },
     {
       "path": "dist/studio/index.js",
-      "sha256": "sha256:b09836507f2e3f158ff115bf7f5625401fcb36760207fd6ff67911af4c80eb57"
+      "sha256": "sha256:7b80ae38f324f6c0db864115bcdda578ba604e13fd8f91247957a5bd9123ef2c"
     },
     {
       "path": "dist/studio/package.json",
@@ -159,15 +159,15 @@
     },
     {
       "path": "dist/studio/rules.d.ts",
-      "sha256": "sha256:cd16773f0b07341ac4b23a75d7ff9dfed9d43c967a2fd9a91de7fa80e34c515b"
+      "sha256": "sha256:6c4627e021867a3295a00df1249e4a77f336ddf4baffd7b9dcdcf3ffe4973a2c"
     },
     {
       "path": "dist/studio/rules.js",
-      "sha256": "sha256:e17b39bdb8204b15459c4f34803d4cd6d806e25e0a300cc77a4790582af67979"
+      "sha256": "sha256:1e623802b7f0bc2289ec1a529d8e2321c699634578a5411f5147f4378fc16852"
     },
     {
       "path": "dist/studio/state.d.ts",
-      "sha256": "sha256:916596291c1949c2942142ae0a8f03a8b6d6c2261eb8262530b4239eef20a94d"
+      "sha256": "sha256:cdd1ae90fb46ad75fb1a9798366bb63aceb7e43e7c3bdcdeba614ad35ec894cc"
     },
     {
       "path": "dist/studio/state.js",
@@ -195,7 +195,7 @@
     },
     {
       "path": "index.mjs",
-      "sha256": "sha256:6041767611e7d54d75ee79f5ba8717f8b8cf480458c701b26e9a367a664770da"
+      "sha256": "sha256:f658a9646d6ac5a850ad2981632cecd1bb1a77e2187d15ad0aa8cda5beb74740"
     },
     {
       "path": "keir-authoring-agent.mjs",
