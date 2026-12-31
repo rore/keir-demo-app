@@ -61,7 +61,14 @@ test('Personal Tasks shows exact tag impact without changing the selected tasks'
   await page.reload();
   await page.getByRole('combobox', { name: 'Project', exact: true }).selectOption({ label: 'Preview work' });
   await expect(page.getByRole('heading', { name: 'Preview work', level: 1 })).toBeVisible();
-  await page.getByText('Preview adding a tag', { exact: true }).click();
+  const entry = page.getByText('Preview adding a tag', { exact: true });
+  for (const [width, height] of [[1280, 720], [844, 390], [390, 664]]) {
+    await page.setViewportSize({ width, height });
+    const search = await taskButton(page, 'Search').boundingBox();
+    const disclosure = await entry.boundingBox();
+    expect(disclosure.y).toBeGreaterThanOrEqual(search.y + search.height);
+  }
+  await entry.click();
   await page.getByRole('checkbox', { name: 'Send proposal', exact: true }).check();
   await page.getByRole('checkbox', { name: 'Review proposals', exact: true }).check();
   await page.getByRole('textbox', { name: 'Tag to add' }).fill('Evidence');
@@ -69,6 +76,9 @@ test('Personal Tasks shows exact tag impact without changing the selected tasks'
   await taskButton(page, 'Preview tag changes').click();
   const result = page.getByRole('region', { name: 'Tag impact preview' });
   await expect(result.getByRole('status')).toHaveText('Preview complete. No tasks changed.');
+  await expect(result.getByRole('heading', { name: 'Preview: add “evidence”' })).toBeVisible();
+  await expect(result.getByText('Already has the tag: 0', { exact: true })).toHaveCount(0);
+  await result.getByText('Before and after', { exact: true }).click();
   await expect(result.getByText('No tags → evidence', { exact: true })).toBeVisible();
   await expect(result.getByText('Doesn’t match: 1', { exact: true })).toBeVisible();
   expect(rows.all(projectId)).toEqual(before);
@@ -101,7 +111,8 @@ test('Task impact confirms an exact change and human readback survives restart',
   await taskButton(page, 'Preview tag changes').click();
   await taskButton(page, 'Apply once…').click();
   const change = page.getByRole('group', { name: 'Confirm exact tag changes' });
-  await expect(change).toContainText('Add this tag to the task shown above');
+  await expect(change).toContainText('Add “evidence” to the task shown above');
+  await page.getByText('Before and after', { exact: true }).click();
   await expect(page.getByText('No tags → evidence', { exact: true })).toBeVisible();
   expect(demo.db.prepare('SELECT count(*) n FROM task_impact_receipts').get().n).toBe(0);
   await taskButton(page, 'Confirm tag changes').click();
@@ -121,7 +132,8 @@ test('Task impact confirms an exact change and human readback survives restart',
     await release.promise;
     await route.fulfill({ response }).catch(() => {});
   });
-  await taskButton(page, 'Check saved run').click();
+  await page.getByText('Preview adding a tag', { exact: true }).click();
+  await page.getByText('Preview adding a tag', { exact: true }).click();
   try {
     await delayed.promise;
     await newProject(page, 'Destination project');
@@ -131,14 +143,17 @@ test('Task impact confirms an exact change and human readback survives restart',
 });
 
 test('a paused tag run cannot be resumed while a different run is loading', async ({ page, demo }) => {
-  const first = randomUUID(), second = randomUUID();
+  const first = randomUUID(), second = randomUUID(), expired = randomUUID();
+  const expiresAt = Date.now() + 60_000;
   const paused = (id, title) => ({
-    id, status: 'PAUSED', canReconcile: false, canDispatch: true, targets: [{ position: 0, title, result: null }],
+    id, tag: 'evidence', expired: false, expiresAt, status: 'PAUSED',
+    canReconcile: false, canDispatch: true, targets: [{ position: 0, title, result: null }],
   });
   const incoming = Promise.withResolvers(), release = Promise.withResolvers();
   const resumes = [];
   await page.route('**/api/task-impact/runs', route => route.fulfill({ json: { runs: [
-    { id: first, status: 'PAUSED' }, { id: second, status: 'PAUSED' },
+    paused(first, 'First target'), paused(second, 'Second target'),
+    { ...paused(expired, 'Expired target'), tag: 'old tag', expired: true },
   ] } }));
   await page.route(`**/api/task-impact/runs/${first}`, route => route.fulfill({ json: paused(first, 'First target') }));
   await page.route(`**/api/task-impact/runs/${second}`, async route => {
@@ -146,6 +161,9 @@ test('a paused tag run cannot be resumed while a different run is loading', asyn
     await release.promise;
     await route.fulfill({ json: paused(second, 'Second target') });
   });
+  await page.route(`**/api/task-impact/runs/${expired}`, route => route.fulfill({ json: {
+    ...paused(expired, 'Expired target'), tag: 'old tag', expired: true, canDispatch: false,
+  } }));
   await page.route('**/api/task-impact/runs/*/resume', route => {
     resumes.push(new URL(route.request().url()).pathname);
     return route.fulfill({ json: { ...paused(second, 'Second target'), status: 'DONE' } });
@@ -166,6 +184,11 @@ test('a paused tag run cannot be resumed while a different run is loading', asyn
   await expect(run.getByText('Second target · Not yet applied')).toBeVisible();
   await resume.click();
   expect(resumes).toEqual([`/api/task-impact/runs/${second}/resume`]);
+  await run.getByRole('combobox', { name: 'Recent tag runs' }).selectOption(expired);
+  await expect(run.getByRole('heading', { name: 'Tag run: “old tag”' })).toBeVisible();
+  await expect(run.getByRole('status')).toHaveText('Run expired. Preview any remaining tasks again.');
+  await expect(run.getByText('Expired target · Not applied; preview again')).toBeVisible();
+  await expect(resume).toHaveCount(0);
 });
 async function search(page, text, tag = '') {
   await page.getByLabel('Search tasks', { exact: true }).fill(text);
@@ -280,15 +303,16 @@ test('Task view retries the same setup and guides the user when the assistant is
 test('a new tag run never displays an earlier run during confirmation or cancellation', async ({ page, demo }) => {
   const first = randomUUID(), second = randomUUID(), current = randomUUID();
   const run = (id, title, status) => ({
-    id, status, canReconcile: false, canDispatch: true, targets: [{ position: 0, title, result: null }],
+    id, tag: id === current ? 'new tag' : 'old tag', expired: false, expiresAt: Date.now() + 60_000,
+    status, canReconcile: false, canDispatch: true, targets: [{ position: 0, title, result: null }],
   });
   const confirming = Promise.withResolvers(), release = Promise.withResolvers();
   await page.route('**/api/task-impact/runs', route => route.fulfill({ json: { runs: [
-    { id: first, status: 'DONE' }, { id: second, status: 'DONE' },
+    run(first, 'Earlier target', 'PAUSED'), run(second, 'Second earlier target', 'DONE'),
   ] } }));
-  await page.route(`**/api/task-impact/runs/${first}`, route => route.fulfill({ json: run(first, 'Earlier target', 'DONE') }));
+  await page.route(`**/api/task-impact/runs/${first}`, route => route.fulfill({ json: run(first, 'Earlier target', 'PAUSED') }));
   await page.route('**/api/task-impact/preview', route => route.fulfill({ json: {
-    planId: current, definitive: true, counts: { CHANGE: 1 },
+    planId: current, definitive: true, tag: 'new tag', counts: { CHANGE: 1 },
     rows: [{ id: randomUUID(), title: 'Current target', state: 'CHANGE', before: [], after: ['new tag'] }],
   } }));
   await page.route(`**/api/task-impact/runs/${current}/confirm`, async route => {
@@ -302,13 +326,18 @@ test('a new tag run never displays an earlier run during confirmation or cancell
   await page.getByText('Preview adding a tag', { exact: true }).click();
   const region = page.getByRole('region', { name: 'Tag run' });
   await expect(region.getByText('Earlier target · Not yet applied')).toBeVisible();
+  await expect(taskButton(page, 'Resume remaining changes')).toBeVisible();
   await page.getByRole('checkbox', { name: 'Gather material references', exact: true }).check();
   await page.getByRole('textbox', { name: 'Tag to add' }).fill('new tag');
   await taskButton(page, 'Preview tag changes').click();
   await taskButton(page, 'Apply once…').click();
+  await expect(region).toHaveCount(0);
+  await expect(taskButton(page, 'Resume remaining changes')).toHaveCount(0);
+  await expect(page.getByRole('group', { name: 'Confirm exact tag changes' })).toContainText('Add “new tag”');
   await taskButton(page, 'Confirm tag changes').click();
   try {
     await confirming.promise;
+    await expect(region.getByRole('heading', { name: 'Tag run: “new tag”' })).toBeVisible();
     await expect(region.getByText('Earlier target · Not yet applied')).toHaveCount(0);
     await expect(region.getByRole('combobox')).toHaveCount(0);
     await taskButton(page, 'Cancel remaining changes').click();

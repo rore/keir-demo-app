@@ -7,6 +7,7 @@ const titles = {
 type State = keyof typeof titles;
 type Preview = {
   planId?: string;
+  tag: string;
   definitive: boolean;
   stopped?: "CANCELLED" | "EXPIRED";
   counts: Record<State, number>;
@@ -14,12 +15,16 @@ type Preview = {
 };
 type Run = {
   id: string;
+  tag: string;
   status: "READY" | "RUNNING" | "PAUSED" | "DONE";
+  expired: boolean;
+  expiresAt: number;
   canReconcile: boolean;
   canDispatch: boolean;
   targets: { position: number; title?: string; before?: string[]; after?: string[];
     result: "CHANGED" | "CHANGED_WITH_ERROR" | "STALE" | "SKIPPED" | "UNKNOWN" | null }[];
 };
+type SavedRun = Pick<Run, "id" | "status" | "tag" | "expired">;
 const results = { CHANGED: "Tag added", CHANGED_WITH_ERROR: "Tag added; rule reported an error",
   STALE: "Task changed; preview it again", SKIPPED: "Skipped", UNKNOWN: "Check the original receipt" };
 
@@ -37,12 +42,18 @@ export function TaskImpactPreview({ tasks, request, refresh }: {
   const [busy, setBusy] = useState(false);
   const [run, setRun] = useState<Run>();
   const [runId, setRunId] = useState<string>();
-  const [saved, setSaved] = useState<Pick<Run, "id" | "status">[]>([]);
+  const [saved, setSaved] = useState<SavedRun[]>([]);
+  const [pendingTag, setPendingTag] = useState<{ id: string; tag: string }>();
+  const [expiryPassed, setExpiryPassed] = useState(false);
   const [running, setRunning] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [uncertain, setUncertain] = useState(false);
   const [confirmUncertain, setConfirmUncertain] = useState(false);
   const readSequence = useRef(0);
+  const previewHeading = useRef<HTMLHeadingElement>(null);
+  const confirmHeading = useRef<HTMLParagraphElement>(null);
+  const previewButton = useRef<HTMLButtonElement>(null);
+  const applyButton = useRef<HTMLButtonElement>(null);
   const pending = useRef<{ controller: AbortController; snapshot: string } | null>(null);
   const runBusy = useRef(false);
   useEffect(() => () => { pending.current?.controller.abort(); readSequence.current++; }, []);
@@ -53,6 +64,20 @@ export function TaskImpactPreview({ tasks, request, refresh }: {
     return [id, title, status, tags, priority, dueAt];
   }));
   const preview = checked?.snapshot === snapshot ? checked.preview : undefined;
+  const visibleRun = run?.id === runId ? run : undefined;
+  const runTag = visibleRun?.tag ?? (pendingTag?.id === runId ? pendingTag?.tag : undefined);
+  const runExpired = visibleRun?.expired || expiryPassed;
+  const applying = running || visibleRun?.status === "RUNNING";
+  useEffect(() => {
+    if (confirming) confirmHeading.current?.focus();
+    else if (preview) previewHeading.current?.focus();
+  }, [confirming, preview]);
+  useEffect(() => {
+    setExpiryPassed(false);
+    if (!visibleRun || visibleRun.status !== "PAUSED" || visibleRun.expired) return;
+    const timer = window.setTimeout(() => setExpiryPassed(true), Math.max(0, visibleRun.expiresAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [visibleRun]);
   useEffect(() => {
     if (pending.current && pending.current.snapshot !== snapshot) {
       pending.current.controller.abort();
@@ -88,7 +113,7 @@ export function TaskImpactPreview({ tasks, request, refresh }: {
     if (id) setRunId(id);
     if (id !== run?.id) setRun(undefined);
     try {
-      const { runs } = await request<{ runs: Pick<Run, "id" | "status">[] }>("runs", "GET");
+      const { runs } = await request<{ runs: SavedRun[] }>("runs", "GET");
       if (sequence !== readSequence.current) return;
       setSaved(runs);
       const selected = id ?? runs[0]?.id;
@@ -114,23 +139,30 @@ export function TaskImpactPreview({ tasks, request, refresh }: {
     }
   }
   async function act(id: string, action: "confirm" | "resume" | "cancel" | "reconcile") {
+    const dispatch = action === "confirm" || action === "resume";
+    if (dispatch && runBusy.current) return;
     const previousRun = run;
     readSequence.current++;
     setRunId(id);
     setError("");
-    const dispatch = action === "confirm" || action === "resume";
     if (dispatch) {
-      if (runBusy.current) return;
       runBusy.current = true;
       setRunning(true); setConfirming(false); setChecked(undefined);
     }
-    if (action === "confirm") setRun(undefined);
+    if (action === "confirm") {
+      if (preview) setPendingTag({ id, tag: preview.tag });
+      setRun(undefined);
+    }
     const sequence = readSequence.current;
     try {
       const current = await request<Run>(`runs/${id}/${action}`, "POST", {});
       if (sequence !== readSequence.current && !dispatch) return;
       setRun(current);
-      setSaved(values => [{ id: current.id, status: current.status }, ...values.filter(item => item.id !== current.id)]);
+      const { tag, status, expired } = current;
+      const summary = { id: current.id, tag, status, expired };
+      setSaved(values => values.some(item => item.id === current.id)
+        ? values.map(item => item.id === current.id ? summary : item)
+        : [summary, ...values]);
       if (current.targets.some(({ result }) => result === "CHANGED" || result === "CHANGED_WITH_ERROR")) refresh();
     }
     catch (failure) {
@@ -145,12 +177,12 @@ export function TaskImpactPreview({ tasks, request, refresh }: {
     }
     finally { if (dispatch) { runBusy.current = false; setRunning(false); } }
   }
-  return <details className="more-row" onToggle={event => {
-    if (event.currentTarget.open && !runId) void readRun();
+  return <details className="more-row task-impact" onToggle={event => {
+    if (event.currentTarget.open && !preview && !running && !uncertain) void readRun();
   }}>
-    <summary>Preview adding a tag</summary>
-    <form onSubmit={event => { event.preventDefault(); void check(); }}>
-      <fieldset disabled={busy || running || uncertain}>
+    <summary><strong>Preview adding a tag</strong></summary>
+    <form hidden={!!preview} className="task-view-settings" onSubmit={event => { event.preventDefault(); void check(); }}>
+      <fieldset disabled={busy || applying || uncertain}>
         <legend>Select up to 100 tasks from this Personal project</legend>
         {tasks.map(({ id, title }) => <label key={id} className="personal-review-version">
           <input type="checkbox" checked={ids.includes(id)} disabled={ids.length >= 100 && !ids.includes(id)}
@@ -163,41 +195,67 @@ export function TaskImpactPreview({ tasks, request, refresh }: {
           <option value="WHOLE_WORD">Whole word</option><option value="SUBSTRING">Substring</option>
         </select></label>
       </fieldset>
-      <button type="submit" className="primary" disabled={busy || running || uncertain || !ids.length || !tag.trim()}>Preview tag changes</button>
-      {busy && <button className="quiet-button" type="button" onClick={() => {
-        pending.current?.controller.abort(); pending.current = null; setBusy(false); setError("Preview cancelled. No tasks changed.");
-      }}>Cancel preview</button>}
+      <div className="personal-review-actions">
+        <button ref={previewButton} type="submit" className="primary" disabled={busy || applying || uncertain || !ids.length || !tag.trim()}>Preview tag changes</button>
+        {busy && <button className="quiet-button" type="button" onClick={() => {
+          pending.current?.controller.abort(); pending.current = null; setBusy(false); setError("Preview cancelled. No tasks changed.");
+        }}>Cancel preview</button>}
+      </div>
     </form>
     {error && <p role="alert">{error}</p>}
     {preview && <section aria-label="Tag impact preview">
+      <h3 ref={previewHeading} tabIndex={-1}>Preview: add “{preview.tag}”</h3>
       <p role="status">{preview.stopped === "EXPIRED" ? "Preview expired." : preview.definitive ? "Preview complete." : "Preview incomplete."} No tasks changed.</p>
-      <ul>{Object.entries(preview.counts).map(([state, count]) => <li key={state}>{titles[state as State]}: {count}</li>)}</ul>
+      <ul className="task-impact-counts">{Object.entries(preview.counts).filter(([, count]) => count > 0)
+        .map(([state, count]) => <li key={state}>{titles[state as State]}: {count}</li>)}</ul>
       <ul>{preview.rows.map(({ id, title, state, before, after }) => <li key={id}>
         <strong>{title ?? available.get(id)?.title}</strong> · {titles[state]}
-        {state === "CHANGE" && <p>{before?.join(", ") || "No tags"} → {after?.join(", ")}</p>}
+        {state === "CHANGE" && <details><summary>Before and after</summary>
+          <p>{before?.join(", ") || "No tags"} → {after?.join(", ")}</p>
+        </details>}
       </li>)}</ul>
-      {preview.planId && !confirming && <button type="button" onClick={() => setConfirming(true)}>Apply once…</button>}
+      {!confirming && <div className="personal-review-actions">
+        {preview.planId && <button ref={applyButton} className="primary" type="button" onClick={() => setConfirming(true)}>Apply once…</button>}
+        <button className="quiet-button" type="button" onClick={() => {
+          reset();
+          requestAnimationFrame(() => previewButton.current?.focus());
+        }}>Close preview</button>
+      </div>}
       {preview.planId && confirming && <div role="group" aria-label="Confirm exact tag changes">
-        <p>Add this tag to {preview.counts.CHANGE === 1 ? "the task shown above" : `the ${preview.counts.CHANGE} tasks shown above`}? A changed task will be skipped.</p>
-        <button type="button" onClick={() => void act(preview.planId!, "confirm")}>Confirm tag changes</button>
-        <button type="button" onClick={() => setConfirming(false)}>Keep preview only</button>
+        <p ref={confirmHeading} tabIndex={-1}>Add “{preview.tag}” to {preview.counts.CHANGE === 1 ? "the task shown above" : `the ${preview.counts.CHANGE} tasks shown above`}? A changed task will be skipped.</p>
+        <div className="personal-review-actions">
+          <button className="quiet-button" type="button" onClick={() => {
+            setConfirming(false);
+            requestAnimationFrame(() => applyButton.current?.focus());
+          }}>Keep preview only</button>
+          <button className="primary" type="button" onClick={() => void act(preview.planId!, "confirm")}>Confirm tag changes</button>
+        </div>
       </div>}
     </section>}
-    {runId && <section aria-label="Tag run">
-      <p role="status">{running || run?.status === "RUNNING" ? "Applying reviewed tag changes…" : run?.status === "DONE" ? "Run finished."
-        : run ? "Run paused. No further changes will start until you resume." : "Check the saved run."}</p>
-      <button type="button" onClick={() => void readRun()}>Check saved run</button>
-      {saved.length > 1 && saved.some(item => item.id === runId) && <label>Recent tag runs <select value={runId} disabled={running || uncertain}
+    {runId && !preview && <section aria-label="Tag run">
+      {runTag && <h3>Tag run: “{runTag}”</h3>}
+      <p role="status">{applying ? "Applying reviewed tag changes…"
+        : visibleRun?.status === "DONE" ? "Run finished."
+        : runExpired ? "Run expired. Preview any remaining tasks again."
+        : visibleRun?.canReconcile ? "Run paused. Check the interrupted change."
+        : visibleRun?.canDispatch ? "Run paused. Resume to continue."
+        : visibleRun ? "Run paused. Further changes aren’t available." : uncertain || error ? "Check the saved run." : "Reading saved run…"}</p>
+      {saved.length > 1 && saved.some(item => item.id === runId) && <label className="personal-review-version">Recent tag runs <select value={runId} disabled={running || uncertain}
         onChange={event => void readRun(event.target.value)}>
-        {saved.map(({ id, status }, index) => <option key={id} value={id}>{index === 0 ? "Latest" : `Earlier ${index}`} · {status.toLowerCase()}</option>)}
+        {saved.map(({ id, status, tag, expired }, index) => <option key={id} value={id}>{index + 1}. “{tag}” · {status !== "DONE" && expired ? "expired" : status.toLowerCase()}</option>)}
       </select></label>}
-      {(running || run?.id === runId && run.status === "RUNNING") && <button type="button" onClick={() => void act(runId, "cancel")}>Cancel remaining changes</button>}
-      {!running && !uncertain && run?.id === runId && run.canReconcile && <button type="button" onClick={() => void act(run.id, "reconcile")}>Reconcile interrupted change</button>}
-      {!running && !uncertain && run?.id === runId && run.canDispatch && run.status === "PAUSED" && !run.canReconcile &&
-        <button type="button" onClick={() => void act(run.id, "resume")}>Resume remaining changes</button>}
-      {run?.id === runId && <ol>{run.targets.map(({ position, title, result, before, after }) => <li key={position}>
-        {title ?? "Task unavailable"} · {result ? results[result] : "Not yet applied"}
-        {before && after && <p>Reviewed: {before.join(", ") || "No tags"} → {after.join(", ")}</p>}
+      <div className="personal-review-actions">
+        {(uncertain || !visibleRun && error) && <button className="primary" type="button" onClick={() => void readRun()}>Check saved run</button>}
+        {applying && <button className="quiet-button" type="button" onClick={() => void act(runId, "cancel")}>Cancel remaining changes</button>}
+        {!running && !uncertain && visibleRun?.canReconcile && <button className="primary" type="button" onClick={() => void act(runId, "reconcile")}>Reconcile interrupted change</button>}
+        {!running && !uncertain && !runExpired && visibleRun?.canDispatch && visibleRun.status === "PAUSED" && !visibleRun.canReconcile &&
+          <button className="primary" type="button" onClick={() => void act(runId, "resume")}>Resume remaining changes</button>}
+      </div>
+      {visibleRun && <ol>{visibleRun.targets.map(({ position, title, result, before, after }) => <li key={position}>
+        {title ?? "Task unavailable"} · {result ? results[result] : runExpired ? "Not applied; preview again" : "Not yet applied"}
+        {before && after && <details><summary>Reviewed tags</summary>
+          <p>{before.join(", ") || "No tags"} → {after.join(", ")}</p>
+        </details>}
       </li>)}</ol>}
     </section>}
   </details>;

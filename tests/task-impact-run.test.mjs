@@ -60,6 +60,7 @@ test('reconcile the original key after cancellation, lost reply and restart; res
   };
   const preview = await resultOf(maya, '/api/task-impact/preview', { kind: 'MANUAL', taskIds: selected,
     criteria: { tag: 'Evidence', terms: ['review'], mode: 'WHOLE_WORD', ignoreCase: true } });
+  assert.equal(preview.tag, 'evidence');
   const path = `/api/task-impact/runs/${preview.planId}`;
   const confirmation = resultOf(maya, `${path}/confirm`, {});
   try {
@@ -71,6 +72,7 @@ test('reconcile the original key after cancellation, lost reply and restart; res
   } finally { finish.resolve(); }
   const interrupted = await confirmation;
   assert.equal(interrupted.status, 'PAUSED');
+  assert.equal(interrupted.tag, 'evidence');
   assert.equal(interrupted.targets[1].effect, 'UNKNOWN');
   const original = db.prepare('SELECT operation_key FROM task_impact_targets WHERE run_id=? AND position=1').get(preview.planId).operation_key;
 
@@ -159,6 +161,11 @@ test('expiry and access revocation block tag changes and preserve original-key r
   assert.throws(() => runs.reconcile(owner, revoked.planId, authorize), /Access revoked/);
   allowed = true;
   assert.equal(runs.read(owner, revoked.planId, authorize).targets[0].effect, 'UNKNOWN');
+  now += 5 * 60 * 1000;
+  const { expired: pastDeadline, canDispatch, canReconcile } = runs.read(owner, revoked.planId, authorize);
+  assert.equal(pastDeadline, true);
+  assert.equal(canDispatch, false);
+  assert.equal(canReconcile, true);
   assert.equal(runs.reconcile(owner, revoked.planId, authorize).targets[0].effect, 'NONE');
   assert.equal(db.prepare('SELECT count(*) n FROM task_impact_receipts').get().n, 0);
 });

@@ -39,9 +39,11 @@ export function createTaskImpactRuns({ db, dispatchEnabled = false, now = Date.n
   function read(owner, id, authorize) {
     check(authorize);
     const { plan, status } = load(owner, id);
+    const expired = plan.expiresAt <= now();
     return {
-      id, status: status === 'RUNNING' && !active.has(id) ? 'PAUSED' : status, expiresAt: plan.expiresAt,
-      canDispatch: dispatchEnabled && !!targetWithStatus.get(id, 'WAITING') && plan.expiresAt > now()
+      id, tag: appendTaskTag([], plan.params.tag)[0], expired, expiresAt: plan.expiresAt,
+      status: status === 'RUNNING' && !active.has(id) ? 'PAUSED' : status,
+      canDispatch: dispatchEnabled && !!targetWithStatus.get(id, 'WAITING') && !expired
         && same(plan.approval, manualTaskTagApproval),
       canReconcile: !active.has(id) && !!currentClaim(id),
       targets: targetsFor.all(id).map(({ position, status, outcome }) => {
@@ -247,9 +249,14 @@ export function createTaskImpactRuns({ db, dispatchEnabled = false, now = Date.n
 
   function list(owner, authorize) {
     check(authorize);
-    return db.prepare(`SELECT id,status FROM task_impact_runs WHERE owner_id=? AND status!='DONE' ORDER BY rowid DESC`)
-      .all(owner).concat(db.prepare("SELECT id,status FROM task_impact_runs WHERE owner_id=? AND status='DONE' ORDER BY rowid DESC LIMIT 20").all(owner))
-      .map(({ id, status }) => ({ id, status: status === 'RUNNING' && !active.has(id) ? 'PAUSED' : status }));
+    return db.prepare(`SELECT id,status,json_extract(plan,'$.params.tag') AS input_tag,json_extract(plan,'$.expiresAt') AS expires_at
+      FROM task_impact_runs WHERE owner_id=? AND (status!='DONE' OR rowid IN (
+        SELECT rowid FROM task_impact_runs WHERE owner_id=? AND status='DONE' ORDER BY rowid DESC LIMIT 20
+      )) ORDER BY rowid DESC`).all(owner, owner)
+      .map(({ id, status, input_tag, expires_at }) => ({
+        id, status: status === 'RUNNING' && !active.has(id) ? 'PAUSED' : status,
+        tag: appendTaskTag([], input_tag)[0], expired: expires_at <= now(),
+      }));
   }
   return { remember, read, list, cancel, reconcile, checkConfirmation,
     confirm: (owner, id, authorize, signal) => start(owner, id, authorize, signal, true),

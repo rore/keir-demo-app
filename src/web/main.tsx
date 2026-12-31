@@ -1660,7 +1660,12 @@ function Workspace({
             </div>
           ) : project ? (
             <>
-              {project.mode !== "TEAM" && <TaskImpactPreview key={session.contextToken + project.id} tasks={tasks}
+               <div className="list-heading">
+                 <h2>
+                    Open tasks <span>{open.length}</span>
+                 </h2>
+               </div>
+               {project.mode !== "TEAM" && <TaskImpactPreview key={session.contextToken + project.id} tasks={tasks}
                 request={async (path, method, body, signal) => {
                   const current = signal ? AbortSignal.any([signal, lifetime.current.signal]) : lifetime.current.signal;
                   try { return await request(`task-impact/${path}`, method, body, current); }
@@ -1676,11 +1681,6 @@ function Workspace({
                     if (latest === generation.current && impactProject.current === project.id && !lifetime.current.signal.aborted) setTasks(data);
                   }).catch(error => { if (latest === generation.current) handleError(error); });
                 }} />}
-              <div className="list-heading">
-                <h2>
-                   Open tasks <span>{open.length}</span>
-                </h2>
-              </div>
               {open.length ? (
                 <ul className="task-list">{open.map(taskRow)}</ul>
               ) : (

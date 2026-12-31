@@ -116,7 +116,7 @@ export function createTaskImpactPreview({ db, remember }) {
         || input.criteria.terms.length > 8 || !validTextMatchSettings(input.criteria.terms, input.criteria.mode, input.criteria.ignoreCase))
       throw new AppError(400, 'Select up to 100 tasks and enter valid tag criteria.');
     const params = structuredClone(input.criteria);
-    appendTaskTag([], params.tag);
+    const [tag] = appendTaskTag([], params.tag);
     const ids = [...new Set(input.taskIds)];
     const read = id => readTaskImpactTarget(db, owner, id);
     const program = prepareTaskImpact(binding ??= bindTaskImpact('simulation', simulateTag), params);
@@ -154,6 +154,6 @@ export function createTaskImpactPreview({ db, remember }) {
     const configDigest = program.configDigest;
     const planId = report.confirmable && remember?.({ owner, logicalTime, params, configDigest,
       approval: manualTaskTagApproval, records, rows: report.rows });
-    return { ...report, ...(planId && { planId }), artifactDigest: manualTaskTagApproval.artifactDigest, configDigest };
+    return { ...report, tag, ...(planId && { planId }), artifactDigest: manualTaskTagApproval.artifactDigest, configDigest };
   };
 }

@@ -224,12 +224,14 @@ test('ranked title settings and reviewed tag changes work in the same Tasks work
     await button('Preview tag changes').click();
     const impact = page.getByRole('region', { name: 'Tag impact preview' });
     await expect(impact.getByText('Will add a tag: 1', { exact: true })).toBeVisible();
+    await button('Apply once…').click();
+    const confirm = impact.getByRole('group', { name: 'Confirm exact tag changes' });
+    await expect(confirm).toContainText('Add “evidence” to the task shown above');
     for (const [width, height] of [[390, 664], [844, 390], [1280, 720]]) {
       await page.setViewportSize({ width, height });
-      await impact.getByRole('status').scrollIntoViewIfNeeded();
+      await confirm.scrollIntoViewIfNeeded();
       await page.screenshot({ path: info.outputPath(`tag-impact-${width}x${height}.png`) });
     }
-    await button('Apply once…').click();
     await button('Confirm tag changes').click();
     const run = page.getByRole('region', { name: 'Tag run' });
     await expect(run.getByRole('status')).toHaveText('Run finished.');
