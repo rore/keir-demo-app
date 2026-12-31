@@ -21,7 +21,7 @@ import { admitTaskDraft, seedEarlierTeamDiscussion } from '../fixtures/task-auth
 import { sharedStudioHost, linkedReviewCandidate, followUpRequest, editRequest, otherRequest, invalidRequest, scopeQuestion, interruptedRequest, tagged } from '../fixtures/shared-studio-host.mjs';
 import { startAuthoringFixture } from '../fixtures/authoring-server.mjs';
 import { describeCatalog } from '../fixtures/host-semantics.mjs';
-import { jvmLotHost } from '../fixtures/jvm-lot-host.mjs';
+import { compileJvmLotHost } from '../fixtures/jvm-lot-host.mjs';
 import { createTeamCapability } from '../../src/team-capability.mjs';
 import { createTaskCreateGuard } from '../../src/task-create-guard.mjs';
 import { createSharedCompletion } from '../../src/shared-completion.mjs';
@@ -946,7 +946,7 @@ test('edition-3 Studio checks and selects a disjoint JVM mini-app', async ({ pag
   test.skip(!directory && !runtimeJar, 'Stage the Core JVM lot fixture and runtime JAR.');
   assert.ok(directory && runtimeJar);
   const preparation = await studioPreparationPacket();
-  const adapter = jvmLotHost({ directory, runtimeJar });
+  await using adapter = await compileJvmLotHost({ directory, runtimeJar });
   const discover = adapter.discover;
   const isolation = adapter.isolation;
   const validatePlan = adapter.validatePlan;

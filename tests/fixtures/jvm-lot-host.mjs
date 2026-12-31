@@ -2,8 +2,9 @@ import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import Ajv from 'ajv';
 import { digest, json } from '../../src/extension-catalog.mjs';
 import { PreparationError } from '../../src/mini-app-preparation.mjs';
@@ -38,7 +39,27 @@ const validArgs = new Map(isolation.operations.map(operation => [operation.id, a
 const compilerJar = fileURLToPath(new URL('../../vendor/keir-compiler-java-0.5.0-cli.jar', import.meta.url));
 const runtimeDigest = 'sha256:7cbc9bb2eddcbf760ce5ab7a2bd714f1e7d3fd9ba7cdb641ca3c103fd9b0fee5';
 
-export function jvmLotHost({ directory, runtimeJar, java = process.env.KEIR_JAVA_BIN ?? 'java', mode = 'normal' }) {
+const javaExecutable = () => process.env.KEIR_JAVA_BIN ?? 'java';
+const execute = promisify(execFile);
+
+// The browser journey observes many cases on the same host. Compile its pinned
+// fixture once, but give each case its own process, input and bundle.
+export async function compileJvmLotHost({ directory, runtimeJar, java = javaExecutable() }) {
+  const classes = await mkdtemp(join(tmpdir(), 'keir-lot-classes-'));
+  const clean = () => rm(classes, { recursive: true, force: true, maxRetries: 2, retryDelay: 25 });
+  try {
+    const host = jvmLotHost({ directory, runtimeJar, java, classes });
+    const javac = join(dirname(java), process.platform === 'win32' ? 'javac.exe' : 'javac');
+    await execute(javac, ['-proc:none', '-cp', [runtimeJar, compilerJar].join(delimiter),
+      '-d', classes, join(directory, 'LotVerification.java')], { timeout: 12000, maxBuffer: 65536, windowsHide: true });
+    return Object.assign(host, { [Symbol.asyncDispose]: clean });
+  } catch (error) {
+    await clean();
+    throw error;
+  }
+}
+
+export function jvmLotHost({ directory, runtimeJar, java = javaExecutable(), mode = 'normal', classes }) {
   if (digest(readFileSync(runtimeJar)) !== runtimeDigest) throw new Error('Expected the packaged Keir Java runtime 0.5.1.');
   const definitions = ['receive', 'release'].map(name => {
     const dcm = JSON.parse(readFileSync(join(directory, `${name}-dcm.json`)));
@@ -53,6 +74,8 @@ export function jvmLotHost({ directory, runtimeJar, java = process.env.KEIR_JAVA
     return { model: pins.modelRef, format, domain, types, entrypoints, capabilities };
   });
   const snapshot = digest(json(entries)).slice(7), semantics = JSON.parse(readFileSync(join(directory, 'semantics.json')));
+  const classpath = [runtimeJar, compilerJar, ...(classes ? [classes] : [])].join(delimiter);
+  const program = classes ? 'LotVerification' : join(directory, 'LotVerification.java');
   const validateActions = (initial, actions, path) => {
     if (!initialValid(initial) || !Array.isArray(actions) || !actions.length || actions.length > 64)
       throw new PreparationError('INVALID_CASE', path);
@@ -103,8 +126,7 @@ export function jvmLotHost({ directory, runtimeJar, java = process.env.KEIR_JAVA
           if (artifacts[hook]) await writeFile(join(bundle, `${hook}.json`), artifacts[hook]);
         }
         return await new Promise((resolve, reject) => {
-          const child = execFile(java, ['-cp', [runtimeJar, compilerJar].join(delimiter),
-            join(directory, 'LotVerification.java'), directory, bundle, actor, mode],
+          const child = execFile(java, ['-cp', classpath, program, directory, bundle, actor, mode],
           { signal, timeout: 12000, maxBuffer: 65536, windowsHide: true }, (error, stdout) => {
             if (error) { reject(error); return; }
             try { resolve(JSON.parse(stdout)); } catch (cause) { reject(cause); }
