@@ -21,9 +21,7 @@ test('a forced-autocrlf checkout preserves the retained byte pins', async t => {
     assert.equal(result.status, 0, result.stderr?.toString() || result.error?.message);
     return result.stdout;
   };
-  const guide = 'vendor/customer-authoring-guide-v9.md';
-  const bytePinned = [guide, 'vendor/keir-authoring-companion-v9-manifest.json', 'vendor/keir-authoring-companion-v9.zip',
-    'extensions/task-effect/numeric/dcm.json', 'extensions/task-effect/retained/dcm.json',
+  const bytePinned = ['extensions/task-effect/numeric/dcm.json', 'extensions/task-effect/retained/dcm.json',
     'vendor/keir-verification/scenario-v4.schema.json', 'vendor/compiler-0.5.0-notices/THIRD-PARTY.txt'];
   const originals = new Map(bytePinned.map(path => [path, git(root, 'show', 'HEAD:' + path)]));
   for (const [path, bytes] of originals) {

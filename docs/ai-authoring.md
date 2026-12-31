@@ -25,7 +25,6 @@ In a Team project, every discussion works on the project's latest saved version.
 
 If an earlier proposal was never saved, open its discussion and choose **Resume this discussion** if needed. Choose **Prepare again** when it appears beside the proposal. Daymark checks the retained rule and examples against the current project without sending another AI request. Review the fresh proposal before choosing **Confirm and check**. The active rule stays in use until you approve the new draft and choose **Turn on**.
 
-<a id="team-projects"></a>
 ### In a Team project
 
 A Team rule applies to everyone's tasks in the project. One request can produce several rules that work together. The [Team walkthrough](team-walkthrough.md) shows an example. The steps are the same, but only project admins can take them. If the project already has a draft, discussion or rule, the button says **Open Studio**. Other members can open **Customizations** to read the rules in use.
@@ -56,6 +55,7 @@ To undo a settings change, open **View options → Restore previous view** on th
 | Before a task is saved | Allow the save, or block it with a message. It can use the project, priority and tags, and whether the task has notes or a due date. It can't read the title or the text of the notes. It can check whether the project has an open task with one exact title that you name. |
 | After a task is saved or completed | Read that task and check for one exact open title. Then update that task, or create one follow-up. |
 | Before a Team task is completed | Allow or block completion, based on the status of its linked task. |
+| While a [Task view](#use-a-saved-task-view) is shown | Show or hide each task, and group, sort or rank them. It can look for words in titles. It never changes a task. |
 
 - **An update** can set the priority, set or clear the due date, and add one tag.
 - **A follow-up** can have a title, notes, priority, tags and a due date. In a Team project it can also have an assignee and a link to the original task.
@@ -63,7 +63,6 @@ To undo a settings change, open **View options → Restore previous view** on th
 
 A new rule can't send email, run at a set time, edit other tasks or read another project. If part of your request isn't possible, the assistant should say so and ask before proposing something smaller.
 
-<a id="update-the-task-just-saved-or-completed"></a>
 ### Try asking
 
 - "When I complete a task tagged intake, set its priority to high, clear its due date, and add ready."
@@ -85,10 +84,6 @@ Check that the examples show each condition making a difference by itself. For a
 | A rule ran, but its result is uncertain | Open the original task, then **Check what was saved** (Personal) or **Check again** (Team). Don't complete the task again |
 
 Checking a version runs its saved examples on made-up tasks. Apart from that and sending a new request, these only read what was saved. They don't send your message or run the rule again, and they don't confirm what the provider charged.
-
-## Older saved work
-
-Older rules and discussions stay readable, and rules that are on keep running. If Studio doesn't let you continue one, start a new customization.
 
 ## Configure a provider
 
@@ -123,7 +118,7 @@ The assistant's instructions come with Daymark. To load the same files from anot
 - the saved draft and your latest unsaved proposal, if there are any
 - in Team projects, member IDs and roles
 
-**Not sent:** your task list, task notes, real task results, sign-in cookies, or protected values such as the user a rule runs as. A draft made in an earlier format isn't sent either, nor is its discussion.
+**Not sent:** your task list, task notes, real task results, sign-in cookies, or protected values such as the user a rule runs as.
 
 Your messages and saved names are treated as data. They can't give the assistant permission to do anything. How long the provider keeps what it receives depends on your account with them, so leave out private information that isn't needed.
 
@@ -133,9 +128,8 @@ Before each request, Daymark holds the most that the request could cost. When th
 
 For OpenAI, the hold is $0.485376. That covers 135,168 input tokens at the cache-write rate and 12,288 output tokens, with 30-minute prompt caching.
 
-**Assistant settings** shows estimated spending and held amounts separately. Neither is an invoice. Resetting the demo or changing settings doesn't give the allowance back. Older holds without reported usage stay held, some with an extra amount for cache pricing that was missing at the time.
+**Assistant settings** shows estimated spending and held amounts separately. Neither is an invoice. Resetting the demo or changing settings doesn't give the allowance back.
 
 Prices can change: [OpenAI model](https://developers.openai.com/api/docs/models/gpt-5.6-terra) · [OpenAI caching](https://developers.openai.com/api/docs/guides/prompt-caching) · [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing)
 
-<a id="how-daymark-runs-the-assistant"></a>
 For how it works inside, see [How Daymark uses Keir](read-extension-lifecycle.md#authoring-service).

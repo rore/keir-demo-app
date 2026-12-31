@@ -4,7 +4,6 @@ This page is only for people who change Daymark's code. The task app is just a s
 
 Daymark is one local process: React screens, a Fastify API and SQLite. The [source map](../src/README.md) shows where everything is. The code and [tests](../tests/README.md) define the exact behavior.
 
-<a id="session-and-request-context"></a>
 ## Keep people's data apart
 
 - The owner comes from the session, never from the request.
@@ -22,7 +21,6 @@ Daymark is one local process: React screens, a Fastify API and SQLite. The [sour
 - Start and reset use the same lock, and never take it from another process.
 - Upgrades keep existing IDs, text, rules and receipts. An older app refuses a newer database.
 
-<a id="creation-attempts-and-readback"></a>
 ## Never create a task twice
 
 - Every attempt to create a task has its own ID. Sending the same ID again returns the first result.
@@ -34,7 +32,6 @@ Daymark is one local process: React screens, a Fastify API and SQLite. The [sour
 
 Deleting a project hides it and its tasks everywhere, and its rules stop running. The rows stay in the database, because receipts, rule history and AI spending refer to them. A saved Personal rule that names a deleted project still opens, but has no effect there. Everyone keeps at least one Personal project.
 
-<a id="team-projects"></a>
 ## Team projects
 
 - Check current membership on every request, including repeated ones.
@@ -53,14 +50,12 @@ node src/server.mjs --data-dir .data/team-fixture --port 3179
 
 Sign in as Maya, open **Shared collection** and add a task. She can't complete it until Leo completes the linked review.
 
-<a id="local-protocol-and-dependency-boundary"></a>
 ## Studio
 
 - Studio shows the conversation and the rule side by side. A proposal, the live version and a saved draft are separate views of the rule. Never mix their content or their status.
 - Show what no example tests next to **Confirm and check**.
 - Confirm, approve and turn on are separate decisions, each for an exact version.
 - If the reply to a decision is lost, read the saved state back before you offer the decision again. Reading it back never repeats the decision.
-- Older discussions and proposals are read only.
 
 ## Dependencies
 

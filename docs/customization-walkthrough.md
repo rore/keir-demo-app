@@ -60,10 +60,8 @@ Here are two more rules to ask for. Only one Personal rule can be on for each mo
 <a id="avoid-another-follow-up"></a>
 - **Only add a follow-up if there isn't one already.** "When I complete a high-priority task, create Follow up in the same project, but only if no open task has that title."
 
-<a id="require-notes-for-many-tags"></a>
 - **Ask for notes before saving.** "Before saving a new task with more than three tags, require notes."
 
-<a id="changes-and-recovery"></a>
 ## If something goes wrong
 
 - **You want to change the rule.** Send a new message. The current rule keeps working until you turn on the new one.

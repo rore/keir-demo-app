@@ -43,7 +43,6 @@ While it runs, Daymark keeps a lock file, `app.lock`, in the data folder. After 
 
 Never delete the lock of a running app, or the whole data folder. If you aren't sure, leave it and use another `--data-dir`.
 
-<a id="reset-and-restoration"></a>
 ## Back up, reset and restore
 
 **Reset** replaces your work with the sample data. It makes a backup first, and changes nothing if the backup fails. Stop Daymark, then run:
@@ -65,8 +64,6 @@ Never copy over the database while Daymark is running.
 
 For a separate copy, add `--data-dir`, for example `npm run reset -- --confirm --data-dir .data/try-daymark`. To add the sample data without starting the app, use `npm run seed`. It never overwrites your changes.
 
-<a id="keir-1-cutover"></a>
-<a id="upgrade-an-earlier-database"></a>
 ### Upgrade
 
 Daymark updates its database when a new version starts for the first time. Back up first, keep the old app with that backup, and practise on a copy.
@@ -87,7 +84,7 @@ node src/server.mjs --port 3004 --data-dir ./disposable-tag-demo --task-impact-a
 
 After a complete preview, choose **Apply once**, then **Confirm tag changes**. To stop new changes, choose **Cancel remaining changes**. On restart, open **Preview adding a tag** to read the saved run. Use **Reconcile interrupted change** to check its original receipt. A reconciled absent receipt closes that target. **Resume remaining changes** starts only targets the run hasn't attempted. Changed tasks need a new preview.
 
-For recovery, use this schema-28 build with the same directory and omit `--task-impact-apply`. It can reconcile receipts with dispatch disabled. Earlier builds reject schema 28. Preserve the current database and any journal; a pre-upgrade backup doesn't include later changes or receipts.
+To check receipts without allowing new changes, start Daymark with the same directory and without `--task-impact-apply`.
 
 ### Upgrade when a rule's meaning changed
 
@@ -100,7 +97,6 @@ On start, Daymark lists each customization version that is still in use and is a
 
 The listed versions keep running. Daymark only stops them from being approved or turned on again.
 
-<a id="http-and-dependencies"></a>
 ## Security
 
 Daymark is a local demo. It accepts connections only from your own computer, and signing in is just picking a person. Don't put it on the internet or use it for real data.

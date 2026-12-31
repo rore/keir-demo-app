@@ -2,15 +2,13 @@
 
 Build with `npm run build`. `npm test` uses Node's test runner and temporary SQLite databases. Full authored-source verification also needs the pinned compiler and Java 21. Tests do not install Java, change global configuration, reuse an operator database or make live provider requests.
 
-Use [host integration](../docs/read-extension-lifecycle.md) for contracts and [package provenance](../docs/package-provenance.md) for exact staged dependencies and retained compatibility. Tests must keep prior approved bytes and receipts unchanged.
+Use [host integration](../docs/read-extension-lifecycle.md) for contracts and [package provenance](../docs/package-provenance.md) for the exact dependencies. Tests must keep prior approved bytes and receipts unchanged.
 
 Before-create tests compile the three required rules with the actual compiler, run independent scenario expectations, approve and activate exact artifacts, and exercise native/API creation. They cover read consistency, the operation's own insert, parent budgets, cancellation, approval/selection changes, original-key concurrency, old/new artifact coexistence, native limits and unchanged automation receipt bytes. Separate decision-consumer checks reject malformed outputs, trace/ledger inconsistencies and handled rejections that return ALLOW.
 
 Creation-operation tests exercise committed-response recovery across restart, canonical candidate mismatch, immutable snapshots after task edits/deletion, current project/session access, concurrent winners, atomic rollback, and the real exclusive reset/backup inventory. Browser checks cover the three actual rule journeys at desktop, 320px and 683×384, separately from mocked Studio presentation tests. They assert denial/unavailable field retention and a single corrected native save. Recorded browser qualification does not certify other browser engines or live deployment.
 
 ## What each layer proves
-
-The v11 migration fixture, `fixtures/daymark-shipped-v11.sqlite.gz`, was created with Daymark `59c819a` and synthetic data. It includes all four completion states, a settled receipt and reconciliation, and legacy title and notes containing embedded NUL bytes. Tests also derive an exact v10 schema from it by removing the two v11 task columns. The v12 fixture, `fixtures/daymark-shipped-v12.sqlite.gz`, comes from upgrading that copy with exact Daymark `e007019` and settling its eligible pending event through the Keir 1 dispatcher. It also contains a definitive no-effect receipt from the old native adapter. Stage B tests retain both kinds of receipt and verify that a later unrevoked pending admission blocks cutover.
 
 | Layer | Coverage and boundary |
 | --- | --- |
@@ -27,7 +25,7 @@ Relevant files include `data.test.mjs`, `api.test.mjs`, `session-race.test.mjs`,
 
 `compiler.test.mjs` also covers the SDK's packaged batch launcher. It compiles the altered copies of a proposal in one process. Tests check the same bytes and rejections as the compiler CLI, incomplete output, limits, Stop and the shared compiler slot.
 
-`keir-scenario.test.mjs` checks the pinned historical Core assets and runs all 45 Keir 1 raw vectors through the shared lexical, structural and UTF-8 byte checks. `task-workflow-simulation.test.mjs` preserves scenario `/1`–`/3` reading and checks current `/4` admission. Fixture, typing, artifact admission and dispatch checks use the task-effect and task-workflow simulation suites. [Core input provenance](../vendor/keir-verification/provenance.json)
+`keir-scenario.test.mjs`, `task-workflow-simulation.test.mjs` and the task-effect suites check scenario parsing, artifact admission and dispatch.
 
 Provider configuration/setup tests use temporary synthetic credentials and settings. They cover local persistence, precedence, validation and fresh-conversation behavior without contacting providers. The allowance ledger preserves reservations across cancellation, reset and settings changes. Authoring boundary tests distinguish exact saved proof from latest evidence, exclude protected host authority, and retain exact current operation recovery after deletion. History pagination and continuity tests preserve older work without sending it automatically to a provider.
 
@@ -56,7 +54,6 @@ npm run test:browser:install
 npm run test:e2e
 ```
 
-<a id="full-browser-run"></a>
 The Personal and Team journeys use the installed SDK in local runs and CI. To also test the optional JVM host, set `KEIR_JVM_FIXTURE` to the root of a Core checkout, `KEIR_JVM_LOT_FIXTURE` to its `examples/java-host/lot-verification` directory, and `KEIR_JVM_RUNTIME_JAR` to the packaged Java runtime 0.5.1 JAR. Hosted CI leaves those variables unset.
 
 Browser setup downloads pinned Chromium into ignored `.tools/playwright/`, separate from installed browsers and profiles. Browser fixtures own their loopback ports, app processes and temporary databases. Screenshots and traces live under ignored `build/` output. Mobile viewports do not certify physical devices or other browser engines. Download/setup is separate from warm test execution.
@@ -69,7 +66,7 @@ Layout, recovery, setup, lifecycle and integrated-authoring journeys cover owner
 
 `workspace-usability.spec.mjs` checks direct person choices, current-person input retention without reauthentication, task-only scrolling with stationary controls, navigation position, search/detail focus and visible project-tool actions at desktop, narrow and short sizes.
 
-## Offline configured-AI fixture
+## Run without an AI provider
 
 `tests/fixtures/authoring-server.mjs` serves saved work and refuses assistant calls. `tests/fixtures/shared-studio-host.mjs` scripts assistant replies. Compiler, checks and application routes are real in both. Live-provider qualification is separate.
 
@@ -77,20 +74,15 @@ Layout, recovery, setup, lifecycle and integrated-authoring journeys cover owner
 
 Keep default regression fast, record actual duration and investigate regressions. Use focused checks for changed behavior, then the required broader gates. Report failures, skipped work and mock boundaries explicitly; do not substitute a fixture PASS for actual package, provider or native execution verification. CI results and measured reports remain evidence with their stated scope, not production authentication or general durability guarantees.
 
-## Candidate compatibility fixtures
+## Saved rules from earlier builds
 
-[The retained 0.3.0 snapshot](fixtures/saved-core-0.3.0.json) contains fictional source, real compiled artifacts, simulated evidence, approvals and active selections captured from demo revision `74778142e29048bfae0493d264a2e6e2fe7a14fd`, using its unchanged independently packaged Core 0.3.0 compiler and runtime. It covers all three hooks. No provider was called. Tests restore the original byte pins and recreate its fictional referenced project; they do not stamp an old producer into a new artifact. The retained 0.3.1 snapshot was captured from demo revision `a484d92bdd91b2c0ac6e0f6232d33820a51ca360` with its unchanged 0.3.1 packages before this upgrade. The current guard-summary fixture was regenerated through the published 0.4.0 compiler; its 0.3.0 and 0.3.1 originals remain alongside it.
+Daymark must keep opening and running rules that were approved with an earlier Keir build. `core-candidate-compatibility.test.mjs` reopens recorded approvals and runs them next to new rules. `distribution.test.mjs` checks the exact installed packages. The recorded files in `fixtures/` came from the builds they name. Don't regenerate them from current code.
 
-Candidate compatibility tests reopen old and new selections on their exact models, enforce producer/host matching, run both event hooks in both cache orders with real native receipts, and exercise concurrent guards through native ALLOW, DENY and unavailable-proof BLOCKED paths. Original identities, evidence, approvals and selections must remain unchanged. The authentic 0.4 snapshot was captured in disposable hosted [run 43459870891](https://github.com/rore/keir-demo-app/actions/runs/43459870891) from exact baseline `77feb10032d3b63475057564ca56099b1e498faa`, using its separately installed 0.4 compiler/runtime. Its inspected 143,497 bytes are pinned as SHA-256 `aff2c905a7de66e2c5b74738e474b0d14c922f2b059758d44ef3c3727cfaea94`. It contains three approved, selected hooks with their original source, artifacts and proofs. No old artifact is relabeled. The fallback baseline install and capture retain 120-second and 90-second child bounds inside the unchanged 25-minute job ceiling; their private cache and checkout are removed on exit. That run passed capture and build but failed nine Node regressions, so browser tests were skipped. It is not final journey acceptance.
+## Rules for specific features
 
-## Conditional follow-up
+| Feature | Tests |
+| --- | --- |
+| A follow-up only when no matching task is open | `task-conditional-follow-up.test.mjs`, `studio-conditional-follow-up.spec.mjs` |
+| Counting tags and requiring notes | `task-tag-notes.test.mjs`, `studio-tag-notes.spec.mjs` |
 
-`task-conditional-follow-up.test.mjs` compiles with the pinned candidate JAR and executes the installed runtime against six independently specified scenarios: eligible absent/found, Normal priority, another project, failed lookup and failed task read. Assertions include exact ordered calls, skipped lookup traces, complete outcomes and receipts, compiler rejection of unproved result access, conservative unsupported summaries, and real native creation/no-op behavior. `studio-conditional-follow-up.spec.mjs` adds the real app journey through scripted clarification, summary, simulation, separate approval/activation, native Tasks and reopening, with narrow/short summary checks. It makes no live provider requests.
-
-`core-candidate-compatibility.test.mjs` reopens authentic saved 0.3.0, 0.3.1 and hosted-captured 0.4.0 approvals, retains their rows unchanged, and executes them beside new 0.5.0 rules in both cache orders across all three hooks. `distribution.test.mjs` checks installed package bytes and exact retained package identity. These checks do not establish atomic uniqueness for the open-task snapshot or general production scale. The [business example](../docs/customization-walkthrough.md#avoid-another-follow-up) describes the boundary.
-
-## Numeric tag-count and notes journey
-
-`task-tag-notes.test.mjs` specifies eight independent complete scenario expectations and native zero-through-eight tag boundaries, normalization/deduplication, whitespace-only notes, pre-hook rejection of invalid/nine tags, committed-response readback, later edits, automation immutable NONE receipts and replay, and retained/numeric profile switches. Summary negatives mutate actual checked protobuf overloads. Each test has a 60-second bound. Historical definition and fixture bytes stay unchanged.
-
-`studio-tag-notes.spec.mjs` specifies the configured-offline saved-rule journey through real compile/simulation, saved-artifact summaries, separate approval/activation, collection/current/reload surfaces, and details/quick-button/Enter creation. It checks field retention, correction with a new operation ID, native readback, unchanged other-owner/hook selections, and no provider calls during native execution. Its 90-second bound and desktop/320px/683×384 checks do not qualify other browsers, live providers or deployment. [Hosted run 43474838743](https://github.com/rore/keir-demo-app/actions/runs/43474838743) passed at `331f2d910bc8c7117415f978035a017dfaec794f`: build, 606 Node passes with 12 existing opt-in process/crash skips, and all 261 browser tests. The complete tag/notes journey passed through all three native creation entries, reload and saved-artifact identity. Provider transport was scripted; no live-provider or deployment qualification is claimed.
+Both pairs compile with the installed compiler and use the real task services. Provider replies are scripted.

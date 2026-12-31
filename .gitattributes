@@ -4,7 +4,6 @@ extensions/task-effect/current/dcm.json -text
 vendor/*.jar binary
 vendor/*.tgz binary
 vendor/compiler-notices/** -text
-vendor/customer-authoring-guide-v*.md -text
 vendor/keir-verification/scenario-v2.schema.json -text
 vendor/keir-verification/scenario-v3.schema.json -text
 extensions/task-effect/core-0.3.1/dcm.json -text
@@ -13,7 +12,5 @@ extensions/task-effect/numeric/dcm.json -text
 extensions/task-effect/retained/dcm.json -text
 vendor/keir-verification/scenario-v4.schema.json -text
 vendor/compiler-0.5.0-notices/** -text
-vendor/keir-authoring-companion-v9-manifest.json -text
-vendor/keir-authoring-companion-v9.zip binary
 tests/fixtures/saved-core-0.4.0.json -text
 extensions/task-impact/artifact.json -text

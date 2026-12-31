@@ -1,4 +1,3 @@
-<a id="customization-lifecycle-reference"></a>
 # How Daymark uses Keir
 
 This page is for developers. It shows how a real application, Daymark, connects Keir to its own data, permissions and screens. Read [Inside Keir](https://github.com/rore/keir-core/blob/main/docs/inside-keir.md) first if you want to know how Keir itself works.
@@ -19,7 +18,7 @@ The user's identity and the key that prevents duplicate writes always come from 
 <a id="authoring-sdk"></a>
 ### What comes from the authoring SDK
 
-Daymark builds its assistant with Keir's [authoring SDK](https://github.com/rore/keir-core/blob/main/authoring-sdk/README.md). It uses the SDK's separate parts instead of `createAuthoring`, because it needs more than one shared conversation: private work for each person, Team projects with roles, a history of discussions and rules saved by earlier versions.
+Daymark builds its assistant with Keir's [authoring SDK](https://github.com/rore/keir-core/blob/main/authoring-sdk/README.md). It uses the SDK's separate parts instead of `createAuthoring`, because it needs more than one shared conversation: private work for each person, Team projects with roles and a history of discussions.
 
 | From the SDK | Daymark's own |
 | --- | --- |
@@ -34,17 +33,19 @@ The same compiled bytes run in examples and in real use. Only the services behin
 
 A rule has fixed limits and can make at most one change. It can't call arbitrary URLs, scripts or SQL, schedule work, wait or retry. Adding an operation means changing Daymark's published model and testing it. There is no manual editor for source or examples.
 
-## The three moments when a rule can run
+## When a rule can run
 
-Each person can turn on one Personal rule for each moment.
+These are the moments in a Personal project. [Team projects](#team-projects) have one more.
 
 | Moment | What the rule can do | If the rule can't run |
 | --- | --- | --- |
 | Before a new task is saved | Read, then allow or block | The task isn't saved |
 | After a new task is saved | Read, then create one task or update the new one | The task stays saved |
 | After a task is completed | Read, then create one task or update the completed one | The task stays completed |
+| While a [Task view](#task-views) is shown | Show or hide each task, and place it in the view. It changes nothing | The view says that the task couldn't be checked |
 
-<a id="checks-before-adding"></a>
+Each person can turn on one Personal rule for each of the first three moments, and keep several Task views.
+
 ### Before a task is saved
 
 The rule receives `projectId`, `priority` and `tags`, and whether the task has notes (`hasNotes`) and a due date (`hasDueDate`). It doesn't receive the title or the text of the notes. Tags arrive cleaned up and without duplicates, up to eight.
@@ -141,13 +142,16 @@ Turning the same rule on again needs the exact version, passing evidence and app
 
 Passing the examples and being approved don't prove that Daymark's real services work. Those guarantees have their own [tests](../tests/README.md).
 
-## Reading reviews and previewing changes
+<a id="task-views"></a>
+## Task views and previewed changes
 
-A [saved Task view](ai-authoring.md#use-a-saved-task-view) runs a read-only rule for each authorized task. Keir checks the result's shape. Daymark supplies the snapshot, applies the checked grouping and ordering, and reports what it could not read. A failed result is different from a rule choosing to hide a task. An incomplete scan can't prove the final top results.
+A [saved Task view](ai-authoring.md#use-a-saved-task-view) runs a [read-only evaluation](https://github.com/rore/keir-core/blob/main/docs/specs/host-model-binding.md#read-only-evaluation) for each task the person can see. The rule answers for one task: show it or not, in which section, and why. Then the SDK's [collection functions](https://github.com/rore/keir-core/blob/main/authoring-sdk/README.md#show-a-saved-view) group, sort and limit the tasks.
 
-A settings edit keeps the compiled rule. Daymark rechecks the new values against explicit expected results, records new evidence for the revised view, and binds approval to that evidence. Restoring an earlier approved view reuses its revision and approval.
+A task that couldn't be checked is reported, never silently hidden. If some tasks are missing, the view says that its counts and top results aren't final.
 
-[Tag preview](running.md#preview-and-apply-tag-changes-on-disposable-data) runs the admitted action against an isolated copy of the selected task facts. It makes no native writes or real receipts. A partial, stale or hypothetical preview can't be applied. On a disposable copy with dispatch enabled, a separate confirmation binds the exact reviewed targets and their versions. Daymark records each native change and its receipt in one transaction. If a reply is lost, recovery looks up the original receipt or closes that attempt; resuming never retries it.
+Search terms, the match mode and similar values are the rule's [settings](https://github.com/rore/keir-core/blob/main/docs/specs/configured-settings.md). Changing them keeps the compiled rule and needs no AI. Daymark checks the new values against the expected results and asks for approval again. Restoring an earlier approved view reuses its revision and approval.
+
+[Tag preview](running.md#preview-and-apply-tag-changes-on-disposable-data) uses the SDK to [show exact changes and then apply them](https://github.com/rore/keir-core/blob/main/authoring-sdk/README.md#preview-changes-and-apply-them). It runs the rule on a copy of the selected tasks, so nothing real changes. An incomplete or outdated preview can't be applied. Applying is off unless you start Daymark with it, and needs a separate confirmation of the exact tasks and versions. Each change and its receipt are saved together. After a lost reply, Daymark looks for the receipt or closes that attempt. It never tries the same change again.
 
 <a id="team-projects"></a>
 ## Team rules: several rules as one mini-app
@@ -228,7 +232,6 @@ A task created by a rule starts neither `TaskCreated` nor the two completion rul
 - A new version has rules for the same moments as the version it replaces. To use other moments, turn the current one off and start a new discussion.
 - An admin can revoke a version permanently. It then can't act again, even for tasks that already use it. Unfinished tasks that use it can no longer be completed.
 
-<a id="expected-observed-and-real-effects"></a>
 ## Example results and real results
 
 These are different records and are never mixed.
@@ -255,12 +258,9 @@ If the result is unknown, a task may exist. Don't complete the original task aga
 - A browser request names the exact revision and selection it saw. It can't supply the owner, the compiled rule or a passing result. Daymark checks everything again on the server.
 - Every new revision needs its own check, approval and activation.
 - Daymark compiles only against models it holds itself. It doesn't guess the format or fall back to another compiler.
-- Older rules and receipts keep their original versions. They aren't recompiled.
+- Updating Daymark or Keir doesn't recompile saved rules.
 - Editing starts from the saved draft. The rule in use doesn't change until its replacement is turned on.
 - If rules can't run at the moment, no rule can be turned on. Discussing, checking and approving still work.
-- Older advice conversations, scripted examples and their approvals can be read but not continued.
-
-A new message to an earlier-format discussion is refused, and its unconfirmed proposal can't be confirmed. Start a new customization instead.
 
 ## Limits and recovery
 
@@ -270,7 +270,6 @@ A new message to an earlier-format discussion is refused, and its unconfirmed pr
 - Cancelling can't undo something that was already saved. Deleting a rule turns it off, but keeps its receipts.
 - The tests cover a crash of the process. They don't prove that data survives a power failure.
 
-<a id="package-and-verification"></a>
 ## Related
 
 [Package versions](package-provenance.md) · [Tests and what they prove](../tests/README.md) · [AI setup, costs and privacy](ai-authoring.md)

@@ -6,7 +6,7 @@ Customizations use the packaged [Keir runtime and authoring SDK](../docs/package
 
 | Responsibility | Implementation |
 | --- | --- |
-| Host model, hook catalog and exact package pins | [extension-catalog.mjs](extension-catalog.mjs), [numeric DCM](../extensions/task-effect/numeric/dcm.json), [retained authoring DCM](../extensions/task-effect/retained/dcm.json) |
+| Host model, hook catalog and exact package pins | [extension-catalog.mjs](extension-catalog.mjs), [model for new rules](../extensions/task-effect/numeric/dcm.json) |
 | Before-save decision and native continuation | [task-create-guard.mjs](task-create-guard.mjs), [app.mjs](app.mjs) |
 | After-save binding, dispatch and native effects | [task-effects.mjs](task-effects.mjs), [data.mjs](data.mjs) |
 | Exact-artifact simulation and decision consumption | [task-effect-simulation.mjs](task-effect-simulation.mjs) |
@@ -26,4 +26,4 @@ Adapters call native services with trusted host-bound identity. AI proposes sour
 
 Team projects add their own saved revisions, admission and native effects in [team-capability.mjs](team-capability.mjs), [team-native.mjs](team-native.mjs) and [team-runtime.mjs](team-runtime.mjs). [shared-completion.mjs](shared-completion.mjs) runs the completion rules that both scopes share.
 
-Personal and Team use the same [turn logic](keir-authoring-agent.mjs) from the SDK, with the same instructions and proposal tool. The app has no authoring instructions of its own. Work saved by earlier versions is read through its original formats and cannot start new authoring.
+Personal and Team use the same [turn logic](keir-authoring-agent.mjs) from the SDK, with the same instructions and proposal tool. The app has no authoring instructions of its own.
