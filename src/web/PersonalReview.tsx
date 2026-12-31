@@ -42,7 +42,8 @@ type Settings = {
 };
 type Conflict = { caseId: string; step: string; before: Facts; suggested?: Facts; reasons: Record<string, string>; title?: string;
   task: { project: string; status: string; priority: string; tags: string[]; hasDueDate: boolean } };
-type SettingsQuestions = { status: "QUESTIONS"; questions: Conflict[]; sections: { id: string; label: string }[] };
+type SettingsQuestions = { status: "QUESTIONS"; questions: Conflict[]; sections: { id: string; label: string }[];
+  rankReasons?: Pick<Facts, "sectionId" | "clientRank" | "reason">[] };
 type CheckedSettings = { status: "CHECKED"; token?: string; canApply: boolean; eligible: boolean; matchesLive: boolean;
   changed: { project?: string; title?: string; before: Facts; after: Facts }[]; results: PersonalReviewResult | null; sections: SettingsQuestions["sections"];
   collectionChanges?: Partial<Record<Change, number>>;
@@ -189,9 +190,14 @@ function TaskViewSettings({ settings, liveVersion, request, decisionPending, dec
            {expected[index]?.visible && Object.hasOwn(reasons, expected[index].sectionId) && <p>Confirmed reason: {expected[index].reason}</p>}
             {expected[index]?.visible && !Object.hasOwn(reasons, expected[index].sectionId) && <label>What reason should appear beside it? <input maxLength={256} value={expected[index].reason}
               onChange={event => { const reason = event.target.value; setExpected(values => values.map((item, at) => at === index && item ? { ...item, reason } : item)); }} /></label>}
-            {title !== undefined && expected[index]?.visible && <label>Should this title match the search terms? <select value={expected[index]?.clientRank ?? ""} onChange={event => {
-              const clientRank = event.target.value === "0" ? "0" : "1";
-              setExpected(values => values.map((item, at) => at === index && item ? { ...item, clientRank } : item));
+             {title !== undefined && expected[index]?.visible && <label>Should this title match the search terms? <select value={expected[index]?.clientRank ?? ""} onChange={event => {
+               const clientRank = event.target.value === "0" ? "0" : "1";
+               setExpected(values => values.map((item, at) => {
+                 if (at !== index || !item || item.clientRank === clientRank) return item;
+                 const confirmed = questions.rankReasons?.find(reason => reason.sectionId === item.sectionId && reason.clientRank === clientRank);
+                 return { ...item, clientRank, reason: reasons[item.sectionId] ?? confirmed?.reason ?? "" };
+               }));
+               setChecked(undefined);
             }}><option value="" disabled>Choose a result</option><option value="0">Matches</option><option value="1">Doesn’t match</option></select></label>}
          </fieldset>)}
            <button type="button" className="primary" disabled={busy || decisionPending || expected.some((item, index) =>

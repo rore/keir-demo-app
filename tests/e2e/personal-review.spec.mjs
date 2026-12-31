@@ -179,7 +179,9 @@ test('ranked title settings and reviewed tag changes work in the same Tasks work
       await expect(button('Check examples', settings)).toBeEnabled();
       await button('Check examples', settings).click();
       await expect(settings.getByRole('list', { name: 'Examples that didn’t match' })).toBeVisible();
-      await rank.selectOption('0');
+       await rank.selectOption('0');
+       await expect(example.getByRole('textbox', { name: 'What reason should appear beside it?' }))
+         .toHaveValue('Title matches a search term');
       await button('Check examples', settings).click();
       await expect(button('Use this view', settings)).toBeEnabled();
       await expect(settings.getByRole('list', { name: 'Checked examples' })).toContainText(changedTitle);

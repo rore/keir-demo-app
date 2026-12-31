@@ -39,6 +39,7 @@ export function TaskImpactPreview({ tasks, request, refresh }: {
   const [mode, setMode] = useState("WHOLE_WORD");
   const [checked, setChecked] = useState<{ snapshot: string; preview: Preview }>();
   const [error, setError] = useState("");
+  const [previewError, setPreviewError] = useState("");
   const [busy, setBusy] = useState(false);
   const [run, setRun] = useState<Run>();
   const [runId, setRunId] = useState<string>();
@@ -55,6 +56,8 @@ export function TaskImpactPreview({ tasks, request, refresh }: {
   const previewButton = useRef<HTMLButtonElement>(null);
   const applyButton = useRef<HTMLButtonElement>(null);
   const runStatus = useRef<HTMLParagraphElement>(null);
+  const errorMessage = useRef<HTMLParagraphElement>(null);
+  const previewErrorMessage = useRef<HTMLParagraphElement>(null);
   const pending = useRef<{ controller: AbortController; snapshot: string } | null>(null);
   const runBusy = useRef(false);
   useEffect(() => () => { pending.current?.controller.abort(); readSequence.current++; }, []);
@@ -80,6 +83,12 @@ export function TaskImpactPreview({ tasks, request, refresh }: {
     }
   }, [running]);
   useEffect(() => {
+    if (error) errorMessage.current?.focus();
+  }, [error]);
+  useEffect(() => {
+    if (previewError) previewErrorMessage.current?.focus();
+  }, [previewError]);
+  useEffect(() => {
     setExpiryPassed(false);
     if (!visibleRun || visibleRun.status !== "PAUSED" || visibleRun.expired) return;
     const timer = window.setTimeout(() => setExpiryPassed(true), Math.max(0, visibleRun.expiresAt - Date.now()));
@@ -97,7 +106,7 @@ export function TaskImpactPreview({ tasks, request, refresh }: {
       setError("The selected tasks changed. Preview them again.");
     }
   }, [checked, snapshot]);
-  const reset = () => { setChecked(undefined); setConfirming(false); setError(""); };
+  const reset = () => { setChecked(undefined); setConfirming(false); setError(""); setPreviewError(""); };
   async function check() {
     if (pending.current) return;
     const operation = new AbortController();
@@ -110,7 +119,7 @@ export function TaskImpactPreview({ tasks, request, refresh }: {
       } }, operation.signal);
       if (!operation.signal.aborted) setChecked({ snapshot, preview: result });
     } catch (failure) {
-      if (!operation.signal.aborted) setError(failure instanceof Error ? failure.message : "The preview is unavailable.");
+      if (!operation.signal.aborted) setPreviewError(failure instanceof Error ? failure.message : "The preview is unavailable.");
     } finally {
       if (pending.current?.controller === operation) { pending.current = null; setBusy(false); }
     }
@@ -192,7 +201,7 @@ export function TaskImpactPreview({ tasks, request, refresh }: {
     if (event.currentTarget.open && !preview && !running && !uncertain) void readRun(runId, true);
   }}>
     <summary><strong>Preview adding a tag</strong></summary>
-    {error && <p role="alert">{error}</p>}
+    {error && <p ref={errorMessage} tabIndex={-1} role="alert">{error}</p>}
     {runId && !preview && <section aria-label="Tag run">
       {runTag && <h3>Tag run: “<span className="exact-tag">{runTag}</span>”</h3>}
       <p ref={runStatus} tabIndex={-1} role="status">{applying ? "Applying reviewed tag changes…"
@@ -242,9 +251,10 @@ export function TaskImpactPreview({ tasks, request, refresh }: {
       <div className="personal-review-actions">
         <button ref={previewButton} type="submit" className="primary" disabled={busy || applying || uncertain || !ids.length || !tag.trim()}>Preview tag changes</button>
         {busy && <button className="quiet-button" type="button" onClick={() => {
-          pending.current?.controller.abort(); pending.current = null; setBusy(false); setError("Preview cancelled. No tasks changed.");
+          pending.current?.controller.abort(); pending.current = null; setBusy(false); setPreviewError("Preview cancelled. No tasks changed.");
         }}>Cancel preview</button>}
       </div>
+      {previewError && <p ref={previewErrorMessage} tabIndex={-1} role="alert">{previewError}</p>}
     </form>
     {preview && <section aria-label="Tag impact preview">
       <h3 ref={previewHeading} tabIndex={-1}>Preview: add “<span className="exact-tag">{preview.tag}</span>”</h3>

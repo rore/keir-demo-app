@@ -797,7 +797,15 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         adapt(example, actions[0], example.expected[0]);
         cases.push(example);
       }
-      if (expectations === undefined) return { questions, sections: view.sections };
+       if (expectations === undefined) {
+         const priorFacts = ranked ? original.cases.flatMap(({ expected }) => expected.map(({ facts }) => facts)) : [];
+         const rankReasons = ranked ? view.sections.flatMap(({ id }) => ['0', '1'].flatMap(clientRank => {
+           const reasons = new Set(priorFacts.filter(facts => facts.visible && facts.sectionId === id
+             && facts.clientRank === clientRank).map(({ reason }) => reason));
+           return reasons.size === 1 ? [{ sectionId: id, clientRank, reason: [...reasons][0] }] : [];
+         })) : undefined;
+         return { questions, sections: view.sections, ...(ranked && { rankReasons }) };
+       }
       if (questions.length !== expectations.length || supplied.size !== questions.length || questions.some(question => !supplied.has(answerKey(question))))
         throw new AppError(409, 'Confirm the expected result of each affected example first.');
       const artifacts = { [PERSONAL_REVIEW]: item.artifactBytes };

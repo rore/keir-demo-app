@@ -71,6 +71,11 @@ test('Personal Tasks shows exact tag impact without changing the selected tasks'
   await entry.click();
   await page.getByRole('checkbox', { name: 'Send proposal', exact: true }).check();
   await page.getByRole('checkbox', { name: 'Review proposals', exact: true }).check();
+  await page.getByRole('textbox', { name: 'Tag to add' }).fill('a, b');
+  await taskButton(page, 'Preview tag changes').click();
+  const invalidTag = page.getByRole('alert');
+  await expect(invalidTag).toBeFocused();
+  await expect(invalidTag).toBeInViewport({ ratio: 1 });
   await page.getByRole('textbox', { name: 'Tag to add' }).fill('Evidence');
   await page.getByRole('textbox', { name: 'Filter titles by a term (optional)' }).fill('proposal');
   await taskButton(page, 'Preview tag changes').click();
@@ -335,6 +340,7 @@ test(`a new tag run never displays an earlier run during confirmation or cancell
   const region = page.getByRole('region', { name: 'Tag run' });
   await expect(region.getByText('Earlier target · Not yet applied')).toBeVisible();
   await expect(taskButton(page, 'Resume remaining changes')).toBeInViewport();
+  expect(await page.locator('.workspace').evaluate(element => element.scrollTop)).toBe(0);
   await page.getByRole('checkbox', { name: 'Gather material references', exact: true }).check();
   await page.getByRole('textbox', { name: 'Tag to add' }).fill('new  tag');
   await taskButton(page, 'Preview tag changes').click();
@@ -351,6 +357,7 @@ test(`a new tag run never displays an earlier run during confirmation or cancell
     await expect(region.getByRole('status')).toBeFocused();
     const cancel = taskButton(page, 'Cancel remaining changes');
     await expect(cancel).toBeInViewport({ ratio: 1 });
+    expect(await page.locator('.workspace').evaluate(element => element.scrollTop)).toBe(0);
     await expect(region.getByText('Earlier target · Not yet applied')).toHaveCount(0);
     await expect(region.getByRole('combobox')).toHaveCount(0);
     await cancel.click();

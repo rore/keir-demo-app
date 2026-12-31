@@ -9,7 +9,10 @@ export const rankedTitles = [
   ['Contract', 'Sign contract'], ['Renewal', 'Write renewal'],
 ];
 export const rankingCriteria = { terms: ['proposal', 'renewal'], mode: 'WHOLE_WORD', ignoreCase: true };
-export const rankedFacts = rank => ({ visible: true, sectionId: 'open', reason: 'Open task', clientRank: rank });
+const matchReason = 'Title matches a search term';
+const regularReason = 'Title does not match a search term';
+export const rankedFacts = rank => ({ visible: true, sectionId: 'open',
+  reason: rank === '0' ? matchReason : regularReason, clientRank: rank });
 export const hiddenRankedFacts = { visible: false, sectionId: '', reason: '', clientRank: '1' };
 
 export function rankedReply(request, currentContext) {
@@ -33,7 +36,8 @@ export function rankedReply(request, currentContext) {
       { id: 'matched', let: { cel: 'matchesAny(input.title, params.terms, params.mode, params.ignoreCase)' } },
     ],
     return: { record: { visible: { cel: 'shown' }, sectionId: { cel: 'shown ? "open" : ""' },
-      reason: { cel: 'shown ? "Open task" : ""' }, clientRank: { cel: 'shown && matched ? 0 : 1' } } },
+      reason: { cel: `shown ? (matched ? "${matchReason}" : "${regularReason}") : ""` },
+      clientRank: { cel: 'shown && matched ? 0 : 1' } } },
   });
   const actions = [...rankedTitles, ['Done', 'Filed proposal']].map(([id, title]) => ({ id, operation: 'tasks.reviewCollection', args: {
     projectId: sample, status: id === 'Done' ? 'COMPLETED' : 'OPEN', tags: [], hasDueDate: false, priority: 'normal',
