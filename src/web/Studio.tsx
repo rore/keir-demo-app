@@ -3,9 +3,10 @@ import { describeRule, readableTime, type RuleDescription } from "./rule-descrip
 import StudioComposer from "./StudioComposer";
 import { MoreRow } from "./MoreRow";
 import type { EvaluationView, RuleFacts } from "./SharedCompletionStudio";
+import type { SearchCriteria } from "./PersonalReview";
 import "./Studio.css";
 
-type Revision = { id: string; templateId: string; kind?: "authored" | "prepared"; suiteDigest?: string | null; label: string; ruleDescription?: RuleDescription; rules?: RuleFacts[]; reviewView?: EvaluationView; pins: { artifactDigest?: string; rawSourceDigest?: string; compiledSourceDigest?: string; modelRef?: { format?: string } }; provenance: "operator" | "customer" };
+type Revision = { id: string; templateId: string; kind?: "authored" | "prepared"; suiteDigest?: string | null; label: string; ruleDescription?: RuleDescription; rules?: RuleFacts[]; reviewView?: EvaluationView; reviewCriteria?: SearchCriteria; pins: { artifactDigest?: string; rawSourceDigest?: string; compiledSourceDigest?: string; modelRef?: { format?: string } }; provenance: "operator" | "customer" };
 type History = { id: number; generation: number; operation: string; revisionId: string | null; label?: string | null };
 export type State = {
   sharedStudio?: boolean;

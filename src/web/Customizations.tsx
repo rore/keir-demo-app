@@ -193,13 +193,13 @@ export default function Customizations({ request, changed, beforeSelectionChange
             {waiting && <p className="customization-waiting"><strong>{waiting}</strong></p>}
             {item.retired && <p>This earlier customization cannot run or be resumed. Its saved source, examples and history remain available.</p>}
              {!item.retired && inUse && selected?.rules && <div className="customization-behavior"><h3>What’s in use</h3>
-               {selected.reviewView ? <MiniAppRules review={{ rules: selected.rules }} view={selected.reviewView} bare />
+                {selected.reviewView ? <MiniAppRules review={{ rules: selected.rules }} view={selected.reviewView} criteria={selected.reviewCriteria} bare />
                  : personalReview ? <p>Open Studio to inspect the saved Task view.</p>
                    : <RuleSummary rules={selected.rules} title={name} />}</div>}
             {draftBlocked === "project" && <p>A Personal project referenced by this draft is deleted or unavailable. Open Studio to revise it.</p>}
               {!item.retired && item.draft?.rules && (!inUse || item.draft.id !== selected?.id) && <div className="customization-behavior"><h3>{item.turnedOff ? "What it did" : item.approved && !draftBlocked ? "What it will do when on" : "Saved draft"}</h3>
                 {personalReview && inUse ? <p>A saved change is waiting. Open Studio to compare it with the view in use.</p>
-                  : item.draft.reviewView ? <MiniAppRules review={{ rules: item.draft.rules }} view={item.draft.reviewView} bare />
+                   : item.draft.reviewView ? <MiniAppRules review={{ rules: item.draft.rules }} view={item.draft.reviewView} criteria={item.draft.reviewCriteria} bare />
                  : personalReview ? <p>Open Studio to inspect this Task view draft.</p>
                    : <RuleSummary rules={item.draft.rules} title={name} />}</div>}
            {!item.retired && behavior && !selected?.rules && <p className="customization-line">{proposed && <span>In use </span>}{behavior.complete ? behavior.line : behavior.summary}</p>}

@@ -1066,6 +1066,9 @@ p {
 .personal-review .task-layout { min-height:100%; }
 .personal-review-actions .task-view-back { color:var(--green); }
 .task-view-settings fieldset > label:not(.personal-review-version) { display:grid; gap:4px; margin-block:8px; }
+.task-search-term { display:flex; align-items:end; flex-wrap:wrap; gap:8px; margin-block:8px; }
+.task-search-term label { display:grid; gap:4px; }
+.task-search-term textarea { resize:none; }
 @media (max-width:900px) {
   .personal-review .task-projects { display:none; }
   .task-view-controls > .personal-review-actions, .task-view-more > summary, .task-view-new > summary { min-height:44px; }

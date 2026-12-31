@@ -688,7 +688,8 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
           && api.semanticsCurrent(extensionId, item.sourceBundle)
           && !unavailableReviewProject(db, owner, item.sourceBundle.programs, item.sourceBundle.cases, item.sourceBundle.params)
           && json(item.sourceBundle.selectionBase?.[PERSONAL_REVIEW]) === json(api.preparedSelection(owner, PERSONAL_REVIEW, extensionId)),
-        excludedProjects, projects, restore, ...(item.miniApp.ranked && { criteria }) };
+         excludedProjects, projects, restore, ...(item.miniApp.ranked && { criteria,
+           rankDirection: item.sourceBundle.view.collection.order.find(({ field }) => field === 'clientRank').direction }) };
     },
     async prepareReviewSettings(owner, extensionId, input, authorize, signal) {
       const { revisionId, draftVersion, generation, excludedProjects, expectations, criteria } = input ?? {};
@@ -705,7 +706,11 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
       const item = stored(revision(owner, revisionId, extensionId));
       if (!canForkReviewSettings(item.sourceBundle)) conflict();
       const ranked = !!item.miniApp.ranked;
-      if (ranked ? !validRankingSettings(criteria) : Object.hasOwn(input, 'criteria'))
+       if (ranked && Array.isArray(criteria?.terms) && criteria.terms.length <= 8) {
+         const index = criteria.terms.findIndex(term => !validRankingSettings({ ...criteria, terms: [term] }));
+         if (index >= 0) throw new AppError(400, `Check search term ${index + 1}. Use a nonblank term within 256 bytes and one word in whole-word mode.`);
+       }
+       if (ranked ? !validRankingSettings(criteria) : Object.hasOwn(input, 'criteria'))
         throw new AppError(400, 'Use up to eight nonblank search terms. In whole-word mode, enter one word per term.');
       if (expectations?.some(value => !validPersonalReviewResult(value.facts, ranked)))
         throw new AppError(400, 'Choose a valid expected result for each example.');
@@ -753,9 +758,10 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
               const exact = known.filter(value => value.visible && value.sectionId === id);
               return exact.length && exact.every(value => value.reason === exact[0].reason) ? [[id, exact[0].reason]] : [];
             });
-            const question = { caseId: scenario.id, step: expected.step, before, task: {
-               ...task, project: settings.projects.find(project => project.id === projectId)?.name,
-            }, reasons: Object.fromEntries(reasons), ...(ranked && { title: task.collection?.keys.title }) };
+             const question = { caseId: scenario.id, step: expected.step, before, task: {
+                ...task, project: settings.projects.find(project => project.id === projectId)?.name ?? task.collection?.group.label,
+             }, reasons: Object.fromEntries(reasons), ...(ranked && { title: task.collection?.keys.title,
+               ...(criteriaChanged && !affected.length && { suggested: before }) }) };
             questions.push(question);
             facts = supplied.get(answerKey(question));
             if (!facts) return;
@@ -765,7 +771,8 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
         }
         if (facts.visible && !view.sections.some(section => section.id === facts.sectionId)) conflict();
         expected.facts = facts;
-        changed.push({ project: settings.projects.find(project => project.id === projectId)?.name, before, after: facts });
+         changed.push({ project: settings.projects.find(project => project.id === projectId)?.name ?? task.collection?.group.label,
+           ...(ranked && { title: task.collection?.keys.title }), before, after: facts });
       };
       for (const scenario of cases) for (const expected of scenario.expected)
         adapt(scenario, scenario.actions.find(action => action.id === expected.step), expected);
@@ -992,11 +999,13 @@ export function createLifecycle(db, { runTaskSimulation = runTaskEffectSimulatio
               const active = (on ? behavior : earlierPersonal?.behavior)?.miniApp;
               if (reviewSelection.eligible) {
                 reviewSelection.revision.rules = active?.review?.rules;
-                reviewSelection.revision.reviewView = active?.view;
+                 reviewSelection.revision.reviewView = active?.view;
+                 reviewSelection.revision.reviewCriteria = active?.settings?.criteria;
               }
               if (draftView) {
                 draftView.rules = behavior?.miniApp?.review?.rules;
-                draftView.reviewView = behavior?.miniApp?.view;
+                 draftView.reviewView = behavior?.miniApp?.view;
+                 draftView.reviewCriteria = behavior?.miniApp?.settings?.criteria;
                reviewBlocked = blocker ?? (!draftView.rules ? 'description' : undefined);
              }
           }

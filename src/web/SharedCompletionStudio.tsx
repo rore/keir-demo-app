@@ -6,7 +6,7 @@ import { RuleLines, RuleReturns } from "./DaymarkRules";
 export { RuleLines, RuleSummary } from "./DaymarkRules";
 import { MoreRow } from "./MoreRow";
 import { AssistantSetup, canConfigureAssistant } from "./Studio";
-import { ReviewResults, taskViewExamples, type PersonalReviewResult } from "./PersonalReview";
+import { ReviewResults, searchOrder, taskViewExamples, type PersonalReviewResult, type SearchCriteria } from "./PersonalReview";
 import TeamCapability, { replyText, sameJsonValue as sameValue } from "./TeamCapability";
 import { elapsedTime, exactTitleText, offerTime } from "./rule-description";
 import type { GuardCondition } from "./rule-description";
@@ -66,7 +66,7 @@ type MiniAppBehavior = {
   agreement: { outcomes: string[]; exclusions: string[] };
   programs: { entrypoint: string; source: string }[];
   view?: EvaluationView;
-  settings?: { excludedProjects: string[] };
+  settings?: { excludedProjects: string[]; criteria?: SearchCriteria };
   cases: { id: string; initial: MiniAppFacts; actions: { id: string; operation: string; args: MiniAppFacts }[];
     expected: { step: string; facts: MiniAppFacts }[];
     collectionExpected?: { groups: { id: string; matched: number; shown: string[] }[]; hidden: number; belowCutoff: number } }[];
@@ -346,9 +346,10 @@ function taskViewOrderChange(value: MiniAppBehavior, earlier?: Earlier | null) {
   const before = earlier?.behavior.view?.sections, after = value.view?.sections;
   if (!before || !after || value.comparison?.version !== earlier?.version) return;
   const priorCollection = earlier?.behavior.view?.collection, collection = value.view?.collection;
-  if ((priorCollection || collection) && !sameValue(priorCollection, collection)) {
-    const summary = (view: EvaluationView["collection"]) => view ? collectionSummary(view) : "Within each section, sort by title";
-    return `Before: ${summary(priorCollection)}. Now: ${summary(collection)}.`;
+  const beforeCriteria = earlier?.behavior.settings?.criteria, afterCriteria = value.settings?.criteria;
+  if ((priorCollection || collection) && (!sameValue(priorCollection, collection) || !sameValue(beforeCriteria, afterCriteria))) {
+    const summary = (view: EvaluationView["collection"], criteria?: SearchCriteria) => view ? collectionSummary(view, criteria) : "Within each section, sort by title";
+    return `Before: ${summary(priorCollection, beforeCriteria)}. Now: ${summary(collection, afterCriteria)}.`;
   }
   const shared = before.filter(section => after.some(item => item.id === section.id));
   const reordered = after.filter(section => shared.some(item => item.id === section.id));
@@ -424,7 +425,7 @@ function ProposalCard({ offer, earlier, proposalEdit, retained, decisionPending,
           : <><del>{comparisonText(change.before, change.field)}</del> → <strong>{comparisonText(change.after, change.field)}</strong></>}
       </li>
     )}{changes.length > 1 && <li className="muted">Also changes: {changes.slice(1, 3).map(change => change.part === "Stops the action" && change.field === "message" ? "the message people see when it stops them" : `${changeName(change, false).toLowerCase()} (${change.event.toLowerCase()})`).join("; ")}{changes.length > 3 && `; and ${changes.length - 3} more`}.</li>}{!changes.length && <li>The rule reads the same as before.</li>}</ul>
-        : <>{next?.view ? <p>{next.view.collection ? collectionSummary(next.view.collection)
+        : <>{next?.view ? <p>{next.view.collection ? collectionSummary(next.view.collection, next.settings?.criteria)
           : `Sections: ${next.view.sections.map(section => section.label).join(", ")}`}.</p>
             : <ul>{rules.map(rule => <li key={rule.entrypoint}>{rule.event}</li>)}</ul>}
          {changes === null && <p>Comparison unavailable. Read both versions before confirming.</p>}</>}
@@ -484,7 +485,7 @@ function RuleLimits({ rules }: { rules: MiniAppReview["rules"] }) {
     </ul>
   </>;
 }
-function collectionSummary({ groupBy, order, limit }: NonNullable<EvaluationView["collection"]>) {
+function collectionSummary({ groupBy, order, limit }: NonNullable<EvaluationView["collection"]>, criteria?: SearchCriteria) {
   const names: Record<string, [string, string]> = {
     priority: ["high priority first", "low priority first"],
     dueAt: ["earliest due date first", "latest due date first"],
@@ -492,6 +493,7 @@ function collectionSummary({ groupBy, order, limit }: NonNullable<EvaluationView
     title: ["title A–Z", "title Z–A"],
   };
   const keys = order.map(({ field, direction, missing }) => {
+    if (field === "clientRank") return criteria ? searchOrder(criteria, direction === "asc") : "Title match rank";
     const label = names[field]?.[direction === "asc" ? 0 : 1] ?? field;
     return field === "dueAt" || field === "completedAt" ? `${label} (missing dates ${missing})` : label;
   });
@@ -500,10 +502,10 @@ function collectionSummary({ groupBy, order, limit }: NonNullable<EvaluationView
     ...(limit === null ? [] : [`show up to ${limit} per ${groupBy ? "project" : "section"}`]),
   ].join("; ");
 }
-function ReviewSections({ view, exact = false }: { view: NonNullable<MiniAppBehavior["view"]>; exact?: boolean }) {
+function ReviewSections({ view, criteria, exact = false }: { view: NonNullable<MiniAppBehavior["view"]>; criteria?: SearchCriteria; exact?: boolean }) {
   return <section aria-label="Review sections">
     <h4>{view.collection ? "Grouping and order" : "Sections in display order"}</h4>
-    {view.collection && <p>{collectionSummary(view.collection)}.</p>}
+    {view.collection && <p>{collectionSummary(view.collection, criteria)}.</p>}
     {!view.collection?.groupBy && <ol>{view.sections.map(({ id, label }) => <li key={id}>{label}{exact && <> (<code>{id}</code>)</>}</li>)}</ol>}
   </section>;
 }
@@ -516,8 +518,8 @@ function showTasksSummary(rule: RuleFacts) {
   const condition = /^yes when (.+), otherwise no$/i.exec(value)?.[1];
   return condition ? `Shows tasks when ${condition.replace(/the task['’]s status is open/gi, "the task is open")}.` : null;
 }
-export function MiniAppRules({ review: { rules }, title, bare, changed, view }: {
-  review: { rules: RuleFacts[] }; title?: string; bare?: boolean; changed?: boolean; view?: MiniAppBehavior["view"];
+export function MiniAppRules({ review: { rules }, title, bare, changed, view, criteria }: {
+  review: { rules: RuleFacts[] }; title?: string; bare?: boolean; changed?: boolean; view?: MiniAppBehavior["view"]; criteria?: SearchCriteria;
 }) {
   return <section aria-label="What it does" className="rule-parts">
     {!bare && <h4>{changed ? "The whole rule with this change" : "What it does"}</h4>}
@@ -528,7 +530,7 @@ export function MiniAppRules({ review: { rules }, title, bare, changed, view }: 
        <RuleLines rule={rule} />
        {view?.entrypoint === rule.entrypoint ? <>
            {summary ? <p>{summary}</p> : <RuleReturns rule={{ ...rule, returns: (rule.returns ?? []).filter(item => item.label === "shown") }} />}
-          <ReviewSections view={view} />
+           <ReviewSections view={view} criteria={criteria} />
        </> : <RuleReturns rule={rule} />}
     </section>;
     })}
@@ -777,8 +779,8 @@ function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" 
     return <>
        {described && !summary && !view && <ExampleGaps review={review} nativeTaskRules={nativeTaskRules} />}
        {described && value.miniApp.comparison !== undefined && <RuleChanges value={value.miniApp} earlier={earlier} />}
-       {described ? <MiniAppRules review={review} title={heading} bare={summary} changed={!summary && !!compare(value.miniApp, earlier)} view={view} />
-          : view ? <><p>The current rule description is unavailable.</p><ReviewSections view={view} /></>
+        {described ? <MiniAppRules review={review} title={heading} bare={summary} changed={!summary && !!compare(value.miniApp, earlier)} view={view} criteria={settings?.criteria} />
+           : view ? <><p>The current rule description is unavailable.</p><ReviewSections view={view} criteria={settings?.criteria} /></>
              : <><h4>Assistant’s interpretation</h4>{summaryText}</>}
         {settings && <p>Excluded projects: {excludedProjects}</p>}
        {!!review?.dependencies?.length && <section aria-label="How the rules work together">
@@ -808,7 +810,7 @@ function Proposal({ value, checked, exampleLabel = checked ? "Checked examples" 
           <RuleLimits rules={review.rules} />
            {assistantSummary}</MoreRow>}
          <MoreRow title="Technical details" hint="Every exact value in the examples, and the rule’s code">
-           {view && <><ReviewSections view={view} exact />
+           {view && <><ReviewSections view={view} criteria={settings?.criteria} exact />
              {review?.rules.map(rule => <RuleReturns key={rule.entrypoint} rule={rule} />)}</>}
            {!!review?.examples?.length && <ChangedExamples examples={review.examples} cases={cases} words={value.miniApp.words} />}
            {words?.outcome && <ExampleDetails value={examples} label="Every value in the examples" />}

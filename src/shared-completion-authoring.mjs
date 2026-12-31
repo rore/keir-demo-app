@@ -444,7 +444,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     }
     const known = words && source.cases.every(({ actions }) => actions.every(({ operation }) => Object.hasOwn(words.operations, operation)));
     const name = ruleName(review?.rules);
-    const settings = source.params && projects ? { excludedProjects: source.params.excludedProjects.map(id => projects.labels[id]) } : undefined;
+    const settings = source.params && projects ? { excludedProjects: source.params.excludedProjects.map(id => projects.labels[id]),
+      ...(source.params.terms && { criteria: { terms: source.params.terms, mode: source.params.mode, ignoreCase: source.params.ignoreCase } }),
+    } : undefined;
     return { miniApp: { ...(known && { words }), ...(name && { name }), agreement: source.agreement, programs: source.programs, cases: source.cases,
         ...(source.view && { view: source.view }),
         ...(settings && { settings }),
@@ -1093,9 +1095,9 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
        const selected = liveUnavailable ? null : candidate;
        const status = selected ? 'LIVE' : liveUnavailable || team?.status === 'unavailable' || view.inUse ? 'BLOCKED' : 'OFF';
          const liveBehavior = view.on ? view.behavior : view.earlierPersonal?.behavior;
-         const liveSettings = selected && liveBehavior?.miniApp?.settings;
+          const exclusions = selected && liveBehavior?.miniApp?.settings?.excludedProjects;
          return { ...(personalReview && { taskView: { name: view.name,
-           ...(selected && { inUse: { version: selected.version, settings: liveSettings || null } }) } }),
+            ...(selected && { inUse: { version: selected.version, settings: exclusions ? { excludedProjects: exclusions } : null } }) } }),
           selection: { status, ...(selected && { version: selected.version }) },
          draft: base.revisionId && !base.fresh ? { revisionId: base.revisionId, version: view.draftVersion,
            checked: !!view.checked || view.eligible || view.approved, eligible: view.eligible, approved: view.approved } : null,
