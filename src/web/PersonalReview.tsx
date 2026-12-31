@@ -52,9 +52,14 @@ type CheckedSettings = { status: "CHECKED"; token?: string; canApply: boolean; e
 type SettingsReceipt = { operationId: string; revisionId: string; applied: boolean };
 type ClosedSettingsDecision = { operationId: string; status: "CLOSED"; reason?: "VIEW_CHANGED" | "CHECK_OUTDATED" };
 type SettingsOperation = Pick<SettingsReceipt, "operationId" | "applied">;
+type CollectionChange = keyof ReturnType<typeof import("@keir/authoring/review-comparison").compareReviewCollections>["counts"];
+export const qualificationChangeLabels = {
+  newlyMatchedBelowCutoff: "Now matches, below the limit",
+  noLongerMatches: "No longer matches",
+} satisfies Partial<Record<CollectionChange, string>>;
 const comparisonLabels = { failed: "Failed", unprocessed: "Not checked", newlyVisible: "Newly shown",
   newlyHidden: "Newly hidden", aboveCutoff: "Now within the limit", belowCutoff: "Now below the limit",
-  moved: "Changed section", reordered: "Changed order", unchanged: "Unchanged" };
+  ...qualificationChangeLabels, moved: "Changed section", reordered: "Changed order", unchanged: "Unchanged" } satisfies Record<CollectionChange, string>;
 type Change = keyof typeof comparisonLabels;
 type Side = { state: string; sectionLabel?: string; reason?: string };
 type Comparison = { truncated: boolean; counts: Partial<Record<Change, number>>;
@@ -212,7 +217,11 @@ function TaskViewSettings({ settings, liveVersion, request, decisionPending, dec
          <p ref={resultHeading} tabIndex={-1} role="status">Unsaved preview · Checks passed</p>
           {liveVersion !== undefined && <p>Compared with Live v{liveVersion}, the view you use now.</p>}
            {checked.matchesLive && <p>Same tasks as the view you use now.</p>}
-           {!!checked.collectionChanges?.reordered && <p>{checked.collectionChanges.reordered} tasks change order.</p>}
+            {!!checked.collectionChanges?.reordered && <p>{checked.collectionChanges.reordered} tasks change order.</p>}
+            {Object.entries(qualificationChangeLabels).map(([key, label]) => {
+              const count = checked.collectionChanges?.[key as keyof typeof qualificationChangeLabels];
+              return count ? <p key={key}>{label}: {count}</p> : null;
+            })}
            {checked.visibilityChanges.length > 0 && <><h3>Tasks that appear or disappear</h3><ul aria-label="Tasks that appear or disappear">
             {checked.visibilityChanges.map(({ title, projectName, before, after }, index) => <li key={index}>
               <strong>{title}</strong> · {projectName}: {before ?? "Hidden"} → {after ?? "Hidden"}
@@ -288,16 +297,20 @@ function CompareTaskViews({ liveId, draftId, request }: { liveId: string; draftI
   }, [liveId, draftId, request, attempt]);
   const side = ({ state, sectionLabel, reason }: Side) => state === "SHOWN" ? `${sectionLabel}: ${reason}`
     : state === "HIDDEN" ? "Hidden" : state === "BELOW_CUTOFF" ? "Below the limit" : state === "FAILED" ? "Failed" : "Not checked";
+  const countSummary = result && Object.entries(comparisonLabels)
+    .filter(([key]) => result.counts[key as Change] !== undefined
+      && (!result.truncated || key === "failed" || key === "unprocessed")
+      && (!["failed", "unprocessed", "aboveCutoff", "belowCutoff", ...Object.keys(qualificationChangeLabels)].includes(key)
+        || result.counts[key as Change]))
+    .map(([key, label]) => `${result.counts[key as Change]} ${label.toLowerCase()}`).join(" · ");
+  const incomplete = result && (result.truncated || result.counts.failed);
   return <section aria-label="Live and Draft comparison">
     <button type="button" className="quiet-button" aria-disabled={attempt > 0 && result === undefined} onClick={() => {
       if (attempt > 0 && result === undefined) return;
       setResult(undefined); setAttempt(value => value + 1);
     }}>{attempt === 0 ? "Compare Live and Draft" : result === null ? "Retry comparison" : "Refresh comparison"}</button>
     {!!attempt && <p role="status">{result === undefined ? "Comparing the same tasks…" : result === null ? "The comparison is unavailable."
-        : `${result.truncated || result.counts.failed ? "Comparison incomplete. " : ""}${Object.entries(comparisonLabels)
-           .filter(([key]) => result.counts[key as Change] !== undefined
-             && (!["failed", "unprocessed", "aboveCutoff", "belowCutoff"].includes(key) || result.counts[key as Change]))
-        .map(([key, label]) => `${result.counts[key as Change]} ${label.toLowerCase()}`).join(" · ")}.`}</p>}
+        : <>{incomplete ? "Comparison incomplete." : ""}{countSummary ? `${incomplete ? " " : ""}${countSummary}.` : ""}</>}</p>}
     {result && <ul className="task-list">{result.rows.filter(row => row.change !== "unchanged" || row.reasonChanged || row.sectionLabelChanged).map(row => <li key={row.id}>
       <strong>{row.title}</strong> · {row.projectName}
       {row.change !== "unchanged" && ` · ${comparisonLabels[row.change]}`}

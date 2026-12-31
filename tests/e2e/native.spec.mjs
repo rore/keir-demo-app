@@ -298,6 +298,30 @@ for (const [width, height] of [[390, 844], [683, 384], [1440, 900]]) {
         await expect(review.getByRole('status')).toHaveText('Review incomplete. Showing 1 of 2 tasks found so far. The full order could not be verified. Daymark could not place 1 task. Open a project to view or complete its tasks.');
         await expect(review.getByText('Send proposal', { exact: true })).toBeVisible();
         await expect(review.getByRole('button', { name: 'Send proposal' })).toHaveCount(0);
+        // Exercise the rendered counts and both rows; the real cutoff transitions are checked in studio-turns.test.mjs.
+        await page.route('**/api/personal-review/review/compare/live/draft', route => route.fulfill({ json: {
+          truncated: false, counts: { newlyMatchedBelowCutoff: 1, noLongerMatches: 1, newlyVisible: 0, newlyHidden: 0 },
+          rows: [
+            { id: 'enter', title: 'Qualifies now', projectName: 'Work', change: 'newlyMatchedBelowCutoff',
+              live: { state: 'HIDDEN' }, draft: { state: 'BELOW_CUTOFF' } },
+            { id: 'leave', title: 'No longer qualifies', projectName: 'Work', change: 'noLongerMatches',
+              live: { state: 'BELOW_CUTOFF' }, draft: { state: 'HIDDEN' } },
+          ],
+        } }));
+        await options.press('Enter');
+        const comparison = review.getByRole('region', { name: 'Live and Draft comparison' });
+        await comparison.getByRole('button', { name: 'Compare Live and Draft' }).press('Enter');
+        await expect(comparison.getByRole('status')).toContainText('1 now matches, below the limit · 1 no longer matches');
+        await expect(comparison.getByRole('listitem').filter({ hasText: 'Qualifies now' }))
+          .toContainText('Live: Hidden · Draft: Below the limit');
+        await expect(comparison.getByRole('listitem').filter({ hasText: 'No longer qualifies' }))
+          .toContainText('Live: Below the limit · Draft: Hidden');
+        await page.route('**/api/personal-review/review/compare/live/draft', route => route.fulfill({ json: {
+          truncated: true, counts: { failed: 1, unprocessed: 1, newlyVisible: 0, newlyHidden: 0, unchanged: 0 },
+          rows: [],
+        } }), { times: 1 });
+        await comparison.getByRole('button', { name: 'Refresh comparison' }).press('Enter');
+        await expect(comparison.getByRole('status')).toHaveText('Comparison incomplete. 1 failed · 1 not checked.');
         expect(writes).toEqual([]);
       }
     } finally { release.resolve(); refresh.resolve(); }

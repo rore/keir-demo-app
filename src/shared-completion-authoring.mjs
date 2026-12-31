@@ -510,20 +510,20 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
     const deadline = AbortSignal.timeout(15000), checkSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
     const report = await native.check(authorize, checkSignal);
     let results = null, matchesLive = false, comparisonComplete = true, comparedLive = false;
-    let visibilityChanges = [], collectionChanges;
+    let visibilityChanges = [], collectionChanges, reviewDeadline;
     if (binding) {
       const { artifact, host } = binding, { view, params } = proposal.source;
       const evaluate = preparePersonalReview(artifact, { model: host.dcmBytes, params, configDigest: native.bundle.configDigest });
       const clock = { nowMs: () => Math.floor(performance.now()) };
-      const deadline = { clock, expiresAtMs: clock.nowMs() + 1000 };
+      reviewDeadline = { clock, expiresAtMs: clock.nowMs() + 1000 };
       const assertSnapshot = () => { if (hash(snapshot()) !== scopeDigest) throw conflict(); };
-      const options = { snapshot: before.tasks, authorize, assertCurrent: assertSnapshot, signal: checkSignal, deadline };
+      const options = { snapshot: before.tasks, authorize, assertCurrent: assertSnapshot, signal: checkSignal, deadline: reviewDeadline };
       let actual;
       if (collection && currentView) {
         const compared = await comparePersonalReviewCollections(options,
           { ...currentView, evaluate: preparePersonalReview(currentView.artifactBytes, currentView) },
           { view: view.collection ? view : undefined, sections: view.sections, evaluate });
-        results = personalCollectionPresentation(before.tasks, compared.right);
+        results = personalCollectionPresentation(before.tasks, { ...compared.right, definitive: compared.definitive });
         comparisonComplete = compared.definitive;
         if (comparisonComplete) {
           actual = personalCollectionPresentation(before.tasks, compared.left);
@@ -539,7 +539,8 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
             evaluate: preparePersonalReview(live.artifactBytes, live) });
           comparisonComplete = !actual.failed && !actual.truncated;
           comparedLive = comparisonComplete;
-          matchesLive = comparisonComplete && json(actual.sections) === json(results.sections);
+           matchesLive = comparisonComplete && !collectionChanges?.newlyMatchedBelowCutoff && !collectionChanges?.noLongerMatches
+             && json(actual.sections) === json(results.sections);
           if (comparisonComplete && !matchesLive) {
             const shown = result => new Map(result.sections.flatMap(({ label, tasks }) => tasks.map(task => [task.id, label])));
             const earlier = shown(actual), next = shown(results);
@@ -555,13 +556,18 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
       native.before();
       if (hash(snapshot()) !== scopeDigest) throw conflict();
     };
+    const expired = () => {
+      if (!reviewDeadline) return false;
+      checkSignal.throwIfAborted();
+      return reviewDeadline.clock.nowMs() >= reviewDeadline.expiresAtMs;
+    };
     assertCurrent();
-     const eligible = native.eligible(report) && proposal.source.review.gaps?.length === 0
-      && comparisonComplete && (!results || !results.failed && !results.truncated);
+    const eligible = native.eligible(report) && proposal.source.review.gaps?.length === 0
+      && comparisonComplete && (!results || !results.failed && !results.truncated) && !expired();
     const examples = report.cases.map(({ caseDigest, rows, invocations }) => ({ caseDigest, rows, invocations }));
     const material = hash({ scopeDigest, results, examples, outcomes: report.outcomes, executable: report.executableIdentity,
       comparedLive, matchesLive, visibilityChanges, collectionChanges, beforeWitness: proposal.beforeWitness });
-    return { native, report, eligible, results, comparedLive, matchesLive, visibilityChanges, collectionChanges, material, assertCurrent };
+    return { native, report, eligible, results, comparedLive, matchesLive, visibilityChanges, collectionChanges, material, assertCurrent, expired };
   }
    const reviewSnapshot = (actor, collection = false) => ({ tasks: tasks.personalReviewSnapshot(actor, { collection }),
     projects: db.prepare(`SELECT id,name FROM projects WHERE owner_id=? AND mode='PERSONAL' AND deleted_at IS NULL ORDER BY id`).all(actor) });
@@ -578,15 +584,21 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
   function cachePreview(context, proof, pending) {
     const key = previewKey(context);
     if (previews.get(key) !== pending || pending.expires <= Date.now()) throw conflict();
+    const expired = proof.expired();
+    const eligible = proof.eligible && !expired;
+    const collectionChanges = !expired && proof.collectionChanges;
+    const visibilityChanges = expired ? [] : proof.visibilityChanges;
+    const results = expired ? { ...proof.results, truncated: true } : proof.results;
     let token;
-    if (proof.eligible) {
+    if (eligible) {
       token = randomUUID();
       previews.set(key, { token, expires: Date.now() + 120000, input: context.input, material: proof.material });
     } else previews.delete(key);
-    return { ...(token && { token }), eligible: proof.eligible, canApply: proof.eligible && allowsCombinedDecisions(),
-      results: proof.results, outcomes: proof.report.outcomes, observations: proof.report.cases.map(({ rows }) => rows),
-      ...(!context.settings && proof.comparedLive && !proof.collectionChanges && { visibilityChanges: proof.visibilityChanges }),
-      ...(proof.collectionChanges && { collectionChanges: proof.collectionChanges }) };
+    return { ...(token && { token }), eligible, canApply: eligible && allowsCombinedDecisions(),
+      results, outcomes: proof.report.outcomes, observations: proof.report.cases.map(({ rows }) => rows),
+      ...(context.settings ? { visibilityChanges, matchesLive: !expired && proof.matchesLive }
+        : !expired && proof.comparedLive && !collectionChanges && { visibilityChanges }),
+      ...(collectionChanges && { collectionChanges }) };
   }
   async function suggestionPreview(context) {
     const pending = beginPreview(context);
@@ -618,8 +630,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
         return observed?.state === 'KNOWN' && validPersonalReviewResult(observed.facts, facts.clientRank !== undefined) && json(facts) !== json(observed.facts)
          ? [{ expected: facts, observed: observed.facts }] : [];
      }));
-     return { status: 'CHECKED', ...cachePreview(context, proof, pending), changed: proof.proposal.changed, matchesLive: proof.matchesLive,
-       visibilityChanges: proof.visibilityChanges,
+      return { status: 'CHECKED', ...cachePreview(context, proof, pending), changed: proof.proposal.changed,
        sections: proof.proposal.source.view.sections, ...(mismatches.length && { mismatches }) };
   }
    const closedDecision = 'daymark.checked-decision/closed';
@@ -748,6 +759,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
        if (!ready() || !proof.eligible || proof.material !== preview.material) return close();
        try { proof.assertCurrent(); }
        catch (error) { if ([404, 409].includes(error.status)) return close(); throw error; }
+       if (proof.expired()) return close();
       const { checked, decision } = commitChecked(proof, apply);
       signal?.throwIfAborted();
       access(actor, key, lease);
@@ -812,6 +824,7 @@ export function sharedCompletionAuthoring({ db, lifecycle, teamCapability, live,
        try { proof.assertCurrent(); }
         catch (error) { if (error.status === 409) return close(); throw error; }
       const row = current(), offerMessageId = proof.entry.view.offerMessageId ?? `${row.run_id}-assistant`;
+      if (proof.expired()) return close();
       const { checked, decision } = commitChecked(proof, apply);
       signal?.throwIfAborted();
       access(actor, key, lease);

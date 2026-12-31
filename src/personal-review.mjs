@@ -239,16 +239,42 @@ export function evaluatePersonalReviewCollection({ snapshot, view, evaluate, aut
 }
 
 export async function comparePersonalReviewCollections(options, live, draft) {
+  const { signal, deadline } = options;
+  const { clock, expiresAtMs } = deadline ?? {};
+  if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs < 0 || typeof clock?.nowMs !== 'function')
+    throw new TypeError('Invalid comparison deadline.');
+  const readClock = clock.nowMs.bind(clock);
+  let last = 0, invalidClock = false;
+  const nowMs = () => {
+    if (invalidClock) throw new TypeError('Invalid comparison clock.');
+    try {
+      const time = readClock();
+      if (!Number.isSafeInteger(time) || time < last) throw new TypeError('Invalid comparison clock.');
+      last = time;
+      return time;
+    } catch (error) {
+      invalidClock = true;
+      throw error;
+    }
+  };
+  const pairedDeadline = Object.freeze({ clock: Object.freeze({ nowMs }), expiresAtMs });
+  const check = (guard, message) => async () => {
+    signal?.throwIfAborted();
+    if (await guard() === false) throw new Error(message);
+    signal?.throwIfAborted();
+  };
+  const assertCurrent = check(options.assertCurrent, 'The comparison snapshot is no longer current.');
+  const authorize = check(options.authorize, 'The comparison is no longer authorized.');
   const evaluate = ({ view, sections, evaluate }) => evaluatePersonalReviewCollection({
-    ...options, evaluate, view: view ?? { sections,
+    ...options, deadline: pairedDeadline, assertCurrent, authorize, evaluate, view: view ?? { sections,
       collection: { groupBy: null, order: [{ field: 'title', direction: 'asc', missing: 'last' }], limit: null },
     },
   });
   const [left, right] = await Promise.all([evaluate(live), evaluate(draft)]);
-  options.assertCurrent();
-  options.signal?.throwIfAborted();
-  options.authorize();
-  return { left, right, ...compareReviewCollections(left, right) };
+  await assertCurrent();
+  await authorize();
+  const comparison = compareReviewCollections(left, right);
+  return { left, right, ...comparison, definitive: nowMs() < expiresAtMs && comparison.definitive };
 }
 
 // Traverse each task once and give both versions the same overall deadline.

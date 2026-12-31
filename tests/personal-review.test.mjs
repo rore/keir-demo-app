@@ -3,7 +3,8 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import model from '../extensions/personal-review/dcm.json' with { type: 'json' };
-import { evaluatePersonalReview, evaluatePersonalReviewCollection, evaluatePersonalReviewPair, personalReviewReader, unavailableReviewProject } from '../src/personal-review.mjs';
+import { comparePersonalReviewCollections, evaluatePersonalReview, evaluatePersonalReviewCollection, evaluatePersonalReviewPair,
+  personalReviewReader, unavailableReviewProject } from '../src/personal-review.mjs';
 import { personalReviewIsolation, validatePersonalMiniAppPlan } from '../src/mini-app-native-check.mjs';
 import { createApp } from '../src/app.mjs';
 import { openData, taskService } from '../src/data.mjs';
@@ -119,6 +120,67 @@ test('a collection uses actual Daymark date metadata without expanding evaluatio
   });
   assert.equal(result.definitive, true);
   assert.deepEqual(result.groups[0].shown, ['a', 'b', 'later', 'undated', 'normal', 'low']);
+});
+
+test('the final paired guard preserves denial and rejects definitive comparison at the deadline', async () => {
+  const side = {
+    sections,
+    evaluate: async () => ({ visible: true, sectionId: 'tags', reason: 'No tags' }),
+  };
+  for (const tasks of [[], [task('a', 'Send proposal')]]) {
+    for (const expireDuring of ['freshness', 'authority']) {
+      let now = 0, freshnessChecks = 0;
+      const options = {
+        snapshot: { tasks, truncated: false },
+        deadline: { clock: { nowMs: () => now }, expiresAtMs: 10 },
+        async assertCurrent() {
+          await Promise.resolve();
+          if (++freshnessChecks === 3 && expireDuring === 'freshness') now = 10;
+        },
+        async authorize() {
+          await Promise.resolve();
+          if (freshnessChecks === 3 && expireDuring === 'authority') now = 10;
+        },
+      };
+      const result = await comparePersonalReviewCollections(options, side, side);
+      assert.equal(result.left.definitive, true);
+      assert.equal(result.right.definitive, true);
+      assert.equal(result.definitive, false, expireDuring);
+    }
+  }
+
+  for (const stop of ['stale', 'unauthorized', 'cancelled']) {
+    let now = 0, freshnessChecks = 0;
+    const controller = new AbortController();
+    const cancelled = new Error('Comparison cancelled');
+    const options = {
+      snapshot: { tasks: [], truncated: false },
+      deadline: { clock: { nowMs: () => now }, expiresAtMs: 10 },
+      signal: controller.signal,
+      assertCurrent() {
+        if (++freshnessChecks !== 3) return;
+        now = 10;
+        if (stop === 'stale') return false;
+      },
+      async authorize() {
+        if (freshnessChecks !== 3) return;
+        if (stop === 'unauthorized') return false;
+        controller.abort(cancelled);
+      },
+    };
+    const reason = { stale: /no longer current/, unauthorized: /no longer authorized/, cancelled };
+    await assert.rejects(comparePersonalReviewCollections(options, side, side), reason[stop]);
+  }
+
+  for (const lateReading of [4, 5.5, -Infinity]) {
+    let now = 5, freshnessChecks = 0;
+    await assert.rejects(comparePersonalReviewCollections({
+      snapshot: { tasks: [], truncated: false },
+      deadline: { clock: { nowMs: () => now }, expiresAtMs: 10 },
+      assertCurrent() { if (++freshnessChecks === 3) now = lateReading; },
+      authorize() {},
+    }, side, side), /Invalid comparison clock/);
+  }
 });
 
 test('unavailable reviewed sections fail before any item evaluation', async () => {

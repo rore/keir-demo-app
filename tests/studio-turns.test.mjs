@@ -385,6 +385,28 @@ test('Studio checks and applies latest completions, and Tasks only opens display
     action.args.projectId === home && scenario.expected.some(row => row.step === action.id && row.facts.visible === false))));
   const comparison = await get(`${review}/compare/${id}/${draftId}`);
   assert.deepEqual([comparison.counts.newlyHidden, comparison.counts.reordered, comparison.counts.unchanged], [3, 0, 13]);
+  async function expireOnSnapshotRead(readNumber, operation) {
+    let now = performance.now(), reads = 0;
+    const prepare = db.prepare.bind(db);
+    const clock = t.mock.method(performance, 'now', () => now);
+    const statements = t.mock.method(db, 'prepare', sql => {
+      if (sql.includes('FROM tasks JOIN projects ON projects.id=tasks.project_id') && ++reads === readNumber) now += 1000;
+      return prepare(sql);
+    });
+    try {
+      const result = await operation();
+      assert.ok(reads >= readNumber, `Only ${reads} native snapshot reads`);
+      return result;
+    } finally {
+      statements.mock.restore();
+      clock.mock.restore();
+    }
+  }
+  // Initial capture, two projection fences, then the final paired freshness check.
+  const expiredComparison = await expireOnSnapshotRead(4, () => get(`${review}/compare/${id}/${draftId}`));
+  assert.equal(expiredComparison.truncated, true);
+  assert.deepEqual(expiredComparison.rows, []);
+  assert.ok(Object.values(expiredComparison.counts).every(count => count === 0));
   const newest = await add(work, 'Late winner', 13);
   assert.equal((await maya(`${live}/tasks/${workIds[2]}`)).statusCode, 404);
   assert.equal((await get(`${live}/tasks/${newest}`)).id, newest);
@@ -407,12 +429,21 @@ test('Studio checks and applies latest completions, and Tasks only opens display
   const nextPath = studioPath(`PERSONAL:${nextId}`);
   await get(`${nextPath}/turn`, studioInput({ text: nextRequest }));
   const nextOffer = await settled(maya, nextPath, 'AWAITING_USER');
-  const nextPreview = await get(`${nextPath}/suggestion-preview?${new URLSearchParams({
+  const nextQuery = new URLSearchParams({
     runId: nextOffer.runId, version: nextOffer.version, offerDigest: nextOffer.offer.digest,
-  })}`);
+  });
+  const beforeSuggestion = revisions();
+  const nextPreview = await get(`${nextPath}/suggestion-preview?${nextQuery}`);
   assert.equal(nextPreview.canApply, true, JSON.stringify(nextPreview));
   assert.deepEqual(ids(nextPreview.results), [['next', 7, [...highTied, highLate, highNoDate, normal, openId, low]]]);
-  await get(`${nextPath}/apply-suggestion`, { token: nextPreview.token, operationId: randomUUID(),
+  const expiredSuggestion = await expireOnSnapshotRead(4, () => get(`${nextPath}/apply-suggestion`, {
+    token: nextPreview.token, operationId: randomUUID(),
+    runId: nextOffer.runId, expectedVersion: nextOffer.version, offerDigest: nextOffer.offer.digest,
+  }));
+  assert.equal(expiredSuggestion.closedDecision?.reason, 'CHECK_OUTDATED', JSON.stringify(expiredSuggestion));
+  assert.equal(revisions(), beforeSuggestion);
+  const nextReady = await get(`${nextPath}/suggestion-preview?${nextQuery}`);
+  await get(`${nextPath}/apply-suggestion`, { token: nextReady.token, operationId: randomUUID(),
     runId: nextOffer.runId, expectedVersion: nextOffer.version, offerDigest: nextOffer.offer.digest });
   const nextReview = `/api/personal-review/${nextId}`;
   const nextLive = (await get(nextReview)).versions.find(item => item.kind === 'live');
@@ -420,6 +451,59 @@ test('Studio checks and applies latest completions, and Tasks only opens display
   const finalGroups = expected.map(([project, count, ordered]) =>
     project === work ? [work, count + 1, [newest, ...ordered.slice(0, 9)]] : [project, count, ordered]);
   finalGroups.splice(1, 0, [newProject, 1, [newCompletion]]);
+  assert.deepEqual(ids(await get(live)), finalGroups);
+  const cutoffIds = workIds.slice(0, 3).sort();
+  const beforeCutoffPreview = revisions();
+  const workSettings = await get(`${review}/settings`);
+  const workInput = {
+    revisionId: id, draftVersion: workSettings.draftVersion, generation: workSettings.generation, excludedProjects: [work],
+  };
+  // The fifth read is the final host check after both projections have finished.
+  const expiredPreview = await expireOnSnapshotRead(5, () => get(`${review}/settings-preview`, workInput));
+  assert.equal(expiredPreview.results.truncated, true);
+  assert.equal(expiredPreview.eligible, false);
+  assert.equal(expiredPreview.canApply, false);
+  assert.equal(expiredPreview.token, undefined);
+  assert.equal(expiredPreview.collectionChanges, undefined);
+  assert.deepEqual(expiredPreview.visibilityChanges, []);
+  const workExclusion = await get(`${review}/settings-preview`, workInput);
+  assert.equal(workExclusion.canApply, true);
+  assert.equal(workExclusion.collectionChanges.noLongerMatches, cutoffIds.length);
+  assert.equal(workExclusion.collectionChanges.newlyMatchedBelowCutoff, 0);
+  assert.equal(revisions(), beforeCutoffPreview);
+  const expiredDecision = await expireOnSnapshotRead(6, () => get(`${review}/settings-apply`, {
+    token: workExclusion.token, operationId: randomUUID(),
+  }));
+  assert.deepEqual([expiredDecision.status, expiredDecision.reason], ['CLOSED', 'CHECK_OUTDATED']);
+  assert.equal(revisions(), beforeCutoffPreview);
+  assert.deepEqual(ids(await get(live)), finalGroups);
+  const ready = await get(`${review}/settings-preview`, workInput);
+  const excluded = await get(`${review}/settings-apply`, { token: ready.token, operationId: randomUUID() });
+  const excludedSettings = await get(`${review}/settings`);
+  const includedInput = { revisionId: excluded.revisionId, draftVersion: excludedSettings.draftVersion,
+    generation: excludedSettings.generation, excludedProjects: [] };
+  let included = await get(`${review}/settings-preview`, includedInput);
+  if (included.status === 'QUESTIONS') {
+    assert.equal(included.questions.length, 1);
+    const [{ caseId, step, task }] = included.questions;
+    assert.equal(task.project, 'Work');
+    assert.equal(task.status, 'COMPLETED');
+    included = await get(`${review}/settings-preview`, { ...includedInput,
+      expectations: [{ caseId, step, facts: { visible: true, sectionId: 'done', reason: 'Completed task' } }],
+    });
+  }
+  assert.equal(included.canApply, true, JSON.stringify(included));
+  assert.equal(included.collectionChanges.newlyMatchedBelowCutoff, cutoffIds.length);
+  assert.equal(included.collectionChanges.noLongerMatches, 0);
+  assert.deepEqual(ids(included.results), finalGroups);
+  const includedDraft = await get(`${review}/settings-save`, { token: included.token, operationId: randomUUID() });
+  const cutoffComparison = await get(`${review}/compare/${excluded.revisionId}/${includedDraft.revisionId}`);
+  assert.equal(cutoffComparison.truncated, false);
+  assert.equal(cutoffComparison.counts.newlyMatchedBelowCutoff, cutoffIds.length);
+  assert.deepEqual(cutoffComparison.rows.filter(row => row.change === 'newlyMatchedBelowCutoff')
+    .map(row => [row.id, row.live.state, row.draft.state]).sort(), cutoffIds.map(id => [id, 'HIDDEN', 'BELOW_CUTOFF']));
+  const beforeRestore = await get(`${review}/settings`);
+  await get(`${review}/restore`, { revisionId: id, draftVersion: beforeRestore.draftVersion, generation: beforeRestore.generation });
   assert.deepEqual(ids(await get(live)), finalGroups);
   db.prepare(`WITH RECURSIVE fillers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM fillers WHERE n<250)
     INSERT INTO tasks(id,owner_id,project_id,title,notes,status,created_at,updated_at,completed_at)

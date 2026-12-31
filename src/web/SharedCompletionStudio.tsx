@@ -6,7 +6,7 @@ import { RuleLines, RuleReturns } from "./DaymarkRules";
 export { RuleLines, RuleSummary } from "./DaymarkRules";
 import { MoreRow } from "./MoreRow";
 import { AssistantSetup, canConfigureAssistant } from "./Studio";
-import { ReviewResults, searchOrder, taskViewExamples, type PersonalReviewResult, type SearchCriteria } from "./PersonalReview";
+import { ReviewResults, qualificationChangeLabels, searchOrder, taskViewExamples, type PersonalReviewResult, type SearchCriteria } from "./PersonalReview";
 import TeamCapability, { replyText, sameJsonValue as sameValue } from "./TeamCapability";
 import { elapsedTime, exactTitleText, offerTime } from "./rule-description";
 import type { GuardCondition } from "./rule-description";
@@ -2251,7 +2251,8 @@ function Discussion({ target, request, back, backLabel = "Back to Customizations
                        <h4>Changes from the view in use</h4>
                        <ul>{Object.entries({
                          newlyVisible: "Newly shown", newlyHidden: "Newly hidden", aboveCutoff: "Now within the limit",
-                         belowCutoff: "Now below the limit", moved: "Changed group", reordered: "Changed order", unchanged: "Unchanged placement",
+                          belowCutoff: "Now below the limit", ...qualificationChangeLabels,
+                          moved: "Changed group", reordered: "Changed order", unchanged: "Unchanged placement",
                        }).filter(([key]) => exactPreview.result.collectionChanges![key] > 0)
                          .map(([key, label]) => <li key={key}>{label}: {exactPreview.result.collectionChanges![key]}</li>)}</ul>
                      </section>}

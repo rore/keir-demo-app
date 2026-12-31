@@ -185,9 +185,19 @@ test('ranked title settings and reviewed tag changes work in the same Tasks work
        await rank.selectOption('0');
        await expect(example.getByRole('textbox', { name: 'What reason should appear beside it?' }))
          .toHaveValue('Title matches a search term');
+      await page.route(url => url.pathname.endsWith('/settings-preview'), async route => {
+        const response = await route.fetch();
+        const json = await response.json();
+        // Supply wire counts to verify presentation independently of which terms this fixture ranks.
+        await route.fulfill({ response, json: { ...json, collectionChanges: {
+          ...json.collectionChanges, newlyMatchedBelowCutoff: 2, noLongerMatches: 1,
+        } } });
+      }, { times: 1 });
       await button('Check examples', settings).click();
       await expect(button('Use this view', settings)).toBeEnabled();
       await expect(settings.getByRole('list', { name: 'Checked examples' })).toContainText(changedTitle);
+      await expect(settings.getByText('Now matches, below the limit: 2', { exact: true })).toBeVisible();
+      await expect(settings.getByText('No longer matches: 1', { exact: true })).toBeVisible();
     }
     const whole = ['Send proposal', 'Sign contract', 'Write renewal'];
     await checkExamples('Sign contract');
@@ -496,6 +506,18 @@ test('checked Personal suggestion applies once and opens its exact Live task in 
     assert.deepEqual(offer.source.params, { excludedProjects: [someday] });
     assert.deepEqual(JSON.parse(offer.source.programs[0].source).params.defaults, { excludedProjects: [someday] });
 
+    const beforeComparisonPreview = snapshot();
+    await page.route(url => url.pathname.endsWith('/suggestion-preview'), async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      await route.fulfill({ response, json: { ...json, collectionChanges: {
+        newlyMatchedBelowCutoff: 2, noLongerMatches: 1,
+      } } });
+    }, { times: 1 });
+    await button('Check and preview', proposal).click();
+    const changes = proposal.getByRole('region', { name: 'Changes from the view in use' });
+    await expect(changes.getByRole('listitem')).toHaveText(['Now matches, below the limit: 2', 'No longer matches: 1']);
+    assert.deepEqual(snapshot(), beforeComparisonPreview);
     await button('Back to Task view').click();
     await expect(task).toBeVisible();
      await page.setViewportSize({ width: 390, height: 664 });
